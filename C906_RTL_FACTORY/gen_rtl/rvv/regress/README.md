@@ -374,8 +374,25 @@ The core `mcause/mepc/mtval`/RTU handoff and embedding the front end in
 `aq_idu_top` / `aq_cp0_float_csr` are not done yet.  P2g-3d remains a
 staged integration.
 
-Next: P2g-3d-2 (embed the front end in IDU/CP0 and connect the trap
-packet to core trap logic); P3 permutation/reduction, P4 VLSU, P5 A2 FP
+P2g-3d-2a added `aq_rvv_p2g_core_if.v`, the CP0-facing wrapper around
+the clean P2g front end:
+
+* `aq_rvv_p2g_top` remains the decoder/CSR/dispatch/engine front end;
+* `aq_rvv_trap_map` converts engine/dispatch exceptions into the
+  architectural packet;
+* the wrapper exposes `mcause`, `mepc`, `mtval` and `trap_valid` at the
+  core boundary;
+* the test executes encoded vsetvli then vadd.vv, checks the engine RF
+  result, then an unsupported OPIVX vadd.vx and checks
+  `trap_valid`, `mcause=2`, `mepc` and `mtval`.
+
+The wrapper passes under Icarus and Verilator 5.032.  It is still not
+instantiated inside `aq_idu_top` / `aq_cp0_float_csr`; the real IDU
+vector dispatch fields, CP0 trap-register writes and RTU precise-trap
+integration remain P2g-3d-2b.
+
+Next: P2g-3d-2b (embed in IDU/CP0 and connect the trap packet to the
+core trap/RTU path); P3 permutation/reduction, P4 VLSU, P5 A2 FP
 wrapper.
 
 ## P2v Arithmetic Datapath Fusion
@@ -582,12 +599,12 @@ with integer division/sqrt but the vector integer divider remains the
 parallel `aq_rvv_div`; P2g owns core scheduling, lane/VRF integration
 and the exception path.
 
-* Next: P2g-3d-2.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
+* Next: P2g-3d-2b.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
   wrapper.
 
 The architectural suite cannot run on the core yet:
 
-1. The physical engine has the P2g-3c integrated front end (beat sequencer +
+1. The physical engine has the P2g-3d-2a core-facing vector front end (beat sequencer +
    Math RF/operand collector + 64-bit lane/ALU + compare-mask/v0 shadow +
    two-entry beat queue + resource interlock) and a one-uop dispatch shell,
    but the real IDU/CP0 handoff, P3 permute/reduce, P4 VLSU and precise trap
