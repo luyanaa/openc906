@@ -47,6 +47,9 @@ ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_divsub.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_div.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_math_rf_map.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_math_rf.v
+${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_math_rf128.v
+${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_op_collector.v
+${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_v0_shadow.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_res_table.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_res_profile.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_lzc.v

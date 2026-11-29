@@ -183,12 +183,39 @@ the 4-bank 1R1W structure, versus 0% for RF0's independent 3R1W FPR.
 The operand collector can hide some of this, but RF1 remains the fallback
 if scalar FMA II/latency degrades too much.
 
-P2u-2 (next): double-buffered A/B/C operand collector, scalar broadcast
-latch, dedicated v0 shadow, unified writeback/forwarding arbitration;
-keep FS/VS independent and handle FPR NaN-boxing separately from vector
-tail/mask policy.  P2u-3: 128-bit-word banked RF and an RF0-RF4 synthesis
-/ PPA comparison.  Until real SRAM-macro and routing data exist, RF3 is
-provisional; no area claim is made from the DFF model.
+P2u-2 implemented `aq_rvv_op_collector.v` and `aq_rvv_v0_shadow.v`:
+
+* double-buffered A/B/C operand collection with in-order output; one
+  request can be held while the next is collected;
+* one RF read per bank per cycle; same-bank operands are serialized,
+  operands sharing a bank and row are read once and broadcast;
+* scalar broadcast data is latched at request acceptance and held with
+  the operand pair;
+* unified writeback forwarding updates pending, captured, and already
+  complete operands; output forwarding covers a writeback in the same
+  cycle as consumption;
+* FPR/VRF descriptor and `is_fp` bits stay independent; NaN-boxing and
+  vector tail/mask policy remain consumer responsibilities;
+* v0 has a dedicated mask shadow read port, updated by the v0 write
+  snoop, so the mask unit does not consume a normal RF read port.
+
+The collector test covers random descriptors, same-bank serialization,
+row broadcast, double-buffer ordering, scalar latch, forwarding, and
+FPR/VRF independence (83 requests).  The v0 shadow test covers both
+beats and synchronous write visibility.
+
+P2u-3 implemented `aq_rvv_math_rf128.v`, the four-bank 128-bit-word RF,
+using the same folded map with `NBEATS = VLEN/128`.  VLEN=128 has one
+128-bit beat per register, VLEN=256 has two; FPR values occupy the low
+64 bits of their word.  The test covers map rows for both VLENs, banked
+write/read, and RF3/RF4 conflict rates.  On the current folded map the
+conflict percentages are identical; RF4 reduces the number of RF rows
+(VLEN128: 16 vs 24, VLEN256: 24 vs 40) and the read/write bank width
+grows to 128 bits.  This is a structural/DFF proxy comparison only:
+no SRAM-macro, routing, timing, or PPA claim is made.
+
+Next: P2g integration (RF/collector scheduling, lane/VRF and exception
+paths); P3 permutation/reduction, P4 VLSU, P5 A2 FP wrapper.
 
 ## P2v Arithmetic Datapath Fusion
 
@@ -394,8 +421,7 @@ with integer division/sqrt but the vector integer divider remains the
 parallel `aq_rvv_div`; P2g owns core scheduling, lane/VRF integration
 and the exception path.
 
-* Next: P2u-2 operand collector / v0 shadow and P2u-3 128-bit-word RF;
-  then P2g integration.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
+* Next: P2g integration.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
   wrapper.
 
 The architectural suite cannot run on the core yet:
