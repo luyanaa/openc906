@@ -214,8 +214,36 @@ conflict percentages are identical; RF4 reduces the number of RF rows
 grows to 128 bits.  This is a structural/DFF proxy comparison only:
 no SRAM-macro, routing, timing, or PPA claim is made.
 
-Next: P2g integration (RF/collector scheduling, lane/VRF and exception
-paths); P3 permutation/reduction, P4 VLSU, P5 A2 FP wrapper.
+## P2g Integration
+
+P2g-1 implemented `aq_rvv_math_engine.v`, the first integrated integer
+math-engine slice:
+
+* the beat sequencer expands one vector ALU instruction into 64-bit
+  beats and supplies the vd/vs2/vs1 group registers and active masks;
+* each beat is collected from the P2u four-bank Math RF through the
+  operand collector, executed by the P1 64-bit lane ALU, merged with the
+  old destination bits for masked-off/tail elements, and written back;
+* vd writes update both the Math RF and the dedicated v0 shadow; v0
+  mask reads use the shadow's dedicated port;
+* one beat is outstanding at a time; the next beat is issued after the
+  writeback/ack, so the beat_ack handshake is exact;
+* the external RF/v0 load/inspect ports are a temporary P4 VLSU stand-in
+  used by the integration test.
+
+The test covers e8 add (LMUL1, 2 beats), masked e8 with vstart/tail,
+e32 sub, LMUL2 group addressing, and vl=0.  These exercise the
+beat -> collector -> RF -> ALU -> merge -> RF path plus the v0 shadow.
+
+P2g-1 does not yet cover compare-mask destination writes,
+FP/widening/narrowing, LSU/v0 architectural load, precise exceptions,
+scoreboard/resource interlock, or back-to-back beat pipelining.  The
+engine is not yet dispatch-connected; the architectural suite remains
+blocked on dispatch/CP0/misa.V as noted below.
+
+Next: P2g-2 (compare-mask destination, scoreboard/exception and
+back-to-back beat path); P3 permutation/reduction, P4 VLSU, P5 A2 FP
+wrapper.
 
 ## P2v Arithmetic Datapath Fusion
 
@@ -248,7 +276,7 @@ FMA domains (FP32 24-bit and FP64 53-bit partial products, wide assembly
 for FP64) while keeping the dedicated wide normalization path.  P2v-4
 shares the iterative integer/FP divide and sqrt recurrence.  These will
 be compared as Selective Fusion A versus Deep Fusion B; B is the target,
-A remains the lower-risk fallback.  P2u-2/3 and P2g remain in the plan.
+A remains the lower-risk fallback.  P2g-2/P3/P4/P5 remain in the plan.
 
 P2v-2 implemented the first shared significand primitives:
 
@@ -421,16 +449,18 @@ with integer division/sqrt but the vector integer divider remains the
 parallel `aq_rvv_div`; P2g owns core scheduling, lane/VRF integration
 and the exception path.
 
-* Next: P2g integration.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
+* Next: P2g-2.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
   wrapper.
 
 The architectural suite cannot run on the core yet:
 
-1. The physical engine is at P0/P1 (VRF + 64-bit lane/ALU).  The beat
-   sequencer, P2/P3 arithmetic·permute blocks, and the P4 VLSU/precise-trap
-   path are not built, and the top still references the 0.7.1 execute
-   skeleton.  The legacy 2-bit `DIS_VEC_VLMUL/VSEW` view also remains until
-   the new engine owns dispatch.
+1. The physical engine has a P2g-1 integer-ALU slice (beat sequencer +
+   Math RF/operand collector + 64-bit lane/ALU) and unit-level P2/P3/FP
+   blocks, but the dispatch-facing engine top, compare-mask destination,
+   scoreboard/resource interlock, P3 permute/reduce, P4 VLSU and precise
+   trap path are not integrated; the top still references the 0.7.1
+   execute skeleton.  The legacy 2-bit `DIS_VEC_VLMUL/VSEW` view also
+   remains until the new engine owns dispatch.
 2. The CP0 `vset*` execution path is still tied off (`aq_cp0_vector_inst`,
    `aq_cp0_iui`, `cp0_top`); only the decode/CSR state exists.
 3. `misa.V` is hardwired 0 and `mstatus.VS` starts Off.

@@ -1,0 +1,149 @@
+`timescale 1ns/1ps
+//------------------------------------------------------------------------------
+// P2g-1 integrated math-engine slice test
+//   beat seq -> operand collector -> Math RF -> lane/ALU -> masked writeback
+//   e8/e32 ALU, vstart/tail, v0 mask, LMUL2 group addressing, vl=0
+//------------------------------------------------------------------------------
+module tb_aq_rvv_math_engine;
+localparam VLEN=128, NBEATS=2, ROW_W=6, TAG_W=8;
+reg clk, cpurst_b, flush, start;
+reg [4:0] op; reg [2:0] sew; reg [7:0] vl; reg [6:0] vstart; reg [2:0] vlmul;
+reg vm; reg [4:0] vd,vs2,vs1;
+wire start_ready,busy,done;
+reg [3:0] ext_we; reg [23:0] ext_wr_row; reg [255:0] ext_wr_data;
+reg [3:0] ext_rd_en; reg [23:0] ext_rd_row; wire [255:0] ext_rd_data;
+reg ext_v0_we; reg [1:0] ext_v0_beat; reg [63:0] ext_v0_data;
+
+aq_rvv_math_engine #(.VLEN(VLEN),.NBEATS(NBEATS),.ROW_W(ROW_W),.TAG_W(TAG_W)) dut(
+    .rvv_clk(clk), .cpurst_b(cpurst_b), .flush(flush), .start(start),
+    .op(op), .sew(sew), .vl(vl), .vstart(vstart), .vlmul(vlmul), .vm(vm),
+    .vd(vd), .vs2(vs2), .vs1(vs1), .start_ready(start_ready), .busy(busy), .done(done),
+    .ext_we(ext_we), .ext_wr_row(ext_wr_row), .ext_wr_data(ext_wr_data),
+    .ext_rd_en(ext_rd_en), .ext_rd_row(ext_rd_row), .ext_rd_data(ext_rd_data),
+    .ext_v0_we(ext_v0_we), .ext_v0_beat(ext_v0_beat), .ext_v0_data(ext_v0_data));
+
+reg [63:0] rf_mem [0:31][0:1];
+integer errors, cyc;
+
+function [1:0] fbank; input [4:0] r; input [1:0] bt;
+  begin fbank = r[1:0] ^ r[3:2] ^ {1'b0,r[4]} ^ {1'b0,bt[0]}; end
+endfunction
+function [5:0] frow; input [4:0] r; input [1:0] bt;
+  begin frow = 8 + r[4:2]*NBEATS + bt; end
+endfunction
+
+task ext_write; input [4:0] r; input [1:0] bt; input [63:0] d;
+  reg [1:0] bk; reg [5:0] rw;
+  begin
+    bk=fbank(r,bt); rw=frow(r,bt);
+    @(negedge clk);
+    ext_we=4'b0001<<bk; ext_wr_row={18'b0,rw}<<(bk*ROW_W);
+    ext_wr_data=64'b0; ext_wr_data[bk*64 +:64]=d;
+    @(posedge clk); #1; ext_we=0;
+  end
+endtask
+task ext_read; input [4:0] r; input [1:0] bt; output [63:0] d;
+  reg [1:0] bk; reg [5:0] rw;
+  begin
+    bk=fbank(r,bt); rw=frow(r,bt);
+    ext_rd_en=4'b0001<<bk; ext_rd_row={18'b0,rw}<<(bk*ROW_W);
+    #1; d=ext_rd_data[bk*64 +:64]; ext_rd_en=0;
+  end
+endtask
+task load_all;
+  integer rr,bb; reg [7:0] pat;
+  begin
+    for(rr=0;rr<32;rr=rr+1) for(bb=0;bb<2;bb=bb+1) begin
+      pat = 8'h11 + rr*2 + bb; rf_mem[rr][bb] = {8{pat}};
+      ext_write(rr[4:0],bb[1:0],rf_mem[rr][bb]);
+    end
+  end
+endtask
+
+function [63:0] elem_op; input [4:0] o; input [2:0] s; input [63:0] a,b;
+  integer i; reg [7:0] x8,y8; reg [15:0] x16,y16; reg [31:0] x32,y32;
+  begin
+    elem_op=64'b0;
+    case(s)
+    3'd0: for(i=0;i<8;i=i+1) begin
+      x8=a[i*8 +:8]; y8=b[i*8 +:8];
+      elem_op[i*8 +:8] = (o==5'd0)?(x8+y8):((o==5'd1)?(x8-y8):(x8&y8));
+    end
+    3'd2: for(i=0;i<2;i=i+1) begin
+      x32=a[i*32 +:32]; y32=b[i*32 +:32];
+      elem_op[i*32 +:32] = (o==5'd0)?(x32+y32):((o==5'd1)?(x32-y32):(x32&y32));
+    end
+    default: ;
+    endcase
+  end
+endfunction
+
+task run_case; input [4:0] o; input [2:0] s; input [7:0] l;
+  input [6:0] vs; input [2:0] lm; input m; input [4:0] d,s2,s1;
+  input [63:0] v0w;
+  integer off,bb,e,ec,base,el; reg act; reg [63:0] expw, nw, av, bv; reg [63:0] got;
+  begin
+    load_all();
+    if (!m) begin
+      @(negedge clk); ext_v0_we=1; ext_v0_beat=0; ext_v0_data=v0w;
+      @(posedge clk); #1; ext_v0_we=0;
+    end
+    @(negedge clk);
+    start=1; op=o; sew=s; vl=l; vstart=vs; vlmul=lm; vm=m;
+    vd=d; vs2=s2; vs1=s1;
+    @(posedge clk); #1; start=0;
+    cyc=0;
+    while (!done && cyc<400) begin @(posedge clk); #1; cyc=cyc+1; end
+    if (!done) begin $display("FAIL timeout op=%0d sew=%0d",o,s); errors=errors+1; end
+    while (busy) begin @(posedge clk); #1; end
+    ec = (s==0)?8:((s==1)?4:((s==2)?2:1));
+    for(off=0;off<(1<<lm);off=off+1) begin
+      for(bb=0;bb<2;bb=bb+1) begin
+        expw=rf_mem[d+off][bb];
+        nw=elem_op(o,s,rf_mem[s2+off][bb],rf_mem[s1+off][bb]);
+        base=((off*2)+bb)*ec;
+        for(e=0;e<ec;e=e+1) begin
+          el=base+e;
+          act=(el>=vs)&&(el<l)&&(m?1'b1:((v0w>>el)&1'b1));
+          if (act) begin
+            case(s)
+            3'd0: expw[e*8 +:8]=nw[e*8 +:8];
+            3'd1: expw[e*16+:16]=nw[e*16+:16];
+            3'd2: expw[e*32+:32]=nw[e*32+:32];
+            default: expw=nw;
+            endcase
+          end
+        end
+        ext_read(d+off,bb,got);
+        if (got !== expw) begin
+          $display("FAIL op=%0d sew=%0d vd=%0d off=%0d beat=%0d got=%h exp=%h",o,s,d,off,bb,got,expw);
+          errors=errors+1;
+        end
+      end
+    end
+  end
+endtask
+
+initial begin
+  clk=0; cpurst_b=0; flush=0; start=0; op=0; sew=0; vl=0; vstart=0; vlmul=0; vm=1;
+  vd=0; vs2=0; vs1=0; ext_we=0; ext_wr_row=0; ext_wr_data=0;
+  ext_rd_en=0; ext_rd_row=0; ext_v0_we=0; ext_v0_beat=0; ext_v0_data=0; errors=0;
+  repeat(3) @(posedge clk); cpurst_b=1; repeat(2) @(posedge clk);
+
+  $display("P2g-1: e8 add, LMUL1, vl16, unmasked");
+  run_case(5'd0,3'd0,8'd16,7'd0,3'd0,1'b1,5'd4,5'd8,5'd12,64'b0);
+  $display("P2g-1: e8 add, LMUL1, vl16, vstart5, v0 mask");
+  run_case(5'd0,3'd0,8'd16,7'd5,3'd0,1'b0,5'd4,5'd8,5'd12,64'hF0F0_F0F0_F0F0_F0F0);
+  $display("P2g-1: e32 sub, LMUL1, vl4, unmasked");
+  run_case(5'd1,3'd2,8'd4,7'd0,3'd0,1'b1,5'd1,5'd2,5'd3,64'b0);
+  $display("P2g-1: e8 and, LMUL2, vl32, group addressing");
+  run_case(5'd2,3'd0,8'd32,7'd0,3'd1,1'b1,5'd4,5'd8,5'd12,64'b0);
+  $display("P2g-1: vl0 no-op");
+  run_case(5'd0,3'd0,8'd0,7'd0,3'd0,1'b1,5'd4,5'd8,5'd12,64'b0);
+
+  if (errors==0) $display("PASS: aq_rvv_math_engine (P2g-1)");
+  else $display("FAIL: aq_rvv_math_engine %0d errors", errors);
+  $finish;
+end
+always #5 clk=~clk;
+endmodule
