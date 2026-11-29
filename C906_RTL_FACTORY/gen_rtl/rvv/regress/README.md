@@ -50,7 +50,7 @@ The 64-bit baseline is being built under `rvv/rtl`:
   read ports, a dedicated v0 mask read port, and one write port.  The
   bank/width choice is a parameter, not a rewrite.
 * `aq_rvv_lane.v` -- one 64-bit integer lane for SEW 8/16/32/64:
-  add/sub/logic/shift/compare/min/max/merge/move.  Per-SEW adders keep
+  add/sub/logic/shift/rotate/slide/compare/min/max/merge/move.  Per-SEW adders keep
   carries/borrows inside each element.
 * `aq_rvv_alu.v` -- `LANES` copies of the lane.  A future 2x-throughput
   build changes `LANES`/the VRF width; the operation encoding and the
@@ -94,7 +94,12 @@ The 64-bit baseline is being built under `rvv/rtl`:
   log2(SEW) bits of each `src1` element.  Single-element slide1up/down
   are included in the same block; variable slides and vrgather remain
   P3 permutation.
-* Next: P2c lane rewrite (use the P2b shifter); P2d common
+* `aq_rvv_lane.v` / `aq_rvv_alu.v` -- P2c integration: the lane no longer
+  keeps its own behavioral shifter.  SLL/SRL/SRA/ROL/ROR/BSLL/BSRL and
+  slide1up/down all route through `aq_rvv_shifter`; the lane and ALU take
+  a 64-bit `slide_src` neighbor per lane (LANES=2 passes independent
+  neighbors).  All other P1 operations are unchanged.
+* Next: P2d common
   widening/narrowing beat-rate converter; P2e-2 add 2x16/4x8
   Booth/CSA boundaries and the second tile; iterative divider; P2f Zvbb
   decode; P2g integration.  P3 permutation/reduction, P4 VLSU, P5 A2 FP

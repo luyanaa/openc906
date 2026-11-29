@@ -1,4 +1,5 @@
 `timescale 1ns/1ps
+`include "aq_rvv_cfig.h"
 //------------------------------------------------------------------------------
 // aq_rvv_lane / aq_rvv_alu unit test (P1 integer datapath baseline)
 //
@@ -10,13 +11,13 @@ module tb_aq_rvv_alu;
 
 reg  [2:0]  sew;
 reg  [4:0]  op;
-reg  [63:0] a64, b64, c64;
+reg  [63:0] a64, b64, c64, s64;
 reg  [7:0]  m64;
 wire [63:0] r64;
 wire [7:0]  cm64;
 wire        sat64;
 
-reg  [127:0] a128, b128, c128;
+reg  [127:0] a128, b128, c128, s128;
 reg  [15:0]  m128;
 wire [127:0] r128;
 wire [15:0]  cm128;
@@ -25,12 +26,12 @@ wire [1:0]   sat128;
 integer errors;
 
 aq_rvv_alu #(.LANES(1)) u1 (
-    .sew(sew), .op(op), .src0(a64), .src1(b64), .src2(c64), .mask(m64),
+    .sew(sew), .op(op), .src0(a64), .src1(b64), .src2(c64), .slide_src(s64), .mask(m64),
     .result(r64), .cmp_mask(cm64), .sat(sat64)
 );
 
 aq_rvv_alu #(.LANES(2)) u2 (
-    .sew(sew), .op(op), .src0(a128), .src1(b128), .src2(c128), .mask(m128),
+    .sew(sew), .op(op), .src0(a128), .src1(b128), .src2(c128), .slide_src(s128), .mask(m128),
     .result(r128), .cmp_mask(cm128), .sat(sat128)
 );
 
@@ -64,8 +65,8 @@ endtask
 
 initial begin
     errors = 0;
-    a64 = 0; b64 = 0; c64 = 0; m64 = 0;
-    a128 = 0; b128 = 0; c128 = 0; m128 = 0;
+    a64 = 0; b64 = 0; c64 = 0; s64 = 0; m64 = 0;
+    a128 = 0; b128 = 0; c128 = 0; s128 = 0; m128 = 0;
 
     //--------------------------------------------------------------
     // add: no cross-element carry
@@ -142,6 +143,39 @@ initial begin
     a64 = 64'h8000000000000000; b64 = 64'h1;
     chk("e64 sra", 64'hC000000000000000, 8'h0);
 
+    //--------------------------------------------------------------
+    // P2c: rotate / byte shift / slide through aq_rvv_shifter
+    //--------------------------------------------------------------
+    sew = 3'd0; op = `RVV_ALU_ROL;
+    a64 = 64'h0000000000000081; b64 = 64'h0101010101010101;
+    chk("e8 rol", 64'h0000000000000003, 8'h0);
+    op = `RVV_ALU_ROR;
+    chk("e8 ror", 64'h00000000000000C0, 8'h0);
+
+    sew = 3'd3; op = `RVV_ALU_ROL;
+    a64 = 64'h8000000000000001; b64 = 64'h1;
+    chk("e64 rol", 64'h0000000000000003, 8'h0);
+    op = `RVV_ALU_ROR;
+    chk("e64 ror", 64'hC000000000000000, 8'h0);
+
+    sew = 3'd3; op = `RVV_ALU_BSLL;
+    a64 = 64'h0123456789ABCDEF; b64 = 64'h1;
+    chk("bsll 1", 64'h23456789ABCDEF00, 8'h0);
+    op = `RVV_ALU_BSRL;
+    chk("bsrl 1", 64'h000123456789ABCD, 8'h0);
+
+    sew = 3'd0; op = `RVV_ALU_SLIDE1UP;
+    a64 = 64'h0123456789ABCDEF; s64 = 64'hA5;
+    chk("e8 slide1up", 64'h23456789ABCDEFA5, 8'h0);
+    op = `RVV_ALU_SLIDE1DOWN;
+    chk("e8 slide1down", 64'hA50123456789ABCD, 8'h0);
+
+    sew = 3'd3; op = `RVV_ALU_SLIDE1UP;
+    a64 = 64'h0123456789ABCDEF; s64 = 64'h1122334455667788;
+    chk("e64 slide1up", 64'h1122334455667788, 8'h0);
+    op = `RVV_ALU_SLIDE1DOWN;
+    chk("e64 slide1down", 64'h1122334455667788, 8'h0);
+
     // wider-element min/max and compare
     sew = 3'd2; op = `RVV_ALU_MIN;
     a64 = 64'h80000000_7FFFFFFF; b64 = 64'h00000001_00000001;
@@ -194,6 +228,13 @@ initial begin
     a128 = {64'h0000000000000001, 64'h0000000000000002};
     b128 = {64'h0000000000000003, 64'h0000000000000004};
     chk2("2-lane e64 add", {64'h0000000000000004, 64'h0000000000000006}, 16'h0);
+
+    sew = 3'd0; op = `RVV_ALU_SLIDE1UP;
+    a128 = {64'h1111111111111111, 64'h0123456789ABCDEF};
+    s128 = {64'h2222222222222222, 64'hA5};
+    c128 = 0; b128 = 0; m128 = 0;
+    chk2("2-lane e8 slide1up",
+         {64'h1111111111111122, 64'h23456789ABCDEFA5}, 16'h0);
 
     sew = 3'd0; op = `RVV_ALU_MERGE;
     a128 = {64'h0, 64'h0};

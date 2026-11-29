@@ -10,9 +10,10 @@
 // 2x/4x-throughput datapath, instantiate LANES copies through
 // aq_rvv_alu; the operation encoding and SEW semantics are unchanged.
 //
-// P1 covers add/sub/logic/compare/min/max/merge/move/shifts.  Saturating
-// arithmetic, multiply/divide and narrowing are P2 and will extend the
-// op code without changing this interface.
+// P1 covers add/sub/logic/compare/min/max/merge/move.  P2c routes all
+// shifts/rotates/slides through the shared aq_rvv_shifter block instead
+// of duplicating a behavioral shifter per element width.  Saturating
+// arithmetic, multiply/divide and narrowing are still P2.
 //======================================================================
 `ifndef RVV_VLEN
 `include "aq_rvv_cfig.h"
@@ -24,6 +25,7 @@ module aq_rvv_lane(
     input  [63:0] src0,
     input  [63:0] src1,
     input  [63:0] src2,         // vd: merge/accumulator input
+    input  [63:0] slide_src,    // neighbor element for slide1up/down
     input  [7:0]  mask,         // one active bit per element
     output reg [63:0] result,
     output reg [7:0]  cmp_mask, // compare result, one bit per element
@@ -36,6 +38,16 @@ module aq_rvv_lane(
     reg [7:0]  t8;
     reg [15:0] t16;
     reg [31:0] t32;
+
+    wire [63:0] shift_result;
+    aq_rvv_shifter u_shifter (
+        .sew      (sew),
+        .op       (op),
+        .src      (src0),
+        .src1     (src1),
+        .slide_src(slide_src),
+        .result   (shift_result)
+    );
 
     always @(*) begin
         result   = 64'b0;
@@ -91,60 +103,11 @@ module aq_rvv_lane(
         //--------------------------------------------------------------
         // shifts: the amount is the low bits of each element
         //--------------------------------------------------------------
-        `RVV_ALU_SLL: begin
-            case (sew)
-            3'd0: for (i = 0; i < 8; i = i + 1) begin
-                t8 = src0[i*8 +: 8] << src1[i*8 +: 3];
-                result[i*8 +: 8] = t8;
-            end
-            3'd1: for (i = 0; i < 4; i = i + 1) begin
-                t16 = src0[i*16 +: 16] << src1[i*16 +: 4];
-                result[i*16 +: 16] = t16;
-            end
-            3'd2: for (i = 0; i < 2; i = i + 1) begin
-                t32 = src0[i*32 +: 32] << src1[i*32 +: 5];
-                result[i*32 +: 32] = t32;
-            end
-            default:
-                result = src0 << src1[5:0];
-            endcase
-        end
-        `RVV_ALU_SRL: begin
-            case (sew)
-            3'd0: for (i = 0; i < 8; i = i + 1) begin
-                t8 = src0[i*8 +: 8] >> src1[i*8 +: 3];
-                result[i*8 +: 8] = t8;
-            end
-            3'd1: for (i = 0; i < 4; i = i + 1) begin
-                t16 = src0[i*16 +: 16] >> src1[i*16 +: 4];
-                result[i*16 +: 16] = t16;
-            end
-            3'd2: for (i = 0; i < 2; i = i + 1) begin
-                t32 = src0[i*32 +: 32] >> src1[i*32 +: 5];
-                result[i*32 +: 32] = t32;
-            end
-            default:
-                result = src0 >> src1[5:0];
-            endcase
-        end
-        `RVV_ALU_SRA: begin
-            case (sew)
-            3'd0: for (i = 0; i < 8; i = i + 1) begin
-                t8 = $signed(src0[i*8 +: 8]) >>> src1[i*8 +: 3];
-                result[i*8 +: 8] = t8;
-            end
-            3'd1: for (i = 0; i < 4; i = i + 1) begin
-                t16 = $signed(src0[i*16 +: 16]) >>> src1[i*16 +: 4];
-                result[i*16 +: 16] = t16;
-            end
-            3'd2: for (i = 0; i < 2; i = i + 1) begin
-                t32 = $signed(src0[i*32 +: 32]) >>> src1[i*32 +: 5];
-                result[i*32 +: 32] = t32;
-            end
-            default:
-                result = $signed(src0) >>> src1[5:0];
-            endcase
-        end
+        `RVV_ALU_SLL, `RVV_ALU_SRL, `RVV_ALU_SRA,
+        `RVV_ALU_ROL, `RVV_ALU_ROR,
+        `RVV_ALU_BSLL, `RVV_ALU_BSRL,
+        `RVV_ALU_SLIDE1UP, `RVV_ALU_SLIDE1DOWN:
+            result = shift_result;
         //--------------------------------------------------------------
         // compares: result mask bit per element
         //--------------------------------------------------------------
