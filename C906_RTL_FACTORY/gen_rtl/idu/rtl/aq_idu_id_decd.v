@@ -250,6 +250,8 @@ wire             decd_length;
 wire    [1  :0]  decd_lsr_src3_imm;              
 wire             decd_lsr_src3_imm_vld;          
 wire             decd_lsu_illegal;               
+wire             decd_memidx_base_upd;           
+wire             decd_memidx_illegal;            
 wire    [8  :0]  decd_ovlp_ill;                  
 wire             decd_ovlp_illegal;              
 wire    [2  :0]  decd_ovlp_illegal_type;         
@@ -920,7 +922,42 @@ assign decd_flsu_illegal =
    || ({x_inst[31:27],x_inst[14:12],x_inst[6:0]} == 15'b01110_111_0001011))//fsurd
    && (cp0_idu_fs[1:0] == 2'b00);
 
-assign decd_lsu_illegal = decd_flsu_illegal || decd_vlsu_illegal;
+//------------------------------------------------------------------------------
+// XuanTie C906 errata: XTheadMemIdx base-update load with rd == rs1 (reserved)
+//------------------------------------------------------------------------------
+// Reference: https://github.com/revyos/xuantie-c900-bugs  ("C906 halt sequence")
+//            C906 User Manual 15.5.10: "rd 和 rs1 不可相等"
+//
+// 分析：
+//   14 条带基址自增的 load（th.lbib/lbia/lhib/lhia/lwib/lwia/ldib/ldia/
+//   lbuib/lbuia/lhuib/lhuia/lwuib/lwuia）在 rd == rs1 时属于保留编码，
+//   必须报非法指令异常。本译码器原先没有该检查，于是保留编码被正常执行：
+//   dst0 = rd（load 数据）、dst1 = rs1（基址自增），一条指令产生两次写回。
+//   IDU 写回表 aq_idu_id_wbt_entry 对同一目的寄存器只做一次 create 计数
+//   （create_en = create0_en || create1_en），但 LSU 实际发两次写回，
+//   2 位 pending 计数器从 0 回绕到 3，WB_INT_VLD 卡在 0；之后任何以该寄存器
+//   为目的的指令都会在 aq_idu_id_ctrl 的 WAW 判定处永久停顿，表现为
+//   "machine hang"（errata 里 1000 次跑 250 次挂死的那个 PoC）。
+//   这里在译码阶段把该保留编码判为非法指令，符合手册与 RISC-V 约定。
+//------------------------------------------------------------------------------
+assign decd_memidx_base_upd = (x_inst[6:0] == 7'b0001011) && (x_inst[14:12] == 3'b100)
+                           && ( (x_inst[31:27] == 5'b00001)  // th.lbib
+                             || (x_inst[31:27] == 5'b00011)  // th.lbia
+                             || (x_inst[31:27] == 5'b00101)  // th.lhib
+                             || (x_inst[31:27] == 5'b00111)  // th.lhia
+                             || (x_inst[31:27] == 5'b01001)  // th.lwib
+                             || (x_inst[31:27] == 5'b01011)  // th.lwia
+                             || (x_inst[31:27] == 5'b01101)  // th.ldib
+                             || (x_inst[31:27] == 5'b01111)  // th.ldia
+                             || (x_inst[31:27] == 5'b10001)  // th.lbuib
+                             || (x_inst[31:27] == 5'b10011)  // th.lbuia
+                             || (x_inst[31:27] == 5'b10101)  // th.lhuib
+                             || (x_inst[31:27] == 5'b10111)  // th.lhuia
+                             || (x_inst[31:27] == 5'b11001)  // th.lwuib
+                             || (x_inst[31:27] == 5'b11011)); // th.lwuia
+assign decd_memidx_illegal  = decd_memidx_base_upd && (x_inst[11:7] == x_inst[19:15]);
+
+assign decd_lsu_illegal = decd_flsu_illegal || decd_vlsu_illegal || decd_memidx_illegal;
 
 // &CombBeg; @562
 // &CombEnd; @573
