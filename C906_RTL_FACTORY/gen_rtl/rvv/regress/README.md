@@ -55,10 +55,14 @@ The 64-bit baseline is being built under `rvv/rtl`:
 * `aq_rvv_alu.v` -- `LANES` copies of the lane.  A future 2x-throughput
   build changes `LANES`/the VRF width; the operation encoding and the
   64-bit LSU/FPU interfaces stay unchanged.
-* Next: the 64-bit beat sequencer, multiply/divide/wide/narrow (P2),
-  permutation/reduction (P3), and VLSU integration (P4).  Vector FP (P5)
-  is the A2 plan: one element per cycle through the existing 64-bit scalar
-  FPU, with no new FP arithmetic.
+* `aq_rvv_beat_seq.v` -- VL/vstart to beat/element mapping, per-operand
+  register/bank addresses, body/v0/active masks, compare-mask destination
+  bank/shift, beat_ack handshake, vl=0 / vstart>=vl / flush.  Tail and
+  masked-off policies are "undisturbed" (architecturally legal for
+  vta=1/vma=1).  This is the LANES=1 sequencer; the 2x build will widen
+  the v0 mask window.
+* Next: multiply/divide/wide/narrow (P2), permutation/reduction (P3),
+  VLSU integration (P4), and the A2 vector-FP element wrapper (P5).
 
 The architectural suite cannot run on the core yet:
 
