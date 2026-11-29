@@ -281,7 +281,24 @@ and accumulation (product + addend, cancellation, exponent/special-case
 handling, final pack) remain P2v-3b-2; FP exponent/NaN/Inf and the full
 A2 wrapper remain dedicated/P5.
 
-* Next: P2v-3b-2 wide FMA align/accumulate and pack, P2v-4 shared
+P2v-3b-2a implemented `aq_rvv_fma_wide.v`, the wide significand
+accumulation core:
+
+* product (2*P bits) and addend (P+1 bits) are aligned with
+  `aq_rvv_align_wide`; the addend shift is right/left with sticky;
+* sign/magnitude handling performs same-sign add or larger-minus-smaller
+  subtract; result sign comes from the larger magnitude;
+* the wide sum goes through `aq_rvv_norm_wide` to P+1 bits plus GRS, with
+  the alignment sticky merged into the final sticky; exponent adjustment
+  and zero are exposed;
+* FP64 uses W=162/P=53, FP32 W=75/P=24.  Directed cancellation and
+  random product/addend/shift/sign cases pass.
+
+This is still a significand core: exponent/special-case handling
+(NaN/Inf/subnormal/overflow) and the final FP pack remain P2v-3b-2b/P5;
+the legacy A2 wrapper is not yet the target integration.
+
+* Next: P2v-3b-2b exponent/special-case/pack, P2v-4 shared
   divide/sqrt; P2u-2 operand collector / v0 shadow and P2u-3
   128-bit-word RF; then P2g integration.  P3 permutation/reduction, P4
   VLSU, P5 A2 FP wrapper.
