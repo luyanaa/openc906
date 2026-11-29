@@ -1,0 +1,207 @@
+//======================================================================
+// aq_rvv_p2g_top.v -- P2g-3c RVV decoder/CP0/engine front-end integration
+//
+// Integrates the new RVV decoder, CP0 vset handoff + aq_rvv_csr, the
+// OPIVV->lane uop mapper, the one-uop dispatch shell and the integer
+// math engine into one instruction-at-a-time vector front end.
+//
+// This is the clean P2g front end, not yet embedded in aq_idu_top /
+// aq_cp0_float_csr.  It executes vsetvli/vsetvl/vsetivli through the
+// real vector CSR, then arithmetic instructions through the engine.
+// ======================================================================
+module aq_rvv_p2g_top #(
+    parameter VLEN   = 128,
+    parameter NBEATS = VLEN / 64,
+    parameter ROW_W  = 6,
+    parameter TAG_W  = 8
+)(
+    input                rvv_clk,
+    input                cpurst_b,
+    input                flush,
+    input                inst_valid,
+    output               inst_ready,
+    input      [31:0]    inst,
+    input      [63:0]    pc,
+    input      [63:0]    rs1_data,
+    input                rs1_is_x0,
+    input      [4:0]     uimm,
+    output               inst_done,
+    output               inst_exc,
+    output     [3:0]     exc_cause,
+    output     [63:0]    exc_tval,
+    output     [63:0]    exc_pc,
+    output               busy,
+    // external RF/v0 load/inspect for the integration test
+    input      [3:0]     ext_we,
+    input      [4*ROW_W-1:0] ext_wr_row,
+    input      [255:0]   ext_wr_data,
+    input      [3:0]     ext_rd_en,
+    input      [4*ROW_W-1:0] ext_rd_row,
+    output     [255:0]   ext_rd_data,
+    input                ext_v0_we,
+    input      [1:0]     ext_v0_beat,
+    input      [63:0]    ext_v0_data
+);
+    localparam [2:0] S_IDLE=3'd0, S_DECIDE=3'd1, S_VSET=3'd2,
+                     S_ARITH=3'd3;
+    reg [2:0] state;
+    reg       arith_issued;
+    reg       done_r, exc_r;
+    reg [3:0] cause_r;
+    reg [63:0] tval_r, epc_r;
+    reg [31:0] inst_r;
+    wire [4:0] w_vd  = (inst_r >> 7)  & 5'h1f;
+    wire [4:0] w_vs1 = (inst_r >> 15) & 5'h1f;
+    wire [4:0] w_vs2 = (inst_r >> 20) & 5'h1f;
+    wire       w_vm  = (inst_r >> 25) & 1'b1;
+    wire [5:0] w_funct6 = (inst_r >> 26) & 6'h3f;
+    wire [4:0] uop_vd, uop_vs1, uop_vs2;
+    wire       uop_vm;
+    reg [63:0] pc_r, rs1_r;
+    reg        rs1_x0_r;
+    reg [4:0]  uimm_r;
+
+    // decoder/CSR control state
+    wire        vec_vld, vec_illegal, vec_vset, vec_vsetvl, vec_vset_imm;
+    wire [2:0]  vec_form;
+    wire        vec_vm;
+    wire [4:0]  vec_vd, vec_vs1, vec_vs2;
+    wire [7:0]  rvv_vl;
+    wire [2:0]  rvv_vsew, rvv_vlmul;
+    wire [6:0]  rvv_vstart;
+    wire        rvv_vill;
+    wire [63:0] rvv_vtype_value;
+    wire        vset_vld_h, vset_avl_x0, vset_imm_vld;
+    wire [4:0]  vset_uimm;
+    wire [63:0] vset_avl;
+    wire [7:0]  vset_vtype;
+    wire        uop_supported;
+    wire [4:0]  uop_op;
+    wire [2:0]  uop_sew, uop_vlmul;
+    wire [7:0]  uop_vl;
+    wire [6:0]  uop_vstart;
+
+    wire [1:0]  vset_kind = vec_vsetvl ? 2'd1 : (vec_vset_imm ? 2'd2 : 2'd0);
+    wire        vset_run  = (state == S_VSET);
+
+    aq_rvv_decd dec(
+        .inst(inst_r), .rvv_vill(rvv_vill), .rvv_vsew(rvv_vsew),
+        .rvv_vlmul(rvv_vlmul), .rvv_vstart(rvv_vstart),
+        .cp0_frm(3'd0), .cp0_fs(2'd2), .vec_vld(vec_vld),
+        .vec_illegal(vec_illegal), .vec_grp(), .vec_form(vec_form),
+        .vec_eu(), .vec_func(), .vec_vset(vec_vset), .vec_vsetvl(vec_vsetvl),
+        .vec_vset_imm(vec_vset_imm), .vec_imm_zero(), .vec_vm(vec_vm),
+        .vec_vd(vec_vd), .vec_vs1(vec_vs1), .vec_vs2(vec_vs2),
+        .vec_width(), .vec_nf(), .vec_mop(), .vec_mew(), .vec_ff(),
+        .vec_lumop(), .vec_dstv_vld(), .vec_dstv_late_vld(),
+        .vec_dste_vld(), .vec_dst0_vld(), .vec_dstf_vld(),
+        .vec_srcv0_vld(), .vec_srcv1_vld(), .vec_srcv2_vld(),
+        .vec_srcvm_vld(), .vec_srcv0_reg(), .vec_srcv1_reg(),
+        .vec_srcv2_reg(), .vec_src0_vld(), .vec_src1_vld(),
+        .vec_src1_imm_vld(), .vec_srcf1_vld(), .vec_lsu_load(),
+        .vec_lsu_store());
+
+    wire [7:0] vset_rs2 = (inst_r >> 24) & 8'hff;
+    aq_rvv_vset_handoff hand(
+        .vset_valid(vset_run), .vset_kind(vset_kind), .rs1_x0(rs1_x0_r),
+        .rs1(rs1_r), .rs2({4'b0, vset_rs2}), .uimm(uimm_r),
+        .vset_vld(vset_vld_h), .vset_avl_x0(vset_avl_x0),
+        .vset_imm_vld(vset_imm_vld), .vset_uimm(vset_uimm),
+        .vset_avl(vset_avl), .vset_vtype(vset_vtype));
+
+    aq_rvv_csr csr(
+        .cpurst_b(cpurst_b), .rvv_clk(rvv_clk), .vset_vld(vset_vld_h),
+        .vset_avl_x0(vset_avl_x0), .vset_imm_vld(vset_imm_vld),
+        .vset_uimm(vset_uimm), .vset_avl(vset_avl), .vset_vtype(vset_vtype),
+        .csr_vstart_we(1'b0), .csr_vxrm_we(1'b0), .csr_vxsat_we(1'b0),
+        .csr_vcsr_we(1'b0), .csr_wdata(64'b0),
+        .rvv_vtype_value(rvv_vtype_value), .rvv_vill(rvv_vill),
+        .rvv_vsew(rvv_vsew), .rvv_vlmul(rvv_vlmul), .rvv_vta(),
+        .rvv_vma(), .rvv_vl(rvv_vl), .rvv_vl_value(), .rvv_vlmax(),
+        .rvv_vset_vl(), .rvv_vtype_illegal(), .rvv_vstart(rvv_vstart),
+        .rvv_vstart_eq_0(), .rvv_vxrm(), .rvv_vxsat(),
+        .rvv_vlenb_value());
+
+    aq_rvv_uop_map map(
+        .form(vec_form), .funct6(w_funct6), .vm(w_vm),
+        .vs2(w_vs2), .vs1(w_vs1), .vd(w_vd),
+        .vsew(rvv_vsew), .vlmul(rvv_vlmul), .vl(rvv_vl), .vstart(rvv_vstart),
+        .supported(uop_supported), .uop_op(uop_op), .uop_sew(uop_sew),
+        .uop_vlmul(uop_vlmul), .uop_vl(uop_vl), .uop_vstart(uop_vstart),
+        .uop_vm(uop_vm), .uop_vd(uop_vd), .uop_vs2(uop_vs2),
+        .uop_vs1(uop_vs1));
+
+    wire        disp_ready, disp_done, disp_exc, disp_busy;
+    wire [1:0]  disp_exc_code;
+    wire [3:0]  disp_cause;
+    wire [63:0] disp_tval, disp_epc;
+    wire        uop_valid = (state == S_ARITH) && !arith_issued;
+    aq_rvv_dispatch disp(
+        .rvv_clk(rvv_clk), .cpurst_b(cpurst_b), .flush(flush),
+        .uop_valid(uop_valid), .uop_ready(disp_ready),
+        .uop_op(uop_op), .uop_sew(uop_sew), .uop_vl(uop_vl),
+        .uop_vstart(uop_vstart), .uop_vlmul(uop_vlmul), .uop_vm(uop_vm),
+        .uop_vd(uop_vd), .uop_vs2(uop_vs2), .uop_vs1(uop_vs1),
+        .uop_pc(pc_r), .uop_inst(inst_r), .uop_done(disp_done),
+        .uop_exc(disp_exc), .uop_exc_code(disp_exc_code),
+        .exc_cause(disp_cause), .exc_tval(disp_tval), .exc_pc(disp_epc),
+        .busy(disp_busy), .ext_we(ext_we), .ext_wr_row(ext_wr_row),
+        .ext_wr_data(ext_wr_data), .ext_rd_en(ext_rd_en),
+        .ext_rd_row(ext_rd_row), .ext_rd_data(ext_rd_data),
+        .ext_v0_we(ext_v0_we), .ext_v0_beat(ext_v0_beat),
+        .ext_v0_data(ext_v0_data));
+
+    assign inst_ready = (state == S_IDLE);
+    assign inst_done = done_r;
+    assign inst_exc = exc_r;
+    assign exc_cause = cause_r;
+    assign exc_tval = tval_r;
+    assign exc_pc = epc_r;
+    assign busy = (state != S_IDLE) || disp_busy;
+
+    always @(posedge rvv_clk or negedge cpurst_b) begin
+        if (!cpurst_b) begin
+            state <= S_IDLE; arith_issued <= 1'b0; done_r <= 1'b0;
+            exc_r <= 1'b0; cause_r <= 4'd0; tval_r <= 64'b0; epc_r <= 64'b0;
+        end else if (flush) begin
+            state <= S_IDLE; arith_issued <= 1'b0; done_r <= 1'b0;
+            exc_r <= 1'b0; cause_r <= 4'd0; tval_r <= 64'b0; epc_r <= 64'b0;
+        end else begin
+            done_r <= 1'b0; exc_r <= 1'b0;
+            case (state)
+            S_IDLE: if (inst_valid) begin
+                inst_r <= inst; pc_r <= pc; rs1_r <= rs1_data;
+                rs1_x0_r <= rs1_is_x0; uimm_r <= uimm;
+                arith_issued <= 1'b0;
+                state <= S_DECIDE;
+            end
+            S_DECIDE: begin
+                if (vec_vld && !vec_illegal && vec_vset) begin
+                    state <= S_VSET;
+                end else if (vec_vld && !vec_illegal && !vec_vset && uop_supported) begin
+                    state <= S_ARITH;
+                end else begin
+                    exc_r <= 1'b1; cause_r <= 4'd2;
+                    tval_r <= {32'b0, inst_r}; epc_r <= pc_r;
+                    state <= S_IDLE;
+                end
+            end
+            S_VSET: begin
+                // vset_vld_h is asserted via vset_run for this edge
+                done_r <= 1'b1; state <= S_IDLE;
+            end
+            S_ARITH: begin
+                if (!arith_issued && disp_ready) arith_issued <= 1'b1;
+                if (disp_done) begin
+                    done_r <= 1'b1; state <= S_IDLE;
+                end else if (disp_exc) begin
+                    exc_r <= 1'b1; cause_r <= disp_cause;
+                    tval_r <= disp_tval; epc_r <= disp_epc;
+                    state <= S_IDLE;
+                end
+            end
+            default: state <= S_IDLE;
+            endcase
+        end
+    end
+endmodule

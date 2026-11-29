@@ -333,8 +333,34 @@ These are unit-level handoffs, not yet wired into `aq_idu_top` /
 `aq_cp0_float_csr`; the exception packet is still not connected to the
 core trap logic.
 
-Next: P2g-3c (actual IDU/CP0 wiring and trap-packet integration); P3
-permutation/reduction, P4 VLSU, P5 A2 FP wrapper.
+P2g-3c added `aq_rvv_p2g_top.v`, a clean decoder/CP0/dispatch/engine
+front-end integration:
+
+* the real `aq_rvv_decd` decodes the instruction;
+* vsetvli/vsetvl/vsetivli go through `aq_rvv_vset_handoff` and the real
+  `aq_rvv_csr`, establishing vtype/vl/vstart;
+* `aq_rvv_uop_map` supplies the engine ALU opcode and operands;
+* `aq_rvv_dispatch` starts the resource-interlocked math engine and
+  carries the precise exception packet;
+* one instruction is accepted at a time and `inst`/PC are latched at
+  acceptance.
+
+The integration test issues an encoded vsetvli (e8,m1, AVL=16), then
+vadd.vv and checks the engine RF result, then an unsupported OPIVX
+vadd.vx and checks cause/tval/PC.  The test passes under both Icarus and
+Verilator 5.032.
+
+The earlier top integration failure was not Icarus-specific: the mapper
+input operand fields and its `uop_*` outputs were tied to the same
+wires, creating a combinational loop.  Separating the mapper inputs
+from the `uop_*` outputs fixed both simulators.
+
+P2g-3c is still a clean side front end, not embedded in `aq_idu_top` /
+`aq_cp0_float_csr`; core trap-packet wiring, the real IDU vector
+dispatch fields and CP0 trap delivery remain P2g-3d.
+
+Next: P2g-3d (embed the front end in the IDU/CP0 and core trap path);
+P3 permutation/reduction, P4 VLSU, P5 A2 FP wrapper.
 
 ## P2v Arithmetic Datapath Fusion
 
@@ -540,12 +566,12 @@ with integer division/sqrt but the vector integer divider remains the
 parallel `aq_rvv_div`; P2g owns core scheduling, lane/VRF integration
 and the exception path.
 
-* Next: P2g-3c.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
+* Next: P2g-3d.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
   wrapper.
 
 The architectural suite cannot run on the core yet:
 
-1. The physical engine has the P2g-3b integer-ALU slice (beat sequencer +
+1. The physical engine has the P2g-3c integrated front end (beat sequencer +
    Math RF/operand collector + 64-bit lane/ALU + compare-mask/v0 shadow +
    two-entry beat queue + resource interlock) and a one-uop dispatch shell,
    but the real IDU/CP0 handoff, P3 permute/reduce, P4 VLSU and precise trap
