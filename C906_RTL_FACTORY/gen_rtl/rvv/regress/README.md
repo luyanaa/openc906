@@ -70,11 +70,17 @@ The 64-bit baseline is being built under `rvv/rtl`:
   `seed[7:0]` covers ADD(0)/SUB(1)/ADC(v0)/SBC(~v0); `elem_cout[7:0]`
   is the per-element carry/borrow tap for compare/min/max/saturation and
   vmadc/vmsbc.
+* `aq_rvv_prod_asm.v` -- sparse 64x64 product assembly from the four
+  32x32 partials: 64-bit 3:2 CSA + 64-bit CPA for bits [95:32], 32-bit
+  high fixup (C63 + T64 - s01 - s10) for bits [127:96], and a 128-bit
+  logical result buffer.  No generic 128-bit 3-input adder.  Signed
+  cross terms use sign-extended P01/P10 and s01/s10 corrections.
 * Next: P2b segmented barrel shifter (per-element shift amounts, SRA
   sign fill, one right shifter + reversal wires for SLL/ROT); P2c lane
   rewrite; P2d common widening/narrowing beat-rate converter; P2e
-  two-tile multiplier/iterative divider; P2f Zvbb decode; P2g
-  integration.  P3 permutation/reduction, P4 VLSU, P5 A2 FP wrapper.
+  two-tile multiplier (Booth/CSA boundary) and iterative divider; P2f
+  Zvbb decode; P2g integration.  P3 permutation/reduction, P4 VLSU, P5
+  A2 FP wrapper.
 
 The architectural suite cannot run on the core yet:
 
