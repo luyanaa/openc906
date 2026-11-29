@@ -66,7 +66,13 @@ module aq_rvv_fp_fma_top #(
     wire prod_zero = (ca == 3'd0) || (cb == 3'd0);
     wire c_zero = (cc == 3'd0);
     wire c_bypass = fma && prod_zero && !c_zero;
-    wire use_addend = fma && !c_zero && !prod_zero;
+    // Exponents beyond the dedicated wide window: the smaller term only
+    // contributes inexactness, so use the larger operand directly.
+    wire addend_far = fma && !prod_zero && !c_zero &&
+                      (sdiff >= (W - (P-1)));
+    wire prod_far   = fma && !prod_zero && !c_zero &&
+                      (sdiff < -(P-1));
+    wire use_addend = fma && !c_zero && !prod_zero && !addend_far && !prod_far;
 
     wire [2:0] sp_cls;
     wire sp_sign, sp_invalid;
@@ -84,48 +90,40 @@ module aq_rvv_fp_fma_top #(
         .sig_norm(n_sig), .guard(n_guard), .round_bit(n_round), .sticky(n_sticky),
         .zero(n_zero), .exp_adj(n_exp), .sign(n_sign), .sticky_ext(n_sx));
 
-    // normalized P-bit significand, and the extra normalizer bit as guard
+    wire signed [EXP_W+3:0] b0 = epv - 2*(P-1);
+    wire signed [EXP_W+4:0] eres = b0 + (W-1) - $signed({1'b0, n_exp});
+
+    // normalized P-bit significand, extra normalizer bit as guard
     wire [P-1:0] pack_sig = n_sig[P:1];
     wire         pack_guard = n_sig[0];
     wire         pack_round = n_guard;
     wire         pack_sticky = n_round | n_sticky | n_sx;
 
-    wire signed [EXP_W+3:0] b0 = epv - 2*(P-1);
-    wire signed [EXP_W+4:0] eres = b0 + (W-1) - $signed({1'b0, n_exp});
-    wire signed [EXP_W+5:0] expf = eres + BIAS;
-    wire exp_ovf = (expf > $signed({1'b0, EMAX}));
-    wire exp_uf  = (expf <= $signed(0));
-    wire [EXP_W-1:0] exp_pack = (exp_ovf || exp_uf) ? {EXP_W{1'b0}} : expf[EXP_W-1:0];
-
     wire [EXP_W+FRAC_W:0] pack_fp;
     wire pack_ovf, pack_uf, pack_nx;
-    aq_rvv_fp_pack #(.EXP_W(EXP_W), .FRAC_W(FRAC_W)) upk(
-        .exp(exp_pack), .sign(n_sign), .sig(pack_sig),
+    aq_rvv_fp_pack_grad #(.EXP_W(EXP_W), .FRAC_W(FRAC_W)) upk(
+        .Eres(eres), .sign(n_sign), .sig(pack_sig),
         .guard(pack_guard), .round_bit(pack_round), .sticky(pack_sticky), .rm(rm),
-        .fp(pack_fp), .overflow(pack_ovf), .underflow(pack_uf), .inexact(pack_nx));
+        .fp(pack_fp), .ovf(pack_ovf), .uf(pack_uf), .nx(pack_nx));
 
     wire [EXP_W+FRAC_W:0] qnan = {1'b0, {EXP_W{1'b1}}, 1'b1, {(FRAC_W-1){1'b0}}};
     wire [EXP_W+FRAC_W:0] infb = {sp_sign, {EXP_W{1'b1}}, {FRAC_W{1'b0}}};
     wire [EXP_W+FRAC_W:0] zerob = {sp_sign, {EXP_W{1'b0}}, {FRAC_W{1'b0}}};
-    wire [EXP_W+FRAC_W:0] inf_n = {n_sign, {EXP_W{1'b1}}, {FRAC_W{1'b0}}};
-    wire [EXP_W+FRAC_W:0] max_n = {n_sign, EMAX, {FRAC_W{1'b1}}};
-    wire [EXP_W+FRAC_W:0] ovf_bits = ((rm == 3'b000) || (rm == 3'b100) ||
-                                      (rm == 3'b011 && !n_sign) ||
-                                      (rm == 3'b010 && n_sign)) ? inf_n : max_n;
 
     assign result = (sp_cls == 3'd4) ? qnan :
                     (sp_cls == 3'd3) ? infb :
                     (sp_cls == 3'd0) ? zerob :
                     c_bypass ? c_fp :
+                    addend_far ? c_fp :
                     n_zero ? {n_sign, {EXP_W{1'b0}}, {FRAC_W{1'b0}}} :
-                    exp_ovf ? ovf_bits :
-                    exp_uf ? {n_sign, {EXP_W{1'b0}}, {FRAC_W{1'b0}}} :
                     pack_fp;
 
     wire special = (sp_cls == 3'd3) || (sp_cls == 3'd4) || (sp_cls == 3'd0);
     wire bypass  = c_bypass || n_zero;
-    wire of = (special || bypass) ? 1'b0 : (exp_ovf | pack_ovf);
-    wire uf = (special || bypass) ? 1'b0 : (exp_uf | (pack_uf && !exp_ovf));
-    wire nx = (special || bypass) ? 1'b0 : (exp_ovf | exp_uf | pack_nx);
-    assign fflags = {sp_invalid, 1'b0, of, uf, nx};
+    wire far     = (sp_cls == 3'd2) && (addend_far || prod_far);
+    assign fflags = {sp_invalid,
+                     1'b0,
+                     (special || bypass) ? 1'b0 : pack_ovf,
+                     (special || bypass || far) ? 1'b0 : pack_uf,
+                     far ? 1'b1 : ((special || bypass) ? 1'b0 : pack_nx)};
 endmodule

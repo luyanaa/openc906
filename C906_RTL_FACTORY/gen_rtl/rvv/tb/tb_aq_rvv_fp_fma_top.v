@@ -11,6 +11,8 @@ wire [4:0] f32;
 wire [63:0] r64;
 wire [4:0] f64;
 integer errors;
+integer vi;
+`include "fma_vectors.vh"
 reg [63:0] dummy;
 // unpack only to feed the raw product input
 wire s32a,s32b,s64a,s64b;
@@ -54,7 +56,7 @@ initial begin
  a32=32'h3F800000;b32=32'h3F800000;c32=32'h33800000; ck32("1+2^-24",32'h3F800000,5'b00001);
  c32=32'h34000000; ck32("1+2^-23",32'h3F800001,0);
  a32=32'h7F7FFFFF;b32=32'h40000000;c32=0;fma=0; ck32("max*2",32'h7F800000,5'b00101);
- a32=32'h00800000;b32=32'h3F000000;c32=0;fma=0; ck32("min*0.5",32'h0,5'b00011);
+ a32=32'h00800000;b32=32'h3F000000;c32=0;fma=0; ck32("min*0.5",32'h00400000,5'b00000);
  a32=32'h7F800000;b32=32'h3F800000;c32=32'h3F800000;fma=1; ck32("inf*1+1",32'h7F800000,0);
  a32=32'h7F800000;b32=32'h0;c32=0;fma=1; ck32("inf*0",32'h7FC00000,5'b10000);
  a32=32'h7F800000;b32=32'h3F800000;c32=32'hFF800000;fma=1; ck32("inf-inf",32'h7FC00000,5'b10000);
@@ -64,10 +66,33 @@ initial begin
  c64=64'h3FF0000000000000; ck64("64 1*1+1",64'h4000000000000000,0);
  a64=64'h3FF8000000000000;b64=64'h4000000000000000;c64=64'h3FE0000000000000; ck64("64 1.5*2+0.5",64'h400C000000000000,0);
  a64=64'h7FEFFFFFFFFFFFFF;b64=64'h4000000000000000;c64=0;fma=0; ck64("64 max*2",64'h7FF0000000000000,5'b00101);
- a64=64'h0010000000000000;b64=64'h3FE0000000000000;c64=0;fma=0; ck64("64 min*0.5",64'h0,5'b00011);
+ a64=64'h0010000000000000;b64=64'h3FE0000000000000;c64=0;fma=0; ck64("64 min*0.5",64'h0008000000000000,0);
  a64=64'h7FF0000000000000;b64=64'h0;c64=0;fma=1; ck64("64 inf*0",64'h7FF8000000000000,5'b10000);
  a64=64'h3FF0000000000000;b64=64'h3FF0000000000000;c64=64'h7FF8000000000000;fma=1; ck64("64 nan+c",64'h7FF8000000000000,0);
- if(errors==0)$display("PASS: aq_rvv_fp_fma_top (P2v-3b-2b-2)");
+ // subnormal output / input edges
+ a32=32'h20000000;b32=32'h1F800000;c32=0;fma=0;fma=0; ck32("2^-63*2^-64",32'h00400000,0);
+ a32=32'h1F800000;b32=32'h1F800000;c32=0;fma=0; ck32("2^-64*2^-64",32'h00200000,0);
+ a32=32'h1F800000;b32=32'h1F000000;c32=0;fma=0; ck32("2^-64*2^-65",32'h00100000,0);
+ a32=32'h00000001;b32=32'h3F800000;c32=0;fma=0; ck32("subnormal input",32'h00000001,0);
+ a32=32'h1A000000;b32=32'h1A000000;c32=0;fma=0; ck32("inexact underflow",32'h0,5'b00011);
+ // FP64 subnormal output
+ a64=64'h0010000000000000;b64=64'h3FE0000000000000;c64=0;fma=0; ck64("64 2^-1022*0.5",64'h0008000000000000,0);
+ a64=64'h0000000000000001;b64=64'h3FF0000000000000;c64=0;fma=0; ck64("64 sub input",64'h0000000000000001,0);
+ for (vi = 0; vi < 120; vi = vi + 1) begin
+   a32 = va32[vi]; b32 = vb32[vi]; c32 = vc32[vi]; fma = 1; rm = 0;
+   #1;
+   if (r32 !== vr32[vi] || f32 !== vf32[vi]) begin
+     $display("FAIL32 rand vi=%0d a=%h b=%h c=%h got=%h/%b exp=%h/%b",vi,a32,b32,c32,r32,f32,vr32[vi],vf32[vi]);
+     errors = errors + 1;
+   end
+   a64 = va64[vi]; b64 = vb64[vi]; c64 = vc64[vi];
+   #1;
+   if (r64 !== vr64[vi] || f64 !== vf64[vi]) begin
+     $display("FAIL64 rand vi=%0d a=%h b=%h c=%h got=%h/%b exp=%h/%b",vi,a64,b64,c64,r64,f64,vr64[vi],vf64[vi]);
+     errors = errors + 1;
+   end
+ end
+ if(errors==0)$display("PASS: aq_rvv_fp_fma_top / gradual (P2v-3b-2b-3)");
  else $display("FAIL: %0d checks failed",errors);
  $finish;
 end

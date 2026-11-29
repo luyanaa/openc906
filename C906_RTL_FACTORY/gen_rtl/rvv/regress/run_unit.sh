@@ -42,7 +42,7 @@ for tb in "$RVV"/tb/tb_*.v; do
   fi
 
   # -y lets a DUT pull in sibling blocks (aq_idu_id_decd -> aq_rvv_decd)
-  if ! iverilog -g2012 -I "$RVV/rtl" -I "$RTL/idu/rtl" \
+  if ! iverilog -g2012 -I "$RVV/rtl" -I "$RVV/tb" -I "$RTL/idu/rtl" \
        -y "$RVV/rtl" -y "$RTL/idu/rtl" \
        -o "$OUT/$name.vvp" "$RTL/$dut" "$tb" >"$log" 2>&1; then
     echo "FAIL $name (compile)"
