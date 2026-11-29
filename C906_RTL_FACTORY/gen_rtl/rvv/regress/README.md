@@ -298,8 +298,24 @@ This is still a significand core: exponent/special-case handling
 (NaN/Inf/subnormal/overflow) and the final FP pack remain P2v-3b-2b/P5;
 the legacy A2 wrapper is not yet the target integration.
 
-* Next: P2v-3b-2b exponent/special-case/pack, P2v-4 shared
-  divide/sqrt; P2u-2 operand collector / v0 shadow and P2u-3
+P2v-3b-2b-1 implemented the FP format/special-case pieces:
+
+* `aq_rvv_fp_unpack.v`: FP32/FP64 sign/exponent/fraction/significand
+  unpack plus zero/subnormal/normal/inf/nan classification.
+* `aq_rvv_fp_special.v`: FMA NaN/Inf/zero product/addend resolution,
+  including 0*Inf and Inf-Inf invalid cases.
+* `aq_rvv_fp_pack.v`: normal FP32/FP64 pack with the P2v-2 rounder,
+  hidden-bit carry, IEEE overflow result selection and flags.  Underflow
+  currently flushes to signed zero with UF/NX; gradual subnormal packing
+  is deferred.
+
+The exponent/shift top that ties unpack + product + `aq_rvv_fma_wide` +
+special + pack together, and gradual subnormal output, remain
+P2v-3b-2b-2.  This keeps the special-case and pack semantics explicit
+rather than hiding them in the significand core.
+
+* Next: P2v-3b-2b-2 exponent/shift top and gradual subnormal, P2v-4
+  shared divide/sqrt; P2u-2 operand collector / v0 shadow and P2u-3
   128-bit-word RF; then P2g integration.  P3 permutation/reduction, P4
   VLSU, P5 A2 FP wrapper.
 
