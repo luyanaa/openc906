@@ -359,8 +359,24 @@ P2g-3c is still a clean side front end, not embedded in `aq_idu_top` /
 `aq_cp0_float_csr`; core trap-packet wiring, the real IDU vector
 dispatch fields and CP0 trap delivery remain P2g-3d.
 
-Next: P2g-3d (embed the front end in the IDU/CP0 and core trap path);
-P3 permutation/reduction, P4 VLSU, P5 A2 FP wrapper.
+P2g-3d-1 added `aq_rvv_trap_map.v`, the architectural packet mapper at
+the engine/dispatch exception boundary:
+
+* any current engine exception class (unsupported encoding, busy-start
+  protocol error, resource-rejected start) becomes
+  `trap_valid`, illegal-instruction `trap_cause=2`, `trap_tval=inst`
+  and `trap_epc=pc`;
+* protocol/resource failures are retained as illegal-instruction for
+  now; a core-specific debug cause can refine them later;
+* the mapper is verified under Icarus and Verilator 5.032.
+
+The core `mcause/mepc/mtval`/RTU handoff and embedding the front end in
+`aq_idu_top` / `aq_cp0_float_csr` are not done yet.  P2g-3d remains a
+staged integration.
+
+Next: P2g-3d-2 (embed the front end in IDU/CP0 and connect the trap
+packet to core trap logic); P3 permutation/reduction, P4 VLSU, P5 A2 FP
+wrapper.
 
 ## P2v Arithmetic Datapath Fusion
 
@@ -566,7 +582,7 @@ with integer division/sqrt but the vector integer divider remains the
 parallel `aq_rvv_div`; P2g owns core scheduling, lane/VRF integration
 and the exception path.
 
-* Next: P2g-3d.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
+* Next: P2g-3d-2.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
   wrapper.
 
 The architectural suite cannot run on the core yet:
