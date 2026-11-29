@@ -351,9 +351,25 @@ P2v-3a multiplier domain; P2g owns multiplier scheduling and lane/VRF
 integration.  The legacy A2 wrapper and architectural FP exception path
 remain P5.
 
-* Next: P2v-4 shared divide/sqrt; P2u-2 operand collector / v0 shadow
-  and P2u-3 128-bit-word RF; then P2g integration.  P3
-  permutation/reduction, P4 VLSU, P5 A2 FP wrapper.
+P2v-4a implemented `aq_rvv_divsqrt_core.v`, the shared unsigned
+divide/sqrt recurrence:
+
+* one remainder/root datapath of parameterized width W;
+* division performs two restoring bits per cycle (W/2 cycles), square
+  root produces one root bit per cycle (W/2 cycles);
+* division reuses quotient/divisor and two subtract steps; sqrt shifts
+  the remainder by two, consumes two radicand bits and subtracts
+  `(root<<2)|1`;
+* W=32/64/128 tests cover directed and random division/remainder and
+  integer square root plus remainder (radicand - root^2).
+
+This is the integer/significand recurrence.  FP sign/exponent,
+normalization/rounding, special cases and the FP divide/sqrt top remain
+P2v-4b; vector integer division still uses the parallel `aq_rvv_div`.
+
+* Next: P2v-4b FP divide/sqrt exponent/special/pack; P2u-2 operand
+  collector / v0 shadow and P2u-3 128-bit-word RF; then P2g integration.
+  P3 permutation/reduction, P4 VLSU, P5 A2 FP wrapper.
 
 The architectural suite cannot run on the core yet:
 
