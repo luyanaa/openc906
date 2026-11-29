@@ -391,8 +391,23 @@ instantiated inside `aq_idu_top` / `aq_cp0_float_csr`; the real IDU
 vector dispatch fields, CP0 trap-register writes and RTU precise-trap
 integration remain P2g-3d-2b.
 
-Next: P2g-3d-2b (embed in IDU/CP0 and connect the trap packet to the
-core trap/RTU path); P3 permutation/reduction, P4 VLSU, P5 A2 FP
+P2g-3d-2b-1 instantiated `aq_rvv_p2g_core_if` in `aq_core` as the
+vector-unit footprint:
+
+* clock/reset/flush are connected (`forever_cpuclk`, `cpurst_b`,
+  `rtu_yy_xx_flush`);
+* `ifu_idu_id_inst` is presented, but `inst_valid` is tied 0, PC/rs1/uimm
+  are stubbed and the unit outputs are not yet on the architectural
+  scoreboard/trap paths;
+* this establishes the top-level instance and elaboration before the
+  IDU issue, full vtype/vl and CP0/trap connections are cut over.
+
+The vector unit is idle in this step; it does not execute architectural
+vector instructions.  Unit suite remains 41/41 and the full `aq_core`
+elaborates.
+
+Next: P2g-3d-2b-2 (IDU vector issue/ready, full vtype/vl, CP0 vset and
+trap/RTU connections); P3 permutation/reduction, P4 VLSU, P5 A2 FP
 wrapper.
 
 ## P2v Arithmetic Datapath Fusion
@@ -599,7 +614,7 @@ with integer division/sqrt but the vector integer divider remains the
 parallel `aq_rvv_div`; P2g owns core scheduling, lane/VRF integration
 and the exception path.
 
-* Next: P2g-3d-2b.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
+* Next: P2g-3d-2b-2.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
   wrapper.
 
 The architectural suite cannot run on the core yet:

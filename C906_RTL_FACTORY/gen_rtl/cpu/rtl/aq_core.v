@@ -2351,6 +2351,52 @@ aq_rtu_top  x_aq_rtu_top (
   .vpu_rtu_no_op                 (vpu_rtu_no_op                )
 );
 
+//==============================================================================
+// P2g-3d-2b-1: vector-unit footprint
+//
+// The clean RVV front end is instantiated at the core boundary so the
+// clock/reset/flush and module footprint are fixed before the IDU/CP0/trap
+// connections are cut over.  Inputs are deliberately stubbed: the vector
+// unit is idle until the real IDU issue and full vtype/vl interfaces are
+// wired.  Its outputs are not yet part of the architectural scoreboard.
+//==============================================================================
+wire                 rvv_unit_inst_ready;
+wire                 rvv_unit_inst_done;
+wire                 rvv_unit_trap_valid;
+wire [63:0]          rvv_unit_mcause;
+wire [63:0]          rvv_unit_mepc;
+wire [63:0]          rvv_unit_mtval;
+wire                 rvv_unit_busy;
+wire [255:0]         rvv_unit_ext_rd_data;
+
+aq_rvv_p2g_core_if #(.VLEN(128), .NBEATS(2), .ROW_W(6), .TAG_W(8))
+  x_aq_rvv_p2g_core_if (
+    .rvv_clk              (forever_cpuclk      ),
+    .cpurst_b             (cpurst_b            ),
+    .flush                (rtu_yy_xx_flush     ),
+    .inst_valid           (1'b0                ),
+    .inst_ready           (rvv_unit_inst_ready ),
+    .inst                 (ifu_idu_id_inst     ),
+    .pc                   (64'b0               ),
+    .rs1_data             (64'b0               ),
+    .rs1_is_x0            (1'b1                ),
+    .uimm                 (5'b0                ),
+    .inst_done            (rvv_unit_inst_done  ),
+    .trap_valid           (rvv_unit_trap_valid ),
+    .mcause               (rvv_unit_mcause     ),
+    .mepc                 (rvv_unit_mepc       ),
+    .mtval                (rvv_unit_mtval      ),
+    .busy                 (rvv_unit_busy       ),
+    .ext_we               (4'b0                ),
+    .ext_wr_row           (24'b0               ),
+    .ext_wr_data          (256'b0              ),
+    .ext_rd_en            (4'b0                ),
+    .ext_rd_row           (24'b0               ),
+    .ext_rd_data          (rvv_unit_ext_rd_data),
+    .ext_v0_we            (1'b0                ),
+    .ext_v0_beat          (2'b0                ),
+    .ext_v0_data          (64'b0               )
+  );
 
 // &ModuleEnd; @78
 endmodule
