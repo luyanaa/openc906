@@ -572,6 +572,8 @@ wire    [2  :0]  idu_rvv_vsew;
 wire    [2  :0]  idu_rvv_vlmul;                   
 wire    [6  :0]  idu_rvv_vstart;                  
 wire             idu_rvv_ready;                   
+wire    [31:0]  rvv_idu_ex1_inst;                
+wire    [63:0]  rvv_idu_ex1_pc;                    
 wire    [2  :0]  cp0_idu_vlmul;                   
 wire    [1  :0]  cp0_idu_vs;                      
 wire             cp0_idu_vsetvl_dis_stall;        
@@ -2369,6 +2371,13 @@ aq_rtu_top  x_aq_rtu_top (
   .vpu_rtu_no_op                 (vpu_rtu_no_op                )
 );
 
+aq_rvv_idu_ex1_pack x_aq_rvv_idu_ex1_pack (
+    .payload(idu_vidu_ex1_inst_data),
+    .pc_pred(ifu_iu_ex1_pc_pred),
+    .inst(rvv_idu_ex1_inst),
+    .pc(rvv_idu_ex1_pc)
+);
+
 //==============================================================================
 // P2g-3d-2b-1: vector-unit footprint
 //
@@ -2394,8 +2403,8 @@ aq_rvv_p2g_core_if #(.VLEN(128), .NBEATS(2), .ROW_W(6), .TAG_W(8))
     .flush                (rtu_yy_xx_flush     ),
     .inst_valid           (idu_rvv_issue        ),
     .inst_ready           (idu_rvv_ready        ),
-    .inst                 (idu_rvv_inst         ),
-    .pc                   (64'b0               ),
+    .inst                 (rvv_idu_ex1_inst     ),
+    .pc                   (rvv_idu_ex1_pc       ),
     .rs1_data             (64'b0               ),
     .rs1_is_x0            (1'b1                ),
     .uimm                 (5'b0                ),

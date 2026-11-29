@@ -832,8 +832,7 @@ assign idu_dtu_debug_info[`EU_WIDTH-1+5:5] = ctrl_top_eu_sel[`EU_WIDTH-1:0];
 // &Force("input","cp0_rtu_ex1_expt_vec"); @53
 // &Force("bus","cp0_rtu_ex1_expt_vec",3,0); @54
 // &ModuleEnd; @57
-assign idu_rvv_issue  = ifu_idu_id_inst_vld &&
-                         (ifu_idu_id_inst[6:0] == 7'b1010111);
+assign idu_rvv_issue  = idu_vidu_ex1_vec_sel;
 assign idu_rvv_inst   = ifu_idu_id_inst;
 assign idu_rvv_vl     = cp0_idu_vl;
 assign idu_rvv_vill   = cp0_idu_vill;

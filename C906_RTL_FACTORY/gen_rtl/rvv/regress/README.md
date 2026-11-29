@@ -487,9 +487,23 @@ or tied into `aq_core`; scalar vector-trap suppression and the
 architectural scoreboard/writeback decision remain open.  Unit suite is
 42/42 and full `aq_core` elaborates.
 
-Next: P2g-3d-2b-3c-b-2b (tie the bridge into RTU, suppress scalar vector
-trap, define architectural vector writeback); P3 permutation/reduction,
-P4 VLSU, P5 A2 FP wrapper.
+P2g-3d-2b-3c-b-2c bound the IDU ex1 vector dispatch to the vector unit:
+
+* `aq_rvv_idu_ex1_pack` reconstructs the OP-V instruction word from the
+  IDU ex1 payload (`DIS_VEC_FUNC` form/funct6/vm plus vd/vs1/vs2) and
+  carries the IFU ex1 predicted PC;
+* `aq_idu_top.idu_rvv_issue` is now the IDU ex1 vector select instead of
+  the IFU-side tap;
+* `aq_core` feeds the reconstructed instruction/PC to the vector unit;
+  the vector ready still stalls IDU/IFU.
+
+Scalar IDU still traps vectors, the vector unit has no architectural VRF
+writeback/scoreboard, and completion/trap are not tied to RTU.  Unit
+suite is 43/43 and full `aq_core` elaborates.
+
+Next: P2g-3d-2d (architectural VRF, vector writeback/scoreboard, CP0
+vset and vsetvl GPR rd, then RTU completion/trap); P3
+permutation/reduction, P4 VLSU, P5 A2 FP wrapper.
 
 ## P2v Arithmetic Datapath Fusion
 
@@ -695,7 +709,7 @@ with integer division/sqrt but the vector integer divider remains the
 parallel `aq_rvv_div`; P2g owns core scheduling, lane/VRF integration
 and the exception path.
 
-* Next: P2g-3d-2b-3c-b-2b.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
+* Next: P2g-3d-2d.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
   wrapper.
 
 The architectural suite cannot run on the core yet:

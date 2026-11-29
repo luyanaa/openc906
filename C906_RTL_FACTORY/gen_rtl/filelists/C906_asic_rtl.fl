@@ -54,6 +54,7 @@ ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_uop_map.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_vset_handoff.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_dispatch.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_p2g_top.v
+${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_idu_ex1_pack.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_trap_map.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_p2g_core_if.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_vpu_rtu_bridge.v
