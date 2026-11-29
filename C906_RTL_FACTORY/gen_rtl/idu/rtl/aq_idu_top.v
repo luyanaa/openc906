@@ -25,6 +25,7 @@ module aq_idu_top(
   cp0_idu_ucme,
   cp0_idu_vill,
   cp0_idu_vl_zero,
+  cp0_idu_vl,
   cp0_idu_vlmul,
   cp0_idu_vs,
   cp0_idu_vsetvl_dis_stall,
@@ -158,6 +159,7 @@ input            cp0_idu_issue_stall;
 input            cp0_idu_ucme;                    
 input            cp0_idu_vill;                    
 input            cp0_idu_vl_zero;                 
+input   [7  :0]  cp0_idu_vl;                     
 input   [2  :0]  cp0_idu_vlmul;                   
 input   [1  :0]  cp0_idu_vs;                      
 input            cp0_idu_vsetvl_dis_stall;        
@@ -292,6 +294,7 @@ wire             cp0_idu_issue_stall;
 wire             cp0_idu_ucme;                    
 wire             cp0_idu_vill;                    
 wire             cp0_idu_vl_zero;                 
+wire    [7  :0]  cp0_idu_vl;                     
 wire    [2  :0]  cp0_idu_vlmul;                   
 wire    [1  :0]  cp0_idu_vs;                      
 wire             cp0_idu_vsetvl_dis_stall;        

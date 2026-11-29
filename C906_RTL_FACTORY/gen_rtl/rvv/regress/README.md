@@ -420,9 +420,20 @@ vector unit:
 This is a live side-unit connection, not architectural vector execution.
 Unit suite remains 41/41 and the full `aq_core` elaborates.
 
-Next: P2g-3d-2b-2b (IDU issue/ready stall, full vtype/vl/PC, CP0 vset
-and trap/RTU cut-over); P3 permutation/reduction, P4 VLSU, P5 A2 FP
-wrapper.
+P2g-3d-2b-3a added the full 8-bit `cp0_idu_vl` path:
+
+* `aq_cp0_regs` now exposes the architectural `vl_value[7:0]` as
+  `cp0_idu_vl`;
+* `aq_cp0_top` exposes it;
+* `aq_idu_top` receives the full VL (not just `vl_zero`);
+* `aq_core` wires the CP0 output to the IDU input.
+
+The path is present but not yet consumed by a vector issue port or the
+vector unit; `vl_zero` remains the only scalar-IDU use.  Unit suite is
+41/41 and full `aq_core` elaborates.
+
+Next: P2g-3d-2b-3b (IDU vector issue/ready and consumption of full
+vtype/vl); P3 permutation/reduction, P4 VLSU, P5 A2 FP wrapper.
 
 ## P2v Arithmetic Datapath Fusion
 
@@ -628,7 +639,7 @@ with integer division/sqrt but the vector integer divider remains the
 parallel `aq_rvv_div`; P2g owns core scheduling, lane/VRF integration
 and the exception path.
 
-* Next: P2g-3d-2b-2b.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
+* Next: P2g-3d-2b-3b.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
   wrapper.
 
 The architectural suite cannot run on the core yet:

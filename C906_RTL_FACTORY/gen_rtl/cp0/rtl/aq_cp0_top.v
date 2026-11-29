@@ -53,6 +53,7 @@ module aq_cp0_top(
   cp0_idu_ucme,
   cp0_idu_vill,
   cp0_idu_vl_zero,
+  cp0_idu_vl,
   cp0_idu_vlmul,
   cp0_idu_vs,
   cp0_idu_vsetvl_dis_stall,
@@ -326,6 +327,7 @@ output           cp0_idu_issue_stall;
 output           cp0_idu_ucme;                 
 output           cp0_idu_vill;                 
 output           cp0_idu_vl_zero;              
+output  [7  :0]  cp0_idu_vl;                   
 output  [2  :0]  cp0_idu_vlmul;                
 output  [1  :0]  cp0_idu_vs;                   
 output           cp0_idu_vsetvl_dis_stall;     
@@ -469,6 +471,7 @@ wire             cp0_idu_issue_stall;
 wire             cp0_idu_ucme;                 
 wire             cp0_idu_vill;                 
 wire             cp0_idu_vl_zero;              
+wire    [7  :0]  cp0_idu_vl;                   
 wire    [2  :0]  cp0_idu_vlmul;                
 wire    [1  :0]  cp0_idu_vs;                   
 wire             cp0_idu_vsetvl_dis_stall;     
@@ -832,6 +835,7 @@ aq_cp0_regs  x_aq_cp0_regs (
   .cp0_idu_ucme                  (cp0_idu_ucme                 ),
   .cp0_idu_vill                  (cp0_idu_vill                 ),
   .cp0_idu_vl_zero               (cp0_idu_vl_zero              ),
+  .cp0_idu_vl                    (cp0_idu_vl                   ),
   .cp0_idu_vlmul                 (cp0_idu_vlmul                ),
   .cp0_idu_vs                    (cp0_idu_vs                   ),
   .cp0_idu_vsew                  (cp0_idu_vsew                 ),

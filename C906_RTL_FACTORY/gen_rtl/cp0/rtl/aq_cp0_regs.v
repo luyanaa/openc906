@@ -42,6 +42,7 @@ module aq_cp0_regs(
   cp0_idu_ucme,
   cp0_idu_vill,
   cp0_idu_vl_zero,
+  cp0_idu_vl,
   cp0_idu_vlmul,
   cp0_idu_vs,
   cp0_idu_vsew,
@@ -257,6 +258,7 @@ output           cp0_idu_icg_en;
 output           cp0_idu_ucme;                 
 output           cp0_idu_vill;                 
 output           cp0_idu_vl_zero;              
+output  [7  :0]  cp0_idu_vl;                   
 output  [2  :0]  cp0_idu_vlmul;                
 output  [1  :0]  cp0_idu_vs;                   
 output  [2  :0]  cp0_idu_vsew;                 
@@ -364,6 +366,7 @@ wire             cp0_idu_icg_en;
 wire             cp0_idu_ucme;                 
 wire             cp0_idu_vill;                 
 wire             cp0_idu_vl_zero;              
+wire    [7  :0]  cp0_idu_vl;                   
 wire    [2  :0]  cp0_idu_vlmul;                
 wire    [1  :0]  cp0_idu_vs;                   
 wire    [2  :0]  cp0_idu_vsew;                 
@@ -2236,6 +2239,8 @@ assign regs_iui_rdata_for_w[63:0] = regs_csr_rdata_for_w[63:0];
 // &Force("output", "regs_clk"); @1249
 
 // &ModuleEnd; @1251
+assign cp0_idu_vl[7:0] = vl_value[7:0];
+
 endmodule
 
 
