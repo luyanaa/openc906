@@ -103,6 +103,7 @@ module aq_idu_top(
   idu_vidu_ex1_fp_gateclk_sel,
   idu_vidu_ex1_fp_sel,
   idu_vidu_ex1_inst_data,
+  idu_vidu_ex1_raw_inst,
   idu_vidu_ex1_vec_dp_sel,
   idu_vidu_ex1_vec_gateclk_sel,
   idu_vidu_ex1_vec_sel,
@@ -289,6 +290,7 @@ output           idu_vidu_ex1_fp_dp_sel;
 output           idu_vidu_ex1_fp_gateclk_sel;     
 output           idu_vidu_ex1_fp_sel;             
 output  [179:0]  idu_vidu_ex1_inst_data;          
+output  [31 :0]  idu_vidu_ex1_raw_inst;           
 output           idu_vidu_ex1_vec_dp_sel;         
 output           idu_vidu_ex1_vec_gateclk_sel;    
 output           idu_vidu_ex1_vec_sel;            
@@ -442,6 +444,7 @@ wire             idu_vidu_ex1_fp_dp_sel;
 wire             idu_vidu_ex1_fp_gateclk_sel;     
 wire             idu_vidu_ex1_fp_sel;             
 wire    [179:0]  idu_vidu_ex1_inst_data;          
+wire    [31 :0]  idu_vidu_ex1_raw_inst;           
 wire             idu_vidu_ex1_vec_dp_sel;         
 wire             idu_vidu_ex1_vec_gateclk_sel;    
 wire             idu_vidu_ex1_vec_sel;            
@@ -694,6 +697,7 @@ aq_idu_id_dp  x_aq_idu_id_dp (
   .idu_lsu_ex1_vlmul                (idu_lsu_ex1_vlmul               ),
   .idu_lsu_ex1_vsew                 (idu_lsu_ex1_vsew                ),
   .idu_vidu_ex1_inst_data           (idu_vidu_ex1_inst_data          ),
+  .idu_vidu_ex1_raw_inst            (idu_vidu_ex1_raw_inst           ),
   .ifu_idu_id_bht_pred              (ifu_idu_id_bht_pred             ),
   .ifu_idu_id_expt_acc_error        (ifu_idu_id_expt_acc_error       ),
   .ifu_idu_id_expt_high             (ifu_idu_id_expt_high            ),

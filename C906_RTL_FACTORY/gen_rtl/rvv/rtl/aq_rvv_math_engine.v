@@ -222,7 +222,7 @@ module aq_rvv_math_engine #(
     aq_rvv_math_rf_map #(.VLEN(VLEN), .NBEATS(NBEATS), .ROW_W(ROW_W)) wmap(
         .is_fp(1'b0), .reg_id(q0_wreg), .beat(q0_wbeat), .bank(wbank), .row(wrow));
 
-    wire [3:0] eng_we = pop ? (4'b0001 << wbank) : 4'b0000;
+    wire [3:0] eng_we = (pop && !flush) ? (4'b0001 << wbank) : 4'b0000;
     wire [4*ROW_W-1:0] eng_wr_row = ({{(4*ROW_W-ROW_W){1'b0}}, wrow} << (wbank*ROW_W));
     wire [255:0] rf_wr_data_mux = (state == 1'b1)
         ? ({192'b0, write_data} << (wbank*64)) : ext_wr_data;
@@ -236,7 +236,7 @@ module aq_rvv_math_engine #(
         .rd_data(rf_rd_data), .we(rf_we), .wr_row(rf_wr_row), .wr_data(rf_wr_data_mux));
     assign ext_rd_data = rf_rd_data;
 
-    assign v0_we = (state == 1'b1) ? (pop && (q0_wreg == 5'd0)) : ext_v0_we;
+    assign v0_we = (state == 1'b1) ? (pop && !flush && (q0_wreg == 5'd0)) : ext_v0_we;
     assign v0_wr_beat = (state == 1'b1) ? q0_wbeat[BEAT_W-1:0] : ext_v0_beat[BEAT_W-1:0];
     assign v0_wr_data = (state == 1'b1) ? write_data : ext_v0_data;
 

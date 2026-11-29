@@ -73,6 +73,7 @@ module aq_rvv_p2g_top #(
     wire        vec_vm;
     wire [4:0]  vec_vd, vec_vs1, vec_vs2;
     wire [7:0]  rvv_vl;
+    wire [7:0]  rvv_vlmax;
     wire [2:0]  rvv_vsew, rvv_vlmul;
     wire [6:0]  rvv_vstart;
     wire        active_vill  = use_cp0_state ? cp0_vill  : rvv_vill;
@@ -82,10 +83,10 @@ module aq_rvv_p2g_top #(
     wire [7:0]  active_vl    = use_cp0_state ? cp0_vl    : rvv_vl;
     wire        rvv_vill;
     wire [63:0] rvv_vtype_value;
-    wire        vset_vld_h, vset_avl_x0, vset_imm_vld;
+    wire        vset_vld_h, vset_keep_vl_h, vset_avl_x0, vset_imm_vld;
     wire [4:0]  vset_uimm;
     wire [63:0] vset_avl;
-    wire [7:0]  vset_vtype;
+    wire [63:0] vset_vtype;
     wire        uop_supported;
     wire [4:0]  uop_op;
     wire [2:0]  uop_sew, uop_vlmul;
@@ -112,23 +113,30 @@ module aq_rvv_p2g_top #(
         .vec_src1_imm_vld(), .vec_srcf1_vld(), .vec_lsu_load(),
         .vec_lsu_store());
 
-    wire [7:0] vset_rs2 = (inst_r >> 24) & 8'hff;
+    wire [63:0] requested_vtype =
+        (vset_kind == 2'd1) ? {56'b0, inst_r[31:24]} :
+        (vset_kind == 2'd2) ? {54'b0, inst_r[29:20]} :
+                              {53'b0, inst_r[30:20]};
     aq_rvv_vset_handoff hand(
-        .vset_valid(vset_run), .vset_kind(vset_kind), .rs1_x0(rs1_x0_r),
-        .rs1(rs1_r), .rs2({4'b0, vset_rs2}), .uimm(uimm_r),
-        .vset_vld(vset_vld_h), .vset_avl_x0(vset_avl_x0),
+        .vset_valid(vset_run), .vset_kind(vset_kind),
+        .rs1_is_x0(rs1_x0_r), .rd_is_x0(w_vd == 5'd0),
+        .avl_value(rs1_r), .requested_vtype(requested_vtype),
+        .current_vl(rvv_vl), .current_vlmax(rvv_vlmax), .uimm(uimm_r),
+        .vset_vld(vset_vld_h), .vset_keep_vl(vset_keep_vl_h),
+        .vset_avl_x0(vset_avl_x0),
         .vset_imm_vld(vset_imm_vld), .vset_uimm(vset_uimm),
         .vset_avl(vset_avl), .vset_vtype(vset_vtype));
 
     aq_rvv_csr csr(
         .cpurst_b(cpurst_b), .rvv_clk(rvv_clk), .vset_vld(vset_vld_h),
+        .vset_keep_vl(vset_keep_vl_h),
         .vset_avl_x0(vset_avl_x0), .vset_imm_vld(vset_imm_vld),
         .vset_uimm(vset_uimm), .vset_avl(vset_avl), .vset_vtype(vset_vtype),
         .csr_vstart_we(1'b0), .csr_vxrm_we(1'b0), .csr_vxsat_we(1'b0),
         .csr_vcsr_we(1'b0), .csr_wdata(64'b0),
         .rvv_vtype_value(rvv_vtype_value), .rvv_vill(rvv_vill),
         .rvv_vsew(rvv_vsew), .rvv_vlmul(rvv_vlmul), .rvv_vta(),
-        .rvv_vma(), .rvv_vl(rvv_vl), .rvv_vl_value(), .rvv_vlmax(),
+        .rvv_vma(), .rvv_vl(rvv_vl), .rvv_vl_value(), .rvv_vlmax(rvv_vlmax),
         .rvv_vset_vl(), .rvv_vtype_illegal(), .rvv_vstart(rvv_vstart),
         .rvv_vstart_eq_0(), .rvv_vxrm(), .rvv_vxsat(),
         .rvv_vlenb_value());

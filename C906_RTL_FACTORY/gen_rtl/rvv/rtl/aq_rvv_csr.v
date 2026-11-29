@@ -69,6 +69,7 @@ module aq_rvv_csr(
   cpurst_b,
   rvv_clk,
   vset_vld,
+  vset_keep_vl,
   vset_avl_x0,
   vset_imm_vld,
   vset_uimm,
@@ -101,11 +102,12 @@ module aq_rvv_csr(
 input           cpurst_b;
 input           rvv_clk;
 input           vset_vld;
+input           vset_keep_vl;
 input           vset_avl_x0;
 input           vset_imm_vld;
 input   [4 :0]  vset_uimm;
 input   [63:0]  vset_avl;
-input   [7 :0]  vset_vtype;
+input   [63:0]  vset_vtype;
 input           csr_vstart_we;
 input           csr_vxrm_we;
 input           csr_vxsat_we;
@@ -143,11 +145,12 @@ reg             vxsat_vxsat;
 wire            cpurst_b;
 wire            rvv_clk;
 wire            vset_vld;
+wire            vset_keep_vl;
 wire            vset_avl_x0;
 wire            vset_imm_vld;
 wire    [4 :0]  vset_uimm;
 wire    [63:0]  vset_avl;
-wire    [7 :0]  vset_vtype;
+wire    [63:0]  vset_vtype;
 wire            csr_vstart_we;
 wire            csr_vxrm_we;
 wire            csr_vxsat_we;
@@ -187,9 +190,17 @@ wire    [3 :0]  in_lmul_lshift = {1'b0, in_vlmul[1:0]};
 wire    [7 :0]  in_vlmax        = in_vlmul[2] ? ({3'b0, in_elems_per_reg} >> in_lmul_rshift)
                                               : ({3'b0, in_elems_per_reg} << in_lmul_lshift);
 
+wire    [4 :0]  cur_elems_per_reg = 5'd16 >> vtype_vsew;
+wire    [3 :0]  cur_lmul_lshift   = {1'b0, vtype_vlmul[1:0]};
+wire    [3 :0]  cur_lmul_rshift   = 4'd8 - {1'b0, vtype_vlmul};
+wire    [7 :0]  cur_vlmax         = vtype_vlmul[2] ? ({3'b0, cur_elems_per_reg} >> cur_lmul_rshift)
+                                                   : ({3'b0, cur_elems_per_reg} << cur_lmul_lshift);
+
 // reserved encodings: vsew[2] (100..111), vlmul = 100, or a VLMAX below 1
 // (e.g. e64 + mf4/mf8 -> 0), which also covers "no element fits"
-wire            in_vtype_illegal = in_vsew[2] || (in_vlmul == 3'b100) || (in_vlmax == 8'b0);
+wire            in_vtype_reserved = |vset_vtype[63:8];
+wire            in_vlmax_changed = in_vlmax != cur_vlmax;
+wire            in_vtype_illegal = in_vtype_reserved || in_vsew[2] || (in_vlmul == 3'b100) || (in_vlmax == 8'b0) || (vset_keep_vl && in_vlmax_changed);
 
 //------------------------------------------------------------------------------
 // AVL -> vl (RVV 1.0 three-way rule)
@@ -257,12 +268,6 @@ end
 //------------------------------------------------------------------------------
 // VLMAX of the committed vtype (for the sequencer / decode)
 //------------------------------------------------------------------------------
-wire    [4 :0]  cur_elems_per_reg = 5'd16 >> vtype_vsew;
-wire    [3 :0]  cur_lmul_lshift   = {1'b0, vtype_vlmul[1:0]};
-wire    [3 :0]  cur_lmul_rshift   = 4'd8 - {1'b0, vtype_vlmul};
-wire    [7 :0]  cur_vlmax         = vtype_vlmul[2] ? ({3'b0, cur_elems_per_reg} >> cur_lmul_rshift)
-                                                   : ({3'b0, cur_elems_per_reg} << cur_lmul_lshift);
-
 assign rvv_vlmax[7:0] = vtype_vill ? 8'b0 : cur_vlmax[7:0];
 
 //------------------------------------------------------------------------------

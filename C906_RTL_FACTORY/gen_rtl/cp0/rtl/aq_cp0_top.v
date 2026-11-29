@@ -213,6 +213,7 @@ module aq_cp0_top(
   rtu_cp0_vstart_vld,
   rtu_cp0_vxsat,
   rtu_cp0_vxsat_vld,
+  rvv_vstart_clear,
   rtu_yy_xx_dbgon,
   rtu_yy_xx_expt_int,
   rtu_yy_xx_expt_vec,
@@ -290,6 +291,7 @@ input   [6  :0]  rtu_cp0_vstart;
 input            rtu_cp0_vstart_vld;           
 input            rtu_cp0_vxsat;                
 input            rtu_cp0_vxsat_vld;            
+input            rvv_vstart_clear;             
 input            rtu_yy_xx_dbgon;              
 input            rtu_yy_xx_expt_int;           
 input   [4  :0]  rtu_yy_xx_expt_vec;           
@@ -635,13 +637,21 @@ wire    [11 :0]  iui_special_vsetvl_rs2;
 wire             iui_rvv_vset;                    
 wire    [1  :0]  iui_rvv_vset_kind;               
 wire             iui_rvv_rs1_x0;                  
+wire             iui_rvv_rd_x0;                   
 wire    [63 :0]  iui_rvv_rs1;                     
-wire    [11 :0]  iui_rvv_vtype;                   
+wire    [63 :0]  iui_rvv_vtype;                   
 wire    [4  :0]  iui_rvv_uimm;                    
 wire             rvv_vill;                        
 wire    [2  :0]  rvv_vsew, rvv_vlmul;             
 wire    [7  :0]  rvv_vl;                          
 wire    [6  :0]  rvv_vstart;                      
+wire    [1  :0]  rvv_vxrm;                        
+wire             rvv_vxsat;                       
+wire             vstart_sw_we;                    
+wire             vxrm_we;                         
+wire             vxsat_we;                        
+wire             vcsr_we;                         
+wire    [6  :0]  vstart_wdata;                    
 wire             rvv_vset_vld;                    
 wire    [63 :0]  rvv_vset_rd, rvv_vtype_value;    
 wire             rvv_vtype_illegal;               
@@ -803,6 +813,7 @@ aq_cp0_iui  x_aq_cp0_iui (
   .iui_rvv_vset                  (iui_rvv_vset                 ),
   .iui_rvv_vset_kind             (iui_rvv_vset_kind            ),
   .iui_rvv_rs1_x0                (iui_rvv_rs1_x0               ),
+  .iui_rvv_rd_x0                 (iui_rvv_rd_x0                ),
   .iui_rvv_rs1                   (iui_rvv_rs1                  ),
   .iui_rvv_vtype                 (iui_rvv_vtype                ),
   .iui_rvv_uimm                  (iui_rvv_uimm                 ),
@@ -868,6 +879,8 @@ aq_cp0_regs  x_aq_cp0_regs (
   .rvv_vtype_ext                 (rvv_vtype_value              ),
   .rvv_vl_ext                    ({56'b0, rvv_vl}              ),
   .rvv_vstart_ext                ({57'b0, rvv_vstart}          ),
+  .rvv_vxrm_ext                  (rvv_vxrm                    ),
+  .rvv_vxsat_ext                 (rvv_vxsat                   ),
   .cp0_ifu_bht_en                (cp0_ifu_bht_en               ),
   .cp0_ifu_btb_clr               (cp0_ifu_btb_clr              ),
   .cp0_ifu_btb_en                (cp0_ifu_btb_en               ),
@@ -995,18 +1008,35 @@ aq_cp0_regs  x_aq_cp0_regs (
 );
 
 
+// RVV 1.0 user vector CSR write path.  VSTART is writable in addition to
+// the RTU resume-point update; VXRM/VXSAT/VCSR share the same CSR state as
+// vset rather than the legacy float-CSR copies.
+assign vstart_sw_we = iui_regs_csr_wen && (iui_regs_imm == 12'h008);
+assign vxrm_we      = iui_regs_csr_wen && (iui_regs_imm == 12'h00A);
+assign vxsat_we     = iui_regs_csr_wen && (iui_regs_imm == 12'h009);
+assign vcsr_we      = iui_regs_csr_wen && (iui_regs_imm == 12'h00F);
+wire vstart_we      = vstart_sw_we || rtu_cp0_vstart_vld || rvv_vstart_clear;
+assign vstart_wdata = vstart_sw_we      ? iui_regs_wdata[6:0] :
+                      rvv_vstart_clear  ? 7'b0 :
+                                          rtu_cp0_vstart;
+
 // P2g-3d-2e-2: CP0 vset execution/rd side state
 aq_rvv_cp0_vset_exec x_aq_rvv_cp0_vset_exec (
   .cpurst_b       (cpurst_b        ),
   .rvv_clk        (forever_cpuclk   ),
   .vset_valid     (iui_rvv_vset     ),
   .vset_kind      (iui_rvv_vset_kind),
-  .rs1_x0         (iui_rvv_rs1_x0   ),
-  .rs1            (iui_rvv_rs1      ),
-  .rs2            (iui_rvv_vtype    ),
+  .rs1_is_x0      (iui_rvv_rs1_x0   ),
+  .rd_is_x0       (iui_rvv_rd_x0    ),
+  .avl_value      (iui_rvv_rs1      ),
+  .requested_vtype(iui_rvv_vtype    ),
   .uimm           (iui_rvv_uimm     ),
-  .vstart_we      (rtu_cp0_vstart_vld),
-  .vstart_data    (rtu_cp0_vstart    ),
+  .vxrm_we        (vxrm_we          ),
+  .vxsat_we       (vxsat_we         ),
+  .vcsr_we        (vcsr_we          ),
+  .csr_wdata      (iui_regs_wdata   ),
+  .vstart_we      (vstart_we        ),
+  .vstart_data    (vstart_wdata     ),
   .vset_vld       (rvv_vset_vld     ),
   .rd_value       (rvv_vset_rd      ),
   .vtype_value    (rvv_vtype_value  ),
@@ -1015,7 +1045,9 @@ aq_rvv_cp0_vset_exec x_aq_rvv_cp0_vset_exec (
   .vlmul          (rvv_vlmul        ),
   .vl             (rvv_vl           ),
   .vstart         (rvv_vstart       ),
-  .vtype_illegal  (rvv_vtype_illegal)
+  .vtype_illegal  (rvv_vtype_illegal),
+  .vxrm           (rvv_vxrm         ),
+  .vxsat          (rvv_vxsat        )
 );
 
 // &Instance("aq_cp0_special"); @33

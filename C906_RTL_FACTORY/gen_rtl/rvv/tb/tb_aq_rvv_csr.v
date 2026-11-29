@@ -15,7 +15,7 @@ reg             vset_avl_x0;
 reg             vset_imm_vld;
 reg     [4 :0]  vset_uimm;
 reg     [63:0]  vset_avl;
-reg     [7 :0]  vset_vtype;
+reg     [63:0]  vset_vtype;
 reg             csr_vstart_we;
 reg             csr_vxrm_we;
 reg             csr_vxsat_we;
@@ -45,6 +45,7 @@ aq_rvv_csr dut (
   .cpurst_b        (cpurst_b),
   .rvv_clk          (rvv_clk),
   .vset_vld         (vset_vld),
+  .vset_keep_vl     (1'b0),
   .vset_avl_x0      (vset_avl_x0),
   .vset_imm_vld     (vset_imm_vld),
   .vset_uimm        (vset_uimm),

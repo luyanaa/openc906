@@ -788,6 +788,7 @@ wire             idu_vidu_ex1_fp_dp_sel;
 wire             idu_vidu_ex1_fp_gateclk_sel;     
 wire             idu_vidu_ex1_fp_sel;             
 wire    [179:0]  idu_vidu_ex1_inst_data;          
+wire    [31 :0]  idu_vidu_ex1_raw_inst;           
 wire             idu_vidu_ex1_vec_dp_sel;         
 wire             idu_vidu_ex1_vec_gateclk_sel;    
 wire             idu_vidu_ex1_vec_sel;            
@@ -1169,6 +1170,9 @@ wire             vpu_rtu_ex1_cmplt_dp;
 wire    [39:0]   vpu_rtu_ex1_expt_tval;           
 wire    [4 :0]   vpu_rtu_ex1_expt_vec;            
 wire             vpu_rtu_ex1_expt_vld;            
+wire    [39:0]   rvv_rtu_expt_tval;               
+wire    [4 :0]   rvv_rtu_expt_vec;                
+wire             rvv_rtu_expt_vld;                
 wire             vpu_rtu_ex1_fp_dirty;            
 wire             vpu_rtu_ex1_vec_dirty;           
 wire    [5  :0]  vpu_rtu_fflag;                   
@@ -1177,6 +1181,15 @@ wire    [63 :0]  vpu_rtu_gpr_wb_data;
 wire    [5  :0]  vpu_rtu_gpr_wb_index;            
 wire             vpu_rtu_gpr_wb_req;              
 wire             vpu_rtu_no_op;                   
+wire             legacy_fp_cmplt;                 
+wire             legacy_fp_cmplt_dp;              
+wire             legacy_fp_fp_dirty;              
+wire             legacy_fp_vec_dirty;             
+wire             rvv_rtu_cmplt;                   
+wire             rvv_rtu_cmplt_dp;                
+wire             rvv_rtu_fp_dirty;                
+wire             rvv_rtu_vec_dirty;               
+wire             rvv_rtu_no_op;                   
 wire    [63 :0]  vpu_vidu_fp_fwd_data;            
 wire    [4  :0]  vpu_vidu_fp_fwd_reg;             
 wire             vpu_vidu_fp_fwd_vld;             
@@ -1408,6 +1421,7 @@ aq_idu_top  x_aq_idu_top (
   .idu_vidu_ex1_fp_gateclk_sel  (idu_vidu_ex1_fp_gateclk_sel ),
   .idu_vidu_ex1_fp_sel          (idu_vidu_ex1_fp_sel         ),
   .idu_vidu_ex1_inst_data       (idu_vidu_ex1_inst_data      ),
+  .idu_vidu_ex1_raw_inst        (idu_vidu_ex1_raw_inst       ),
   .idu_vidu_ex1_vec_dp_sel      (idu_vidu_ex1_vec_dp_sel     ),
   .idu_vidu_ex1_vec_gateclk_sel (idu_vidu_ex1_vec_gateclk_sel),
   .idu_vidu_ex1_vec_sel         (idu_vidu_ex1_vec_sel        ),
@@ -1505,10 +1519,10 @@ aq_vidu_top  x_aq_vidu_top (
   .vidu_vpu_vid_fp_inst_srcf2_rdy   (vidu_vpu_vid_fp_inst_srcf2_rdy  ),
   .vidu_vpu_vid_fp_inst_srcf2_vld   (vidu_vpu_vid_fp_inst_srcf2_vld  ),
   .vidu_vpu_vid_fp_inst_vld         (vidu_vpu_vid_fp_inst_vld        ),
-  .vpu_rtu_ex1_cmplt                (vpu_rtu_ex1_cmplt               ),
-  .vpu_rtu_ex1_cmplt_dp             (vpu_rtu_ex1_cmplt_dp            ),
-  .vpu_rtu_ex1_fp_dirty             (vpu_rtu_ex1_fp_dirty            ),
-  .vpu_rtu_ex1_vec_dirty            (vpu_rtu_ex1_vec_dirty           ),
+  .vpu_rtu_ex1_cmplt                (legacy_fp_cmplt                 ),
+  .vpu_rtu_ex1_cmplt_dp             (legacy_fp_cmplt_dp              ),
+  .vpu_rtu_ex1_fp_dirty             (legacy_fp_fp_dirty              ),
+  .vpu_rtu_ex1_vec_dirty            (legacy_fp_vec_dirty             ),
   .vpu_vidu_fp_fwd_data             (vpu_vidu_fp_fwd_data            ),
   .vpu_vidu_fp_fwd_reg              (vpu_vidu_fp_fwd_reg             ),
   .vpu_vidu_fp_fwd_vld              (vpu_vidu_fp_fwd_vld             ),
@@ -2166,6 +2180,7 @@ aq_cp0_top  x_aq_cp0_top (
   .rtu_cp0_vstart_vld           (rtu_cp0_vstart_vld          ),
   .rtu_cp0_vxsat                (rtu_cp0_vxsat               ),
   .rtu_cp0_vxsat_vld            (rtu_cp0_vxsat_vld           ),
+  .rvv_vstart_clear             (rvv_unit_inst_done          ),
   .rtu_yy_xx_dbgon              (rtu_yy_xx_dbgon             ),
   .rtu_yy_xx_expt_int           (rtu_yy_xx_expt_int          ),
   .rtu_yy_xx_expt_vec           (rtu_yy_xx_expt_vec          ),
@@ -2400,6 +2415,7 @@ aq_rvv_vec_scoreboard x_aq_rvv_vec_scoreboard (
 
 aq_rvv_idu_ex1_pack x_aq_rvv_idu_ex1_pack (
     .payload(idu_vidu_ex1_inst_data),
+    .raw_inst(idu_vidu_ex1_raw_inst),
     .pc_pred(ifu_iu_ex1_pc_pred),
     .inst(rvv_idu_ex1_inst),
     .pc(rvv_idu_ex1_pc),
@@ -2471,7 +2487,7 @@ aq_rvv_vpu_rtu_bridge x_aq_rvv_vpu_rtu_bridge (
     .trap_cause           (rvv_unit_mcause[3:0]),
     .trap_tval            (rvv_unit_mtval      ),
     .busy                 (rvv_unit_busy       ),
-    .vec_dirty            (1'b1                ),
+    .vec_dirty            (rvv_unit_inst_done  ),
     .fp_dirty             (1'b0                ),
     .fflag_vld            (1'b0                ),
     .fflag                (6'b0                ),
@@ -2479,18 +2495,46 @@ aq_rvv_vpu_rtu_bridge x_aq_rvv_vpu_rtu_bridge (
     .gpr_wb_index         (6'b0                ),
     .gpr_wb_data          (64'b0               ),
     .no_op                (!rvv_unit_busy      ),
-    .vpu_rtu_ex1_cmplt    (vpu_rtu_ex1_cmplt   ),
-    .vpu_rtu_ex1_cmplt_dp (vpu_rtu_ex1_cmplt_dp),
-    .vpu_rtu_ex1_expt_tval(vpu_rtu_ex1_expt_tval),
-    .vpu_rtu_ex1_expt_vec (vpu_rtu_ex1_expt_vec),
-    .vpu_rtu_ex1_expt_vld (vpu_rtu_ex1_expt_vld),
-    .vpu_rtu_ex1_fp_dirty (vpu_rtu_ex1_fp_dirty),
-    .vpu_rtu_ex1_vec_dirty(vpu_rtu_ex1_vec_dirty),
+    .vpu_rtu_ex1_cmplt    (rvv_rtu_cmplt       ),
+    .vpu_rtu_ex1_cmplt_dp (rvv_rtu_cmplt_dp    ),
+    .vpu_rtu_ex1_expt_tval(rvv_rtu_expt_tval   ),
+    .vpu_rtu_ex1_expt_vec (rvv_rtu_expt_vec    ),
+    .vpu_rtu_ex1_expt_vld (rvv_rtu_expt_vld    ),
+    .vpu_rtu_ex1_fp_dirty (rvv_rtu_fp_dirty    ),
+    .vpu_rtu_ex1_vec_dirty(rvv_rtu_vec_dirty   ),
     .vpu_rtu_fflag_vld    (vpu_rtu_fflag_vld   ),
     .vpu_rtu_fflag        (vpu_rtu_fflag       ),
     .vpu_rtu_gpr_wb_req   (vpu_rtu_gpr_wb_req  ),
     .vpu_rtu_gpr_wb_index (vpu_rtu_gpr_wb_index),
     .vpu_rtu_gpr_wb_data  (vpu_rtu_gpr_wb_data ),
+    .vpu_rtu_no_op        (rvv_rtu_no_op       )
+  );
+
+aq_rvv_vpu_rtu_arb x_aq_rvv_vpu_rtu_arb (
+    .cpurst_b             (cpurst_b            ),
+    .rvv_clk              (forever_cpuclk      ),
+    .flush                (rtu_yy_xx_flush     ),
+    .issue_fp             (idu_vidu_ex1_fp_sel ),
+    .issue_vec            (rvv_issue_fire      ),
+    .legacy_fp_cmplt      (legacy_fp_cmplt     ),
+    .legacy_fp_cmplt_dp   (legacy_fp_cmplt_dp  ),
+    .legacy_fp_dirty      (legacy_fp_fp_dirty  ),
+    .legacy_fp_vec_dirty  (legacy_fp_vec_dirty ),
+    .rvv_cmplt            (rvv_rtu_cmplt       ),
+    .rvv_cmplt_dp         (rvv_rtu_cmplt_dp    ),
+    .rvv_fp_dirty         (rvv_rtu_fp_dirty    ),
+    .rvv_vec_dirty        (rvv_rtu_vec_dirty   ),
+    .rvv_expt_vld         (rvv_rtu_expt_vld    ),
+    .rvv_expt_vec         (rvv_rtu_expt_vec    ),
+    .rvv_expt_tval        (rvv_rtu_expt_tval   ),
+    .rvv_no_op            (rvv_rtu_no_op       ),
+    .vpu_rtu_ex1_cmplt    (vpu_rtu_ex1_cmplt   ),
+    .vpu_rtu_ex1_cmplt_dp (vpu_rtu_ex1_cmplt_dp),
+    .vpu_rtu_ex1_expt_vld (vpu_rtu_ex1_expt_vld),
+    .vpu_rtu_ex1_expt_vec (vpu_rtu_ex1_expt_vec),
+    .vpu_rtu_ex1_expt_tval(vpu_rtu_ex1_expt_tval),
+    .vpu_rtu_ex1_fp_dirty (vpu_rtu_ex1_fp_dirty),
+    .vpu_rtu_ex1_vec_dirty(vpu_rtu_ex1_vec_dirty),
     .vpu_rtu_no_op        (vpu_rtu_no_op       )
   );
 

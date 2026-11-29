@@ -100,6 +100,7 @@ module aq_cp0_iui(
   iui_rvv_vset,
   iui_rvv_vset_kind,
   iui_rvv_rs1_x0,
+  iui_rvv_rd_x0,
   iui_rvv_rs1,
   iui_rvv_vtype,
   iui_rvv_uimm,
@@ -231,8 +232,9 @@ output  [11:0]  iui_special_vsetvl_rs2;
 output          iui_rvv_vset;                    
 output  [1 :0]  iui_rvv_vset_kind;               
 output          iui_rvv_rs1_x0;                  
+output          iui_rvv_rd_x0;                   
 output  [63:0]  iui_rvv_rs1;                     
-output  [11:0]  iui_rvv_vtype;                   
+output  [63:0]  iui_rvv_vtype;                   
 output  [4 :0]  iui_rvv_uimm;                    
 output          iui_special_wfi;              
 output          iui_vsetvl_bypass;            
@@ -395,8 +397,9 @@ wire    [11:0]  iui_special_vsetvl_rs2;
 wire             iui_rvv_vset;                    
 wire    [1 :0]  iui_rvv_vset_kind;               
 wire             iui_rvv_rs1_x0;                  
+wire             iui_rvv_rd_x0;                   
 wire    [63:0]  iui_rvv_rs1;                      
-wire    [11:0]  iui_rvv_vtype;                   
+wire    [63:0]  iui_rvv_vtype;                   
 wire    [4 :0]  iui_rvv_uimm;                    
 wire            iui_special_wfi;              
 wire            iui_uecall_expt;              
@@ -570,10 +573,11 @@ assign iui_rvv_vset = iui_inst_vsetvl;
 assign iui_rvv_vset_kind = iui_vsetvl ? 2'd1 : (iui_vsetivli ? 2'd2 : 2'd0);
 assign iui_rvv_rs1_x0 = (iui_vsetvl | iui_vsetvli) &&
                         (iui_vset_inst[19:15] == 5'b0);
+assign iui_rvv_rd_x0 = iui_inst_sel && (iui_vset_inst[11:7] == 5'b0);
 assign iui_rvv_rs1 = (iui_vsetivli) ? 64'b0 : iui_inst_rs2;
-assign iui_rvv_vtype = iui_vsetvli ? iui_vset_inst[30:20] :
-                       (iui_vsetvl  ? iui_inst_rs1[11:0] :
-                                     {1'b0, iui_vset_inst[29:20]});
+assign iui_rvv_vtype[63:0] = iui_vsetvli ? {53'b0, iui_vset_inst[30:20]} :
+                             (iui_vsetvl  ? iui_inst_rs1[63:0] :
+                                           {54'b0, iui_vset_inst[29:20]});
 assign iui_rvv_uimm = iui_vset_inst[19:15];
 // &Force("output","iui_inst_rs2"); @166
 // vector inst rs1 in src1, rs2 in src0

@@ -50,6 +50,8 @@ module aq_cp0_regs(
   rvv_vtype_ext,
   rvv_vl_ext,
   rvv_vstart_ext,
+  rvv_vxrm_ext,
+  rvv_vxsat_ext,
   cp0_ifu_bht_en,
   cp0_ifu_btb_clr,
   cp0_ifu_btb_en,
@@ -212,6 +214,8 @@ input   [63 :0]  iui_regs_wdata;
 input   [63 :0]  rvv_vtype_ext;                  
 input   [63 :0]  rvv_vl_ext;                     
 input   [63 :0]  rvv_vstart_ext;                 
+input   [1  :0]  rvv_vxrm_ext;                   
+input            rvv_vxsat_ext;                  
 input            iui_vsetvl_bypass;            
 input   [4  :0]  iui_vsetvl_data;              
 input   [127:0]  lsu_cp0_dcache_read_data;     
@@ -783,6 +787,7 @@ parameter FCSR      = 12'h003;
 parameter VSTART    = 12'h008;
 parameter VXSAT     = 12'h009;
 parameter VXRM      = 12'h00A;
+parameter VCSR      = 12'h00F;
 parameter VL        = 12'hC20;
 parameter VTYPE     = 12'hC21;
 parameter VLENB     = 12'hC22;
@@ -1530,7 +1535,9 @@ always @( scer2_value[63:0]
        or rvv_vtype_ext[63:0]
        or dtu_cp0_rdata[63:0]
        or mcor_value[63:0]
-       or rvv_vstart_ext[63:0])
+       or rvv_vstart_ext[63:0]
+       or rvv_vxrm_ext[1:0]
+       or rvv_vxsat_ext)
 begin
   case (regs_csr_imm[11:0])
 //----------------------------------------------------------
@@ -1675,8 +1682,9 @@ begin
 
 //---------- User Vector CSRs ----------
     VSTART    : regs_csr_rdata[63:0] = rvv_vstart_ext[63:0];
-    VXSAT     : regs_csr_rdata[63:0] = vxsat_value[63:0];
-    VXRM      : regs_csr_rdata[63:0] = vxrm_value[63:0];
+    VXSAT     : regs_csr_rdata[63:0] = {63'b0, rvv_vxsat_ext};
+    VXRM      : regs_csr_rdata[63:0] = {62'b0, rvv_vxrm_ext};
+    VCSR      : regs_csr_rdata[63:0] = {61'b0, rvv_vxrm_ext, rvv_vxsat_ext};
     VL        : regs_csr_rdata[63:0] = rvv_vl_ext[63:0];
     VTYPE     : regs_csr_rdata[63:0] = rvv_vtype_ext[63:0];
     VLENB     : regs_csr_rdata[63:0] = vlenb_value[63:0];

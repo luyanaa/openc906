@@ -108,6 +108,7 @@ module aq_idu_id_dp(
   idu_lsu_ex1_vlmul,
   idu_lsu_ex1_vsew,
   idu_vidu_ex1_inst_data,
+  idu_vidu_ex1_raw_inst,
   ifu_idu_id_bht_pred,
   ifu_idu_id_expt_acc_error,
   ifu_idu_id_expt_high,
@@ -258,6 +259,7 @@ output  [5  :0]  idu_lsu_ex1_src2_reg;
 output  [1  :0]  idu_lsu_ex1_vlmul;               
 output  [1  :0]  idu_lsu_ex1_vsew;                
 output  [179:0]  idu_vidu_ex1_inst_data;          
+output  [31 :0]  idu_vidu_ex1_raw_inst;           
 
 // &Regs; @30
 reg     [63 :0]  dp_dis_int_inst_src1_data;       
@@ -267,6 +269,7 @@ reg     [63 :0]  dp_fwd_src1_data;
 reg     [63 :0]  dp_fwd_src2_data;                
 reg     [310:0]  ex1_int_inst_data;               
 reg     [179:0]  ex1_vec_inst_data;               
+reg     [31 :0]  ex1_vec_raw_inst;                
 
 // &Wires; @31
 wire             cp0_idu_icg_en;                  
@@ -406,6 +409,7 @@ wire    [5  :0]  idu_lsu_ex1_src2_reg;
 wire    [1  :0]  idu_lsu_ex1_vlmul;               
 wire    [1  :0]  idu_lsu_ex1_vsew;                
 wire    [179:0]  idu_vidu_ex1_inst_data;          
+wire    [31 :0]  idu_vidu_ex1_raw_inst;           
 wire    [1  :0]  ifu_idu_id_bht_pred;             
 wire             ifu_idu_id_expt_acc_error;       
 wire             ifu_idu_id_expt_high;            
@@ -1055,6 +1059,16 @@ begin
     ex1_vec_inst_data[`DIS_VEC_WIDTH-1:`DIS_VEC_SRC1_DATA+1] <= ex1_vec_inst_data[`DIS_VEC_WIDTH-1:`DIS_VEC_SRC1_DATA+1];
 end
 
+// Raw instruction is captured with the same ex1 enable as the vector
+// payload.  The vector unit must not reconstruct it from decoded fields.
+always @(posedge ex1_vec_inst_clk)
+begin
+  if(ifu_idu_warm_up || !ctrl_dp_ex1_stall)
+    ex1_vec_raw_inst[31:0] <= dp_id_inst_data[`IDU_OPCODE:`IDU_OPCODE-31];
+  else
+    ex1_vec_raw_inst[31:0] <= ex1_vec_raw_inst[31:0];
+end
+
 always @(posedge ex1_vec_src1_clk)
 begin
   if(ifu_idu_warm_up || !ctrl_dp_ex1_stall)
@@ -1121,6 +1135,7 @@ assign idu_lsu_ex1_halt_info[`TDT_HINFO_WIDTH-1:0] =
 //                  IDU LSU EX1 Outputs
 //----------------------------------------------------------
 assign idu_vidu_ex1_inst_data[`DIS_VEC_WIDTH-1:0] = ex1_vec_inst_data[`DIS_VEC_WIDTH-1:0];
+assign idu_vidu_ex1_raw_inst[31:0] = ex1_vec_raw_inst[31:0];
 
 assign dp_ctrl_inst_csr   = ex1_int_inst_data[`DIS_INT_FUNC-`FUNC_WIDTH+1];
 assign dp_ctrl_inst_ecall = ex1_int_inst_data[`DIS_INT_FUNC:`DIS_INT_FUNC-`FUNC_WIDTH+1] == `FUNC_ECALL;    

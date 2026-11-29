@@ -286,8 +286,8 @@ assign frm_value[63:0] = {61'b0, fcsr_frm[2:0]};
 //==========================================================
 //                     Define the FCSR
 //==========================================================
-assign fcsr_value[63:0]   = {32'b0, 21'b0, fcsr_vxrm[1:0], fcsr_vxsat,
-                             fcsr_frm[2:0], fcsr_fflags[4:0]};
+// RVV 1.0 FCSR is FP-only; VXRM/VXSAT live in VCSR.
+assign fcsr_value[63:0]   = {56'b0, fcsr_frm[2:0], fcsr_fflags[4:0]};
 
 //==========================================================
 //                     Define the FXCR
@@ -389,11 +389,12 @@ aq_rvv_csr  x_aq_rvv_csr (
   .cpurst_b          (cpurst_b                ),
   .rvv_clk           (regs_clk                ),
   .vset_vld          (special_regs_vsetvl_dp  ),
+  .vset_keep_vl      (1'b0                    ),
   .vset_avl_x0       (1'b0                    ),
   .vset_imm_vld      (1'b0                    ),
   .vset_uimm         (5'b0                    ),
   .vset_avl          (64'b0                   ),
-  .vset_vtype        (iui_inst_rs2[7:0]       ),
+  .vset_vtype        (iui_inst_rs2[63:0]      ),
   .csr_vstart_we     (rtu_cp0_vstart_vld      ),
   .csr_vxrm_we       (1'b0                    ),
   .csr_vxsat_we      (1'b0                    ),

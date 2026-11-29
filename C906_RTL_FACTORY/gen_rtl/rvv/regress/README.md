@@ -774,35 +774,53 @@ and the exception path.
 The vector unit is now issued from the IDU ex1 vector handshake, not an
 independent IFU tap:
 
-* `aq_rvv_idu_ex1_pack` reconstructs the OP-V word, vd/vs1/vs2 and the
-  scalar rs1 data from the IDU vector payload; the issue is
+* IDU ex1 now passes the raw architectural instruction (`idu_vidu_ex1_raw_inst`)
+  together with vd/vs1/vs2 and scalar rs1; `aq_rvv_idu_ex1_pack` no longer
+  reconstructs the instruction from decoded fields.  The issue is
   `idu_vidu_ex1_vec_sel`, not an IFU decode side path.
 * `aq_rvv_vec_scoreboard` gates issue on the destination group and is
   completed by either vector `inst_done` or the precise trap.
 * `aq_rvv_p2g_core_if` consumes the authoritative CP0 vtype/vl/vstart
   state (`use_cp0_state=1`), so the engine sees the values produced by
   the CP0 vset execution, including `vsetvl`'s GPR rd.
-* `aq_rvv_vpu_rtu_bridge` maps completion/trap to
-  `vpu_rtu_ex1_cmplt[_dp]`; a trap also drives
-  `vpu_rtu_ex1_expt_{vld,vec,tval}` on the same edge.  The trapped
-  instruction still completes the RTU slot, with the RTU-held PC as EPC.
+* Legacy VIDU FP completion/dirty and the new RVV completion/dirty are
+  separate nets.  `aq_rvv_vpu_rtu_arb` latches the issue owner and forwards
+  only that owner's completion, dirty and exception packet to RTU; a stale
+  FP or vector completion cannot drive the shared RTU inputs.
+* `aq_rvv_vpu_rtu_bridge` maps RVV completion/trap to the private RVV net;
+  a trap also drives `vpu_rtu_ex1_expt_{vld,vec,tval}` on the same edge.
+  The trapped instruction still completes the RTU slot, with the RTU-held
+  PC as EPC.
 * `aq_rtu_expt_mux` merges CP0, VPU and LSU ex1 exceptions; VPU trap is
   selected only with its completion source, preserving precise capture.
   `aq_rtu_dp` now captures the VPU exception vector/tval in its ex2 trap
   packet.
+* `aq_rvv_vset_handoff`/`aq_rvv_csr` implement the vsetvl rs1=x0 split:
+  rd!=x0 uses VLMAX, rd=x0 uses the current VL and marks a changing-VLMAX
+  request reserved.  The requested vtype is full XLEN; reserved bits above
+  bit 7 set vill.
+* CP0 owns VSTART/VXRM/VXSAT/VCSR writes and reads.  Software VSTART writes,
+  normal vector completion vstart clear, and RTU resume-point writes share
+  one CSR state.  The math engine suppresses its RF/v0 write on flush.
+  `misa.V` is 1; `mstatus.VS` still starts Off.
 * `misa.V` is advertised as 1; `mstatus.VS` still starts Off, so software
   must enable vector state before issuing vector instructions.
 * IDU vector trap is selected by `RVV_MISA_V_EN=1` in `aq_idu_top`; the
   decoder test keeps the default historical view and additionally checks
   the enabled legal/VS=Off paths.
-* Unit suite: 46/46 (including `tb_aq_rtu_expt_mux` and the extended
-  completion/trap bridge test).  Full `aq_core` elaboration is clean.
+* Unit suite: 47/47 (including the VPU/RTU ownership arbiter, RTU expt mux
+  and the extended completion/trap tests).  Full `aq_core` elaboration is
+  clean.
 
 The remaining architectural gaps are P3 permutation/reduction, P4 vector
-load/store, P5 A2 FP wrapper and an end-to-end core ISA run.  The generated
-riscv-vector-tests binaries are still the acceptance target once those
-paths are present; the runner reports the missing pieces instead of
-silently passing.
+load/store, P5 A2 FP wrapper and an end-to-end core ISA run.  The legacy
+float-CSR copy of VL/VTYPE/VSTART is now bypassed for architectural reads
+but still exists as dead state and should be deleted with the old VIDU/VPU
+cleanup.  Partial-element traps do not yet publish a resume vstart, and
+vector fixed-point vxsat has no engine sticky source.  The generated
+riscv-vector-tests binaries remain the acceptance target once those paths
+are present; the runner reports the missing pieces instead of silently
+passing.
 
 Layout:
 
