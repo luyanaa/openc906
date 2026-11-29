@@ -178,10 +178,26 @@ wire    [63:0]  vstart_value;
 wire    [6 :0]  vstart_vstart;         
 wire    [63:0]  vtype_value;           
 wire            vtype_vill;            
-wire    [1 :0]  vtype_vlmul;           
+wire    [2 :0]  vtype_vlmul;           
 wire    [2 :0]  vtype_vsew;            
 wire    [63:0]  vxrm_value;            
 wire    [63:0]  vxsat_value;           
+wire            rvv_vill;              
+wire    [2 :0]  rvv_vsew;              
+wire    [2 :0]  rvv_vlmul;             
+wire            rvv_vta;               
+wire            rvv_vma;               
+wire    [7 :0]  rvv_vl;                
+wire    [63:0]  rvv_vl_value;          
+wire    [7 :0]  rvv_vlmax;             
+wire    [7 :0]  rvv_vset_vl;           
+wire            rvv_vtype_illegal;     
+wire    [6 :0]  rvv_vstart;            
+wire            rvv_vstart_eq_0;       
+wire    [1 :0]  rvv_vxrm;              
+wire            rvv_vxsat;             
+wire    [63:0]  rvv_vtype_value;       
+wire    [63:0]  rvv_vlenb_value;       
 
 
 //==========================================================
@@ -311,11 +327,12 @@ assign fxcr_value[63:0] = {32'b0, fxcr_bf16,
 //==========================================================
 //                    Define the VSTART
 //==========================================================
-// &Force("input", "rtu_cp0_vstart_vld"); @188
-// &Force("input", "rtu_cp0_vstart"); &Force("bus", "rtu_cp0_vstart", 6, 0); @189
-assign vstart_vstart[6:0] = 7'b0;
+// RVV 1.0 state comes from aq_rvv_csr (see the instance below).
+// rtu_cp0_vstart/rtu_cp0_vstart_vld are the retire-time vstart
+// update (vstart is reloaded with the resume point).
+assign vstart_vstart[6:0] = rvv_vstart[6:0];
 
-assign regs_vstart_eq_0 = vstart_vstart[6:0] == 7'b0;
+assign regs_vstart_eq_0 = rvv_vstart_eq_0;
 
 assign vstart_value[63:0] = {57'b0, vstart_vstart[6:0]};
 
@@ -338,26 +355,67 @@ assign vxrm_value[63:0] = {62'b0, fcsr_vxrm[1:0]};
 //==========================================================
 //                      Define the VL
 //==========================================================
-// &Force("input", "rtu_cp0_vl_vld"); @259
-// &Force("input", "rtu_cp0_vl"); &Force("bus", "rtu_cp0_vl", 7, 0); @260
-assign vl_vl[7:0] = 8'b0;
+assign vl_vl[7:0] = rvv_vl[7:0];
 
-assign vl_value[63:0] = {56'b0, vl_vl[7:0]};
+assign vl_value[63:0] = rvv_vl_value[63:0];
 
 //==========================================================
 //                     Define the VTYPE
 //==========================================================
-assign vtype_vill       = 1'b1;
-assign vtype_vsew[2:0]  = 3'b0;
-assign vtype_vlmul[1:0] = 2'b0;
+// RVV 1.0 layout: {vill@63, 55'b0, vma@7, vta@6, vsew[5:3], vlmul[2:0]}
+assign vtype_vill       = rvv_vill;
+assign vtype_vsew[2:0]  = rvv_vsew[2:0];
+assign vtype_vlmul[2:0] = rvv_vlmul[2:0];
 
-assign vtype_value[63:0] = {vtype_vill, 56'b0, 2'b0,
-                            vtype_vsew[2:0], vtype_vlmul[1:0]};
+assign vtype_value[63:0] = rvv_vtype_value[63:0];
 
 //==========================================================
 //                     Define the VLENB
 //==========================================================
-assign vlenb_value[63:0] = 64'd16; //VLEN 128 bit
+assign vlenb_value[63:0] = rvv_vlenb_value[63:0]; // VLEN/8 = 16, VLEN 128 bit
+
+//==========================================================
+//              RVV 1.0 vector control state
+//==========================================================
+// aq_rvv_csr owns vtype/vl/vstart with the RVV 1.0 layout and the
+// vset* AVL rules (VLEN=128, ELEN/DLEN=64). vxrm/vxsat still live in
+// fcsr here (0.7.1 style) and move to vcsr when the vector dispatch
+// and datapath are rebuilt.
+// vset* execution is deliberately not wired yet: the open release has
+// no vector decode/dispatch path (cp0_top ties iui_inst_vsetvl_decd
+// to 1'b0), so special_regs_vsetvl_dp stays low, vtype keeps vill = 1
+// and vl stays 0. The vset port is kept for the P2 wiring.
+aq_rvv_csr  x_aq_rvv_csr (
+  .cpurst_b          (cpurst_b                ),
+  .rvv_clk           (regs_clk                ),
+  .vset_vld          (special_regs_vsetvl_dp  ),
+  .vset_avl_x0       (1'b0                    ),
+  .vset_imm_vld      (1'b0                    ),
+  .vset_uimm         (5'b0                    ),
+  .vset_avl          (64'b0                   ),
+  .vset_vtype        (iui_inst_rs2[7:0]       ),
+  .csr_vstart_we     (rtu_cp0_vstart_vld      ),
+  .csr_vxrm_we       (1'b0                    ),
+  .csr_vxsat_we      (1'b0                    ),
+  .csr_vcsr_we       (1'b0                    ),
+  .csr_wdata         ({57'b0, rtu_cp0_vstart[6:0]}),
+  .rvv_vtype_value   (rvv_vtype_value         ),
+  .rvv_vill          (rvv_vill                ),
+  .rvv_vsew          (rvv_vsew                ),
+  .rvv_vlmul         (rvv_vlmul               ),
+  .rvv_vta           (rvv_vta                 ),
+  .rvv_vma           (rvv_vma                 ),
+  .rvv_vl            (rvv_vl                  ),
+  .rvv_vl_value      (rvv_vl_value            ),
+  .rvv_vlmax         (rvv_vlmax               ),
+  .rvv_vset_vl       (rvv_vset_vl             ),
+  .rvv_vtype_illegal (rvv_vtype_illegal       ),
+  .rvv_vstart        (rvv_vstart              ),
+  .rvv_vstart_eq_0   (rvv_vstart_eq_0         ),
+  .rvv_vxrm          (rvv_vxrm                ),
+  .rvv_vxsat         (rvv_vxsat               ),
+  .rvv_vlenb_value   (rvv_vlenb_value         )
+);
 
 //==========================================================
 //                           ICG
@@ -413,6 +471,9 @@ assign cp0_idu_vill        =  iui_vsetvl_bypass ? special_regs_vill : vtype_vill
 assign cp0_idu_vl_zero     =  iui_vsetvl_bypass ? vl_bypass_zero : vl_vl[7:0] == 8'b0 ;
 //assign cp0_idu_vl_zero     =  1'b0;
 assign vl_bypass_zero      = special_vsetvl_illegal || ~|iui_inst_rs2[63:0];
+// Legacy 2-bit views kept for the still-disabled vector decode in the IDU
+// (aq_idu_id_dp DIS_VEC_VLMUL/DIS_VEC_VSEW). They are replaced by the
+// RVV 1.0 8-bit vtype when the vector dispatch format is rebuilt.
 assign cp0_idu_vlmul[1:0]  =  iui_vsetvl_bypass ? iui_vsetvl_data[1:0] : vtype_vlmul[1:0];
 assign cp0_idu_vsew[1:0]   =  iui_vsetvl_bypass ? iui_vsetvl_data[3:2] : vtype_vsew[1:0];
 assign cp0_idu_vstart[6:0] =  iui_vsetvl_bypass ? 7'b0 : vstart_vstart[6:0];

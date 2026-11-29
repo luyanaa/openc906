@@ -42,7 +42,28 @@ limitations under the License.
 // The scalar core keeps misa.V = 0 until the execute/memory side of the
 // RVV unit exists; this block is the control foundation for that work.
 //------------------------------------------------------------------------------
-`include "aq_rvv_cfig.h"
+// Configuration is kept local so the block compiles both standalone and
+// inside the core filelist (iverilog does not resolve quoted includes
+// relative to the source directory). aq_rvv_cfig.h mirrors these values.
+`ifndef AQ_RVV_CFIG_H
+`define AQ_RVV_CFIG_H
+`define RVV_VLEN        128
+`define RVV_VLENB       16
+`define RVV_ELEN        64
+`define RVV_DLEN        64
+`define RVV_VLMAX_MAX   128
+`define RVV_VL_W        8
+`define RVV_VSTART_W    7
+`define RVV_LMUL_W      3
+`define RVV_SEW_W       3
+`define RVV_BEATS_PER_REG 2
+`define RVV_BEATS_MAX     16
+`define RVV_VTYPE_VILL_BIT  63
+`define RVV_VTYPE_VMA_BIT   7
+`define RVV_VTYPE_VTA_BIT   6
+`define RVV_VTYPE_VSEW_LSB  3
+`define RVV_VTYPE_VLMUL_LSB 0
+`endif
 
 module aq_rvv_csr(
   cpurst_b,
