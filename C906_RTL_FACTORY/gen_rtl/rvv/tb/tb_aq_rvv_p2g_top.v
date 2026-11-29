@@ -2,7 +2,7 @@
 module tb_aq_rvv_p2g_top;
 localparam VLEN=128, NBEATS=2, ROW_W=6;
 reg clk,cpurst_b,flush,inst_valid;
-reg [31:0] inst; reg [63:0] pc; reg [63:0] rs1_data; reg rs1_is_x0; reg [4:0] uimm;
+reg [31:0] inst; reg [63:0] pc; reg [63:0] rs1_data; reg rs1_is_x0; reg [4:0] uimm; reg use_cp0_state, cp0_vill; reg [2:0] cp0_vsew,cp0_vlmul; reg [6:0] cp0_vstart; reg [7:0] cp0_vl;
 wire inst_ready,inst_done,inst_exc,busy;
 wire [3:0] exc_cause; wire [63:0] exc_tval,exc_pc;
 reg [3:0] ext_we,ext_rd_en; reg [23:0] ext_wr_row,ext_rd_row; reg [255:0] ext_wr_data; wire [255:0] ext_rd_data;
@@ -12,6 +12,7 @@ integer errors;
 aq_rvv_p2g_top #(.VLEN(VLEN),.NBEATS(NBEATS),.ROW_W(ROW_W)) dut(
  .rvv_clk(clk),.cpurst_b(cpurst_b),.flush(flush),.inst_valid(inst_valid),.inst_ready(inst_ready),
  .inst(inst),.pc(pc),.rs1_data(rs1_data),.rs1_is_x0(rs1_is_x0),.uimm(uimm),
+ .use_cp0_state(use_cp0_state),.cp0_vill(cp0_vill),.cp0_vsew(cp0_vsew),.cp0_vlmul(cp0_vlmul),.cp0_vstart(cp0_vstart),.cp0_vl(cp0_vl),
  .inst_done(inst_done),.inst_exc(inst_exc),.exc_cause(exc_cause),.exc_tval(exc_tval),.exc_pc(exc_pc),.busy(busy),
  .ext_we(ext_we),.ext_wr_row(ext_wr_row),.ext_wr_data(ext_wr_data),
  .ext_rd_en(ext_rd_en),.ext_rd_row(ext_rd_row),.ext_rd_data(ext_rd_data),
@@ -51,6 +52,7 @@ task send; input [31:0] i; input [63:0] p; input [63:0] r; input x0; input [4:0]
 integer i; reg [63:0] got;
 initial begin
  clk=0;cpurst_b=0;flush=0;inst_valid=0;inst=0;pc=0;rs1_data=0;rs1_is_x0=0;uimm=0;
+ use_cp0_state=0;cp0_vill=0;cp0_vsew=0;cp0_vlmul=0;cp0_vstart=0;cp0_vl=0;
  ext_we=0;ext_rd_en=0;ext_wr_row=0;ext_rd_row=0;ext_wr_data=0;ext_v0_we=0;ext_v0_beat=0;ext_v0_data=0;errors=0;
  repeat(3) @(posedge clk); cpurst_b=1; repeat(2) @(posedge clk);
  for(i=0;i<2;i=i+1) begin ext_write(5'd4,i[1:0],64'h0); ext_write(5'd8,i[1:0],64'h0101010101010101);
@@ -67,6 +69,16 @@ initial begin
  send(vaddvx(5'd8,5'd12,5'd4),64'h8000_0008,64'd0,1'b0,5'd0);
  if(!inst_exc || exc_cause!==4'd2 || exc_tval!=={32'b0, vaddvx(5'd8,5'd12,5'd4)} || exc_pc!==64'h8000_0008) begin
    $display("FAIL p2g exc=%b cause=%0d tval=%h pc=%h",inst_exc,exc_cause,exc_tval,exc_pc); errors=errors+1; end
+ // external CP0 state: use vl=8 without a new vsetvli, so only beat 0 executes
+ for(i=0;i<2;i=i+1) ext_write(5'd4,i[1:0],0);
+ use_cp0_state=1; cp0_vill=0; cp0_vsew=3'd0; cp0_vlmul=3'd0; cp0_vstart=7'd0; cp0_vl=8'd8;
+ send(vadd(1'b1,5'd8,5'd12,5'd4),64'h8000_000c,64'd0,1'b0,5'd0);
+ if(!inst_done||inst_exc) begin $display("FAIL ext-state vadd done=%b exc=%b",inst_done,inst_exc); errors=errors+1; end
+ ext_read(5'd4,1'd0,got);
+ if(got!==64'h0303030303030303) begin $display("FAIL ext-state beat0 got=%h",got); errors=errors+1; end
+ ext_read(5'd4,1'd1,got);
+ if(got!==64'h0) begin $display("FAIL ext-state beat1 got=%h",got); errors=errors+1; end
+ use_cp0_state=0;
  if(errors==0) $display("PASS: aq_rvv_p2g_top (P2g-3c)");
  else $display("FAIL: aq_rvv_p2g_top %0d errors",errors);
  $finish;

@@ -10,6 +10,7 @@ integer errors;
 aq_rvv_p2g_core_if #(.VLEN(VLEN),.NBEATS(NBEATS),.ROW_W(ROW_W)) dut(
  .rvv_clk(clk),.cpurst_b(cpurst_b),.flush(flush),.inst_valid(inst_valid),.inst_ready(inst_ready),
  .inst(inst),.pc(pc),.rs1_data(rs1_data),.rs1_is_x0(rs1_is_x0),.uimm(uimm),
+ .use_cp0_state(1'b0),.cp0_vill(1'b0),.cp0_vsew(3'd0),.cp0_vlmul(3'd0),.cp0_vstart(7'd0),.cp0_vl(8'd0),
  .inst_done(inst_done),.trap_valid(trap_valid),.mcause(mcause),.mepc(mepc),.mtval(mtval),.busy(busy),
  .ext_we(ext_we),.ext_wr_row(ext_wr_row),.ext_wr_data(ext_wr_data),
  .ext_rd_en(ext_rd_en),.ext_rd_row(ext_rd_row),.ext_rd_data(ext_rd_data),

@@ -460,9 +460,23 @@ the unit uses its own CSR rather than the exposed CP0 vtype/vl, and
 ready/done/trap are not on the architectural scoreboard.  Unit suite is
 41/41 and full `aq_core` elaborates.
 
-Next: P2g-3d-2b-3c-b (consume CP0 vtype/vl, suppress scalar vector trap,
-connect vector done/trap to scoreboard/RTU); P3 permutation/reduction,
-P4 VLSU, P5 A2 FP wrapper.
+P2g-3d-2b-3c-b-1 made the vector unit consume external CP0 state:
+
+* `aq_rvv_p2g_top` and `aq_rvv_p2g_core_if` accept
+  `use_cp0_state`, `cp0_vill/vsew/vlmul/vstart/vl`;
+* when selected, the decoder and uop mapper use the external CP0
+  vtype/vl instead of the unit's internal CSR;
+* the core vector-unit instance selects external CP0 state;
+* a directed test uses `use_cp0_state=1`, `vl=8` and no new vsetvli;
+  only beat 0 executes, proving the external VL is consumed.
+
+Scalar IDU still traps vectors, the vector unit remains off the
+architectural scoreboard, and CP0 vset execution is still the tied-off
+path.  Unit suite remains 41/41; full `aq_core` elaborates.
+
+Next: P2g-3d-2b-3c-b-2 (suppress scalar vector trap and connect vector
+done/trap to scoreboard/RTU); P3 permutation/reduction, P4 VLSU, P5 A2
+FP wrapper.
 
 ## P2v Arithmetic Datapath Fusion
 
@@ -668,7 +682,7 @@ with integer division/sqrt but the vector integer divider remains the
 parallel `aq_rvv_div`; P2g owns core scheduling, lane/VRF integration
 and the exception path.
 
-* Next: P2g-3d-2b-3c-b.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
+* Next: P2g-3d-2b-3c-b-2.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
   wrapper.
 
 The architectural suite cannot run on the core yet:

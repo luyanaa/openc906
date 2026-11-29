@@ -25,6 +25,12 @@ module aq_rvv_p2g_top #(
     input      [63:0]    rs1_data,
     input                rs1_is_x0,
     input      [4:0]     uimm,
+    input                use_cp0_state,
+    input                cp0_vill,
+    input      [2:0]     cp0_vsew,
+    input      [2:0]     cp0_vlmul,
+    input      [6:0]     cp0_vstart,
+    input      [7:0]     cp0_vl,
     output               inst_done,
     output               inst_exc,
     output     [3:0]     exc_cause,
@@ -69,6 +75,11 @@ module aq_rvv_p2g_top #(
     wire [7:0]  rvv_vl;
     wire [2:0]  rvv_vsew, rvv_vlmul;
     wire [6:0]  rvv_vstart;
+    wire        active_vill  = use_cp0_state ? cp0_vill  : rvv_vill;
+    wire [2:0]  active_vsew  = use_cp0_state ? cp0_vsew  : rvv_vsew;
+    wire [2:0]  active_vlmul = use_cp0_state ? cp0_vlmul : rvv_vlmul;
+    wire [6:0]  active_vstart= use_cp0_state ? cp0_vstart: rvv_vstart;
+    wire [7:0]  active_vl    = use_cp0_state ? cp0_vl    : rvv_vl;
     wire        rvv_vill;
     wire [63:0] rvv_vtype_value;
     wire        vset_vld_h, vset_avl_x0, vset_imm_vld;
@@ -85,8 +96,8 @@ module aq_rvv_p2g_top #(
     wire        vset_run  = (state == S_VSET);
 
     aq_rvv_decd dec(
-        .inst(inst_r), .rvv_vill(rvv_vill), .rvv_vsew(rvv_vsew),
-        .rvv_vlmul(rvv_vlmul), .rvv_vstart(rvv_vstart),
+        .inst(inst_r), .rvv_vill(active_vill), .rvv_vsew(active_vsew),
+        .rvv_vlmul(active_vlmul), .rvv_vstart(active_vstart),
         .cp0_frm(3'd0), .cp0_fs(2'd2), .vec_vld(vec_vld),
         .vec_illegal(vec_illegal), .vec_grp(), .vec_form(vec_form),
         .vec_eu(), .vec_func(), .vec_vset(vec_vset), .vec_vsetvl(vec_vsetvl),
@@ -125,7 +136,7 @@ module aq_rvv_p2g_top #(
     aq_rvv_uop_map map(
         .form(vec_form), .funct6(w_funct6), .vm(w_vm),
         .vs2(w_vs2), .vs1(w_vs1), .vd(w_vd),
-        .vsew(rvv_vsew), .vlmul(rvv_vlmul), .vl(rvv_vl), .vstart(rvv_vstart),
+        .vsew(active_vsew), .vlmul(active_vlmul), .vl(active_vl), .vstart(active_vstart),
         .supported(uop_supported), .uop_op(uop_op), .uop_sew(uop_sew),
         .uop_vlmul(uop_vlmul), .uop_vl(uop_vl), .uop_vstart(uop_vstart),
         .uop_vm(uop_vm), .uop_vd(uop_vd), .uop_vs2(uop_vs2),
