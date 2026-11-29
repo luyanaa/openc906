@@ -262,8 +262,27 @@ normalization/rounding and the FMA wide accumulate are P2v-3b.  The
 FP64 FMA internal alignment/accumulate path remains wider than 128 bits
 and will be a dedicated wide path, not forced into the integer CSA.
 
-* Next: P2v-3b FP normalize/round and wide FMA accumulation, P2v-4
-  shared divide/sqrt; P2u-2 operand collector / v0 shadow and P2u-3
+P2v-3b-1 implemented the dedicated wide normalize/GRS primitives for
+the FP FMA path, deliberately outside the 64/128-bit integer networks:
+
+* `aq_rvv_lzc_wide.v` (parameter W): leading zero/one count up to the
+  dedicated FP internal width; FP64 uses W=162, FP32 W=72.
+* `aq_rvv_align_wide.v` (parameter W): right alignment with sticky or
+  left normalization; shift >= W saturates.
+* `aq_rvv_add_wide.v` (parameter W): wide add/sub; for sub, the carry
+  output is the no-borrow indicator.
+* `aq_rvv_norm_wide.v` (W, P): normalizes to a P+1-bit significand and
+  emits guard/round/sticky plus the exponent adjustment; P=53 for FP64,
+  P=24 for FP32.  The P2v-2 `aq_rvv_round_inc` consumes the GRS and the
+  shared 64-bit adder performs the rounding increment.
+
+This is the wide normalize/round half of P2v-3b.  The wide FMA alignment
+and accumulation (product + addend, cancellation, exponent/special-case
+handling, final pack) remain P2v-3b-2; FP exponent/NaN/Inf and the full
+A2 wrapper remain dedicated/P5.
+
+* Next: P2v-3b-2 wide FMA align/accumulate and pack, P2v-4 shared
+  divide/sqrt; P2u-2 operand collector / v0 shadow and P2u-3
   128-bit-word RF; then P2g integration.  P3 permutation/reduction, P4
   VLSU, P5 A2 FP wrapper.
 

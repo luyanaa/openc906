@@ -52,6 +52,10 @@ ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_res_profile.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_lzc.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_sig_align.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_round_inc.v
+${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_lzc_wide.v
+${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_align_wide.v
+${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_add_wide.v
+${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_norm_wide.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_prod_asm.v
 ${CODE_BASE_PATH}/gen_rtl/cpu/rtl/aq_cpuio_top.v
 ${CODE_BASE_PATH}/gen_rtl/lsu/rtl/aq_dcache_data_array.v
