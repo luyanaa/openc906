@@ -15,6 +15,9 @@ limitations under the License.
 
 // &Depend("cpu_cfig.h"); @27
 // &Depend("aq_idu_cfig.h"); @28
+`ifndef FUNC_WIDTH
+`include "aq_idu_cfig.h"
+`endif
 // &ModuleBeg; @29
 module aq_idu_id_decd(
   cp0_idu_cskyee,
@@ -44,8 +47,8 @@ input   [1  :0]  cp0_idu_vs;
 input   [6  :0]  cp0_idu_vstart;                 
 input   [1  :0]  cp0_yy_priv_mode;               
 input   [31 :0]  dp_decd_inst;                   
-input   [1  :0]  dp_decd_vlmul;                  
-input   [1  :0]  dp_decd_vsew;                   
+input   [2  :0]  dp_decd_vlmul;                  
+input   [2  :0]  dp_decd_vsew;                   
 input            rtu_yy_xx_dbgon;                
 output  [264:0]  decd_dp_inst_data;              
 
@@ -130,6 +133,44 @@ reg              decd_perf_src2_vld;
 reg              decd_perf_srcf1_vld;            
 reg              decd_perf_srcf2_vld;            
 wire             decd_vec_illegal;               
+wire             vec_vld;                        
+wire             vec_illegal;                    
+wire [3:0]       vec_grp;                        
+wire [2:0]       vec_form;                       
+wire [9:0]       vec_eu;                         
+wire [19:0]      vec_func;                       
+wire             vec_is_vset;                    
+wire             vec_vsetvl;                     
+wire             vec_vset_imm;                   
+wire             vec_imm_zero;                   
+wire             vec_vm;                         
+wire [4:0]       vec_vd;                         
+wire [4:0]       vec_vs1;                        
+wire [4:0]       vec_vs2;                        
+wire [2:0]       vec_width;                      
+wire [2:0]       vec_nf;                         
+wire [1:0]       vec_mop;                        
+wire             vec_mew;                        
+wire             vec_ff;                         
+wire [4:0]       vec_lumop;                      
+wire             vec_dstv_vld;                   
+wire             vec_dstv_late_vld;              
+wire             vec_dste_vld;                   
+wire             vec_dst0_vld;                   
+wire             vec_dstf_vld;                   
+wire             vec_srcv0_vld;                  
+wire             vec_srcv1_vld;                  
+wire             vec_srcv2_vld;                  
+wire             vec_srcvm_vld;                  
+wire [4:0]       vec_srcv0_reg;                  
+wire [4:0]       vec_srcv1_reg;                  
+wire [4:0]       vec_srcv2_reg;                  
+wire             vec_src0_vld;                   
+wire             vec_src1_vld;                   
+wire             vec_src1_imm_vld;               
+wire             vec_srcf1_vld;                  
+wire             vec_lsu_load;                   
+wire             vec_lsu_store;                  
 reg              x_decd_dst0_vld;                
 reg              x_decd_dst1_vld;                
 reg              x_decd_dste_vld;                
@@ -176,9 +217,7 @@ wire             decd_flsu_illegal;
 wire             decd_fp0_sel;                   
 wire             decd_fp1_sel;                   
 wire             decd_fp_illegal;                
-wire             decd_fp_rounding_illegal;       
 wire             decd_fp_sel;                    
-wire             decd_fs_illegal;                
 wire             decd_i_illegal;                 
 wire             decd_inst_cls;                  
 wire             decd_inst_cls_sp;               
@@ -219,14 +258,10 @@ wire             decd_lsr_src3_imm_vld;
 wire             decd_lsu_illegal;               
 wire             decd_memidx_base_upd;           
 wire             decd_memidx_illegal;            
-wire    [8  :0]  decd_ovlp_ill;                  
-wire             decd_ovlp_illegal;              
-wire    [2  :0]  decd_ovlp_illegal_type;         
 wire    [5  :0]  decd_sel;                       
-wire    [3  :0]  decd_size_ill_case;             
 wire    [4  :0]  decd_src0_reg;                  
 wire             decd_src1_imm_c_branch_mask;    
-wire    [13 :0]  decd_src1_imm_sel;              
+wire    [15 :0]  decd_src1_imm_sel;              
 wire    [4  :0]  decd_src1_reg;                  
 wire             decd_src2_16bit_mask;           
 wire    [6  :0]  decd_src2_imm_sel;              
@@ -237,43 +272,13 @@ wire    [63 :0]  decd_src2_inst32_jal_imm;
 wire    [4  :0]  decd_src2_reg;                  
 wire             decd_srcv0_srcv1_switch;        
 wire             decd_srcv1_srcv2_switch;        
-wire             decd_start_illegal;             
-wire             decd_vec_inst;                  
-wire             decd_vec_opcfg;                 
-wire             decd_vec_opfv;                  
-wire             decd_vec_opfvf;                 
-wire             decd_vec_opfvv;                 
-wire             decd_vec_opiv;                  
-wire             decd_vec_opivi;                 
-wire             decd_vec_opivv;                 
-wire             decd_vec_opivx;                 
-wire             decd_vec_opmv;                  
-wire             decd_vec_opmvv;                 
-wire             decd_vec_opmvx;                 
-wire             decd_vec_opvx;                  
-wire             decd_vfunary0_vld;              
-wire             decd_vfunary0_vld_narr;         
-wire             decd_vfunary0_vld_norm;         
-wire             decd_vfunary0_vld_wide;         
-wire             decd_vill_illegal;              
-wire             decd_vlsu_illegal;              
-wire             decd_vmunary0_vld;              
-wire             decd_vreg_dst_norm;             
-wire    [4  :0]  decd_vreg_ill;                  
-wire    [2  :0]  decd_vreg_illegal_type;         
-wire             decd_vreg_src0_norm;            
-wire             decd_vreg_src1_norm;            
-wire             decd_vs_illegal;                
 wire    [31 :0]  dp_decd_inst;                   
-wire    [1  :0]  dp_decd_vlmul;                  
-wire    [1  :0]  dp_decd_vsew;                   
-wire             fcvt_f_x_narrow_il;             
-wire             fcvt_f_x_widden;                
+wire    [2  :0]  dp_decd_vlmul;                  
+wire    [2  :0]  dp_decd_vsew;                   
 wire             fp_dynamic_rounding_illegal;    
 wire             fp_fs_illegal;                  
 wire             fp_static_rounding_illegal;     
 wire             rtu_yy_xx_dbgon;                
-wire             vec_mfvr_inst;                  
 wire    [19 :0]  vfcvt_func;                     
 wire    [5  :0]  x_decd_dst0_reg;                
 wire    [5  :0]  x_decd_dst1_reg;                
@@ -287,19 +292,19 @@ wire    [5  :0]  x_decd_src1_reg;
 wire    [5  :0]  x_decd_src2_reg;                
 wire    [4  :0]  x_decd_srcf0_reg;               
 wire    [4  :0]  x_decd_srcf1_reg;               
-wire             x_decd_srcvm_vld;               
+reg              x_decd_srcvm_vld;               
 wire    [3  :0]  x_decd_vec_split_type;          
 wire    [31 :0]  x_inst;                         
-wire    [1  :0]  x_vlmul;                        
-wire    [1  :0]  x_vsew;                         
+wire    [2  :0]  x_vlmul;                        
+wire    [2  :0]  x_vsew;                         
 
 
 //==========================================================
 //                      Input Data
 //==========================================================
 assign x_inst[31:0] = dp_decd_inst[31:0];
-assign x_vsew[1:0]  = dp_decd_vsew[1:0];
-assign x_vlmul[1:0] = dp_decd_vlmul[1:0];
+assign x_vsew[2:0]  = dp_decd_vsew[2:0];
+assign x_vlmul[2:0] = dp_decd_vlmul[2:0];
 
 //==========================================================
 //                      Output Data
@@ -456,7 +461,13 @@ assign decd_src1_imm_sel[12]  = x_inst[6:0] == 7'b0001011
                                 && x_inst[14:13] == 2'b10 
                                 && x_inst[27];
 // vector opivi
-assign decd_src1_imm_sel[13]  = decd_inst_vec && decd_vec_opivi;
+// vector OPIVI: 5-bit sign-extended immediate (inst[19:15])
+assign decd_src1_imm_sel[13]  = decd_inst_vec && (x_inst[14:12] == 3'b011) &&
+                                !vec_vset_imm && !vec_imm_zero;
+// vsetivli: 5-bit zero-extended uimm AVL
+assign decd_src1_imm_sel[14]  = decd_inst_vec && vec_vset_imm;
+// OPIVI gather/slide/shift amounts are zero-extended
+assign decd_src1_imm_sel[15]  = decd_inst_vec && vec_imm_zero;
 
 //16 bit branch mask
 assign decd_src1_imm_c_branch_mask = (x_inst[15:14] == 2'b11) ||
@@ -473,30 +484,26 @@ assign decd_caddi4spn_src1_imm[9:0] = {x_inst[10:7],x_inst[12:11],
                                        x_inst[5], x_inst[6],2'b0};
 
 // &CombBeg; @175
-always @( x_inst[3:2]
-       or decd_src1_imm_c_branch_mask
-       or x_inst[31:2]
-       or decd_caddisp_src1_imm[9:0]
-       or decd_src1_imm_sel[13:0]
-       or decd_caddi4spn_src1_imm[9:0])
+always @(*)
 begin
-  case(decd_src1_imm_sel[13:0])
-    14'h01  : x_decd_src1_imm[63:0] = {{32{x_inst[31]}}, x_inst[31:12], 12'b0};
-    14'h02  : x_decd_src1_imm[63:0] = {{52{x_inst[31]}},x_inst[31:20]};
-    14'h04  : x_decd_src1_imm[63:0] = {{58{x_inst[12]}},
+  case(decd_src1_imm_sel[15:0])
+    16'h01  : x_decd_src1_imm[63:0] = {{32{x_inst[31]}}, x_inst[31:12], 12'b0};
+    16'h02  : x_decd_src1_imm[63:0] = {{52{x_inst[31]}},x_inst[31:20]};
+    16'h04  : x_decd_src1_imm[63:0] = {{58{x_inst[12]}},
                                            x_inst[12],x_inst[6:2]} & {64{!decd_src1_imm_c_branch_mask}};
-    14'h08  : x_decd_src1_imm[63:0] = {{54{decd_caddisp_src1_imm[9]}},
+    16'h08  : x_decd_src1_imm[63:0] = {{54{decd_caddisp_src1_imm[9]}},
                                            decd_caddisp_src1_imm[9:0]};
-    14'h10  : x_decd_src1_imm[63:0] = {54'b0, decd_caddi4spn_src1_imm[9:0]};
-    14'h20  : x_decd_src1_imm[63:0] = {{53{x_inst[31]}}, x_inst[30:25], x_inst[11:7]};
-    14'h40  : x_decd_src1_imm[63:0] = {56'b0, x_inst[3:2],x_inst[12],x_inst[6:4],2'b0};
-    14'h80  : x_decd_src1_imm[63:0] = {57'b0, x_inst[5],x_inst[12:10],x_inst[6],2'b0};
-    14'h100 : x_decd_src1_imm[63:0] = {56'b0, x_inst[8:7], x_inst[12:9], 2'b0};
-    14'h200 : x_decd_src1_imm[63:0] = {56'b0, x_inst[6:5], x_inst[12:10], 3'b0};
-    14'h400 : x_decd_src1_imm[63:0] = {55'b0, x_inst[4:2], x_inst[12], x_inst[6:5],3'b0};
-    14'h800 : x_decd_src1_imm[63:0] = {55'b0, x_inst[9:7], x_inst[12:10], 3'b0};
-    14'h1000: x_decd_src1_imm[63:0] = {{59{x_inst[24]}}, x_inst[24:20]} << x_inst[26:25];
-    14'h2000: x_decd_src1_imm[63:0] = {59'b0, x_inst[19:15]};
+    16'h10  : x_decd_src1_imm[63:0] = {54'b0, decd_caddi4spn_src1_imm[9:0]};
+    16'h20  : x_decd_src1_imm[63:0] = {{53{x_inst[31]}}, x_inst[30:25], x_inst[11:7]};
+    16'h40  : x_decd_src1_imm[63:0] = {56'b0, x_inst[3:2],x_inst[12],x_inst[6:4],2'b0};
+    16'h80  : x_decd_src1_imm[63:0] = {57'b0, x_inst[5],x_inst[12:10],x_inst[6],2'b0};
+    16'h100 : x_decd_src1_imm[63:0] = {56'b0, x_inst[8:7], x_inst[12:9], 2'b0};
+    16'h200 : x_decd_src1_imm[63:0] = {56'b0, x_inst[6:5], x_inst[12:10], 3'b0};
+    16'h400 : x_decd_src1_imm[63:0] = {55'b0, x_inst[4:2], x_inst[12], x_inst[6:5],3'b0};
+    16'h800 : x_decd_src1_imm[63:0] = {55'b0, x_inst[9:7], x_inst[12:10], 3'b0};
+    16'h2000: x_decd_src1_imm[63:0] = {{59{x_inst[19]}}, x_inst[19:15]};
+    16'h4000: x_decd_src1_imm[63:0] = {59'b0, x_inst[19:15]};
+    16'h8000: x_decd_src1_imm[63:0] = {59'b0, x_inst[19:15]};
     default : x_decd_src1_imm[63:0] = {64{1'bx}};
   endcase
 // &CombEnd; @195
@@ -895,7 +902,7 @@ assign decd_memidx_base_upd = (x_inst[6:0] == 7'b0001011) && (x_inst[14:12] == 3
                              || (x_inst[31:27] == 5'b11011)); // th.lwuia
 assign decd_memidx_illegal  = decd_memidx_base_upd && (x_inst[11:7] == x_inst[19:15]);
 
-assign decd_lsu_illegal = decd_flsu_illegal || decd_vlsu_illegal || decd_memidx_illegal;
+assign decd_lsu_illegal = decd_flsu_illegal || decd_memidx_illegal;
 
 // &CombBeg; @562
 // &CombEnd; @573
@@ -905,7 +912,6 @@ assign decd_lsu_illegal = decd_flsu_illegal || decd_vlsu_illegal || decd_memidx_
 // &CombEnd; @600
 // &CombBeg; @602
 // &CombEnd; @609
-assign decd_vlsu_illegal = 1'b0;
 
 //----------------------------------------------------------
 //                 FP Illegal Instruction
@@ -945,7 +951,7 @@ assign x_decd_illegal = decd_32_illegal    && decd_sel[0]
                      || decd_fp_illegal    && decd_sel[2]
                      || decd_cache_illegal && decd_sel[3]
                      || decd_perf_illegal  && decd_sel[4]
-                     || decd_vec_illegal
+                     || decd_vec_illegal   && decd_sel[5]
                      || decd_debug_illegal && rtu_yy_xx_dbgon;
 
 //==========================================================
@@ -971,8 +977,8 @@ assign decd_sel[0] = decd_length
                      && !decd_sel[5];
 //16 bits
 assign decd_sel[1] = !decd_length;
-//fp
-assign decd_sel[2] = decd_fp_sel;
+//fp -- vector loads/stores share 0x07/0x27 and win by width encoding
+assign decd_sel[2] = decd_fp_sel && !decd_sel[5];
 //cache
 assign decd_sel[3] = ({x_inst[31:26],x_inst[14:0]}
                      == 21'b000000_000_00000_0001011)
@@ -981,69 +987,16 @@ assign decd_sel[3] = ({x_inst[31:26],x_inst[14:0]}
 assign decd_sel[4] = (x_inst[6:0] == 7'b0001011)
                      && (x_inst[14:12] != 3'b000)
                      && cp0_idu_cskyee;
-//vector -- still gated off: there is no VPU datapath behind the dispatch
-//port yet, and with misa.V=0 every vector op traps in decd_vec_illegal
-//(see the vector decode block below). Re-enable together with misa.V.
-assign decd_sel[5] = 1'b0;
+//vector: aq_rvv_decd claims 0x57, and 0x07/0x27 only for the vector
+//width encodings (000/101/110/111); scalar FLH/FLW/FLD/FLQ stay in the
+//FP decode.
+assign decd_sel[5] = decd_inst_vec;
 
 // &CombBeg; @750
-always @( decd_32_srcv2_vld
-       or x_inst[14:12]
-       or decd_32_srcv1_vld
-       or decd_perf_srcf1_vld
-       or decd_cache_eu[9:0]
-       or decd_lsr_src3_imm[1:0]
-       or decd_32_src0_vld
-       or decd_32_func[19:0]
-       or decd_perf_src2_vld
-       or decd_32_dst0_vld
-       or decd_perf_src1_imm_vld
-       or decd_fp_dst0_vld
-       or decd_perf_dst1_vld
-       or decd_fp_srcf0_vld
-       or decd_32_dste_vld
-       or decd_16_eu[9:0]
-       or decd_fp_srcf1_vld
-       or decd_fp_dste_vld
-       or decd_perf_eu[9:0]
-       or decd_16_src1_imm_vld
-       or decd_sel[5:0]
-       or decd_32_srcv0_vld
-       or decd_cache_src0_vld
-       or decd_16_src1_vld
-       or decd_32_src2_vld
-       or decd_16_dst0_vld
-       or decd_perf_src0_vld
-       or decd_32_srcf0_vld
-       or decd_16_src2_imm_vld
-       or decd_32_src2_imm_vld
-       or decd_16_src2_vld
-       or decd_16_srcf2_vld
-       or decd_cache_func[19:0]
-       or decd_32_eu[9:0]
-       or decd_fp_src1_vld
-       or decd_perf_src1_vld
-       or decd_fp_func[19:0]
-       or decd_32_dstf_vld
-       or decd_fp_srcf2_vld
-       or decd_32_dstv_vld
-       or decd_perf_func[19:0]
-       or decd_fp_dstf_vld
-       or decd_32_src1_imm_vld
-       or decd_perf_dstf_vld
-       or decd_perf_src2_imm_vld
-       or decd_16_srcf1_vld
-       or decd_perf_srcf2_vld
-       or decd_16_func[19:0]
-       or decd_16_dstf_vld
-       or decd_fp_src0_vld
-       or decd_32_src1_vld
-       or decd_32_srcf2_vld
-       or decd_32_srcf1_vld
-       or decd_fp_eu[9:0]
-       or decd_perf_dst0_vld
-       or decd_16_src0_vld)
+always @(*)
 begin
+  // vector-only side band (all other classes drive it low)
+  x_decd_srcvm_vld = 1'b0;
   case(decd_sel[5:0])
     6'h1: begin
       x_decd_eu[`EU_WIDTH-1:0]     = decd_32_eu[`EU_WIDTH-1:0];
@@ -1151,6 +1104,30 @@ begin
       x_decd_srcv0_vld             = 1'b0;
       x_decd_srcv1_vld             = 1'b0;
       x_decd_srcv2_vld             = 1'b0;
+    end
+    6'h20: begin
+      x_decd_eu[`EU_WIDTH-1:0]     = vec_eu[`EU_WIDTH-1:0];
+      x_decd_func[`FUNC_WIDTH-1:0] = vec_is_vset
+                                   ? (vec_vsetvl ? `FUNC_VSETVL : `FUNC_VSETVLI)
+                                   : vec_func[`FUNC_WIDTH-1:0];
+      x_decd_dst0_vld              = vec_dst0_vld;
+      x_decd_dst1_vld              = 1'b0;
+      x_decd_dstf_vld              = vec_dstf_vld;
+      x_decd_dstv_late_vld         = vec_dstv_late_vld;
+      x_decd_dstv_vld              = vec_dstv_vld;
+      x_decd_dste_vld              = vec_dste_vld;
+      x_decd_src0_vld              = vec_src0_vld;
+      x_decd_src1_vld              = vec_src1_vld;
+      x_decd_src1_imm_vld          = vec_src1_imm_vld;
+      x_decd_src2_vld              = 1'b0;
+      x_decd_src2_imm_vld          = 1'b0;
+      x_decd_srcf0_vld             = 1'b0;
+      x_decd_srcf1_vld             = vec_srcf1_vld;
+      x_decd_srcf2_vld             = 1'b0;
+      x_decd_srcv0_vld             = vec_srcv0_vld;
+      x_decd_srcv1_vld             = vec_srcv1_vld;
+      x_decd_srcv2_vld             = vec_srcv2_vld;
+      x_decd_srcvm_vld             = vec_srcvm_vld;
     end
     default: begin
       x_decd_eu[`EU_WIDTH-1:0]     = {`EU_WIDTH{1'bx}};
@@ -3669,74 +3646,91 @@ end
 
 
 //==========================================================
-//     Vector decode -- RVV 1.0 (replaces the 0.7.1 shell)
+//     Vector decode -- RVV 1.0
 //==========================================================
-// The old block here decoded vectors with a 10-bit {funct6,bit} key and
-// carried its own vlmul/vsew widen-narrow table, vred class, register
-// overlap check, vstart/vill trap table and a vm/nf field layout that
-// belongs to 0.7.1.  RVV 1.0 changed all of it (vm is bit25 for every
-// format, nf/mew/mop live at 31:26 for memory ops, vset* moved into
-// funct3=111), so the shell is deleted rather than patched: aq_rvv_decd
-// holds the legal-encoding table and this file only keeps the thin
-// aliases other blocks still reference.
-wire         vec_vld;
-wire         vec_illegal;
-wire         vec_vm;
-wire [3:0]   vec_grp;
-wire [5:0]   vec_funct6;
-
+// aq_rvv_decd owns the whole RVV 1.0 instruction table: operand form,
+// vset*, loads/stores (including whole-register and mask forms), the
+// architectural read/write set, EU class, canonical micro-op, and the
+// reserved-encoding / alignment / overlap / SEW-LMUL / FP-state rules.
+//
+// Trap rule: a reserved encoding or an unsupported vtype is illegal;
+// vset*, whole-register loads/stores and vmv<nr>r are independent of
+// vtype and stay legal when vill=1.  While misa.V is hardwired 0 the
+// IDU still traps every vector opcode (RVV_MISA_V_EN is the cut-over).
+// mstatus.VS=Off traps all vector instructions, including vset*.
 aq_rvv_decd u_aq_rvv_decd (
     .inst         (x_inst[31:0]),
     .rvv_vill     (cp0_idu_vill),
+    .rvv_vsew     (x_vsew[2:0]),
+    .rvv_vlmul    (x_vlmul[2:0]),
+    .rvv_vstart   (cp0_idu_vstart[6:0]),
+    .cp0_frm      (cp0_idu_frm[2:0]),
+    .cp0_fs       (cp0_idu_fs[1:0]),
     .vec_vld      (vec_vld),
     .vec_illegal  (vec_illegal),
     .vec_grp      (vec_grp),
-    .vec_funct6   (vec_funct6),
+    .vec_form     (vec_form),
+    .vec_eu       (vec_eu),
+    .vec_func     (vec_func),
+    .vec_vset     (vec_is_vset),
+    .vec_vsetvl   (vec_vsetvl),
+    .vec_vset_imm (vec_vset_imm),
+    .vec_imm_zero (vec_imm_zero),
     .vec_vm       (vec_vm),
-    .vec_vd       (),
-    .vec_vs1      (),
-    .vec_vs2      (),
-    .vec_width    (),
-    .vec_nf       (),
-    .vec_mop      (),
-    .vec_mew      (),
-    .vec_ff       ()
+    .vec_vd       (vec_vd),
+    .vec_vs1      (vec_vs1),
+    .vec_vs2      (vec_vs2),
+    .vec_width    (vec_width),
+    .vec_nf       (vec_nf),
+    .vec_mop      (vec_mop),
+    .vec_mew      (vec_mew),
+    .vec_ff       (vec_ff),
+    .vec_lumop    (vec_lumop),
+    .vec_dstv_vld (vec_dstv_vld),
+    .vec_dstv_late_vld (vec_dstv_late_vld),
+    .vec_dste_vld (vec_dste_vld),
+    .vec_dst0_vld (vec_dst0_vld),
+    .vec_dstf_vld (vec_dstf_vld),
+    .vec_srcv0_vld(vec_srcv0_vld),
+    .vec_srcv1_vld(vec_srcv1_vld),
+    .vec_srcv2_vld(vec_srcv2_vld),
+    .vec_srcvm_vld(vec_srcvm_vld),
+    .vec_srcv0_reg(vec_srcv0_reg),
+    .vec_srcv1_reg(vec_srcv1_reg),
+    .vec_srcv2_reg(vec_srcv2_reg),
+    .vec_src0_vld (vec_src0_vld),
+    .vec_src1_vld (vec_src1_vld),
+    .vec_src1_imm_vld(vec_src1_imm_vld),
+    .vec_srcf1_vld(vec_srcf1_vld),
+    .vec_lsu_load (vec_lsu_load),
+    .vec_lsu_store(vec_lsu_store)
 );
 
-assign decd_inst_vec  = vec_vld;
-assign decd_vec_inst  = vec_vld;
-assign decd_vec_opivv = (vec_grp == 4'd3);
-assign decd_vec_opivx = (vec_grp == 4'd4);
-assign decd_vec_opivi = (vec_grp == 4'd5);
-assign decd_vec_opmvv = (vec_grp == 4'd6);
-assign decd_vec_opmvx = (vec_grp == 4'd7);
-assign decd_vec_opfvv = (vec_grp == 4'd8);
-assign decd_vec_opfvf = (vec_grp == 4'd9);
-assign decd_vec_opcfg = (vec_grp <= 4'd2);
-assign decd_vec_opiv  = decd_vec_opivv || decd_vec_opivx || decd_vec_opivi;
-assign decd_vec_opmv  = decd_vec_opmvv || decd_vec_opmvx;
-assign decd_vec_opfv  = decd_vec_opfvv || decd_vec_opfvf;
-assign decd_vec_opvx  = decd_vec_opivx || decd_vec_opmvx;
+assign decd_inst_vec = vec_vld;
 
-// Trap rule (spec 1.0 sec. "Vector Instruction Execution"): a reserved
-// encoding or vill=1 is illegal; vl=0 is a defined no-op, so the old
-// decd_vec_nop mux trick (and its cp0_idu_vl_zero dependency) is dropped.
-// `define RVV_MISA_V_EN   // uncomment once misa.V is writable
-// misa.V is hardwired 0 (aq_cp0_info_csr.v) until the VPU datapath exists,
-// so every recognised vector op must raise illegal-instruction. When misa.V
-// becomes writable drop the define and only real erratum/encoding faults
-// trap (vec_illegal already covers reserved funct6/funct3 and vill).
+// mstatus.VS=Off makes every vector instruction illegal, including vset*.
+wire vec_trap = vec_illegal || (cp0_idu_vs[1:0] == 2'b00);
+
+// misa.V is hardwired 0 until the RVV 1.0 execute/memory datapath exists.
+// Defining RVV_MISA_V_EN (and making misa.V writable) switches to the
+// architectural trap set only.
+//`define RVV_MISA_V_EN
 `ifdef RVV_MISA_V_EN
-assign decd_vec_illegal = vec_illegal;
+assign decd_vec_illegal = vec_trap;
 `else
 assign decd_vec_illegal = vec_vld;
 `endif
 
-// Vector register indices: vs2/vs1/vs3 sit in the same bit positions as
-// the scalar fields they alias, so only the operand form decides.
-assign x_decd_srcv0_reg[4:0] = decd_inst_vec ? x_inst[24:20] : x_decd_srcf0_reg[4:0];
-assign x_decd_srcv1_reg[4:0] = decd_inst_vec ? x_inst[19:15] : x_decd_srcf1_reg[4:0];
-assign x_decd_srcv2_reg[4:0] = decd_inst_vec ? x_inst[11:7]  : x_decd_srcf2_reg[4:0];
+// Architectural vector register fields.  vs2/vs1 are in the same bit
+// positions as the scalar fields; the decoder supplies the actual
+// operand register for the accumulator/merge third source.
+assign x_decd_dstv_reg[4:0] = x_inst[11:7];
+assign x_decd_srcv0_reg[4:0] = decd_inst_vec ? vec_srcv0_reg[4:0]
+                                             : x_decd_srcf0_reg[4:0];
+assign x_decd_srcv1_reg[4:0] = decd_inst_vec ? vec_srcv1_reg[4:0]
+                                             : x_decd_srcf1_reg[4:0];
+assign x_decd_srcv2_reg[4:0] = decd_inst_vec ? vec_srcv2_reg[4:0]
+                                             : x_decd_srcf2_reg[4:0];
 
 //================================================
 //        assertion

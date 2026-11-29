@@ -140,8 +140,8 @@ module aq_idu_id_dp(
 
 // &Ports; @29
 input            cp0_idu_icg_en;                  
-input   [1  :0]  cp0_idu_vlmul;                   
-input   [1  :0]  cp0_idu_vsew;                    
+input   [2  :0]  cp0_idu_vlmul;                   
+input   [2  :0]  cp0_idu_vsew;                    
 input            cp0_yy_clk_en;                   
 input            ctrl_dp_dis_int_inst_gateclk_vld; 
 input            ctrl_dp_dis_vec_inst_gateclk_vld; 
@@ -202,8 +202,8 @@ output           dp_ctrl_src0_fwd_vld;
 output           dp_ctrl_src1_fwd_vld;            
 output           dp_ctrl_src2_fwd_vld;            
 output  [31 :0]  dp_decd_inst;                    
-output  [1  :0]  dp_decd_vlmul;                   
-output  [1  :0]  dp_decd_vsew;                    
+output  [2  :0]  dp_decd_vlmul;                   
+output  [2  :0]  dp_decd_vsew;                    
 output  [5  :0]  dp_gpr_src0_reg;                 
 output  [5  :0]  dp_gpr_src1_reg;                 
 output  [5  :0]  dp_gpr_src2_reg;                 
@@ -270,8 +270,8 @@ reg     [179:0]  ex1_vec_inst_data;
 
 // &Wires; @31
 wire             cp0_idu_icg_en;                  
-wire    [1  :0]  cp0_idu_vlmul;                   
-wire    [1  :0]  cp0_idu_vsew;                    
+wire    [2  :0]  cp0_idu_vlmul;                   
+wire    [2  :0]  cp0_idu_vsew;                    
 wire             cp0_yy_clk_en;                   
 wire             ctrl_dp_dis_int_inst_gateclk_vld; 
 wire             ctrl_dp_dis_vec_inst_gateclk_vld; 
@@ -300,8 +300,8 @@ wire             dp_ctrl_src0_fwd_vld;
 wire             dp_ctrl_src1_fwd_vld;            
 wire             dp_ctrl_src2_fwd_vld;            
 wire    [31 :0]  dp_decd_inst;                    
-wire    [1  :0]  dp_decd_vlmul;                   
-wire    [1  :0]  dp_decd_vsew;                    
+wire    [2  :0]  dp_decd_vlmul;                   
+wire    [2  :0]  dp_decd_vsew;                    
 wire    [310:0]  dp_dis_int_inst_data;            
 wire    [179:0]  dp_dis_vec_inst_data;            
 wire             dp_ex1_src0_match_wb0;           
@@ -443,8 +443,8 @@ wire    [6  :0]  wbt_ctrl_src2_info;
 //                   Decoder Input
 //----------------------------------------------------------
 assign dp_decd_inst[31:0] = ifu_idu_id_inst[31:0];
-assign dp_decd_vsew[1:0]  = cp0_idu_vsew[1:0];
-assign dp_decd_vlmul[1:0] = cp0_idu_vlmul[1:0];
+assign dp_decd_vsew[2:0]  = cp0_idu_vsew[2:0];
+assign dp_decd_vlmul[2:0] = cp0_idu_vlmul[2:0];
 
 //----------------------------------------------------------
 //                    Split Input
@@ -468,8 +468,8 @@ assign dp_dis_int_inst_data[`DIS_INT_OPCODE:`DIS_INT_OPCODE-31]        = dp_id_i
 assign dp_dis_int_inst_data[`DIS_INT_FUNC:`DIS_INT_FUNC-`FUNC_WIDTH+1] = dp_id_inst_data[`IDU_FUNC:`IDU_FUNC-`FUNC_WIDTH+1];
 assign dp_dis_int_inst_data[`DIS_INT_LENGTH]                           = dp_id_inst_data[`IDU_LENGTH];
 assign dp_dis_int_inst_data[`DIS_INT_SPLIT]                            = dp_id_inst_data[`IDU_SPLIT];
-assign dp_dis_int_inst_data[`DIS_INT_VLMUL:`DIS_INT_VLMUL-1]           = cp0_idu_vlmul[1:0];
-assign dp_dis_int_inst_data[`DIS_INT_VSEW:`DIS_INT_VSEW-1]             = cp0_idu_vsew[1:0];
+assign dp_dis_int_inst_data[`DIS_INT_VLMUL:`DIS_INT_VLMUL-1]           = cp0_idu_vlmul[1:0]; // legacy VPU view
+assign dp_dis_int_inst_data[`DIS_INT_VSEW:`DIS_INT_VSEW-1]             = cp0_idu_vsew[1:0];  // legacy VPU view
 
 assign dp_dis_int_inst_data[`DIS_INT_DST0_REG:`DIS_INT_DST0_REG-5]     = dp_id_inst_data[`IDU_DST0_REG:`IDU_DST0_REG-5];
 assign dp_dis_int_inst_data[`DIS_INT_DST1_REG:`DIS_INT_DST1_REG-5]     = dp_id_inst_data[`IDU_DST1_REG:`IDU_DST1_REG-5];
@@ -483,8 +483,8 @@ assign dp_dis_int_inst_data[`DIS_INT_SRC2_REG:`DIS_INT_SRC2_REG-5]     = dp_id_i
 assign dp_dis_vec_inst_data[`DIS_VEC_FUNC:`DIS_VEC_FUNC-`FUNC_WIDTH+1] = dp_id_inst_data[`IDU_FUNC:`IDU_FUNC-`FUNC_WIDTH+1];
 assign dp_dis_vec_inst_data[`DIS_VEC_EU:`DIS_VEC_EU-`EU_WIDTH+1]       = dp_id_inst_data[`IDU_EU:`IDU_EU-`EU_WIDTH+1];
 assign dp_dis_vec_inst_data[`DIS_VEC_SPLIT_TYPE:`DIS_VEC_SPLIT_TYPE-3] = dp_id_inst_data[`IDU_VEC_SPLIT_TYPE:`IDU_VEC_SPLIT_TYPE-3];
-assign dp_dis_vec_inst_data[`DIS_VEC_VLMUL:`DIS_VEC_VLMUL-1]           = cp0_idu_vlmul[1:0];
-assign dp_dis_vec_inst_data[`DIS_VEC_VSEW:`DIS_VEC_VSEW-1]             = cp0_idu_vsew[1:0];
+assign dp_dis_vec_inst_data[`DIS_VEC_VLMUL:`DIS_VEC_VLMUL-1]           = cp0_idu_vlmul[1:0]; // legacy VPU view
+assign dp_dis_vec_inst_data[`DIS_VEC_VSEW:`DIS_VEC_VSEW-1]             = cp0_idu_vsew[1:0];  // legacy VPU view
 
 assign dp_dis_vec_inst_data[`DIS_VEC_DSTF_VLD]                         = dp_id_inst_data[`IDU_DSTF_VLD];
 assign dp_dis_vec_inst_data[`DIS_VEC_DSTE_VLD]                         = dp_id_inst_data[`IDU_DSTE_VLD];

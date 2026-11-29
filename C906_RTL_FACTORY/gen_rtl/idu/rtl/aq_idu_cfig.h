@@ -13,6 +13,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+`ifndef AQ_IDU_CFIG_H
+`define AQ_IDU_CFIG_H
+
 //==========================================================
 //                  IDU Config Macros
 //==========================================================
@@ -1142,3 +1145,5 @@ limitations under the License.
 `define FUNC_VREMU  20'b0000_0000_0000_0010_0000
 `define FUNC_VREM   20'b0000_0000_0000_0110_0000
 
+
+`endif // AQ_IDU_CFIG_H

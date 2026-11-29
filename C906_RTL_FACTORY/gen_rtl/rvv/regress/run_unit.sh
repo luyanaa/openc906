@@ -24,13 +24,27 @@ for tb in "$RVV"/tb/tb_*.v; do
   dut="rvv/rtl/${name#tb_}.v"
   log="$OUT/$name.log"
 
+  # 1:1 naming normally resolves inside rvv/rtl; integration tests may
+  # target a block in another directory (e.g. tb_aq_idu_id_decd).
+  if [ ! -f "$RTL/$dut" ]; then
+    for cand in "$RTL"/*/rtl/"${name#tb_}.v"; do
+      if [ -f "$cand" ]; then
+        dut="${cand#"$RTL"/}"
+        break
+      fi
+    done
+  fi
+
   if [ ! -f "$RTL/$dut" ]; then
     echo "SKIP $name (no $dut)"
     skip=$((skip + 1))
     continue
   fi
 
-  if ! iverilog -g2012 -I "$RVV/rtl" -o "$OUT/$name.vvp" "$RTL/$dut" "$tb" >"$log" 2>&1; then
+  # -y lets a DUT pull in sibling blocks (aq_idu_id_decd -> aq_rvv_decd)
+  if ! iverilog -g2012 -I "$RVV/rtl" -I "$RTL/idu/rtl" \
+       -y "$RVV/rtl" -y "$RTL/idu/rtl" \
+       -o "$OUT/$name.vvp" "$RTL/$dut" "$tb" >"$log" 2>&1; then
     echo "FAIL $name (compile)"
     fail=$((fail + 1))
     [ "${1:-}" = "-v" ] && tail -5 "$log"

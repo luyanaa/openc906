@@ -99,8 +99,8 @@ input           vs_dirty_upd_gate;
 output  [2 :0]  cp0_idu_frm;           
 output          cp0_idu_vill;          
 output          cp0_idu_vl_zero;       
-output  [1 :0]  cp0_idu_vlmul;         
-output  [1 :0]  cp0_idu_vsew;          
+output  [2 :0]  cp0_idu_vlmul;         
+output  [2 :0]  cp0_idu_vsew;          
 output  [6 :0]  cp0_idu_vstart;        
 output          cp0_rtu_vstart_eq_0;   
 output          cp0_vpu_xx_bf16;       
@@ -129,8 +129,8 @@ reg             fxcr_fe;
 wire    [2 :0]  cp0_idu_frm;           
 wire            cp0_idu_vill;          
 wire            cp0_idu_vl_zero;       
-wire    [1 :0]  cp0_idu_vlmul;         
-wire    [1 :0]  cp0_idu_vsew;          
+wire    [2 :0]  cp0_idu_vlmul;         
+wire    [2 :0]  cp0_idu_vsew;          
 wire    [6 :0]  cp0_idu_vstart;        
 wire            cp0_rtu_vstart_eq_0;   
 wire            cp0_vpu_xx_bf16;       
@@ -471,11 +471,14 @@ assign cp0_idu_vill        =  iui_vsetvl_bypass ? special_regs_vill : vtype_vill
 assign cp0_idu_vl_zero     =  iui_vsetvl_bypass ? vl_bypass_zero : vl_vl[7:0] == 8'b0 ;
 //assign cp0_idu_vl_zero     =  1'b0;
 assign vl_bypass_zero      = special_vsetvl_illegal || ~|iui_inst_rs2[63:0];
-// Legacy 2-bit views kept for the still-disabled vector decode in the IDU
-// (aq_idu_id_dp DIS_VEC_VLMUL/DIS_VEC_VSEW). They are replaced by the
-// RVV 1.0 8-bit vtype when the vector dispatch format is rebuilt.
-assign cp0_idu_vlmul[1:0]  =  iui_vsetvl_bypass ? iui_vsetvl_data[1:0] : vtype_vlmul[1:0];
-assign cp0_idu_vsew[1:0]   =  iui_vsetvl_bypass ? iui_vsetvl_data[3:2] : vtype_vsew[1:0];
+// Full RVV 1.0 vtype views for the IDU decoder.  The vsetvl bypass path
+// still carries only the legacy 2-bit vlmul/vsew fields, so it is
+// zero-extended here; aq_idu_id_dp truncates the dispatch payload to the
+// legacy 2-bit VPU view until that interface is rebuilt.
+assign cp0_idu_vlmul[2:0]  =  iui_vsetvl_bypass ? {1'b0, iui_vsetvl_data[1:0]}
+                                                : vtype_vlmul[2:0];
+assign cp0_idu_vsew[2:0]   =  iui_vsetvl_bypass ? {1'b0, iui_vsetvl_data[3:2]}
+                                                : vtype_vsew[2:0];
 assign cp0_idu_vstart[6:0] =  iui_vsetvl_bypass ? 7'b0 : vstart_vstart[6:0];
 // &Force("bus","iui_vsetvl_data",4,0); @361
 //----------------------------------------------------------
