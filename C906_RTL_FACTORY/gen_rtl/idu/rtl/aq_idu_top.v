@@ -121,6 +121,7 @@ module aq_idu_top(
   ifu_idu_id_inst,
   ifu_idu_id_inst_vld,
   idu_rvv_ready,
+  idu_rvv_score_ok,
   ifu_idu_warm_up,
   iu_idu_bju_full,
   iu_idu_bju_global_full,
@@ -186,6 +187,7 @@ input   [21 :0]  ifu_idu_id_halt_info;
 input   [31 :0]  ifu_idu_id_inst;                 
 input            ifu_idu_id_inst_vld;             
 input            idu_rvv_ready;                   
+input            idu_rvv_score_ok;                
 input            ifu_idu_warm_up;                 
 input            iu_idu_bju_full;                 
 input            iu_idu_bju_global_full;          
@@ -451,6 +453,7 @@ wire    [2  :0]  idu_rvv_vsew;
 wire    [2  :0]  idu_rvv_vlmul;                   
 wire    [6  :0]  idu_rvv_vstart;                  
 wire             idu_rvv_ready;                   
+wire             idu_rvv_score_ok;                 
 wire    [1  :0]  ifu_idu_id_bht_pred;             
 wire             ifu_idu_id_expt_acc_error;       
 wire             ifu_idu_id_expt_high;            
@@ -841,7 +844,7 @@ assign idu_rvv_vlmul  = cp0_idu_vlmul;
 assign idu_rvv_vstart = cp0_idu_vstart;
 
 assign idu_ifu_id_stall = idu_ifu_id_stall_ctrl ||
-                          (idu_rvv_issue && !idu_rvv_ready);
+                          (idu_rvv_issue && (!idu_rvv_ready || !idu_rvv_score_ok));
 
 endmodule
 

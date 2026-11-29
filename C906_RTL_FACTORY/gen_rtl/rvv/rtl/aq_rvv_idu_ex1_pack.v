@@ -11,15 +11,18 @@ module aq_rvv_idu_ex1_pack (
     input      [179:0] payload,
     input      [39:0]  pc_pred,
     output     [31:0]  inst,
-    output     [63:0]  pc
+    output     [63:0]  pc,
+    output     [4:0]   vd,
+    output     [4:0]   vs1,
+    output     [4:0]   vs2
 );
     wire [19:0] func = payload[179:160];
     wire [2:0]  form = func[19:17];
     wire [5:0]  funct6 = func[16:11];
     wire        vm = func[10];
-    wire [4:0]  vd = payload[133:129];
-    wire [4:0]  vs1 = payload[99:95];
-    wire [4:0]  vs2 = payload[112:108];
+    assign vd = payload[133:129];
+    assign vs1 = payload[99:95];
+    assign vs2 = payload[112:108];
     assign inst = {funct6, vm, vs2, vs1, form, vd, 7'b1010111};
     assign pc = {24'b0, pc_pred};
 endmodule

@@ -574,6 +574,13 @@ wire    [6  :0]  idu_rvv_vstart;
 wire             idu_rvv_ready;                   
 wire    [31:0]  rvv_idu_ex1_inst;                
 wire    [63:0]  rvv_idu_ex1_pc;                    
+wire    [4:0]   rvv_idu_vd;                      
+wire    [4:0]   rvv_idu_vs1;                     
+wire    [4:0]   rvv_idu_vs2;                     
+wire             rvv_vec_score_ok;               
+wire             rvv_vec_score_busy;             
+wire    [4:0]   rvv_vec_active_vd;               
+wire    [2:0]   rvv_vec_active_lm;               
 wire    [2  :0]  cp0_idu_vlmul;                   
 wire    [1  :0]  cp0_idu_vs;                      
 wire             cp0_idu_vsetvl_dis_stall;        
@@ -2371,11 +2378,23 @@ aq_rtu_top  x_aq_rtu_top (
   .vpu_rtu_no_op                 (vpu_rtu_no_op                )
 );
 
+aq_rvv_vec_scoreboard x_aq_rvv_vec_scoreboard (
+    .rvv_clk(forever_cpuclk), .cpurst_b(cpurst_b), .flush(rtu_yy_xx_flush),
+    .issue_valid(idu_rvv_issue && idu_rvv_ready),
+    .issue_vd(rvv_idu_vd), .issue_vlmul(cp0_idu_vlmul),
+    .complete_valid(rvv_unit_inst_done || rvv_unit_trap_valid),
+    .issue_ok(rvv_vec_score_ok), .busy(rvv_vec_score_busy),
+    .active_vd(rvv_vec_active_vd), .active_vlmul(rvv_vec_active_lm)
+);
+
 aq_rvv_idu_ex1_pack x_aq_rvv_idu_ex1_pack (
     .payload(idu_vidu_ex1_inst_data),
     .pc_pred(ifu_iu_ex1_pc_pred),
     .inst(rvv_idu_ex1_inst),
-    .pc(rvv_idu_ex1_pc)
+    .pc(rvv_idu_ex1_pc),
+    .vd(rvv_idu_vd),
+    .vs1(rvv_idu_vs1),
+    .vs2(rvv_idu_vs2)
 );
 
 //==============================================================================

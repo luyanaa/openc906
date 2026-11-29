@@ -501,9 +501,26 @@ Scalar IDU still traps vectors, the vector unit has no architectural VRF
 writeback/scoreboard, and completion/trap are not tied to RTU.  Unit
 suite is 43/43 and full `aq_core` elaborates.
 
-Next: P2g-3d-2d (architectural VRF, vector writeback/scoreboard, CP0
-vset and vsetvl GPR rd, then RTU completion/trap); P3
-permutation/reduction, P4 VLSU, P5 A2 FP wrapper.
+P2g-3d-2d-1 defined the architectural VRF ownership and added a vector
+scoreboard:
+
+* the architectural vector register file is the P2u four-bank Math RF
+  inside `aq_rvv_math_engine`; the engine writeback is the vector
+  writeback, and the core-facing `ext_*` ports remain the temporary
+  software/LSU access until P4;
+* `aq_rvv_vec_scoreboard` tracks the one in-flight vector instruction
+  (the current engine is single-instruction) with its vd/vlmul;
+* IDU vector issue is stalled by the scoreboard `issue_ok` as well as the
+  unit `idu_rvv_ready`; unit done or trap clears the scoreboard entry;
+* `aq_rvv_idu_ex1_pack` exposes vd/vs1/vs2 for the scoreboard.
+
+This is a single-entry, serial scoreboard, matching the current engine.
+Scalar IDU still traps vectors, CP0 vset is tied off, and vector
+completion/trap are not yet on RTU.  Unit suite is 44/44; full
+`aq_core` elaborates.
+
+Next: P2g-3d-2e (CP0 vset execution and vsetvl GPR rd); then RTU
+completion/trap.  P3 permutation/reduction, P4 VLSU, P5 A2 FP wrapper.
 
 ## P2v Arithmetic Datapath Fusion
 
@@ -709,7 +726,7 @@ with integer division/sqrt but the vector integer divider remains the
 parallel `aq_rvv_div`; P2g owns core scheduling, lane/VRF integration
 and the exception path.
 
-* Next: P2g-3d-2d.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
+* Next: P2g-3d-2e.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
   wrapper.
 
 The architectural suite cannot run on the core yet:
