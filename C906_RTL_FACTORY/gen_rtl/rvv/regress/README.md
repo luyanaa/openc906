@@ -445,8 +445,23 @@ P2g-3d-2b-3b added the first IDU vector issue/ready interface:
 
 Unit suite is 41/41 and full `aq_core` elaborates.
 
-Next: P2g-3d-2b-3c (consume full vtype/vl, issue/ready stall, scalar
-vector-trap suppression, CP0/trap cut-over); P3 permutation/reduction,
+P2g-3d-2b-3c-a connected the vector-unit ready to the IDU/IFU stall:
+
+* `aq_idu_top` keeps the original controller stall as
+  `idu_ifu_id_stall_ctrl`;
+* the exported `idu_ifu_id_stall` is now
+  `ctrl_stall || (idu_rvv_issue && !idu_rvv_ready)`;
+* `aq_core` already returns the vector unit `inst_ready` to
+  `idu_rvv_ready`, so an OP-V instruction is held until the side unit can
+  accept it.
+
+The vector unit remains a side path: scalar IDU still traps vectors,
+the unit uses its own CSR rather than the exposed CP0 vtype/vl, and
+ready/done/trap are not on the architectural scoreboard.  Unit suite is
+41/41 and full `aq_core` elaborates.
+
+Next: P2g-3d-2b-3c-b (consume CP0 vtype/vl, suppress scalar vector trap,
+connect vector done/trap to scoreboard/RTU); P3 permutation/reduction,
 P4 VLSU, P5 A2 FP wrapper.
 
 ## P2v Arithmetic Datapath Fusion
@@ -653,7 +668,7 @@ with integer division/sqrt but the vector integer divider remains the
 parallel `aq_rvv_div`; P2g owns core scheduling, lane/VRF integration
 and the exception path.
 
-* Next: P2g-3d-2b-3c.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
+* Next: P2g-3d-2b-3c-b.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
   wrapper.
 
 The architectural suite cannot run on the core yet:

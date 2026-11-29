@@ -395,6 +395,7 @@ wire             idu_hpcp_backend_stall;
 wire             idu_hpcp_frontend_stall;         
 wire    [6  :0]  idu_hpcp_inst_type;              
 wire             idu_ifu_id_stall;                
+wire             idu_ifu_id_stall_ctrl;           
 wire             idu_iu_ex1_alu_dp_sel;           
 wire             idu_iu_ex1_alu_sel;              
 wire    [1  :0]  idu_iu_ex1_bht_pred;             
@@ -767,7 +768,7 @@ aq_idu_id_ctrl  x_aq_idu_id_ctrl (
   .idu_hpcp_backend_stall           (idu_hpcp_backend_stall          ),
   .idu_hpcp_frontend_stall          (idu_hpcp_frontend_stall         ),
   .idu_hpcp_inst_type               (idu_hpcp_inst_type              ),
-  .idu_ifu_id_stall                 (idu_ifu_id_stall                ),
+  .idu_ifu_id_stall                 (idu_ifu_id_stall_ctrl           ),
   .idu_iu_ex1_alu_dp_sel            (idu_iu_ex1_alu_dp_sel           ),
   .idu_iu_ex1_alu_sel               (idu_iu_ex1_alu_sel              ),
   .idu_iu_ex1_bju_br_sel            (idu_iu_ex1_bju_br_sel           ),
@@ -839,6 +840,9 @@ assign idu_rvv_vill   = cp0_idu_vill;
 assign idu_rvv_vsew   = cp0_idu_vsew;
 assign idu_rvv_vlmul  = cp0_idu_vlmul;
 assign idu_rvv_vstart = cp0_idu_vstart;
+
+assign idu_ifu_id_stall = idu_ifu_id_stall_ctrl ||
+                          (idu_rvv_issue && !idu_rvv_ready);
 
 endmodule
 
