@@ -37,6 +37,8 @@ ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_beat_seq.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_prefix8.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_prefix4.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_adder64.v
+${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_csa3.v
+${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_mul_tile.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_prod_asm.v
 ${CODE_BASE_PATH}/gen_rtl/cpu/rtl/aq_cpuio_top.v
 ${CODE_BASE_PATH}/gen_rtl/lsu/rtl/aq_dcache_data_array.v

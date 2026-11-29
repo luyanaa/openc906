@@ -75,12 +75,20 @@ The 64-bit baseline is being built under `rvv/rtl`:
   high fixup (C63 + T64 - s01 - s10) for bits [127:96], and a 128-bit
   logical result buffer.  No generic 128-bit 3-input adder.  Signed
   cross terms use sign-extended P01/P10 and s01/s10 corrections.
+* `aq_rvv_csa3.v`, `aq_rvv_mul_tile.v` -- P2e-1 1x32 multiplier tile.
+  33-bit signed Booth datapath (covers signed and unsigned 32x32 with a
+  leading zero), 17 radix-4 partial products truncated to 64 bits, a
+  sparse 3:2 CSA tree (17 -> 2), and a local 64-bit CPA.  The final
+  carry-save rows are brought out as `product_sum`/`product_carry`
+  (`product = sum + (carry << 1)`) for the future wide/FMA bypass.
+  Intermediate carry rows are shifted at every CSA level.  No 2x16/4x8
+  segmentation yet.
 * Next: P2b segmented barrel shifter (per-element shift amounts, SRA
   sign fill, one right shifter + reversal wires for SLL/ROT); P2c lane
-  rewrite; P2d common widening/narrowing beat-rate converter; P2e
-  two-tile multiplier (Booth/CSA boundary) and iterative divider; P2f
-  Zvbb decode; P2g integration.  P3 permutation/reduction, P4 VLSU, P5
-  A2 FP wrapper.
+  rewrite; P2d common widening/narrowing beat-rate converter; P2e-2
+  add 2x16/4x8 Booth/CSA boundaries and the second tile; iterative
+  divider; P2f Zvbb decode; P2g integration.  P3
+  permutation/reduction, P4 VLSU, P5 A2 FP wrapper.
 
 The architectural suite cannot run on the core yet:
 
