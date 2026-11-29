@@ -314,7 +314,23 @@ special + pack together, and gradual subnormal output, remain
 P2v-3b-2b-2.  This keeps the special-case and pack semantics explicit
 rather than hiding them in the significand core.
 
-* Next: P2v-3b-2b-2 exponent/shift top and gradual subnormal, P2v-4
+P2v-3b-2b-2 implemented `aq_rvv_fp_fma_top.v`, the FP32/FP64
+exponent/special/pack top around `aq_rvv_fma_wide`:
+
+* the raw 2*P-bit product is an input from the P2v-3a multiplier domain;
+* shift = Ec - (Ea + Eb) + (P-1), and
+  Eres = (Ea + Eb) - 2(P-1) + (W-1) - exp_adj;
+* product-only, zero-product+c, cancellation, NaN/Inf/zero, overflow and
+  flush-underflow are selected before/after the significand core;
+* pack uses the P2v-2 rounder; fflags expose NV/DZ/OF/UF/NX.
+
+Directed FP32/FP64 cases cover exact add/mul, cancellation, rounding
+ties, overflow, flush-underflow, Inf+Inf/Inf-Inf, 0*Inf and NaN
+propagation.  Gradual subnormal output, subnormal-input edge cases and
+broad randomized FMA comparison remain P2v-3b-2b-3.  The product input
+also keeps P2g responsible for multiplier scheduling.
+
+* Next: P2v-3b-2b-3 gradual subnormal and randomized FMA edges, P2v-4
   shared divide/sqrt; P2u-2 operand collector / v0 shadow and P2u-3
   128-bit-word RF; then P2g integration.  P3 permutation/reduction, P4
   VLSU, P5 A2 FP wrapper.

@@ -1,0 +1,74 @@
+`timescale 1ns/1ps
+module tb_aq_rvv_fp_fma_top;
+localparam EW32=8, FW32=23, W32=75;
+localparam EW64=11, FW64=52, W64=162;
+reg [31:0] a32,b32,c32;
+reg [63:0] a64,b64,c64;
+reg fma;
+reg [2:0] rm;
+wire [31:0] r32;
+wire [4:0] f32;
+wire [63:0] r64;
+wire [4:0] f64;
+integer errors;
+reg [63:0] dummy;
+// unpack only to feed the raw product input
+wire s32a,s32b,s64a,s64b;
+wire [7:0] e32a,e32b; wire [22:0] f32a,f32b; wire [23:0] m32a,m32b; wire [2:0] c32a,c32b;
+wire [10:0] e64a,e64b; wire [51:0] f64a,f64b; wire [52:0] m64a,m64b; wire [2:0] c64a,c64b;
+wire z32a,z32b,n32a,n32b,i32a,i32b,q32a,q32b;
+wire z64a,z64b,n64a,n64b,i64a,i64b,q64a,q64b;
+wire [47:0] prod32;
+wire [105:0] prod64;
+
+aq_rvv_fp_unpack #(.EXP_W(8),.FRAC_W(23)) ua32(.fp(a32),.sign(s32a),.exp(e32a),.frac(f32a),.sig(m32a),.cls(c32a),.is_zero(z32a),.is_sub(),.is_norm(n32a),.is_inf(i32a),.is_nan(q32a));
+aq_rvv_fp_unpack #(.EXP_W(8),.FRAC_W(23)) ub32(.fp(b32),.sign(s32b),.exp(e32b),.frac(f32b),.sig(m32b),.cls(c32b),.is_zero(z32b),.is_sub(),.is_norm(n32b),.is_inf(i32b),.is_nan(q32b));
+aq_rvv_fp_unpack #(.EXP_W(11),.FRAC_W(52)) ua64(.fp(a64),.sign(s64a),.exp(e64a),.frac(f64a),.sig(m64a),.cls(c64a),.is_zero(z64a),.is_sub(),.is_norm(n64a),.is_inf(i64a),.is_nan(q64a));
+aq_rvv_fp_unpack #(.EXP_W(11),.FRAC_W(52)) ub64(.fp(b64),.sign(s64b),.exp(e64b),.frac(f64b),.sig(m64b),.cls(c64b),.is_zero(z64b),.is_sub(),.is_norm(n64b),.is_inf(i64b),.is_nan(q64b));
+
+assign prod32 = {{(48-24){1'b0}}, m32a} * {{(48-24){1'b0}}, m32b};
+assign prod64 = {{(106-53){1'b0}}, m64a} * {{(106-53){1'b0}}, m64b};
+
+aq_rvv_fp_fma_top #(.EXP_W(8), .FRAC_W(23), .W(75)) top32(
+    .a_fp(a32), .b_fp(b32), .c_fp(c32), .prod(prod32), .fma(fma), .rm(rm),
+    .result(r32), .fflags(f32));
+aq_rvv_fp_fma_top #(.EXP_W(11), .FRAC_W(52), .W(162)) top64(
+    .a_fp(a64), .b_fp(b64), .c_fp(c64), .prod(prod64), .fma(fma), .rm(rm),
+    .result(r64), .fflags(f64));
+
+task ck32; input [127:0] nm; input [31:0] er; input [4:0] ef;
+begin #1; if(r32!==er||f32!==ef) begin $display("FAIL32 %0s a=%h b=%h c=%h fma=%b got=%h/%b exp=%h/%b",nm,a32,b32,c32,fma,r32,f32,er,ef); errors=errors+1; end end endtask
+task ck64; input [127:0] nm; input [63:0] er; input [4:0] ef;
+begin #1; if(r64!==er||f64!==ef) begin $display("FAIL64 %0s a=%h b=%h c=%h fma=%b got=%h/%b exp=%h/%b",nm,a64,b64,c64,fma,r64,f64,er,ef); errors=errors+1; end end endtask
+
+initial begin
+ errors=0; a32=0;b32=0;c32=0;a64=0;b64=0;c64=0;fma=0;rm=0;
+ // FP32 exact
+ a32=32'h3F800000;b32=32'h3F800000;c32=0;fma=1;rm=0; ck32("1*1+0",32'h3F800000,0);
+ c32=32'h3F800000; ck32("1*1+1",32'h40000000,0);
+ a32=32'h3FC00000;b32=32'h40000000;c32=32'h3F000000; ck32("1.5*2+0.5",32'h40600000,0);
+ a32=32'hBF800000;b32=32'h3F800000;c32=0; ck32("-1*1+0",32'hBF800000,0);
+ a32=32'h3F800000;b32=32'h3F800000;c32=32'hC0000000; ck32("1*1-2",32'hBF800000,0);
+ a32=32'h40000000;b32=32'h40000000;c32=0;fma=0; ck32("2*2 mul",32'h40800000,0);
+ a32=32'h0;b32=32'h3F800000;c32=32'h40400000;fma=1; ck32("0*1+3",32'h40400000,0);
+ a32=32'h3F800000;b32=32'h3F800000;c32=32'h33800000; ck32("1+2^-24",32'h3F800000,5'b00001);
+ c32=32'h34000000; ck32("1+2^-23",32'h3F800001,0);
+ a32=32'h7F7FFFFF;b32=32'h40000000;c32=0;fma=0; ck32("max*2",32'h7F800000,5'b00101);
+ a32=32'h00800000;b32=32'h3F000000;c32=0;fma=0; ck32("min*0.5",32'h0,5'b00011);
+ a32=32'h7F800000;b32=32'h3F800000;c32=32'h3F800000;fma=1; ck32("inf*1+1",32'h7F800000,0);
+ a32=32'h7F800000;b32=32'h0;c32=0;fma=1; ck32("inf*0",32'h7FC00000,5'b10000);
+ a32=32'h7F800000;b32=32'h3F800000;c32=32'hFF800000;fma=1; ck32("inf-inf",32'h7FC00000,5'b10000);
+ a32=32'h3F800000;b32=32'h3F800000;c32=32'h7FC00000;fma=1; ck32("nan+c",32'h7FC00000,0);
+ // FP64 exact
+ a64=64'h3FF0000000000000;b64=64'h3FF0000000000000;c64=0;fma=1;rm=0; ck64("64 1*1",64'h3FF0000000000000,0);
+ c64=64'h3FF0000000000000; ck64("64 1*1+1",64'h4000000000000000,0);
+ a64=64'h3FF8000000000000;b64=64'h4000000000000000;c64=64'h3FE0000000000000; ck64("64 1.5*2+0.5",64'h400C000000000000,0);
+ a64=64'h7FEFFFFFFFFFFFFF;b64=64'h4000000000000000;c64=0;fma=0; ck64("64 max*2",64'h7FF0000000000000,5'b00101);
+ a64=64'h0010000000000000;b64=64'h3FE0000000000000;c64=0;fma=0; ck64("64 min*0.5",64'h0,5'b00011);
+ a64=64'h7FF0000000000000;b64=64'h0;c64=0;fma=1; ck64("64 inf*0",64'h7FF8000000000000,5'b10000);
+ a64=64'h3FF0000000000000;b64=64'h3FF0000000000000;c64=64'h7FF8000000000000;fma=1; ck64("64 nan+c",64'h7FF8000000000000,0);
+ if(errors==0)$display("PASS: aq_rvv_fp_fma_top (P2v-3b-2b-2)");
+ else $display("FAIL: %0d checks failed",errors);
+ $finish;
+end
+endmodule
