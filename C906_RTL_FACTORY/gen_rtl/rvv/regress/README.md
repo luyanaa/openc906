@@ -296,7 +296,24 @@ FP/widening/narrowing, LSU/v0 architectural load, or P3/P4.  The
 architectural suite remains blocked on dispatch/CP0/misa.V as noted
 below.
 
-Next: P2g-3 (real IDU/CP0 handoff and precise-exception mapping); P3
+P2g-3a added the precise exception packet at the dispatch boundary:
+
+* `aq_rvv_dispatch` now accepts the accepting uop's `uop_pc` and
+  `uop_inst` and holds them with the single in-flight uop;
+* engine exceptions are mapped to `exc_cause=2` (illegal instruction),
+  `exc_tval` = the instruction bits, and `exc_pc` = the accepting PC;
+  the engine's internal `uop_exc_code` remains available for debug;
+* because the shell accepts only one uop and keeps it until completion,
+  no younger uop can pass the reported exception;
+* the dispatch test drives an unsupported op and checks causing/tval/PC.
+
+This is the precise packet, not the final CP0 trap handoff.  P2g-3b
+still needs the IDU vector decode-to-engine uop mapping, the CP0 vset
+execution/writeback path, and integration of the exception packet into
+the core's trap logic.  The current vector decode has funct6/form
+information but no mapping to the engine's compact ALU opcode yet.
+
+Next: P2g-3b (IDU uop mapping and CP0 vset handoff); P3
 permutation/reduction, P4 VLSU, P5 A2 FP wrapper.
 
 ## P2v Arithmetic Datapath Fusion
@@ -503,7 +520,7 @@ with integer division/sqrt but the vector integer divider remains the
 parallel `aq_rvv_div`; P2g owns core scheduling, lane/VRF integration
 and the exception path.
 
-* Next: P2g-3.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
+* Next: P2g-3b.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
   wrapper.
 
 The architectural suite cannot run on the core yet:

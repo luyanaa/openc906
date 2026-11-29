@@ -3,8 +3,8 @@ module tb_aq_rvv_dispatch;
 localparam VLEN=128, NBEATS=2, ROW_W=6;
 reg clk, cpurst_b, flush, uop_valid;
 reg [4:0] uop_op; reg [2:0] uop_sew; reg [7:0] uop_vl; reg [6:0] uop_vstart; reg [2:0] uop_vlmul; reg uop_vm;
-reg [4:0] uop_vd,uop_vs2,uop_vs1;
-wire uop_ready,uop_done,uop_exc,busy; wire [1:0] uop_exc_code;
+reg [4:0] uop_vd,uop_vs2,uop_vs1; reg [63:0] uop_pc; reg [31:0] uop_inst;
+wire uop_ready,uop_done,uop_exc,busy; wire [1:0] uop_exc_code; wire [3:0] exc_cause; wire [63:0] exc_tval,exc_pc;
 reg [3:0] ext_we,ext_rd_en; reg [23:0] ext_wr_row,ext_rd_row; reg [255:0] ext_wr_data; wire [255:0] ext_rd_data;
 reg ext_v0_we; reg [1:0] ext_v0_beat; reg [63:0] ext_v0_data;
 integer errors;
@@ -14,8 +14,9 @@ aq_rvv_dispatch #(.VLEN(VLEN),.NBEATS(NBEATS),.ROW_W(ROW_W)) dut(
     .rvv_clk(clk), .cpurst_b(cpurst_b), .flush(flush),
     .uop_valid(uop_valid), .uop_ready(uop_ready), .uop_op(uop_op), .uop_sew(uop_sew),
     .uop_vl(uop_vl), .uop_vstart(uop_vstart), .uop_vlmul(uop_vlmul), .uop_vm(uop_vm),
-    .uop_vd(uop_vd), .uop_vs2(uop_vs2), .uop_vs1(uop_vs1),
-    .uop_done(uop_done), .uop_exc(uop_exc), .uop_exc_code(uop_exc_code), .busy(busy),
+    .uop_vd(uop_vd), .uop_vs2(uop_vs2), .uop_vs1(uop_vs1), .uop_pc(uop_pc), .uop_inst(uop_inst),
+    .uop_done(uop_done), .uop_exc(uop_exc), .uop_exc_code(uop_exc_code),
+    .exc_cause(exc_cause), .exc_tval(exc_tval), .exc_pc(exc_pc), .busy(busy),
     .ext_we(ext_we), .ext_wr_row(ext_wr_row), .ext_wr_data(ext_wr_data),
     .ext_rd_en(ext_rd_en), .ext_rd_row(ext_rd_row), .ext_rd_data(ext_rd_data),
     .ext_v0_we(ext_v0_we), .ext_v0_beat(ext_v0_beat), .ext_v0_data(ext_v0_data));
@@ -43,12 +44,12 @@ task ext_read; input [4:0] r; input [1:0] bt; output [63:0] d;
   end
 endtask
 task send_uop; input [4:0] o; input [2:0] s; input [7:0] l; input [6:0] vs;
-  input [2:0] lm; input m; input [4:0] d,s2,s1;
+  input [2:0] lm; input m; input [4:0] d,s2,s1; input [63:0] pc; input [31:0] inst;
   integer cyc;
   begin
     @(negedge clk);
     uop_valid=1; uop_op=o; uop_sew=s; uop_vl=l; uop_vstart=vs; uop_vlmul=lm;
-    uop_vm=m; uop_vd=d; uop_vs2=s2; uop_vs1=s1;
+    uop_vm=m; uop_vd=d; uop_vs2=s2; uop_vs1=s1; uop_pc=pc; uop_inst=inst;
     while (!uop_ready) @(negedge clk);
     @(posedge clk); #1; uop_valid=0;
     cyc=0;
@@ -60,7 +61,7 @@ endtask
 integer i; reg [63:0] got;
 initial begin
   clk=0; cpurst_b=0; flush=0; uop_valid=0; uop_op=0; uop_sew=0; uop_vl=0; uop_vstart=0;
-  uop_vlmul=0; uop_vm=1; uop_vd=0; uop_vs2=0; uop_vs1=0;
+  uop_vlmul=0; uop_vm=1; uop_vd=0; uop_vs2=0; uop_vs1=0; uop_pc=0; uop_inst=0;
   ext_we=0; ext_rd_en=0; ext_wr_row=0; ext_rd_row=0; ext_wr_data=0;
   ext_v0_we=0; ext_v0_beat=0; ext_v0_data=0; errors=0; first_done_seen=0;
   repeat(3) @(posedge clk); cpurst_b=1; repeat(2) @(posedge clk);
@@ -73,7 +74,7 @@ initial begin
   first_done_seen=0;
   @(negedge clk);
   uop_valid=1; uop_op=5'd0; uop_sew=3'd0; uop_vl=8'd16; uop_vstart=0; uop_vlmul=0; uop_vm=1;
-  uop_vd=5'd4; uop_vs2=5'd8; uop_vs1=5'd12;
+  uop_vd=5'd4; uop_vs2=5'd8; uop_vs1=5'd12; uop_pc=64'h8000_0000; uop_inst=32'h0000_0000;
   while (!uop_ready) @(negedge clk);
   @(posedge clk); #1; uop_valid=0;
   @(posedge clk); #1;
@@ -81,7 +82,7 @@ initial begin
   // second uop while the first is executing must be backpressured
   @(negedge clk);
   uop_valid=1; uop_op=5'd0; uop_sew=0; uop_vl=8'd16; uop_vstart=0; uop_vlmul=0; uop_vm=1;
-  uop_vd=5'd4; uop_vs2=5'd8; uop_vs1=5'd12;
+  uop_vd=5'd4; uop_vs2=5'd8; uop_vs1=5'd12; uop_pc=64'h8000_0004; uop_inst=32'h0000_0000;
   #1; if (uop_ready) begin $display("FAIL dispatch backpressure"); errors=errors+1; end
   uop_valid=0;
   while (busy) @(posedge clk); #1;
@@ -90,17 +91,18 @@ initial begin
     if (got !== 64'h0303030303030303) begin $display("FAIL dispatch add beat=%0d got=%h",i,got); errors=errors+1; end
   end
   // a second accepted uop after the first completes
-  send_uop(5'd0,3'd0,8'd16,7'd0,3'd0,1'b1,5'd4,5'd8,5'd12);
+  send_uop(5'd0,3'd0,8'd16,7'd0,3'd0,1'b1,5'd4,5'd8,5'd12,64'h8000_0008,32'h0000_0000);
   if (!uop_done || uop_exc) begin $display("FAIL dispatch second done"); errors=errors+1; end
 
   // unsupported op reports exception
-  send_uop(5'd20,3'd0,8'd16,7'd0,3'd0,1'b1,5'd4,5'd8,5'd12);
-  if (!uop_exc || uop_exc_code !== 2'd1) begin
-    $display("FAIL dispatch exc=%b code=%0d",uop_exc,uop_exc_code); errors=errors+1;
+  send_uop(5'd20,3'd0,8'd16,7'd0,3'd0,1'b1,5'd4,5'd8,5'd12,64'h8000_1000,32'hDEAD_BEEF);
+  if (!uop_exc || uop_exc_code !== 2'd1 || exc_cause !== 4'd2 ||
+      exc_tval !== 64'h0000_0000_DEAD_BEEF || exc_pc !== 64'h8000_1000) begin
+    $display("FAIL dispatch exc=%b code=%0d cause=%0d tval=%h pc=%h",uop_exc,uop_exc_code,exc_cause,exc_tval,exc_pc); errors=errors+1;
   end
   if (!uop_ready) begin $display("FAIL dispatch ready after exc"); errors=errors+1; end
 
-  if (errors==0) $display("PASS: aq_rvv_dispatch (P2g-2c)");
+  if (errors==0) $display("PASS: aq_rvv_dispatch (P2g-3a)");
   else $display("FAIL: aq_rvv_dispatch %0d errors", errors);
   $finish;
 end

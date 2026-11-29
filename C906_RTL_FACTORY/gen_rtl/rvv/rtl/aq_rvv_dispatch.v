@@ -27,9 +27,14 @@ module aq_rvv_dispatch #(
     input      [4:0]     uop_vd,
     input      [4:0]     uop_vs2,
     input      [4:0]     uop_vs1,
+    input      [63:0]    uop_pc,
+    input      [31:0]    uop_inst,
     output               uop_done,
     output               uop_exc,
     output     [1:0]     uop_exc_code,
+    output     [3:0]     exc_cause,
+    output     [63:0]    exc_tval,
+    output     [63:0]    exc_pc,
     output               busy,
     // external RF/v0 load/inspect, forwarded to the engine
     input      [3:0]     ext_we,
@@ -50,6 +55,11 @@ module aq_rvv_dispatch #(
     reg [7:0]  vl_r;
     reg [6:0]  vstart_r;
     reg        vm_r;
+    reg [63:0] pc_r;
+    reg [31:0] inst_r;
+    reg [3:0]  cause_r;
+    reg [63:0] tval_r;
+    reg [63:0] epc_r;
 
     wire eng_start_ready, eng_busy, eng_done, eng_exc;
     wire [1:0] eng_exc_code;
@@ -58,6 +68,9 @@ module aq_rvv_dispatch #(
     assign uop_done = done_r;
     assign uop_exc = exc_r;
     assign uop_exc_code = exc_code_r;
+    assign exc_cause = cause_r;
+    assign exc_tval = tval_r;
+    assign exc_pc = epc_r;
     assign busy = run || eng_busy;
 
     aq_rvv_math_engine #(.VLEN(VLEN), .NBEATS(NBEATS), .ROW_W(ROW_W), .TAG_W(TAG_W)) eng(
@@ -74,10 +87,10 @@ module aq_rvv_dispatch #(
     always @(posedge rvv_clk or negedge cpurst_b) begin
         if (!cpurst_b) begin
             run <= 1'b0; issued <= 1'b0; done_r <= 1'b0; exc_r <= 1'b0;
-            exc_code_r <= 2'd0;
+            exc_code_r <= 2'd0; cause_r <= 4'd0; tval_r <= 64'b0; epc_r <= 64'b0;
         end else if (flush) begin
             run <= 1'b0; issued <= 1'b0; done_r <= 1'b0; exc_r <= 1'b0;
-            exc_code_r <= 2'd0;
+            exc_code_r <= 2'd0; cause_r <= 4'd0; tval_r <= 64'b0; epc_r <= 64'b0;
         end else begin
             done_r <= 1'b0; exc_r <= 1'b0;
             if (!run) begin
@@ -86,6 +99,7 @@ module aq_rvv_dispatch #(
                     op_r <= uop_op; sew_r <= uop_sew; vl_r <= uop_vl;
                     vstart_r <= uop_vstart; vlmul_r <= uop_vlmul; vm_r <= uop_vm;
                     vd_r <= uop_vd; vs2_r <= uop_vs2; vs1_r <= uop_vs1;
+                    pc_r <= uop_pc; inst_r <= uop_inst;
                 end
             end else begin
                 if (!issued && eng_start_ready) issued <= 1'b1;
@@ -94,6 +108,10 @@ module aq_rvv_dispatch #(
                 end else if (eng_exc) begin
                     run <= 1'b0; issued <= 1'b0; exc_r <= 1'b1;
                     exc_code_r <= eng_exc_code;
+                    // P2g-3a precise packet: unsupported/resource protocol
+                    // errors are reported as illegal-instruction with the
+                    // accepting PC and instruction bits.
+                    cause_r <= 4'd2; tval_r <= {32'b0, inst_r}; epc_r <= pc_r;
                 end
             end
         end
