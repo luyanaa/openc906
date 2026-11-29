@@ -48,6 +48,7 @@ module aq_lsu_lfb_entry(
   lfb_create_ld,
   lfb_create_lock,
   lfb_create_pa,
+  lfb_create_va,
   lfb_create_pf,
   lfb_create_pfb_id,
   lfb_create_priv_mode,
@@ -118,6 +119,7 @@ input           lfb_create_fls;
 input           lfb_create_ld;          
 input           lfb_create_lock;        
 input   [39:0]  lfb_create_pa;          
+input   [39:0]  lfb_create_va;          
 input           lfb_create_pf;          
 input   [4 :0]  lfb_create_pfb_id;      
 input   [1 :0]  lfb_create_priv_mode;   
@@ -183,6 +185,7 @@ reg             lfb_ld;
 reg             lfb_lock;               
 reg     [2 :0]  lfb_next_state;         
 reg     [39:0]  lfb_pa;                 
+reg     [39:0]  lfb_va;                 
 reg             lfb_pf;                 
 reg     [4 :0]  lfb_pfb_id;             
 reg     [1 :0]  lfb_priv_mode;          
@@ -237,6 +240,7 @@ wire            lfb_create_fls;
 wire            lfb_create_ld;          
 wire            lfb_create_lock;        
 wire    [39:0]  lfb_create_pa;          
+wire    [39:0]  lfb_create_va;          
 wire            lfb_create_pf;          
 wire    [4 :0]  lfb_create_pfb_id;      
 wire    [1 :0]  lfb_create_priv_mode;   
@@ -430,6 +434,7 @@ begin
     lfb_ld                      <= lfb_create_ld;
     lfb_ca                      <= lfb_create_ca;
     lfb_pa[PADDR-1:0]           <= lfb_create_pa[PADDR-1:0];
+    lfb_va[PADDR-1:0]           <= lfb_create_va[PADDR-1:0];
     lfb_virt_idx[1:0]           <= lfb_create_virt_idx[1:0];
     lfb_sign_ext                <= lfb_create_sign_ext;
     lfb_dest_reg[5:0]           <= lfb_create_dest_reg[5:0];
@@ -626,7 +631,27 @@ assign lfb_entryx_vldbus[VLD_WIDTH-1:0]
                           lfb_ele_size[1:0], 
                           lfb_sew[1:0]};
 
-assign lfb_entryx_mtval[PADDR-1:0] = lfb_pa[PADDR-1:0];
+//------------------------------------------------------------------------------
+// XuanTie C906 errata: LFB bus error reports the physical address as mtval
+//------------------------------------------------------------------------------
+// Reference: https://github.com/revyos/xuantie-c900-bugs
+//            ("C910 load access faults are imprecise and have wrong mtval")
+//
+// 分析：
+//   原实现 lfb_entryx_mtval = lfb_pa，把总线错误上报的 mtval/stval 填成
+//   物理地址；RISC-V 要求访问错误/页错误的 mtval 是虚拟地址。C906 的
+//   精确异常（AG 阶段的页错误/PMP 访问错误）走 ag_pipe_expt_tval，填的是
+//   VA，只有 LFB 回填取数遇到总线错误时走"异步异常"这条路，因此这里只
+//   需要把 LFB 表项里保存的地址从 PA 换成 VA。
+//   说明：C906 的 load 在 AG 阶段就 lsu_rtu_ex1_cmplt（retire），数据要到
+//   WB 才从 LFB 返回，所以总线错误无法在出错 load 自己退休前上报——这一点
+//   是流水线结构决定的"异步"属性。本 patch 解决 errata 的另一半：mtval
+//   改为 VA，并在 aq_lsu_dc 里抑制该笔错误数据的写回，避免把坏数据写进
+//   目的寄存器（trap 的 flush 会清掉对应 WBT 表项，不会留下悬挂项）。
+//   若要连"精确"也一并修，需要让 LFB 命中的 load 推迟 lsu_rtu_ex1_cmplt
+//   直到数据返回（性能代价大），属于流水线级改动。
+//------------------------------------------------------------------------------
+assign lfb_entryx_mtval[PADDR-1:0] = lfb_va[PADDR-1:0];
 //assign lfb_entry_ld_inst_x = lfb_ld;
 
 //================================================

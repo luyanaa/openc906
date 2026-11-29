@@ -488,6 +488,7 @@ wire             ag_dc_unalign;
 wire             ag_dc_unalign_last;          
 wire             ag_dc_vec_nop;               
 wire    [1  :0]  ag_dc_virt_idx;              
+wire    [39 :0]  ag_dc_va;                    
 wire    [9  :0]  ag_dc_vlsu_split_cnt;        
 wire             ag_dc_vlsu_split_last;       
 wire             ag_dc_vlsu_sseg_first;       
@@ -601,6 +602,7 @@ wire    [3  :0]  dc_lfb_hit_way;
 wire             dc_lfb_inst_ld;              
 wire             dc_lfb_lock;                 
 wire    [39 :0]  dc_lfb_pa;                   
+wire    [39 :0]  dc_lfb_va;                   
 wire    [1  :0]  dc_lfb_priv_mode;            
 wire             dc_lfb_ptw;                  
 wire    [1  :0]  dc_lfb_sew;                  
@@ -1136,6 +1138,7 @@ aq_lsu_ag  x_aq_lsu_ag (
   .ag_dc_unalign_last          (ag_dc_unalign_last         ),
   .ag_dc_vec_nop               (ag_dc_vec_nop              ),
   .ag_dc_virt_idx              (ag_dc_virt_idx             ),
+  .ag_dc_va                    (ag_dc_va                   ),
   .ag_dc_vlsu_split_cnt        (ag_dc_vlsu_split_cnt       ),
   .ag_dc_vlsu_split_last       (ag_dc_vlsu_split_last      ),
   .ag_dc_vlsu_sseg_first       (ag_dc_vlsu_sseg_first      ),
@@ -1266,6 +1269,7 @@ aq_lsu_dc  x_aq_lsu_dc (
   .ag_dc_unalign_last          (ag_dc_unalign_last         ),
   .ag_dc_vec_nop               (ag_dc_vec_nop              ),
   .ag_dc_virt_idx              (ag_dc_virt_idx             ),
+  .ag_dc_va                    (ag_dc_va                   ),
   .ag_dc_vlsu_split_cnt        (ag_dc_vlsu_split_cnt       ),
   .ag_dc_vlsu_split_last       (ag_dc_vlsu_split_last      ),
   .ag_dc_vlsu_sseg_first       (ag_dc_vlsu_sseg_first      ),
@@ -1327,6 +1331,7 @@ aq_lsu_dc  x_aq_lsu_dc (
   .dc_lfb_inst_ld              (dc_lfb_inst_ld             ),
   .dc_lfb_lock                 (dc_lfb_lock                ),
   .dc_lfb_pa                   (dc_lfb_pa                  ),
+  .dc_lfb_va                   (dc_lfb_va                  ),
   .dc_lfb_priv_mode            (dc_lfb_priv_mode           ),
   .dc_lfb_ptw                  (dc_lfb_ptw                 ),
   .dc_lfb_sew                  (dc_lfb_sew                 ),
@@ -1551,6 +1556,7 @@ aq_lsu_lfb  x_aq_lsu_lfb (
   .dc_lfb_inst_ld        (dc_lfb_inst_ld       ),
   .dc_lfb_lock           (dc_lfb_lock          ),
   .dc_lfb_pa             (dc_lfb_pa            ),
+  .dc_lfb_va             (dc_lfb_va            ),
   .dc_lfb_priv_mode      (dc_lfb_priv_mode     ),
   .dc_lfb_ptw            (dc_lfb_ptw           ),
   .dc_lfb_sew            (dc_lfb_sew           ),

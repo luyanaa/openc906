@@ -45,6 +45,7 @@ module aq_lsu_dc(
   ag_dc_unalign_last,
   ag_dc_vec_nop,
   ag_dc_virt_idx,
+  ag_dc_va,
   ag_dc_vlsu_split_cnt,
   ag_dc_vlsu_split_last,
   ag_dc_vlsu_sseg_first,
@@ -106,6 +107,7 @@ module aq_lsu_dc(
   dc_lfb_inst_ld,
   dc_lfb_lock,
   dc_lfb_pa,
+  dc_lfb_va,
   dc_lfb_priv_mode,
   dc_lfb_ptw,
   dc_lfb_sew,
@@ -331,6 +333,7 @@ input            ag_dc_unalign;
 input            ag_dc_unalign_last;         
 input            ag_dc_vec_nop;              
 input   [1  :0]  ag_dc_virt_idx;             
+input   [39 :0]  ag_dc_va;                   
 input   [9  :0]  ag_dc_vlsu_split_cnt;       
 input            ag_dc_vlsu_split_last;      
 input            ag_dc_vlsu_sseg_first;      
@@ -476,6 +479,7 @@ output  [3  :0]  dc_lfb_hit_way;
 output           dc_lfb_inst_ld;             
 output           dc_lfb_lock;                
 output  [39 :0]  dc_lfb_pa;                  
+output  [39 :0]  dc_lfb_va;                  
 output  [1  :0]  dc_lfb_priv_mode;           
 output           dc_lfb_ptw;                 
 output  [1  :0]  dc_lfb_sew;                 
@@ -634,7 +638,8 @@ reg     [3  :0]  dc_func;
 reg     [4  :0]  dc_hint_size;               
 reg     [15 :0]  dc_ld_pc;                   
 reg     [1  :0]  dc_next_state;              
-reg     [39 :0]  dc_pa;                      
+reg     [39 :0]  dc_pa;                     
+reg     [39 :0]  dc_va;                      
 reg              dc_pf_amr_mask;             
 reg     [39 :0]  dc_pf_amr_pa;               
 reg     [1  :0]  dc_pf_virt_idx;             
@@ -706,6 +711,7 @@ wire             ag_dc_unalign;
 wire             ag_dc_unalign_last;         
 wire             ag_dc_vec_nop;              
 wire    [1  :0]  ag_dc_virt_idx;             
+wire    [39 :0]  ag_dc_va;                   
 wire    [9  :0]  ag_dc_vlsu_split_cnt;       
 wire             ag_dc_vlsu_split_last;      
 wire             ag_dc_vlsu_sseg_first;      
@@ -858,6 +864,7 @@ wire    [3  :0]  dc_lfb_hit_way;
 wire             dc_lfb_inst_ld;             
 wire             dc_lfb_lock;                
 wire    [39 :0]  dc_lfb_pa;                  
+wire    [39 :0]  dc_lfb_va;                  
 wire    [1  :0]  dc_lfb_priv_mode;           
 wire             dc_lfb_ptw;                 
 wire    [1  :0]  dc_lfb_sew;                 
@@ -1439,6 +1446,9 @@ begin
   if (ag_dc_create_vld | ifu_lsu_warm_up) begin
     dc_ptw                    <= mcic_dc_req;
     dc_pa[PADDR-1:0]          <= ag_ptw_pa[PADDR-1:0];
+    // XuanTie C906 errata: 与 dc_pa 同拍锁存 VA（ag_dc_addr 是 MMU 后的 PA，
+    // ag_dc_va 是同一拍的 VA），供 LFB 生成 mtval/stval。
+    dc_va[PADDR-1:0]          <= ag_dc_va[PADDR-1:0];
     dc_virt_idx[1:0]          <= ag_ptw_virt_idx[1:0];
     dc_func[3:0]              <= {ag_ptw_func[6:4], ag_ptw_func[ST]};
     dc_amo_func[4:0]          <= ag_ptw_amo_func[4:0];
@@ -1764,6 +1774,9 @@ assign dc_lfb_create_en_gate = dc_req_vld & !dc_expt_vld & !dc_vec_nop &
                                dc_sc_inst & dc_lm_pass) & (dc_st_alct | dc_alias_hit) & !stb_dc_merge_en);
 
 assign dc_lfb_pa[PADDR-1:0] = dc_pa[PADDR-1:0];
+// XuanTie C906 errata: LFB 表项保存访问的虚拟地址，总线错误的 mtval/stval 用它。
+// MCIC（cache 维护）走物理地址，没有 VA 语义，填 0。
+assign dc_lfb_va[PADDR-1:0] = mcic_dc_req ? 40'b0 : dc_va[PADDR-1:0];
 assign dc_lfb_virt_idx[1:0] = dc_virt_idx[1:0];
 assign dc_lfb_size[1:0]     = dc_size[1:0];
 assign dc_lfb_ele_size[1:0] = dc_ele_size[1:0];
@@ -2051,7 +2064,12 @@ assign vl_update                 = lfb_data_sel ? lfb_dc_vl_update              
 assign vl_val[6:0]               = lfb_data_sel ? lfb_dc_vl_val[6:0]               : dc_vl_val[6:0];
 assign vsplit_last               = lfb_data_sel ? lfb_dc_vsplit_last               : dc_vsplit_last;
 assign vec_nop                   = lfb_data_sel ? 1'b0                             : dc_vec_nop;
-assign expt_vld                  = lfb_data_sel ? 1'b0                             : dc_expt_vld;
+// XuanTie C906 errata: LFB 回填遇到总线错误时，把该笔数据标成 exception，
+// 让 da_expt_vld 抑制写回（避免把坏数据写进目的寄存器/前递）。
+// trap 仍由 lsu_rtu_async_expt_vld 异步上报（C906 的 load 在 AG 阶段就退休，
+// 数据要到 WB 才回来，无法在出错 load 自己退休前形成精确异常）；
+// retire 时的 flush 会通过 rtu_idu_flush_wbt 清掉对应的 WBT 表项。
+assign expt_vld                  = lfb_data_sel ? (lfb_dc_bus_err & !lfb_dc_ptw) : dc_expt_vld;
 assign data_shift[3:0]           = lfb_data_sel ? lfb_dc_data_shift[3:0]           : dc_rdata_shift[3:0];
 //assign ld_inst                   = lfb_data_sel ? lfb_dc_ld_inst                   : dc_ld_amo_inst;
 assign amo_inst                  = lfb_data_sel ? lfb_dc_amo_inst                  : dc_amo_inst;
@@ -2200,7 +2218,7 @@ assign dc_da_bytes_vld_aft_mask[`LSU_BYTEW-1:0] = {`LSU_BYTEW{dc_da_merge_vld}}
 assign lfb_vfls = lfb_dc_vls | lfb_dc_fls;
 
 assign data_vld = dc_ld_data_vld & !dc_vfls & !dc_expt_vld & (!dc_split | dc_split_second) |
-                  lfb_dc_data_vld & !lfb_dc_ptw & !lfb_vfls & (!lfb_dc_split | lfb_dc_split_second) |
+                  lfb_dc_data_vld & !lfb_dc_ptw & !lfb_vfls & !lfb_dc_bus_err & (!lfb_dc_split | lfb_dc_split_second) |
                   dc_sc_data_vld & !dc_vfls;
 
 assign lsu_rtu_ex2_data_vld      = data_vld;

@@ -54,6 +54,7 @@ module aq_lsu_ag(
   ag_dc_unalign_last,
   ag_dc_vec_nop,
   ag_dc_virt_idx,
+  ag_dc_va,
   ag_dc_vlsu_split_cnt,
   ag_dc_vlsu_split_last,
   ag_dc_vlsu_sseg_first,
@@ -241,6 +242,7 @@ output          ag_dc_unalign;
 output          ag_dc_unalign_last;            
 output          ag_dc_vec_nop;                 
 output  [1 :0]  ag_dc_virt_idx;                
+output  [39:0]  ag_dc_va;                      
 output  [9 :0]  ag_dc_vlsu_split_cnt;          
 output          ag_dc_vlsu_split_last;         
 output          ag_dc_vlsu_sseg_first;         
@@ -383,6 +385,7 @@ wire            ag_dc_unalign;
 wire            ag_dc_unalign_last;            
 wire            ag_dc_vec_nop;                 
 wire    [1 :0]  ag_dc_virt_idx;                
+wire    [39:0]  ag_dc_va;                      
 wire    [9 :0]  ag_dc_vlsu_split_cnt;          
 wire            ag_dc_vlsu_split_last;         
 wire            ag_dc_vlsu_sseg_first;         
@@ -1611,6 +1614,9 @@ assign ag_dc_unalign             = ag_pipe_unalign;
 assign ag_dc_unalign_last        = ag_pipe_unalign_last;
 assign ag_dc_src2_depd           = ag_pipe_src2_depd;
 assign ag_dc_virt_idx[1:0]       = ag_pipe_addr[13:12];
+// XuanTie C906 errata: LFB 需要保存访问的虚拟地址，用于总线错误的 mtval/stval。
+// ag_pipe_addr 是 MMU 之前的 VA（ag_dc_addr 是翻译后的 PA），这里单独送一份。
+assign ag_dc_va[`PA_WIDTH-1:0]   = ag_pipe_addr[`PA_WIDTH-1:0];
 
 //for prefetch
 assign ag_dc_inst_pc[15:0]       = ag_pipe_pc[15:0];

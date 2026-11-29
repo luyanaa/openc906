@@ -43,6 +43,7 @@ module aq_lsu_lfb(
   dc_lfb_inst_ld,
   dc_lfb_lock,
   dc_lfb_pa,
+  dc_lfb_va,
   dc_lfb_priv_mode,
   dc_lfb_ptw,
   dc_lfb_sew,
@@ -196,6 +197,7 @@ input   [3  :0]  dc_lfb_hit_way;
 input            dc_lfb_inst_ld;        
 input            dc_lfb_lock;           
 input   [39 :0]  dc_lfb_pa;             
+input   [39 :0]  dc_lfb_va;             
 input   [1  :0]  dc_lfb_priv_mode;      
 input            dc_lfb_ptw;            
 input   [1  :0]  dc_lfb_sew;            
@@ -394,6 +396,7 @@ wire    [3  :0]  dc_lfb_hit_way;
 wire             dc_lfb_inst_ld;        
 wire             dc_lfb_lock;           
 wire    [39 :0]  dc_lfb_pa;             
+wire    [39 :0]  dc_lfb_va;             
 wire    [1  :0]  dc_lfb_priv_mode;      
 wire             dc_lfb_ptw;            
 wire    [1  :0]  dc_lfb_sew;            
@@ -452,6 +455,7 @@ wire             lfb_create_fls;
 wire             lfb_create_ld;         
 wire             lfb_create_lock;       
 wire    [39 :0]  lfb_create_pa;         
+wire    [39 :0]  lfb_create_va;         
 wire             lfb_create_pf;         
 wire    [4  :0]  lfb_create_pfb_id;     
 wire    [1  :0]  lfb_create_priv_mode;  
@@ -673,6 +677,9 @@ assign dc_sel  = dc_lfb_create_en_gate;
 assign lfb_create_vld            = dc_sel ? dc_lfb_create_en : pfb_lfb_req;
 assign lfb_create_vld_gate       = dc_sel ? dc_lfb_create_en_gate : pfb_lfb_req_gate;
 assign lfb_create_pa[PADDR-1:0]  = dc_sel ? dc_lfb_pa[PADDR-1:0] : pfb_lfb_pa[PADDR-1:0];
+// XuanTie C906 errata: LFB 保存创建时的虚拟地址，供总线错误的 mtval 使用；
+// 预取表项没有 VA 语义，填 0。
+assign lfb_create_va[PADDR-1:0]  = dc_sel ? dc_lfb_va[PADDR-1:0] : 40'b0;
 assign lfb_create_virt_idx[1:0]  = dc_sel ? dc_lfb_virt_idx[1:0] : pfb_lfb_virt_idx[1:0];
 assign lfb_create_wb             = dc_sel ? cp0_lsu_dcache_wb : pfb_lfb_wb;
 assign lfb_create_priv_mode[1:0] = dc_sel ? dc_lfb_priv_mode[1:0] : pfb_lfb_priv_mode[1:0];
@@ -1392,6 +1399,7 @@ aq_lsu_lfb_entry  x_aq_lsu_lfb_entry_0 (
   .lfb_create_ld            (lfb_create_ld           ),
   .lfb_create_lock          (lfb_create_lock         ),
   .lfb_create_pa            (lfb_create_pa           ),
+  .lfb_create_va            (lfb_create_va           ),
   .lfb_create_pf            (lfb_create_pf           ),
   .lfb_create_pfb_id        (lfb_create_pfb_id       ),
   .lfb_create_priv_mode     (lfb_create_priv_mode    ),
@@ -1471,6 +1479,7 @@ aq_lsu_lfb_entry  x_aq_lsu_lfb_entry_1 (
   .lfb_create_ld            (lfb_create_ld           ),
   .lfb_create_lock          (lfb_create_lock         ),
   .lfb_create_pa            (lfb_create_pa           ),
+  .lfb_create_va            (lfb_create_va           ),
   .lfb_create_pf            (lfb_create_pf           ),
   .lfb_create_pfb_id        (lfb_create_pfb_id       ),
   .lfb_create_priv_mode     (lfb_create_priv_mode    ),
@@ -1550,6 +1559,7 @@ aq_lsu_lfb_entry  x_aq_lsu_lfb_entry_2 (
   .lfb_create_ld            (lfb_create_ld           ),
   .lfb_create_lock          (lfb_create_lock         ),
   .lfb_create_pa            (lfb_create_pa           ),
+  .lfb_create_va            (lfb_create_va           ),
   .lfb_create_pf            (lfb_create_pf           ),
   .lfb_create_pfb_id        (lfb_create_pfb_id       ),
   .lfb_create_priv_mode     (lfb_create_priv_mode    ),
@@ -1629,6 +1639,7 @@ aq_lsu_lfb_entry  x_aq_lsu_lfb_entry_3 (
   .lfb_create_ld            (lfb_create_ld           ),
   .lfb_create_lock          (lfb_create_lock         ),
   .lfb_create_pa            (lfb_create_pa           ),
+  .lfb_create_va            (lfb_create_va           ),
   .lfb_create_pf            (lfb_create_pf           ),
   .lfb_create_pfb_id        (lfb_create_pfb_id       ),
   .lfb_create_priv_mode     (lfb_create_priv_mode    ),
@@ -1708,6 +1719,7 @@ aq_lsu_lfb_entry  x_aq_lsu_lfb_entry_4 (
   .lfb_create_ld            (lfb_create_ld           ),
   .lfb_create_lock          (lfb_create_lock         ),
   .lfb_create_pa            (lfb_create_pa           ),
+  .lfb_create_va            (lfb_create_va           ),
   .lfb_create_pf            (lfb_create_pf           ),
   .lfb_create_pfb_id        (lfb_create_pfb_id       ),
   .lfb_create_priv_mode     (lfb_create_priv_mode    ),
@@ -1787,6 +1799,7 @@ aq_lsu_lfb_entry  x_aq_lsu_lfb_entry_5 (
   .lfb_create_ld            (lfb_create_ld           ),
   .lfb_create_lock          (lfb_create_lock         ),
   .lfb_create_pa            (lfb_create_pa           ),
+  .lfb_create_va            (lfb_create_va           ),
   .lfb_create_pf            (lfb_create_pf           ),
   .lfb_create_pfb_id        (lfb_create_pfb_id       ),
   .lfb_create_priv_mode     (lfb_create_priv_mode    ),
@@ -1866,6 +1879,7 @@ aq_lsu_lfb_entry  x_aq_lsu_lfb_entry_6 (
   .lfb_create_ld            (lfb_create_ld           ),
   .lfb_create_lock          (lfb_create_lock         ),
   .lfb_create_pa            (lfb_create_pa           ),
+  .lfb_create_va            (lfb_create_va           ),
   .lfb_create_pf            (lfb_create_pf           ),
   .lfb_create_pfb_id        (lfb_create_pfb_id       ),
   .lfb_create_priv_mode     (lfb_create_priv_mode    ),
@@ -1945,6 +1959,7 @@ aq_lsu_lfb_entry  x_aq_lsu_lfb_entry_7 (
   .lfb_create_ld            (lfb_create_ld           ),
   .lfb_create_lock          (lfb_create_lock         ),
   .lfb_create_pa            (lfb_create_pa           ),
+  .lfb_create_va            (lfb_create_va           ),
   .lfb_create_pf            (lfb_create_pf           ),
   .lfb_create_pfb_id        (lfb_create_pfb_id       ),
   .lfb_create_priv_mode     (lfb_create_priv_mode    ),
