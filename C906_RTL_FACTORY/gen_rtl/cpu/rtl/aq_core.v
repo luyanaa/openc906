@@ -1249,11 +1249,19 @@ aq_ifu_top  x_aq_ifu_top (
   .biu_ifu_rlast                (biu_ifu_rlast               ),
   .biu_ifu_rresp                (biu_ifu_rresp               ),
   .biu_ifu_rvalid               (biu_ifu_rvalid              ),
+`ifdef R2_SIM
+  .cp0_ifu_bht_en               (1'b0                        ),
+`else
   .cp0_ifu_bht_en               (cp0_ifu_bht_en              ),
+`endif
   .cp0_ifu_bht_inv              (cp0_ifu_bht_inv             ),
   .cp0_ifu_btb_clr              (cp0_ifu_btb_clr             ),
   .cp0_ifu_btb_en               (cp0_ifu_btb_en              ),
+`ifdef R2_SIM
+  .cp0_ifu_icache_en            (1'b0                        ),
+`else
   .cp0_ifu_icache_en            (cp0_ifu_icache_en           ),
+`endif
   .cp0_ifu_icache_inv_addr      (cp0_ifu_icache_inv_addr     ),
   .cp0_ifu_icache_inv_req       (cp0_ifu_icache_inv_req      ),
   .cp0_ifu_icache_inv_type      (cp0_ifu_icache_inv_type     ),

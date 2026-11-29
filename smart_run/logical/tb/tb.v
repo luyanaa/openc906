@@ -393,7 +393,7 @@ end
 
 initial begin
   #2000;
-  $display("DBG halted=%b lpmd=%h crst=%b clk=%b pc=%h ifpc=%h av=%b ar=%b rv=%b rst=%b", `CPU_TOP.core0_pad_halted, `CPU_TOP.core0_pad_lpmd_b, `CPU_TOP.x_aq_top_0.cpurst_b, `CPU_TOP.x_aq_top_0.forever_cpuclk, `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_ifu_top.ifu_iu_ex1_pc_pred, `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_ifu_top.x_aq_ifu_pcgen.pcgen_ifpc, `CPU_TOP.biu_pad_arvalid, `CPU_TOP.pad_biu_arready, `CPU_TOP.pad_biu_rvalid, `CPU_RST);
+  $display("DBG vecst=%h warm=%h haltreq=%b halted=%b lpmd=%h crst=%b clk=%b pc=%h ifpc=%h av=%b ar=%b rv=%b rst=%b", `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_ifu_top.x_aq_ifu_vec.vec_cur_state, `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_ifu_top.x_aq_ifu_vec.warm_up_cnt, `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_ifu_top.ifu_rtu_reset_halt_req, `CPU_TOP.core0_pad_halted, `CPU_TOP.core0_pad_lpmd_b, `CPU_TOP.x_aq_top_0.cpurst_b, `CPU_TOP.x_aq_top_0.forever_cpuclk, `CPU_TOP.core0_pad_halted, `CPU_TOP.core0_pad_lpmd_b, `CPU_TOP.x_aq_top_0.cpurst_b, `CPU_TOP.x_aq_top_0.forever_cpuclk, `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_ifu_top.ifu_iu_ex1_pc_pred, `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_ifu_top.x_aq_ifu_pcgen.pcgen_ifpc, `CPU_TOP.biu_pad_arvalid, `CPU_TOP.pad_biu_arready, `CPU_TOP.pad_biu_rvalid, `CPU_RST);
 end
 
 endmodule
