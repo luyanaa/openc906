@@ -75,14 +75,24 @@ The 64-bit baseline is being built under `rvv/rtl`:
   high fixup (C63 + T64 - s01 - s10) for bits [127:96], and a 128-bit
   logical result buffer.  No generic 128-bit 3-input adder.  Signed
   cross terms use sign-extended P01/P10 and s01/s10 corrections.
-* `aq_rvv_csa3.v`, `aq_rvv_mul_tile.v` -- P2e-1 1x32 multiplier tile.
-  33-bit signed Booth datapath (covers signed and unsigned 32x32 with a
-  leading zero), 17 radix-4 partial products truncated to 64 bits, a
-  sparse 3:2 CSA tree (17 -> 2), and a local 64-bit CPA.  The final
-  carry-save rows are brought out as `product_sum`/`product_carry`
-  (`product = sum + (carry << 1)`) for the future wide/FMA bypass.
-  Intermediate carry rows are shifted at every CSA level.  No 2x16/4x8
-  segmentation yet.
+* `aq_rvv_csa3.v`, `aq_rvv_mul_tile.v` -- P2e-2 partitionable
+  32x32 multiplier tile.  One shared 20-row radix-4 Booth/CSA array
+  serves 1x32 (one 64-bit product), 2x16 (two packed 32-bit products)
+  and 4x8 (four packed 16-bit products).  The packed modes use their own
+  narrower Booth encoders and place each product in a field; every CSA
+  level masks the carry out of each field, and the local CPA is per
+  field, so a field's carry can never leak into the next element.  The
+  final `product_sum`/`product_carry` rows are retained for the
+  global-CSA/FMA bypass (`product = sum + (carry << 1)` in 1x32; the
+  packed modes use the same rows with per-field CPAs).  `signed_a` and
+  `signed_b` are separate so mixed-sign partial products are possible.
+* `aq_rvv_mul64.v` -- two-tile 64x64 product engine.  Two
+  `aq_rvv_mul_tile` instances in 1x32 mode produce P00/P10 then
+  P01/P11 over two cycles; `aq_rvv_prod_asm` assembles the 128-bit
+  result.  A signed 64x64 keeps the low halves unsigned and sign-extends
+  the high halves; the cross-term correction uses the actual P01/P10
+  sign bits.  Unsigned 64x64 uses zero extension and no correction.
+  The sequencer-facing start/valid/busy interface is deliberately small.
 * `aq_rvv_sh_stage.v`, `aq_rvv_shifter.v` -- P2b segmented barrel
   shifter.  A single 64-bit right barrel (six 1/2/4/8/16/32 stages) is
   shared by all element widths; each stage masks the in-element shifted
@@ -110,8 +120,7 @@ The 64-bit baseline is being built under `rvv/rtl`:
   This is a one-transaction-at-a-time block; the beat sequencer is still
   same-width, and the per-operand EMUL/EEW address generators plus the
   integrated stream are P2g work.
-* Next: P2e-2 add 2x16/4x8 Booth/CSA boundaries and the second tile;
-  iterative divider; P2f Zvbb decode; P2g integration.  P3
+* Next: iterative divider; P2f Zvbb decode; P2g integration.  P3
   permutation/reduction, P4 VLSU, P5 A2 FP wrapper.
 
 The architectural suite cannot run on the core yet:
