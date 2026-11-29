@@ -93,6 +93,16 @@ The 64-bit baseline is being built under `rvv/rtl`:
   the high halves; the cross-term correction uses the actual P01/P10
   sign bits.  Unsigned 64x64 uses zero extension and no correction.
   The sequencer-facing start/valid/busy interface is deliberately small.
+* `aq_rvv_divsub.v`, `aq_rvv_div.v` -- P2e iterative vector divider.
+  All lane elements divide in parallel through a 72-bit segmented
+  subtractor (8 fields of 9 bits for e8, 4x17 for e16, 2x33 for e32,
+  1x65 for e64).  Two restoring radix-2 steps execute per cycle, giving
+  fixed 4/8/16/32-cycle latency for SEW 8/16/32/64.  Signed vdiv/vrem
+  use magnitude division plus sign restoration; divide by zero returns
+  quotient all-ones and remainder = dividend; INT_MIN / -1 returns
+  INT_MIN with remainder zero.  done_mask marks the active element
+  fields when quotient/remainder are valid.  This is a standalone block;
+  P2g owns the instruction/scoreboard integration.
 * `aq_rvv_sh_stage.v`, `aq_rvv_shifter.v` -- P2b segmented barrel
   shifter.  A single 64-bit right barrel (six 1/2/4/8/16/32 stages) is
   shared by all element widths; each stage masks the in-element shifted
@@ -120,7 +130,7 @@ The 64-bit baseline is being built under `rvv/rtl`:
   This is a one-transaction-at-a-time block; the beat sequencer is still
   same-width, and the per-operand EMUL/EEW address generators plus the
   integrated stream are P2g work.
-* Next: iterative divider; P2f Zvbb decode; P2g integration.  P3
+* Next: P2f Zvbb decode; P2g integration.  P3
   permutation/reduction, P4 VLSU, P5 A2 FP wrapper.
 
 The architectural suite cannot run on the core yet:
