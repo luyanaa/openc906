@@ -831,3 +831,21 @@ rvv/regress/
   run_all.sh         # unit tests, plus vectors when WITH_VECTORS=1
   out/               # logs and vvp binaries (git-ignored)
 ```
+
+
+## R1: partitionable arithmetic lane envelope
+
+`aq_rvv_lane` now uses `aq_rvv_adder64` for add/sub and the comparator/
+min/max select.  The R1 control envelope is explicit:
+
+* per-byte `src0/1/2_vld`, `byte_en`; inactive bytes preserve `src2`.
+* `vxrm[1:0]` plus `round_en` add the fixed-point rounding increment
+  inside each element before a right shift.
+* per-element carry, signed overflow and saturation flag outputs.
+* `aq_rvv_alu` and `aq_rvv_math_engine` propagate the active byte mask;
+  the engine currently drives `vxrm=0/round_en=0` until fixed-point uops
+  are mapped.
+
+Tests: `tb_aq_rvv_lane` covers e8/e16/e32/e64 carry isolation, signed
+overflow, min/max, rnu/rdn/rne rounding, source validity, byte enables and
+raw flag outputs.  Unit suite 48/48; full `aq_core` elaboration clean.

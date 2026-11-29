@@ -24,6 +24,12 @@ module aq_rvv_vpu_rtu_arb (
     input             legacy_fp_cmplt_dp,
     input             legacy_fp_dirty,
     input             legacy_fp_vec_dirty,
+    input      [5:0]  legacy_fp_fflag,
+    input             legacy_fp_fflag_vld,
+    input      [63:0] legacy_fp_gpr_wb_data,
+    input      [5:0]  legacy_fp_gpr_wb_index,
+    input             legacy_fp_gpr_wb_req,
+    input             legacy_fp_no_op,
     input             rvv_cmplt,
     input             rvv_cmplt_dp,
     input             rvv_fp_dirty,
@@ -31,6 +37,11 @@ module aq_rvv_vpu_rtu_arb (
     input             rvv_expt_vld,
     input      [4:0]  rvv_expt_vec,
     input      [39:0] rvv_expt_tval,
+    input      [5:0]  rvv_fflag,
+    input             rvv_fflag_vld,
+    input      [63:0] rvv_gpr_wb_data,
+    input      [5:0]  rvv_gpr_wb_index,
+    input             rvv_gpr_wb_req,
     input             rvv_no_op,
     output            vpu_rtu_ex1_cmplt,
     output            vpu_rtu_ex1_cmplt_dp,
@@ -39,6 +50,11 @@ module aq_rvv_vpu_rtu_arb (
     output     [39:0] vpu_rtu_ex1_expt_tval,
     output            vpu_rtu_ex1_fp_dirty,
     output            vpu_rtu_ex1_vec_dirty,
+    output     [5:0]  vpu_rtu_fflag,
+    output            vpu_rtu_fflag_vld,
+    output     [63:0] vpu_rtu_gpr_wb_data,
+    output     [5:0]  vpu_rtu_gpr_wb_index,
+    output            vpu_rtu_gpr_wb_req,
     output            vpu_rtu_no_op
 );
     reg owner_fp;
@@ -85,7 +101,23 @@ module aq_rvv_vpu_rtu_arb (
     assign vpu_rtu_ex1_vec_dirty  = use_fp ? legacy_fp_vec_dirty
                                   : use_vec ? rvv_vec_dirty
                                             : 1'b0;
-    assign vpu_rtu_no_op          = (use_fp || use_vec) ? 1'b0 : rvv_no_op;
+    assign vpu_rtu_fflag          = use_fp ? legacy_fp_fflag
+                                  : use_vec ? rvv_fflag
+                                            : 6'b0;
+    assign vpu_rtu_fflag_vld      = use_fp ? legacy_fp_fflag_vld
+                                  : use_vec ? rvv_fflag_vld
+                                            : 1'b0;
+    assign vpu_rtu_gpr_wb_data    = use_fp ? legacy_fp_gpr_wb_data
+                                  : use_vec ? rvv_gpr_wb_data
+                                            : 64'b0;
+    assign vpu_rtu_gpr_wb_index   = use_fp ? legacy_fp_gpr_wb_index
+                                  : use_vec ? rvv_gpr_wb_index
+                                            : 6'b0;
+    assign vpu_rtu_gpr_wb_req     = use_fp ? legacy_fp_gpr_wb_req
+                                  : use_vec ? rvv_gpr_wb_req
+                                            : 1'b0;
+    assign vpu_rtu_no_op          = (use_fp || use_vec) ? 1'b0
+                                  : (legacy_fp_no_op && rvv_no_op);
 
     // Both owners must never be set at once; the in-order IDU cannot issue
     // FP and vector instructions in the same slot.

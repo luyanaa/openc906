@@ -19,8 +19,17 @@ module aq_rvv_alu #(
     input  [64*LANES-1:0]     src2,
     input  [64*LANES-1:0]     slide_src,
     input  [8*LANES-1:0]      mask,
+    input  [8*LANES-1:0]      src0_vld,
+    input  [8*LANES-1:0]      src1_vld,
+    input  [8*LANES-1:0]      src2_vld,
+    input  [8*LANES-1:0]      byte_en,
+    input  [1:0]              vxrm,
+    input                     round_en,
     output [64*LANES-1:0]     result,
     output [8*LANES-1:0]      cmp_mask,
+    output [8*LANES-1:0]      carry,
+    output [8*LANES-1:0]      ovf,
+    output [8*LANES-1:0]      sat_v,
     output [LANES-1:0]        sat
 );
     genvar g;
@@ -34,8 +43,17 @@ module aq_rvv_alu #(
                 .src2    (src2[g*64 +: 64]),
                 .slide_src(slide_src[g*64 +: 64]),
                 .mask    (mask[g*8  +: 8]),
+                .src0_vld(src0_vld[g*8 +: 8]),
+                .src1_vld(src1_vld[g*8 +: 8]),
+                .src2_vld(src2_vld[g*8 +: 8]),
+                .byte_en (byte_en[g*8 +: 8]),
+                .vxrm    (vxrm),
+                .round_en(round_en),
                 .result  (result[g*64 +: 64]),
                 .cmp_mask(cmp_mask[g*8 +: 8]),
+                .carry   (carry[g*8 +: 8]),
+                .ovf     (ovf[g*8 +: 8]),
+                .sat_v   (sat_v[g*8 +: 8]),
                 .sat     (sat[g])
             );
         end

@@ -183,13 +183,31 @@ module aq_rvv_math_engine #(
         .wb_valid(1'b0), .wb_is_fp(1'b0), .wb_reg(5'd0),
         .wb_beat(2'd0), .wb_data(64'b0));
 
+    function [7:0] active_bytes;
+        input [2:0] s;
+        input [7:0] a;
+        begin
+            case (s)
+            3'd0: active_bytes = a;
+            3'd1: active_bytes = {a[3],a[3],a[2],a[2],a[1],a[1],a[0],a[0]};
+            3'd2: active_bytes = {a[1],a[1],a[1],a[1],a[0],a[0],a[0],a[0]};
+            default: active_bytes = {8{a[0]}};
+            endcase
+        end
+    endfunction
+    wire [7:0] active_bytes_v = active_bytes(sew_r, q0_active);
     wire [63:0] alu_result;
     wire [7:0]  alu_cmp_mask;
+    wire [7:0]  alu_carry, alu_ovf, alu_sat_v;
     wire        alu_sat;
     aq_rvv_alu #(.LANES(1)) alu(
         .sew(sew_r), .op(op_r), .src0(op_a), .src1(op_b), .src2(op_c),
         .slide_src(64'b0), .mask(q0_active),
-        .result(alu_result), .cmp_mask(alu_cmp_mask), .sat(alu_sat));
+        .src0_vld(active_bytes_v), .src1_vld(active_bytes_v),
+        .src2_vld(active_bytes_v), .byte_en(active_bytes_v),
+        .vxrm(2'b0), .round_en(1'b0),
+        .result(alu_result), .cmp_mask(alu_cmp_mask),
+        .carry(alu_carry), .ovf(alu_ovf), .sat_v(alu_sat_v), .sat(alu_sat));
 
     function [63:0] merge_beat;
         input [2:0] s; input [7:0] act; input [63:0] nv, ov;

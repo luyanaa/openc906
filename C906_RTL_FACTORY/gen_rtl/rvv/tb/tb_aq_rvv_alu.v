@@ -13,12 +13,18 @@ reg  [2:0]  sew;
 reg  [4:0]  op;
 reg  [63:0] a64, b64, c64, s64;
 reg  [7:0]  m64;
+reg  [7:0]  sv064,sv164,sv264,be64;
+reg  [1:0]  vxrm64; reg round_en64;
+wire [7:0]  cy64,ov64,sv64;
 wire [63:0] r64;
 wire [7:0]  cm64;
 wire        sat64;
 
 reg  [127:0] a128, b128, c128, s128;
 reg  [15:0]  m128;
+reg  [15:0]  sv0128,sv1128,sv2128,be128;
+reg  [1:0]  vxrm128; reg round_en128;
+wire [15:0]  cy128,ov128,svv128;
 wire [127:0] r128;
 wire [15:0]  cm128;
 wire [1:0]   sat128;
@@ -27,12 +33,16 @@ integer errors;
 
 aq_rvv_alu #(.LANES(1)) u1 (
     .sew(sew), .op(op), .src0(a64), .src1(b64), .src2(c64), .slide_src(s64), .mask(m64),
-    .result(r64), .cmp_mask(cm64), .sat(sat64)
+    .src0_vld(sv064), .src1_vld(sv164), .src2_vld(sv264), .byte_en(be64),
+    .vxrm(vxrm64), .round_en(round_en64),
+    .result(r64), .cmp_mask(cm64), .carry(cy64), .ovf(ov64), .sat_v(sv64), .sat(sat64)
 );
 
 aq_rvv_alu #(.LANES(2)) u2 (
     .sew(sew), .op(op), .src0(a128), .src1(b128), .src2(c128), .slide_src(s128), .mask(m128),
-    .result(r128), .cmp_mask(cm128), .sat(sat128)
+    .src0_vld(sv0128), .src1_vld(sv1128), .src2_vld(sv2128), .byte_en(be128),
+    .vxrm(vxrm128), .round_en(round_en128),
+    .result(r128), .cmp_mask(cm128), .carry(cy128), .ovf(ov128), .sat_v(svv128), .sat(sat128)
 );
 
 task chk;
@@ -66,7 +76,9 @@ endtask
 initial begin
     errors = 0;
     a64 = 0; b64 = 0; c64 = 0; s64 = 0; m64 = 0;
+    sv064=8'hff; sv164=8'hff; sv264=8'hff; be64=8'hff; vxrm64=0; round_en64=0;
     a128 = 0; b128 = 0; c128 = 0; s128 = 0; m128 = 0;
+    sv0128=16'hffff; sv1128=16'hffff; sv2128=16'hffff; be128=16'hffff; vxrm128=0; round_en128=0;
 
     //--------------------------------------------------------------
     // add: no cross-element carry

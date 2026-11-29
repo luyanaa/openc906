@@ -1,19 +1,17 @@
 //======================================================================
 // aq_rvv_lane.v -- one 64-bit RVV integer lane
 //
-// The lane performs the element-wise operation for SEW = 8/16/32/64.
-// A 64-bit lane holds 8/4/2/1 elements; carries/borrows are contained
-// inside each element (the per-SEW split adders), so e8/e16/e32
-// arithmetic never leaks into the next element.
+// R1: all element add/sub/compare/min/max arithmetic goes through the
+// shared partitionable aq_rvv_adder64.  The lane also carries the R1
+// control envelope:
+//   src*_vld : per-byte source validity
+//   byte_en  : per-byte output enable
+//   vxrm     : fixed-point rounding mode
+//   round_en : apply rounding before right shift
+// and exposes per-element carry/overflow/saturation flags.
 //
-// The module is combinational and contains no vector state.  To build a
-// 2x/4x-throughput datapath, instantiate LANES copies through
-// aq_rvv_alu; the operation encoding and SEW semantics are unchanged.
-//
-// P1 covers add/sub/logic/compare/min/max/merge/move.  P2c routes all
-// shifts/rotates/slides through the shared aq_rvv_shifter block instead
-// of duplicating a behavioral shifter per element width.  Saturating
-// arithmetic, multiply/divide and narrowing are still P2.
+// Inactive/invalid bytes preserve src2 (the architectural merge value).
+// The lane remains combinational.
 //======================================================================
 `ifndef RVV_VLEN
 `include "aq_rvv_cfig.h"
@@ -27,23 +25,129 @@ module aq_rvv_lane(
     input  [63:0] src2,         // vd: merge/accumulator input
     input  [63:0] slide_src,    // neighbor element for slide1up/down
     input  [7:0]  mask,         // one active bit per element
+    input  [7:0]  src0_vld,
+    input  [7:0]  src1_vld,
+    input  [7:0]  src2_vld,
+    input  [7:0]  byte_en,
+    input  [1:0]  vxrm,
+    input         round_en,
     output reg [63:0] result,
-    output reg [7:0]  cmp_mask, // compare result, one bit per element
-    output reg        sat       // reserved for P2 saturating ops
+    output reg [7:0]  cmp_mask,
+    output reg [7:0]  carry,
+    output reg [7:0]  ovf,
+    output reg [7:0]  sat_v,
+    output reg        sat
 );
-    integer i;
-    // Element-width temporaries: an assignment to a narrow part-select of
-    // a 64-bit reg is context-expanded by some simulators/synthesizers, so
-    // force the per-element arithmetic through a true element-width reg.
-    reg [7:0]  t8;
-    reg [15:0] t16;
-    reg [31:0] t32;
+    integer e, b;
+    reg [63:0] round_inc;
+    reg [63:0] round_src;
+    reg [6:0]  shamt;
+    reg [63:0] elem_src;
+    reg [63:0] elem_inc;
+    reg        lt_e;
 
     wire [63:0] shift_result;
+    wire [63:0] shift_src;
+    wire [63:0] add_sum;
+    wire [7:0]  add_cout;
+    wire [7:0]  elem_lsb = (sew == 3'd0) ? 8'hff :
+                           (sew == 3'd1) ? 8'h0f :
+                           (sew == 3'd2) ? 8'h03 : 8'h01;
+    wire        is_sub  = (op == `RVV_ALU_SUB);
+    wire        is_cmp  = (op == `RVV_ALU_SLT)  || (op == `RVV_ALU_SLTU) ||
+                          (op == `RVV_ALU_MIN)  || (op == `RVV_ALU_MAX)  ||
+                          (op == `RVV_ALU_MINU) || (op == `RVV_ALU_MAXU);
+    wire        add_sub = is_sub || is_cmp;
+    wire [7:0]  add_seed = add_sub ? elem_lsb : 8'b0;
+
+    // Main arithmetic/compare adder.
+    aq_rvv_adder64 u_add(
+        .a(src0), .b(src1), .sew(sew), .sub(add_sub), .seed(add_seed),
+        .sum(add_sum), .elem_cout(add_cout), .slice_cout());
+
+    // Rounding increment and rounded shift source.  For a right shift with
+    // rounding the increment is added before the shifter; the partitionable
+    // adder keeps the increment inside each element.
+    always @(*) begin
+        round_inc = 64'b0;
+        if (round_en && ((op == `RVV_ALU_SRL) || (op == `RVV_ALU_SRA))) begin
+            case (sew)
+            3'd0: for (e = 0; e < 8; e = e + 1) begin
+                shamt = src1[e*8 +: 8] & 7;
+                elem_src = {56'b0, src0[e*8 +: 8]};
+                elem_inc = 64'b0;
+                if (shamt != 0) begin
+                    elem_inc = 64'd1 << (shamt - 1);
+                    case (vxrm)
+                    2'b00: ;
+                    2'b01: elem_inc = elem_inc - 1 + ((elem_src >> shamt) & 1);
+                    2'b10: elem_inc = 64'b0;
+                    2'b11: elem_inc = elem_inc - 1;
+                    endcase
+                end
+                round_inc[e*8 +: 8] = elem_inc[7:0];
+            end
+            3'd1: for (e = 0; e < 4; e = e + 1) begin
+                shamt = src1[e*16 +: 16] & 15;
+                elem_src = {48'b0, src0[e*16 +: 16]};
+                elem_inc = 64'b0;
+                if (shamt != 0) begin
+                    elem_inc = 64'd1 << (shamt - 1);
+                    case (vxrm)
+                    2'b00: ;
+                    2'b01: elem_inc = elem_inc - 1 + ((elem_src >> shamt) & 1);
+                    2'b10: elem_inc = 64'b0;
+                    2'b11: elem_inc = elem_inc - 1;
+                    endcase
+                end
+                round_inc[e*16 +: 16] = elem_inc[15:0];
+            end
+            3'd2: for (e = 0; e < 2; e = e + 1) begin
+                shamt = src1[e*32 +: 32] & 31;
+                elem_src = {32'b0, src0[e*32 +: 32]};
+                elem_inc = 64'b0;
+                if (shamt != 0) begin
+                    elem_inc = 64'd1 << (shamt - 1);
+                    case (vxrm)
+                    2'b00: ;
+                    2'b01: elem_inc = elem_inc - 1 + ((elem_src >> shamt) & 1);
+                    2'b10: elem_inc = 64'b0;
+                    2'b11: elem_inc = elem_inc - 1;
+                    endcase
+                end
+                round_inc[e*32 +: 32] = elem_inc[31:0];
+            end
+            default: begin
+                shamt = src1[5:0];
+                elem_src = src0;
+                elem_inc = 64'b0;
+                if (shamt != 0) begin
+                    elem_inc = 64'd1 << (shamt - 1);
+                    case (vxrm)
+                    2'b00: ;
+                    2'b01: elem_inc = elem_inc - 1 + ((elem_src >> shamt) & 1);
+                    2'b10: elem_inc = 64'b0;
+                    2'b11: elem_inc = elem_inc - 1;
+                    endcase
+                end
+                round_inc = elem_inc;
+            end
+            endcase
+        end
+    end
+
+    aq_rvv_adder64 u_round(
+        .a(src0), .b(round_inc), .sew(sew), .sub(1'b0), .seed(8'b0),
+        .sum(round_src), .elem_cout(), .slice_cout());
+
+    assign shift_src = (round_en &&
+                        ((op == `RVV_ALU_SRL) || (op == `RVV_ALU_SRA)))
+                       ? round_src : src0;
+
     aq_rvv_shifter u_shifter (
         .sew      (sew),
         .op       (op),
-        .src      (src0),
+        .src      (shift_src),
         .src1     (src1),
         .slide_src(slide_src),
         .result   (shift_result)
@@ -52,47 +156,20 @@ module aq_rvv_lane(
     always @(*) begin
         result   = 64'b0;
         cmp_mask = 8'b0;
+        carry    = 8'b0;
+        ovf      = 8'b0;
+        sat_v    = 8'b0;
         sat      = 1'b0;
 
         case (op)
         //--------------------------------------------------------------
-        // add / subtract: one adder per element, no inter-element carry
+        // add / subtract: one partitionable adder, no inter-element carry
         //--------------------------------------------------------------
         `RVV_ALU_ADD: begin
-            case (sew)
-            3'd0: for (i = 0; i < 8; i = i + 1) begin
-                t8 = src0[i*8 +: 8] + src1[i*8 +: 8];
-                result[i*8 +: 8] = t8;
-            end
-            3'd1: for (i = 0; i < 4; i = i + 1) begin
-                t16 = src0[i*16 +: 16] + src1[i*16 +: 16];
-                result[i*16 +: 16] = t16;
-            end
-            3'd2: for (i = 0; i < 2; i = i + 1) begin
-                t32 = src0[i*32 +: 32] + src1[i*32 +: 32];
-                result[i*32 +: 32] = t32;
-            end
-            default:
-                result = src0 + src1;
-            endcase
+            result = add_sum;
         end
         `RVV_ALU_SUB: begin
-            case (sew)
-            3'd0: for (i = 0; i < 8; i = i + 1) begin
-                t8 = src0[i*8 +: 8] - src1[i*8 +: 8];
-                result[i*8 +: 8] = t8;
-            end
-            3'd1: for (i = 0; i < 4; i = i + 1) begin
-                t16 = src0[i*16 +: 16] - src1[i*16 +: 16];
-                result[i*16 +: 16] = t16;
-            end
-            3'd2: for (i = 0; i < 2; i = i + 1) begin
-                t32 = src0[i*32 +: 32] - src1[i*32 +: 32];
-                result[i*32 +: 32] = t32;
-            end
-            default:
-                result = src0 - src1;
-            endcase
+            result = add_sum;
         end
         //--------------------------------------------------------------
         // bitwise
@@ -109,70 +186,74 @@ module aq_rvv_lane(
         `RVV_ALU_SLIDE1UP, `RVV_ALU_SLIDE1DOWN:
             result = shift_result;
         //--------------------------------------------------------------
-        // compares: result mask bit per element
+        // compares: use the subtractor's carry/sign
         //--------------------------------------------------------------
         `RVV_ALU_SLT: begin
             case (sew)
-            3'd0: for (i = 0; i < 8; i = i + 1)
-                cmp_mask[i] = $signed(src0[i*8 +: 8]) < $signed(src1[i*8 +: 8]);
-            3'd1: for (i = 0; i < 4; i = i + 1)
-                cmp_mask[i] = $signed(src0[i*16 +: 16]) < $signed(src1[i*16 +: 16]);
-            3'd2: for (i = 0; i < 2; i = i + 1)
-                cmp_mask[i] = $signed(src0[i*32 +: 32]) < $signed(src1[i*32 +: 32]);
+            3'd0: for (e = 0; e < 8; e = e + 1)
+                cmp_mask[e] = (src0[e*8+7] ^ src1[e*8+7]) ? src0[e*8+7]
+                                                           : add_sum[e*8+7];
+            3'd1: for (e = 0; e < 4; e = e + 1)
+                cmp_mask[e] = (src0[e*16+15] ^ src1[e*16+15]) ? src0[e*16+15]
+                                                               : add_sum[e*16+15];
+            3'd2: for (e = 0; e < 2; e = e + 1)
+                cmp_mask[e] = (src0[e*32+31] ^ src1[e*32+31]) ? src0[e*32+31]
+                                                               : add_sum[e*32+31];
             default:
-                cmp_mask[0] = $signed(src0) < $signed(src1);
+                cmp_mask[0] = (src0[63] ^ src1[63]) ? src0[63] : add_sum[63];
             endcase
         end
         `RVV_ALU_SLTU: begin
             case (sew)
-            3'd0: for (i = 0; i < 8; i = i + 1)
-                cmp_mask[i] = src0[i*8 +: 8] < src1[i*8 +: 8];
-            3'd1: for (i = 0; i < 4; i = i + 1)
-                cmp_mask[i] = src0[i*16 +: 16] < src1[i*16 +: 16];
-            3'd2: for (i = 0; i < 2; i = i + 1)
-                cmp_mask[i] = src0[i*32 +: 32] < src1[i*32 +: 32];
-            default:
-                cmp_mask[0] = src0 < src1;
+            3'd0: for (e = 0; e < 8; e = e + 1) cmp_mask[e] = ~add_cout[e];
+            3'd1: for (e = 0; e < 4; e = e + 1) cmp_mask[e] = ~add_cout[e];
+            3'd2: for (e = 0; e < 2; e = e + 1) cmp_mask[e] = ~add_cout[e];
+            default: cmp_mask[0] = ~add_cout[0];
             endcase
         end
         //--------------------------------------------------------------
-        // min / max
+        // min / max, selected by the same subtractor comparison
         //--------------------------------------------------------------
-        `RVV_ALU_MIN, `RVV_ALU_MAX: begin
+        `RVV_ALU_MIN, `RVV_ALU_MAX, `RVV_ALU_MINU, `RVV_ALU_MAXU: begin
             case (sew)
-            3'd0: for (i = 0; i < 8; i = i + 1)
-                result[i*8 +: 8] = (($signed(src0[i*8 +: 8]) < $signed(src1[i*8 +: 8]))
-                                     == (op == `RVV_ALU_MIN))
-                                   ? src0[i*8 +: 8] : src1[i*8 +: 8];
-            3'd1: for (i = 0; i < 4; i = i + 1)
-                result[i*16 +: 16] = (($signed(src0[i*16 +: 16]) < $signed(src1[i*16 +: 16]))
-                                      == (op == `RVV_ALU_MIN))
-                                    ? src0[i*16 +: 16] : src1[i*16 +: 16];
-            3'd2: for (i = 0; i < 2; i = i + 1)
-                result[i*32 +: 32] = (($signed(src0[i*32 +: 32]) < $signed(src1[i*32 +: 32]))
-                                      == (op == `RVV_ALU_MIN))
-                                    ? src0[i*32 +: 32] : src1[i*32 +: 32];
-            default:
-                result = (($signed(src0) < $signed(src1)) == (op == `RVV_ALU_MIN))
+            3'd0: for (e = 0; e < 8; e = e + 1) begin
+                if ((op == `RVV_ALU_MIN) || (op == `RVV_ALU_MAX))
+                    lt_e = (src0[e*8+7] ^ src1[e*8+7]) ? src0[e*8+7]
+                                                       : add_sum[e*8+7];
+                else
+                    lt_e = ~add_cout[e];
+                result[e*8 +: 8] = (lt_e == ((op == `RVV_ALU_MIN) ||
+                                             (op == `RVV_ALU_MINU)))
+                                    ? src0[e*8 +: 8] : src1[e*8 +: 8];
+            end
+            3'd1: for (e = 0; e < 4; e = e + 1) begin
+                if ((op == `RVV_ALU_MIN) || (op == `RVV_ALU_MAX))
+                    lt_e = (src0[e*16+15] ^ src1[e*16+15]) ? src0[e*16+15]
+                                                           : add_sum[e*16+15];
+                else
+                    lt_e = ~add_cout[e];
+                result[e*16 +: 16] = (lt_e == ((op == `RVV_ALU_MIN) ||
+                                               (op == `RVV_ALU_MINU)))
+                                      ? src0[e*16 +: 16] : src1[e*16 +: 16];
+            end
+            3'd2: for (e = 0; e < 2; e = e + 1) begin
+                if ((op == `RVV_ALU_MIN) || (op == `RVV_ALU_MAX))
+                    lt_e = (src0[e*32+31] ^ src1[e*32+31]) ? src0[e*32+31]
+                                                           : add_sum[e*32+31];
+                else
+                    lt_e = ~add_cout[e];
+                result[e*32 +: 32] = (lt_e == ((op == `RVV_ALU_MIN) ||
+                                               (op == `RVV_ALU_MINU)))
+                                      ? src0[e*32 +: 32] : src1[e*32 +: 32];
+            end
+            default: begin
+                lt_e = (src0[63] ^ src1[63]) ? src0[63] : add_sum[63];
+                if ((op == `RVV_ALU_MINU) || (op == `RVV_ALU_MAXU))
+                    lt_e = ~add_cout[0];
+                result = (lt_e == ((op == `RVV_ALU_MIN) ||
+                                   (op == `RVV_ALU_MINU)))
                          ? src0 : src1;
-            endcase
-        end
-        `RVV_ALU_MINU, `RVV_ALU_MAXU: begin
-            case (sew)
-            3'd0: for (i = 0; i < 8; i = i + 1)
-                result[i*8 +: 8] = ((src0[i*8 +: 8] < src1[i*8 +: 8])
-                                     == (op == `RVV_ALU_MINU))
-                                   ? src0[i*8 +: 8] : src1[i*8 +: 8];
-            3'd1: for (i = 0; i < 4; i = i + 1)
-                result[i*16 +: 16] = ((src0[i*16 +: 16] < src1[i*16 +: 16])
-                                      == (op == `RVV_ALU_MINU))
-                                    ? src0[i*16 +: 16] : src1[i*16 +: 16];
-            3'd2: for (i = 0; i < 2; i = i + 1)
-                result[i*32 +: 32] = ((src0[i*32 +: 32] < src1[i*32 +: 32])
-                                      == (op == `RVV_ALU_MINU))
-                                    ? src0[i*32 +: 32] : src1[i*32 +: 32];
-            default:
-                result = ((src0 < src1) == (op == `RVV_ALU_MINU)) ? src0 : src1;
+            end
             endcase
         end
         //--------------------------------------------------------------
@@ -180,12 +261,12 @@ module aq_rvv_lane(
         //--------------------------------------------------------------
         `RVV_ALU_MERGE: begin
             case (sew)
-            3'd0: for (i = 0; i < 8; i = i + 1)
-                result[i*8 +: 8] = mask[i] ? src1[i*8 +: 8] : src2[i*8 +: 8];
-            3'd1: for (i = 0; i < 4; i = i + 1)
-                result[i*16 +: 16] = mask[i] ? src1[i*16 +: 16] : src2[i*16 +: 16];
-            3'd2: for (i = 0; i < 2; i = i + 1)
-                result[i*32 +: 32] = mask[i] ? src1[i*32 +: 32] : src2[i*32 +: 32];
+            3'd0: for (e = 0; e < 8; e = e + 1)
+                result[e*8 +: 8] = mask[e] ? src1[e*8 +: 8] : src2[e*8 +: 8];
+            3'd1: for (e = 0; e < 4; e = e + 1)
+                result[e*16 +: 16] = mask[e] ? src1[e*16 +: 16] : src2[e*16 +: 16];
+            3'd2: for (e = 0; e < 2; e = e + 1)
+                result[e*32 +: 32] = mask[e] ? src1[e*32 +: 32] : src2[e*32 +: 32];
             default:
                 result = mask[0] ? src1 : src2;
             endcase
@@ -196,6 +277,54 @@ module aq_rvv_lane(
             cmp_mask = 8'b0;
         end
         endcase
+
+        //------------------------------------------------------------------
+        // carry/overflow flags for add/sub
+        //------------------------------------------------------------------
+        if ((op == `RVV_ALU_ADD) || (op == `RVV_ALU_SUB)) begin
+            case (sew)
+            3'd0: for (e = 0; e < 8; e = e + 1) begin
+                carry[e] = add_cout[e];
+                ovf[e]   = (op == `RVV_ALU_ADD)
+                           ? ((src0[e*8+7] == src1[e*8+7]) &&
+                              (add_sum[e*8+7] != src0[e*8+7]))
+                           : ((src0[e*8+7] != src1[e*8+7]) &&
+                              (add_sum[e*8+7] != src0[e*8+7]));
+            end
+            3'd1: for (e = 0; e < 4; e = e + 1) begin
+                carry[e] = add_cout[e];
+                ovf[e]   = (op == `RVV_ALU_ADD)
+                           ? ((src0[e*16+15] == src1[e*16+15]) &&
+                              (add_sum[e*16+15] != src0[e*16+15]))
+                           : ((src0[e*16+15] != src1[e*16+15]) &&
+                              (add_sum[e*16+15] != src0[e*16+15]));
+            end
+            3'd2: for (e = 0; e < 2; e = e + 1) begin
+                carry[e] = add_cout[e];
+                ovf[e]   = (op == `RVV_ALU_ADD)
+                           ? ((src0[e*32+31] == src1[e*32+31]) &&
+                              (add_sum[e*32+31] != src0[e*32+31]))
+                           : ((src0[e*32+31] != src1[e*32+31]) &&
+                              (add_sum[e*32+31] != src0[e*32+31]));
+            end
+            default: begin
+                carry[0] = add_cout[0];
+                ovf[0]   = (op == `RVV_ALU_ADD)
+                           ? ((src0[63] == src1[63]) && (add_sum[63] != src0[63]))
+                           : ((src0[63] != src1[63]) && (add_sum[63] != src0[63]));
+            end
+            endcase
+        end
+
+        //------------------------------------------------------------------
+        // source validity / byte enable envelope.  Bytes that are not
+        // enabled preserve the architectural merge value.
+        //------------------------------------------------------------------
+        for (b = 0; b < 8; b = b + 1) begin
+            if (!(byte_en[b] && src0_vld[b] && src1_vld[b] && src2_vld[b]))
+                result[b*8 +: 8] = src2[b*8 +: 8];
+        end
+        sat = |sat_v;
     end
 
 endmodule
