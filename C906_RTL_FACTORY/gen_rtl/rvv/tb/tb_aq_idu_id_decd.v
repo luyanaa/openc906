@@ -19,6 +19,7 @@ reg  [31:0]     inst;
 reg  [2:0]      vlmul, vsew;
 
 wire [264:0]    decd;
+wire [264:0]    decd_en;
 integer         errors;
 
 aq_idu_id_decd dut (
@@ -27,6 +28,16 @@ aq_idu_id_decd dut (
     .cp0_idu_vs(vs), .cp0_idu_vstart(vstart), .cp0_yy_priv_mode(priv),
     .dp_decd_inst(inst), .dp_decd_vlmul(vlmul), .dp_decd_vsew(vsew),
     .rtu_yy_xx_dbgon(dbgon), .decd_dp_inst_data(decd)
+);
+
+// Architectural cut-over view: the core enables RVV_MISA_V_EN=1 and then
+// relies on mstatus.VS plus the RVV 1.0 legal-encoding mask.
+aq_idu_id_decd #(.RVV_MISA_V_EN(1'b1)) dut_en (
+    .cp0_idu_cskyee(cskyee), .cp0_idu_frm(frm), .cp0_idu_fs(fs),
+    .cp0_idu_ucme(ucme), .cp0_idu_vill(vill), .cp0_idu_vl_zero(vl_zero),
+    .cp0_idu_vs(vs), .cp0_idu_vstart(vstart), .cp0_yy_priv_mode(priv),
+    .dp_decd_inst(inst), .dp_decd_vlmul(vlmul), .dp_decd_vsew(vsew),
+    .rtu_yy_xx_dbgon(dbgon), .decd_dp_inst_data(decd_en)
 );
 
 `define F_EU    decd[`IDU_EU:`IDU_EU-9]
@@ -169,6 +180,21 @@ initial begin
         $display("FAIL vadd.vi simm: %h", decd[`IDU_SRC1_IMM:`IDU_SRC1_IMM-63]);
         errors = errors + 1;
     end
+
+    // With RVV_MISA_V_EN=1 (the core instantiation), a legal RVV 1.0 op
+    // reaches dispatch when mstatus.VS != Off and still traps when VS=Off.
+    inst = 32'h022180d7;  // vadd.vv v1,v2,v3
+    vs = 2'b11; vill = 1'b0; #1;
+    if (decd_en[`IDU_ILLEGAL] !== 1'b0) begin
+        $display("FAIL enabled vadd.vv: ill=%b", decd_en[`IDU_ILLEGAL]);
+        errors = errors + 1;
+    end
+    vs = 2'b00; #1;
+    if (decd_en[`IDU_ILLEGAL] !== 1'b1) begin
+        $display("FAIL VS=Off vadd.vv: ill=%b", decd_en[`IDU_ILLEGAL]);
+        errors = errors + 1;
+    end
+    vs = 2'b11;
 
     if (errors == 0) $display("PASS: aq_idu_id_decd vector dispatch");
     else             $display("FAIL: %0d checks failed", errors);

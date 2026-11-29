@@ -223,6 +223,7 @@ ${CODE_BASE_PATH}/gen_rtl/pmp/rtl/aq_pmp_top.v
 ${CODE_BASE_PATH}/gen_rtl/lsu/rtl/aq_prio.v
 ${CODE_BASE_PATH}/gen_rtl/rtu/rtl/aq_rtu_ctrl.v
 ${CODE_BASE_PATH}/gen_rtl/rtu/rtl/aq_rtu_dp.v
+${CODE_BASE_PATH}/gen_rtl/rtu/rtl/aq_rtu_expt_mux.v
 ${CODE_BASE_PATH}/gen_rtl/rtu/rtl/aq_rtu_int.v
 ${CODE_BASE_PATH}/gen_rtl/rtu/rtl/aq_rtu_rbus.v
 ${CODE_BASE_PATH}/gen_rtl/rtu/rtl/aq_rtu_retire.v

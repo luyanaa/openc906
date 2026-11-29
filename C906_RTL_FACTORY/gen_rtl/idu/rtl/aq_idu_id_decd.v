@@ -19,7 +19,9 @@ limitations under the License.
 `include "aq_idu_cfig.h"
 `endif
 // &ModuleBeg; @29
-module aq_idu_id_decd(
+module aq_idu_id_decd #(
+    parameter RVV_MISA_V_EN = 1'b0
+)(
   cp0_idu_cskyee,
   cp0_idu_frm,
   cp0_idu_fs,
@@ -3711,15 +3713,12 @@ assign decd_inst_vec = vec_vld;
 // mstatus.VS=Off makes every vector instruction illegal, including vset*.
 wire vec_trap = vec_illegal || (cp0_idu_vs[1:0] == 2'b00);
 
-// misa.V is hardwired 0 until the RVV 1.0 execute/memory datapath exists.
-// Defining RVV_MISA_V_EN (and making misa.V writable) switches to the
-// architectural trap set only.
-//`define RVV_MISA_V_EN
-`ifdef RVV_MISA_V_EN
-assign decd_vec_illegal = vec_trap;
-`else
-assign decd_vec_illegal = vec_vld;
-`endif
+// The unit-test/default view keeps the historical misa.V=0 trap so the
+// existing decoder test can check decode-side fields.  aq_idu_top, which
+// drives the architectural core, sets RVV_MISA_V_EN=1 and uses the actual
+// mstatus.VS/vtype/encoding trap set.  Unsupported but architecturally
+// legal vector encodings reach the vector unit and trap precisely there.
+assign decd_vec_illegal = RVV_MISA_V_EN ? vec_trap : vec_vld;
 
 // Architectural vector register fields.  vs2/vs1 are in the same bit
 // positions as the scalar fields; the decoder supplies the actual

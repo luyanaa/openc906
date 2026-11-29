@@ -769,24 +769,40 @@ with integer division/sqrt but the vector integer divider remains the
 parallel `aq_rvv_div`; P2g owns core scheduling, lane/VRF integration
 and the exception path.
 
-* Next: RTU completion/trap.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
-  wrapper.
+## P2g-3d final: architectural IDU/CP0/RTU handoff
 
-The architectural suite cannot run on the core yet:
+The vector unit is now issued from the IDU ex1 vector handshake, not an
+independent IFU tap:
 
-1. The physical engine has the P2g-3d-2a core-facing vector front end (beat sequencer +
-   Math RF/operand collector + 64-bit lane/ALU + compare-mask/v0 shadow +
-   two-entry beat queue + resource interlock) and a one-uop dispatch shell,
-   but the real IDU/CP0 handoff, P3 permute/reduce, P4 VLSU and precise trap
-   delivery are not integrated; the top still references the 0.7.1 execute
-   skeleton.  The legacy 2-bit `DIS_VEC_VLMUL/VSEW` view also
-   remains until the new engine owns dispatch.
-2. The CP0 `vset*` execution path is still tied off (`aq_cp0_vector_inst`,
-   `aq_cp0_iui`, `cp0_top`); only the decode/CSR state exists.
-3. `misa.V` is hardwired 0 and `mstatus.VS` starts Off.
+* `aq_rvv_idu_ex1_pack` reconstructs the OP-V word, vd/vs1/vs2 and the
+  scalar rs1 data from the IDU vector payload; the issue is
+  `idu_vidu_ex1_vec_sel`, not an IFU decode side path.
+* `aq_rvv_vec_scoreboard` gates issue on the destination group and is
+  completed by either vector `inst_done` or the precise trap.
+* `aq_rvv_p2g_core_if` consumes the authoritative CP0 vtype/vl/vstart
+  state (`use_cp0_state=1`), so the engine sees the values produced by
+  the CP0 vset execution, including `vsetvl`'s GPR rd.
+* `aq_rvv_vpu_rtu_bridge` maps completion/trap to
+  `vpu_rtu_ex1_cmplt[_dp]`; a trap also drives
+  `vpu_rtu_ex1_expt_{vld,vec,tval}` on the same edge.  The trapped
+  instruction still completes the RTU slot, with the RTU-held PC as EPC.
+* `aq_rtu_expt_mux` merges CP0, VPU and LSU ex1 exceptions; VPU trap is
+  selected only with its completion source, preserving precise capture.
+  `aq_rtu_dp` now captures the VPU exception vector/tval in its ex2 trap
+  packet.
+* `misa.V` is advertised as 1; `mstatus.VS` still starts Off, so software
+  must enable vector state before issuing vector instructions.
+* IDU vector trap is selected by `RVV_MISA_V_EN=1` in `aq_idu_top`; the
+  decoder test keeps the default historical view and additionally checks
+  the enabled legal/VS=Off paths.
+* Unit suite: 46/46 (including `tb_aq_rtu_expt_mux` and the extended
+  completion/trap bridge test).  Full `aq_core` elaboration is clean.
 
-After those three items the generated binaries become the acceptance suite;
-until then the runner reports the missing pieces instead of silently passing.
+The remaining architectural gaps are P3 permutation/reduction, P4 vector
+load/store, P5 A2 FP wrapper and an end-to-end core ISA run.  The generated
+riscv-vector-tests binaries are still the acceptance target once those
+paths are present; the runner reports the missing pieces instead of
+silently passing.
 
 Layout:
 

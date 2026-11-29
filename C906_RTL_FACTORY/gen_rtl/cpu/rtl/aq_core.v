@@ -577,6 +577,9 @@ wire    [63:0]  rvv_idu_ex1_pc;
 wire    [4:0]   rvv_idu_vd;                      
 wire    [4:0]   rvv_idu_vs1;                     
 wire    [4:0]   rvv_idu_vs2;                     
+wire    [63:0]  rvv_idu_rs1_data;                
+wire             rvv_idu_rs1_is_x0;              
+wire             rvv_issue_fire;                 
 wire             rvv_vec_score_ok;               
 wire             rvv_vec_score_busy;             
 wire    [4:0]   rvv_vec_active_vd;               
@@ -1163,6 +1166,9 @@ wire             vlsu_xx_no_op;
 wire    [28 :0]  vpu_dtu_dbg_info;                
 wire             vpu_rtu_ex1_cmplt;               
 wire             vpu_rtu_ex1_cmplt_dp;            
+wire    [39:0]   vpu_rtu_ex1_expt_tval;           
+wire    [4 :0]   vpu_rtu_ex1_expt_vec;            
+wire             vpu_rtu_ex1_expt_vld;            
 wire             vpu_rtu_ex1_fp_dirty;            
 wire             vpu_rtu_ex1_vec_dirty;           
 wire    [5  :0]  vpu_rtu_fflag;                   
@@ -1406,6 +1412,8 @@ aq_idu_top  x_aq_idu_top (
   .idu_vidu_ex1_vec_gateclk_sel (idu_vidu_ex1_vec_gateclk_sel),
   .idu_vidu_ex1_vec_sel         (idu_vidu_ex1_vec_sel        ),
   .idu_rvv_issue                (idu_rvv_issue               ),
+  .idu_rvv_ready                (idu_rvv_ready               ),
+  .idu_rvv_score_ok             (rvv_vec_score_ok            ),
   .idu_rvv_inst                 (idu_rvv_inst                ),
   .idu_rvv_vl                   (idu_rvv_vl                  ),
   .idu_rvv_vill                 (idu_rvv_vill                ),
@@ -2368,6 +2376,9 @@ aq_rtu_top  x_aq_rtu_top (
   .vlsu_rtu_vl_updt_vld          (vlsu_rtu_vl_updt_vld         ),
   .vpu_rtu_ex1_cmplt             (vpu_rtu_ex1_cmplt            ),
   .vpu_rtu_ex1_cmplt_dp          (vpu_rtu_ex1_cmplt_dp         ),
+  .vpu_rtu_ex1_expt_tval         (vpu_rtu_ex1_expt_tval        ),
+  .vpu_rtu_ex1_expt_vec          (vpu_rtu_ex1_expt_vec         ),
+  .vpu_rtu_ex1_expt_vld          (vpu_rtu_ex1_expt_vld         ),
   .vpu_rtu_ex1_fp_dirty          (vpu_rtu_ex1_fp_dirty         ),
   .vpu_rtu_ex1_vec_dirty         (vpu_rtu_ex1_vec_dirty        ),
   .vpu_rtu_fflag                 (vpu_rtu_fflag                ),
@@ -2380,7 +2391,7 @@ aq_rtu_top  x_aq_rtu_top (
 
 aq_rvv_vec_scoreboard x_aq_rvv_vec_scoreboard (
     .rvv_clk(forever_cpuclk), .cpurst_b(cpurst_b), .flush(rtu_yy_xx_flush),
-    .issue_valid(idu_rvv_issue && idu_rvv_ready),
+    .issue_valid(rvv_issue_fire),
     .issue_vd(rvv_idu_vd), .issue_vlmul(cp0_idu_vlmul),
     .complete_valid(rvv_unit_inst_done || rvv_unit_trap_valid),
     .issue_ok(rvv_vec_score_ok), .busy(rvv_vec_score_busy),
@@ -2394,17 +2405,17 @@ aq_rvv_idu_ex1_pack x_aq_rvv_idu_ex1_pack (
     .pc(rvv_idu_ex1_pc),
     .vd(rvv_idu_vd),
     .vs1(rvv_idu_vs1),
-    .vs2(rvv_idu_vs2)
+    .vs2(rvv_idu_vs2),
+    .rs1_data(rvv_idu_rs1_data),
+    .rs1_is_x0(rvv_idu_rs1_is_x0)
 );
 
 //==============================================================================
 // P2g-3d-2b-1: vector-unit footprint
 //
-// The clean RVV front end is instantiated at the core boundary so the
-// clock/reset/flush and module footprint are fixed before the IDU/CP0/trap
-// connections are cut over.  Inputs are deliberately stubbed: the vector
-// unit is idle until the real IDU issue and full vtype/vl interfaces are
-// wired.  Its outputs are not yet part of the architectural scoreboard.
+// The vector unit consumes the IDU ex1 issue (not an IFU side tap), the
+// CP0 vset state and the vector scoreboard.  Completion and precise trap
+// are mapped onto the legacy VPU->RTU interface below.
 //==============================================================================
 wire                 rvv_unit_inst_ready;
 wire                 rvv_unit_inst_done;
@@ -2415,18 +2426,28 @@ wire [63:0]          rvv_unit_mtval;
 wire                 rvv_unit_busy;
 wire [255:0]         rvv_unit_ext_rd_data;
 
+assign idu_rvv_ready = rvv_unit_inst_ready;
+assign rvv_issue_fire = idu_rvv_issue && rvv_unit_inst_ready
+                     && rvv_vec_score_ok;
+
 aq_rvv_p2g_core_if #(.VLEN(128), .NBEATS(2), .ROW_W(6), .TAG_W(8))
   x_aq_rvv_p2g_core_if (
     .rvv_clk              (forever_cpuclk      ),
     .cpurst_b             (cpurst_b            ),
     .flush                (rtu_yy_xx_flush     ),
-    .inst_valid           (idu_rvv_issue        ),
-    .inst_ready           (idu_rvv_ready        ),
+    .inst_valid           (rvv_issue_fire      ),
+    .inst_ready           (rvv_unit_inst_ready ),
     .inst                 (rvv_idu_ex1_inst     ),
     .pc                   (rvv_idu_ex1_pc       ),
-    .rs1_data             (64'b0               ),
-    .rs1_is_x0            (1'b1                ),
+    .rs1_data             (rvv_idu_rs1_data     ),
+    .rs1_is_x0            (rvv_idu_rs1_is_x0   ),
     .uimm                 (5'b0                ),
+    .use_cp0_state        (1'b1                ),
+    .cp0_vill             (cp0_idu_vill        ),
+    .cp0_vsew             (cp0_idu_vsew        ),
+    .cp0_vlmul            (cp0_idu_vlmul       ),
+    .cp0_vstart           (cp0_idu_vstart      ),
+    .cp0_vl               (cp0_idu_vl          ),
     .inst_done            (rvv_unit_inst_done  ),
     .trap_valid           (rvv_unit_trap_valid ),
     .mcause               (rvv_unit_mcause     ),
@@ -2442,6 +2463,35 @@ aq_rvv_p2g_core_if #(.VLEN(128), .NBEATS(2), .ROW_W(6), .TAG_W(8))
     .ext_v0_we            (1'b0                ),
     .ext_v0_beat          (2'b0                ),
     .ext_v0_data          (64'b0               )
+  );
+
+aq_rvv_vpu_rtu_bridge x_aq_rvv_vpu_rtu_bridge (
+    .inst_done            (rvv_unit_inst_done  ),
+    .trap_valid           (rvv_unit_trap_valid ),
+    .trap_cause           (rvv_unit_mcause[3:0]),
+    .trap_tval            (rvv_unit_mtval      ),
+    .busy                 (rvv_unit_busy       ),
+    .vec_dirty            (1'b1                ),
+    .fp_dirty             (1'b0                ),
+    .fflag_vld            (1'b0                ),
+    .fflag                (6'b0                ),
+    .gpr_wb_req           (1'b0                ),
+    .gpr_wb_index         (6'b0                ),
+    .gpr_wb_data          (64'b0               ),
+    .no_op                (!rvv_unit_busy      ),
+    .vpu_rtu_ex1_cmplt    (vpu_rtu_ex1_cmplt   ),
+    .vpu_rtu_ex1_cmplt_dp (vpu_rtu_ex1_cmplt_dp),
+    .vpu_rtu_ex1_expt_tval(vpu_rtu_ex1_expt_tval),
+    .vpu_rtu_ex1_expt_vec (vpu_rtu_ex1_expt_vec),
+    .vpu_rtu_ex1_expt_vld (vpu_rtu_ex1_expt_vld),
+    .vpu_rtu_ex1_fp_dirty (vpu_rtu_ex1_fp_dirty),
+    .vpu_rtu_ex1_vec_dirty(vpu_rtu_ex1_vec_dirty),
+    .vpu_rtu_fflag_vld    (vpu_rtu_fflag_vld   ),
+    .vpu_rtu_fflag        (vpu_rtu_fflag       ),
+    .vpu_rtu_gpr_wb_req   (vpu_rtu_gpr_wb_req  ),
+    .vpu_rtu_gpr_wb_index (vpu_rtu_gpr_wb_index),
+    .vpu_rtu_gpr_wb_data  (vpu_rtu_gpr_wb_data ),
+    .vpu_rtu_no_op        (vpu_rtu_no_op       )
   );
 
 // &ModuleEnd; @78

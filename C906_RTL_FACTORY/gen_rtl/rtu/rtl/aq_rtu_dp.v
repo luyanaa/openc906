@@ -88,7 +88,10 @@ module aq_rtu_dp(
   rtu_iu_ex1_inst_split,
   rtu_iu_ex2_cur_pc,
   rtu_iu_ex2_next_pc,
-  vpu_rtu_ex1_cmplt_dp
+  vpu_rtu_ex1_cmplt_dp,
+  vpu_rtu_ex1_expt_tval,
+  vpu_rtu_ex1_expt_vec,
+  vpu_rtu_ex1_expt_vld
 );
 
 
@@ -140,6 +143,9 @@ input           lsu_rtu_ex1_vstart_vld;
 input   [39:0]  lsu_rtu_ex2_tval2;          
 input           pad_yy_icg_scan_en;         
 input           vpu_rtu_ex1_cmplt_dp;       
+input   [39:0]  vpu_rtu_ex1_expt_tval;      
+input   [4 :0]  vpu_rtu_ex1_expt_vec;       
+input           vpu_rtu_ex1_expt_vld;       
 output          dp_ctrl_ex1_cmplt_dp;       
 output          dp_int_ex2_inst_split;      
 output  [39:0]  dp_retire_ex2_cur_pc;       
@@ -294,6 +300,9 @@ wire            rtu_iu_ex1_inst_split;
 wire    [39:0]  rtu_iu_ex2_cur_pc;          
 wire    [39:0]  rtu_iu_ex2_next_pc;         
 wire            vpu_rtu_ex1_cmplt_dp;       
+wire    [39:0]  vpu_rtu_ex1_expt_tval;      
+wire    [4 :0]  vpu_rtu_ex1_expt_vec;       
+wire            vpu_rtu_ex1_expt_vld;       
 
 
 //==========================================================
@@ -406,13 +415,27 @@ assign dp_ex1_inst_dret   = cp0_rtu_ex1_cmplt_dp && cp0_rtu_ex1_inst_dret;
 //----------------------------------------------------------
 //                           Trap
 //----------------------------------------------------------
-assign dp_ex1_inst_expt     = cp0_rtu_ex1_expt_vld
-                           || lsu_rtu_ex1_expt_vld && lsu_rtu_ex1_cmplt_dp;
+// CP0/LSU/VPU share the ex1 precise-trap capture.  The vector unit
+// raises its trap together with vpu_rtu_ex1_cmplt_dp, so the instruction
+// PC already held by the RTU is the architectural EPC.
+aq_rtu_expt_mux x_aq_rtu_expt_mux (
+  .cp0_rtu_ex1_cmplt_dp      (cp0_rtu_ex1_cmplt_dp      ),
+  .cp0_rtu_ex1_expt_tval     (cp0_rtu_ex1_expt_tval     ),
+  .cp0_rtu_ex1_expt_vec      (cp0_rtu_ex1_expt_vec      ),
+  .cp0_rtu_ex1_expt_vld      (cp0_rtu_ex1_expt_vld      ),
+  .dp_ex1_expt_vec           (dp_ex1_expt_vec           ),
+  .dp_ex1_inst_expt          (dp_ex1_inst_expt          ),
+  .dp_ex1_tval               (dp_ex1_tval               ),
+  .lsu_rtu_ex1_cmplt_dp      (lsu_rtu_ex1_cmplt_dp      ),
+  .lsu_rtu_ex1_expt_tval     (lsu_rtu_ex1_expt_tval     ),
+  .lsu_rtu_ex1_expt_vec      (lsu_rtu_ex1_expt_vec      ),
+  .lsu_rtu_ex1_expt_vld      (lsu_rtu_ex1_expt_vld      ),
+  .vpu_rtu_ex1_cmplt_dp      (vpu_rtu_ex1_cmplt_dp      ),
+  .vpu_rtu_ex1_expt_tval     (vpu_rtu_ex1_expt_tval     ),
+  .vpu_rtu_ex1_expt_vec      (vpu_rtu_ex1_expt_vec      ),
+  .vpu_rtu_ex1_expt_vld      (vpu_rtu_ex1_expt_vld      )
+);
 assign dp_ex1_tval2_vld     = lsu_rtu_ex1_tval2_vld && lsu_rtu_ex1_cmplt_dp;
-assign dp_ex1_expt_vec[4:0] = cp0_rtu_ex1_cmplt_dp ? cp0_rtu_ex1_expt_vec[4:0]
-                                                   : lsu_rtu_ex1_expt_vec[4:0];
-assign dp_ex1_tval[`PA_WIDTH-1:0] = cp0_rtu_ex1_cmplt_dp ? cp0_rtu_ex1_expt_tval[`PA_WIDTH-1:0]
-                                                         : lsu_rtu_ex1_expt_tval[`PA_WIDTH-1:0];
 
 //----------------------------------------------------------
 //                          VSTART
@@ -456,7 +479,8 @@ end
 // inst_expt timing is bad. use lsu_cmplt_dp instead.
 // so trap_clk can also use for lsu info.
 assign dp_ex1_trap_updt = cp0_rtu_ex1_cmplt_dp
-                       || lsu_rtu_ex1_cmplt_dp;
+                       || lsu_rtu_ex1_cmplt_dp
+                       || vpu_rtu_ex1_cmplt_dp;
 always @ (posedge dp_trap_clk)
 begin
   if (dp_ex1_cmplt && dp_ex1_trap_updt || ifu_rtu_warm_up) begin

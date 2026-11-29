@@ -512,7 +512,7 @@ wire             wbt_top_gpr_not_wb;
 //                      IDU Modules
 //==========================================================
 // &Instance("aq_idu_id_decd",  "x_aq_idu_id_decd"); @32
-aq_idu_id_decd  x_aq_idu_id_decd (
+aq_idu_id_decd #(.RVV_MISA_V_EN(1'b1)) x_aq_idu_id_decd (
   .cp0_idu_cskyee    (cp0_idu_cskyee   ),
   .cp0_idu_frm       (cp0_idu_frm      ),
   .cp0_idu_fs        (cp0_idu_fs       ),

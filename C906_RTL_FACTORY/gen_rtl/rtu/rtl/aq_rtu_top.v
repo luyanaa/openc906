@@ -210,6 +210,9 @@ module aq_rtu_top(
   vlsu_rtu_vl_updt_vld,
   vpu_rtu_ex1_cmplt,
   vpu_rtu_ex1_cmplt_dp,
+  vpu_rtu_ex1_expt_tval,
+  vpu_rtu_ex1_expt_vec,
+  vpu_rtu_ex1_expt_vld,
   vpu_rtu_ex1_fp_dirty,
   vpu_rtu_ex1_vec_dirty,
   vpu_rtu_fflag,
@@ -334,6 +337,9 @@ input   [7 :0]  vlsu_rtu_vl_updt_data;
 input           vlsu_rtu_vl_updt_vld;            
 input           vpu_rtu_ex1_cmplt;               
 input           vpu_rtu_ex1_cmplt_dp;            
+input   [39:0]  vpu_rtu_ex1_expt_tval;           
+input   [4 :0]  vpu_rtu_ex1_expt_vec;            
+input           vpu_rtu_ex1_expt_vld;            
 input           vpu_rtu_ex1_fp_dirty;            
 input           vpu_rtu_ex1_vec_dirty;           
 input   [5 :0]  vpu_rtu_fflag;                   
@@ -661,6 +667,9 @@ wire    [7 :0]  vlsu_rtu_vl_updt_data;
 wire            vlsu_rtu_vl_updt_vld;            
 wire            vpu_rtu_ex1_cmplt;               
 wire            vpu_rtu_ex1_cmplt_dp;            
+wire    [39:0]  vpu_rtu_ex1_expt_tval;           
+wire    [4 :0]  vpu_rtu_ex1_expt_vec;            
+wire            vpu_rtu_ex1_expt_vld;            
 wire            vpu_rtu_ex1_fp_dirty;            
 wire            vpu_rtu_ex1_vec_dirty;           
 wire    [5 :0]  vpu_rtu_fflag;                   
@@ -776,7 +785,10 @@ aq_rtu_dp  x_aq_rtu_dp (
   .rtu_iu_ex1_inst_split       (rtu_iu_ex1_inst_split      ),
   .rtu_iu_ex2_cur_pc           (rtu_iu_ex2_cur_pc          ),
   .rtu_iu_ex2_next_pc          (rtu_iu_ex2_next_pc         ),
-  .vpu_rtu_ex1_cmplt_dp        (vpu_rtu_ex1_cmplt_dp       )
+  .vpu_rtu_ex1_cmplt_dp        (vpu_rtu_ex1_cmplt_dp       ),
+  .vpu_rtu_ex1_expt_tval       (vpu_rtu_ex1_expt_tval      ),
+  .vpu_rtu_ex1_expt_vec        (vpu_rtu_ex1_expt_vec       ),
+  .vpu_rtu_ex1_expt_vld        (vpu_rtu_ex1_expt_vld       )
 );
 
 
