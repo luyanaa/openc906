@@ -106,6 +106,13 @@ module aq_idu_top(
   idu_vidu_ex1_vec_dp_sel,
   idu_vidu_ex1_vec_gateclk_sel,
   idu_vidu_ex1_vec_sel,
+  idu_rvv_issue,
+  idu_rvv_inst,
+  idu_rvv_vl,
+  idu_rvv_vill,
+  idu_rvv_vsew,
+  idu_rvv_vlmul,
+  idu_rvv_vstart,
   ifu_idu_id_bht_pred,
   ifu_idu_id_expt_acc_error,
   ifu_idu_id_expt_high,
@@ -113,6 +120,7 @@ module aq_idu_top(
   ifu_idu_id_halt_info,
   ifu_idu_id_inst,
   ifu_idu_id_inst_vld,
+  idu_rvv_ready,
   ifu_idu_warm_up,
   iu_idu_bju_full,
   iu_idu_bju_global_full,
@@ -177,6 +185,7 @@ input            ifu_idu_id_expt_page_fault;
 input   [21 :0]  ifu_idu_id_halt_info;            
 input   [31 :0]  ifu_idu_id_inst;                 
 input            ifu_idu_id_inst_vld;             
+input            idu_rvv_ready;                   
 input            ifu_idu_warm_up;                 
 input            iu_idu_bju_full;                 
 input            iu_idu_bju_global_full;          
@@ -281,6 +290,13 @@ output  [179:0]  idu_vidu_ex1_inst_data;
 output           idu_vidu_ex1_vec_dp_sel;         
 output           idu_vidu_ex1_vec_gateclk_sel;    
 output           idu_vidu_ex1_vec_sel;            
+output           idu_rvv_issue;                   
+output  [31 :0]  idu_rvv_inst;                    
+output  [7  :0]  idu_rvv_vl;                      
+output           idu_rvv_vill;                    
+output  [2  :0]  idu_rvv_vsew;                    
+output  [2  :0]  idu_rvv_vlmul;                   
+output  [6  :0]  idu_rvv_vstart;                  
 
 // &Regs; @26
 
@@ -426,6 +442,14 @@ wire    [179:0]  idu_vidu_ex1_inst_data;
 wire             idu_vidu_ex1_vec_dp_sel;         
 wire             idu_vidu_ex1_vec_gateclk_sel;    
 wire             idu_vidu_ex1_vec_sel;            
+wire             idu_rvv_issue;                   
+wire    [31 :0]  idu_rvv_inst;                    
+wire    [7  :0]  idu_rvv_vl;                      
+wire             idu_rvv_vill;                    
+wire    [2  :0]  idu_rvv_vsew;                    
+wire    [2  :0]  idu_rvv_vlmul;                   
+wire    [6  :0]  idu_rvv_vstart;                  
+wire             idu_rvv_ready;                   
 wire    [1  :0]  ifu_idu_id_bht_pred;             
 wire             ifu_idu_id_expt_acc_error;       
 wire             ifu_idu_id_expt_high;            
@@ -807,6 +831,15 @@ assign idu_dtu_debug_info[`EU_WIDTH-1+5:5] = ctrl_top_eu_sel[`EU_WIDTH-1:0];
 // &Force("input","cp0_rtu_ex1_expt_vec"); @53
 // &Force("bus","cp0_rtu_ex1_expt_vec",3,0); @54
 // &ModuleEnd; @57
+assign idu_rvv_issue  = ifu_idu_id_inst_vld &&
+                         (ifu_idu_id_inst[6:0] == 7'b1010111);
+assign idu_rvv_inst   = ifu_idu_id_inst;
+assign idu_rvv_vl     = cp0_idu_vl;
+assign idu_rvv_vill   = cp0_idu_vill;
+assign idu_rvv_vsew   = cp0_idu_vsew;
+assign idu_rvv_vlmul  = cp0_idu_vlmul;
+assign idu_rvv_vstart = cp0_idu_vstart;
+
 endmodule
 
 

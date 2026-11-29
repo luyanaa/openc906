@@ -432,8 +432,22 @@ The path is present but not yet consumed by a vector issue port or the
 vector unit; `vl_zero` remains the only scalar-IDU use.  Unit suite is
 41/41 and full `aq_core` elaborates.
 
-Next: P2g-3d-2b-3b (IDU vector issue/ready and consumption of full
-vtype/vl); P3 permutation/reduction, P4 VLSU, P5 A2 FP wrapper.
+P2g-3d-2b-3b added the first IDU vector issue/ready interface:
+
+* `aq_idu_top` exposes `idu_rvv_issue` (OP-V from the IFU instruction),
+  raw `idu_rvv_inst`, full `idu_rvv_vl/vill/vsew/vlmul/vstart` from CP0,
+  and accepts `idu_rvv_ready`;
+* `aq_core` routes those to the vector unit and returns the unit's
+  `inst_ready` to `idu_rvv_ready`;
+* the vector unit is still a side unit: IDU does not yet stall on
+  `idu_rvv_ready`, scalar IDU still traps vectors, and the vector unit
+  uses its own CSR rather than consuming the exposed CP0 vtype/vl.
+
+Unit suite is 41/41 and full `aq_core` elaborates.
+
+Next: P2g-3d-2b-3c (consume full vtype/vl, issue/ready stall, scalar
+vector-trap suppression, CP0/trap cut-over); P3 permutation/reduction,
+P4 VLSU, P5 A2 FP wrapper.
 
 ## P2v Arithmetic Datapath Fusion
 
@@ -639,7 +653,7 @@ with integer division/sqrt but the vector integer divider remains the
 parallel `aq_rvv_div`; P2g owns core scheduling, lane/VRF integration
 and the exception path.
 
-* Next: P2g-3d-2b-3b.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
+* Next: P2g-3d-2b-3c.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
   wrapper.
 
 The architectural suite cannot run on the core yet:

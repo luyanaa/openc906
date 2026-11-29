@@ -564,6 +564,14 @@ wire             cp0_idu_ucme;
 wire             cp0_idu_vill;                    
 wire             cp0_idu_vl_zero;                 
 wire    [7  :0]  cp0_idu_vl;                      
+wire             idu_rvv_issue;                   
+wire    [31 :0]  idu_rvv_inst;                    
+wire    [7  :0]  idu_rvv_vl;                      
+wire             idu_rvv_vill;                    
+wire    [2  :0]  idu_rvv_vsew;                    
+wire    [2  :0]  idu_rvv_vlmul;                   
+wire    [6  :0]  idu_rvv_vstart;                  
+wire             idu_rvv_ready;                   
 wire    [2  :0]  cp0_idu_vlmul;                   
 wire    [1  :0]  cp0_idu_vs;                      
 wire             cp0_idu_vsetvl_dis_stall;        
@@ -1388,6 +1396,13 @@ aq_idu_top  x_aq_idu_top (
   .idu_vidu_ex1_vec_dp_sel      (idu_vidu_ex1_vec_dp_sel     ),
   .idu_vidu_ex1_vec_gateclk_sel (idu_vidu_ex1_vec_gateclk_sel),
   .idu_vidu_ex1_vec_sel         (idu_vidu_ex1_vec_sel        ),
+  .idu_rvv_issue                (idu_rvv_issue               ),
+  .idu_rvv_inst                 (idu_rvv_inst                ),
+  .idu_rvv_vl                   (idu_rvv_vl                  ),
+  .idu_rvv_vill                 (idu_rvv_vill                ),
+  .idu_rvv_vsew                 (idu_rvv_vsew                ),
+  .idu_rvv_vlmul                (idu_rvv_vlmul               ),
+  .idu_rvv_vstart               (idu_rvv_vstart              ),
   .ifu_idu_id_bht_pred          (ifu_idu_id_bht_pred         ),
   .ifu_idu_id_expt_acc_error    (ifu_idu_id_expt_acc_error   ),
   .ifu_idu_id_expt_high         (ifu_idu_id_expt_high        ),
@@ -2363,12 +2378,6 @@ aq_rtu_top  x_aq_rtu_top (
 // unit is idle until the real IDU issue and full vtype/vl interfaces are
 // wired.  Its outputs are not yet part of the architectural scoreboard.
 //==============================================================================
-// First side-unit connection: observe OP-V instructions at the IFU/IDU
-// boundary.  Scalar IDU still traps vectors (misa.V=0); this unit is idle
-// from the architectural scoreboard's point of view.
-wire rvv_ifu_vector_issue = ifu_idu_id_inst_vld &&
-                            (ifu_idu_id_inst[6:0] == 7'b1010111);
-
 wire                 rvv_unit_inst_ready;
 wire                 rvv_unit_inst_done;
 wire                 rvv_unit_trap_valid;
@@ -2383,9 +2392,9 @@ aq_rvv_p2g_core_if #(.VLEN(128), .NBEATS(2), .ROW_W(6), .TAG_W(8))
     .rvv_clk              (forever_cpuclk      ),
     .cpurst_b             (cpurst_b            ),
     .flush                (rtu_yy_xx_flush     ),
-    .inst_valid           (rvv_ifu_vector_issue),
-    .inst_ready           (rvv_unit_inst_ready ),
-    .inst                 (ifu_idu_id_inst     ),
+    .inst_valid           (idu_rvv_issue        ),
+    .inst_ready           (idu_rvv_ready        ),
+    .inst                 (idu_rvv_inst         ),
     .pc                   (64'b0               ),
     .rs1_data             (64'b0               ),
     .rs1_is_x0            (1'b1                ),
