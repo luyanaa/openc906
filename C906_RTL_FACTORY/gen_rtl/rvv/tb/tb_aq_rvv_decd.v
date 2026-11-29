@@ -70,11 +70,11 @@ localparam [9:0] EU_CP0   = 10'b0000010000,
                  EU_VLSU  = 10'b1011100000;
 
 // spec 1.0 ch.16/17 legal funct6 per operand form
-localparam [63:0] M_OPIVV = 64'h0003ffaf3f8f5ef5,
+localparam [63:0] M_OPIVV = 64'h0023ffaf3fbf5ef7,
                   M_OPFVV = 64'hf15fff111b0d07ff,
                   M_OPMVV = 64'hbdffaaffff950fff,
-                  M_OPIVI = 64'h0000ffa3f383de09,
-                  M_OPIVX = 64'h0000ffafff8fdefd,
+                  M_OPIVI = 64'h0020ffa3f393de09,
+                  M_OPIVX = 64'h0020ffafffbfdeff,
                   M_OPFVF = 64'hf155ff93bb81c755,
                   M_OPMVX = 64'hfdffaaff0001cf00;
 
@@ -577,6 +577,84 @@ initial begin
     chk_ef("vadd LMUL2 vs2=1 illegal", 1, EU_VALU, {3'b000,6'h00,1'b1,5'd3,5'b0});
 
     //--------------------------------------------------------------
+    //--------------------------------------------------------------
+    // Zvbb (vector bit manipulation) decode
+    //--------------------------------------------------------------
+    setv(3'd2, 3'd0, 7'd0);
+
+    inst = opv(3'b000, 6'h01, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vandn.vv", 0, EU_VMISC, {3'b000,6'h01,1'b1,5'd3,5'b0});
+    chk_val("vandn.vv", 1,0,0,0,0, 1,1,0,0, 0,0,0,0, 0,0);
+    chk_regs("vandn.vv", 5'd2, 5'd3, 5'd1);
+    inst = opv(3'b100, 6'h01, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vandn.vx", 0, EU_VMISC, {3'b100,6'h01,1'b1,5'd3,5'b0});
+    chk_val("vandn.vx", 1,0,0,0,0, 1,0,0,0, 0,1,0,0, 0,0);
+
+    inst = opv(3'b000, 6'h15, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vrol.vv", 0, EU_VSHIFT, {3'b000,6'h15,1'b1,5'd3,5'b0});
+    chk_val("vrol.vv", 1,0,0,0,0, 1,1,0,0, 0,0,0,0, 0,0);
+    inst = opv(3'b100, 6'h15, 1'b0, 5'd2, 5'd3, 5'd1);
+    chk_ef("vrol.vx", 0, EU_VSHIFT, {3'b100,6'h15,1'b0,5'd3,5'b0});
+    chk_val("vrol.vx", 1,0,0,0,0, 1,0,1,1, 0,1,0,0, 0,0);
+
+    inst = opv(3'b000, 6'h14, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vror.vv", 0, EU_VSHIFT, {3'b000,6'h14,1'b1,5'd3,5'b0});
+    chk_val("vror.vv", 1,0,0,0,0, 1,1,0,0, 0,0,0,0, 0,0);
+    inst = opv(3'b100, 6'h14, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vror.vx", 0, EU_VSHIFT, {3'b100,6'h14,1'b1,5'd3,5'b0});
+    chk_val("vror.vx", 1,0,0,0,0, 1,0,0,0, 0,1,0,0, 0,0);
+    inst = opv(3'b011, 6'h14, 1'b1, 5'd2, 5'd31, 5'd1);
+    chk_ef("vror.vi", 0, EU_VSHIFT, {3'b011,6'h14,1'b1,5'd31,5'b0});
+    chk_val("vror.vi", 1,0,0,0,0, 1,0,0,0, 0,0,1,0, 0,0);
+
+    // vwsll: widening shift, destination EMUL = 2*LMUL; SEW<=32
+    setv(3'd2, 3'd0, 7'd0);
+    inst = opv(3'b000, 6'h35, 1'b1, 5'd8, 5'd10, 5'd2);
+    chk_ef("vwsll.vv", 0, EU_VSHIFT, {3'b000,6'h35,1'b1,5'd10,5'b0});
+    chk_val("vwsll.vv", 1,0,0,0,0, 1,1,0,0, 0,0,0,0, 0,0);
+    chk_regs("vwsll.vv", 5'd8, 5'd10, 5'd2);
+    inst = opv(3'b100, 6'h35, 1'b1, 5'd8, 5'd10, 5'd2);
+    chk_ef("vwsll.vx", 0, EU_VSHIFT, {3'b100,6'h35,1'b1,5'd10,5'b0});
+    chk_val("vwsll.vx", 1,0,0,0,0, 1,0,0,0, 0,1,0,0, 0,0);
+    inst = opv(3'b011, 6'h35, 1'b1, 5'd8, 5'd31, 5'd2);
+    chk_ef("vwsll.vi", 0, EU_VSHIFT, {3'b011,6'h35,1'b1,5'd31,5'b0});
+    chk_val("vwsll.vi", 1,0,0,0,0, 1,0,0,0, 0,0,1,0, 0,0);
+    setv(3'd3, 3'd0, 7'd0);
+    inst = opv(3'b000, 6'h35, 1'b1, 5'd8, 5'd10, 5'd2);
+    chk_ef("vwsll e64 illegal", 1, 0, 0);
+    setv(3'd2, 3'd3, 7'd0);
+    inst = opv(3'b000, 6'h35, 1'b1, 5'd8, 5'd10, 5'd2);
+    chk_ef("vwsll m8 illegal", 1, 0, 0);
+
+    // Zvbb unary space: vs1 selects vbrev8/vrev8/vbrev/vclz/vctz/vcpop.v
+    setv(3'd2, 3'd0, 7'd0);
+    inst = opv(3'b010, 6'h12, 1'b1, 5'd2, 5'h08, 5'd1);
+    chk_ef("vbrev8.v", 0, EU_VMISC, {3'b010,6'h12,1'b1,5'h08,5'b0});
+    chk_val("vbrev8.v", 1,0,0,0,0, 1,0,0,0, 0,0,0,0, 0,0);
+    chk_regs("vbrev8.v", 5'd2, 5'h08, 5'd1);
+    inst = opv(3'b010, 6'h12, 1'b1, 5'd2, 5'h09, 5'd1);
+    chk_ef("vrev8.v", 0, EU_VMISC, {3'b010,6'h12,1'b1,5'h09,5'b0});
+    inst = opv(3'b010, 6'h12, 1'b1, 5'd2, 5'h0A, 5'd1);
+    chk_ef("vbrev.v", 0, EU_VMISC, {3'b010,6'h12,1'b1,5'h0A,5'b0});
+    inst = opv(3'b010, 6'h12, 1'b1, 5'd2, 5'h0C, 5'd1);
+    chk_ef("vclz.v", 0, EU_VMISC, {3'b010,6'h12,1'b1,5'h0C,5'b0});
+    inst = opv(3'b010, 6'h12, 1'b1, 5'd2, 5'h0D, 5'd1);
+    chk_ef("vctz.v", 0, EU_VMISC, {3'b010,6'h12,1'b1,5'h0D,5'b0});
+    inst = opv(3'b010, 6'h12, 1'b1, 5'd2, 5'h0E, 5'd1);
+    chk_ef("vcpop.v", 0, EU_VMISC, {3'b010,6'h12,1'b1,5'h0E,5'b0});
+    chk_val("vcpop.v", 1,0,0,0,0, 1,0,0,0, 0,0,0,0, 0,0);
+
+    inst = opv(3'b010, 6'h12, 1'b0, 5'd2, 5'h0A, 5'd1);
+    chk_ef("vbrev.v v0.t", 0, EU_VMISC, {3'b010,6'h12,1'b0,5'h0A,5'b0});
+    chk_val("vbrev.v v0.t", 1,0,0,0,0, 1,0,1,1, 0,0,0,0, 0,0);
+
+    inst = opv(3'b010, 6'h12, 1'b1, 5'd2, 5'h0B, 5'd1);
+    chk_ef("Zvbb vs1=b reserved", 1, 0, 0);
+    inst = opv(3'b010, 6'h12, 1'b1, 5'd2, 5'h0F, 5'd1);
+    chk_ef("Zvbb vs1=f reserved", 1, 0, 0);
+    inst = opv(3'b011, 6'h15, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vrol.vi reserved", 1, 0, 0);
+
     if (errors == 0) $display("PASS: aq_rvv_decd directed tests");
     else             $display("FAIL: %0d checks failed", errors);
     $finish;

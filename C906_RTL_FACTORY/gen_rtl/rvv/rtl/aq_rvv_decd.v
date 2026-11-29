@@ -150,7 +150,8 @@ localparam [4:0] C_NONE      = 5'd0,
                  C_CVT       = 5'd27,
                  C_FPMISC    = 5'd28,
                  C_VADC      = 5'd29,
-                 C_VMADC     = 5'd30;
+                 C_VMADC     = 5'd30,
+                 C_ZVBB      = 5'd31;
 
 //------------------------------------------------------------------------------
 // instruction fields
@@ -299,6 +300,9 @@ always @(*) begin
         //--------------------------------------------------------------
         {F_OPIVV, 6'h00}, {F_OPIVX, 6'h00}, {F_OPIVI, 6'h00}:
             begin cls_r = C_BIN; eu_r = EU_VALU; op_legal_r = 1'b1; end   // vadd
+        // Zvbb: vector and-not (OPIVV/OPIVX only)
+        {F_OPIVV, 6'h01}, {F_OPIVX, 6'h01}:
+            begin cls_r = C_BIN; eu_r = EU_VMISC; op_legal_r = 1'b1; end  // vandn
         {F_OPIVV, 6'h02}, {F_OPIVX, 6'h02}:
             begin cls_r = C_BIN; eu_r = EU_VALU; op_legal_r = 1'b1; end   // vsub
         {F_OPIVX, 6'h03}, {F_OPIVI, 6'h03}:
@@ -385,6 +389,15 @@ always @(*) begin
             begin cls_r = C_BIN; eu_r = EU_VALU; op_legal_r = 1'b1;
                   f_dste_r = 1'b1; end
 
+        // Zvbb: rotate right / left (vror.vi also has a 6-bit immediate)
+        {F_OPIVV, 6'h14}, {F_OPIVX, 6'h14}, {F_OPIVI, 6'h14}:
+            begin cls_r = C_BIN; eu_r = EU_VSHIFT; op_legal_r = 1'b1; end  // vror
+        {F_OPIVV, 6'h15}, {F_OPIVX, 6'h15}:
+            begin cls_r = C_BIN; eu_r = EU_VSHIFT; op_legal_r = 1'b1; end  // vrol
+        // Zvbb: widening shift left logical
+        {F_OPIVV, 6'h35}, {F_OPIVX, 6'h35}, {F_OPIVI, 6'h35}:
+            begin cls_r = C_BIN; eu_r = EU_VSHIFT; op_legal_r = 1'b1;
+                  f_widen_r = 1'b1; end                                // vwsll
         // shifts and fixed-point shifts
         {F_OPIVV, 6'h25}, {F_OPIVX, 6'h25}, {F_OPIVI, 6'h25},
         {F_OPIVV, 6'h28}, {F_OPIVX, 6'h28}, {F_OPIVI, 6'h28},
@@ -472,6 +485,10 @@ always @(*) begin
                     f_ext_r = (vs1[2:1] == 2'b00) ? 3'd3 :      // vf8
                               (vs1[2:1] == 2'b01) ? 3'd2 :      // vf4
                                                     3'd1;       // vf2
+                end
+                else if (vs1 == 5'h08 || vs1 == 5'h09 || vs1 == 5'h0A ||
+                         vs1 == 5'h0C || vs1 == 5'h0D || vs1 == 5'h0E) begin
+                    cls_r = C_ZVBB; eu_r = EU_VMISC; op_legal_r = 1'b1;
                 end
             end
 
@@ -966,6 +983,12 @@ always @(*) begin
         srcv0_r = 1'b1;
     end
     C_EXT: begin
+        dstv_r  = 1'b1;
+        srcv0_r = 1'b1;
+        srcv2_r = !vm;
+        srcvm_r = !vm;
+    end
+    C_ZVBB: begin
         dstv_r  = 1'b1;
         srcv0_r = 1'b1;
         srcv2_r = !vm;

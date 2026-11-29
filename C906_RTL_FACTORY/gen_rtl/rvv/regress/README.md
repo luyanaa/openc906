@@ -103,6 +103,14 @@ The 64-bit baseline is being built under `rvv/rtl`:
   INT_MIN with remainder zero.  done_mask marks the active element
   fields when quotient/remainder are valid.  This is a standalone block;
   P2g owns the instruction/scoreboard integration.
+* P2f Zvbb decode in `aq_rvv_decd.v`: vandn.vv/vx, vrol.vv/vx,
+  vror.vv/vx/vi, vwsll.vv/vx/vi (with widening destination sizing), and
+  the unary vbrev/vbrev8/vrev8/vclz/vctz/vcpop.v selectors in the
+  OPMVV funct6=0x12 space.  The decoder accepts only the ratified
+  selectors, keeps vwsll subject to the 2*SEW/EMUL legality checks, and
+  leaves all other selector/funct6 points reserved.  Execution mappings
+  for vandn/vbrev/clz/ctz/cpop/vwsll remain P2g work; vrol/vror already
+  have lane datapath support.
 * `aq_rvv_sh_stage.v`, `aq_rvv_shifter.v` -- P2b segmented barrel
   shifter.  A single 64-bit right barrel (six 1/2/4/8/16/32 stages) is
   shared by all element widths; each stage masks the in-element shifted
@@ -130,7 +138,7 @@ The 64-bit baseline is being built under `rvv/rtl`:
   This is a one-transaction-at-a-time block; the beat sequencer is still
   same-width, and the per-operand EMUL/EEW address generators plus the
   integrated stream are P2g work.
-* Next: P2f Zvbb decode; P2g integration.  P3
+* Next: P2g integration.  P3
   permutation/reduction, P4 VLSU, P5 A2 FP wrapper.
 
 The architectural suite cannot run on the core yet:
