@@ -631,7 +631,7 @@ assign idu_iu_ex1_mult_sel   = ex1_eu_sel[`EU_MULT_SEL] && !ctrl_ex1_internal_st
 assign idu_iu_ex1_div_sel    = ex1_eu_sel[`EU_DIV_SEL]  && !ctrl_ex1_internal_stall && rtu_idu_commit && !iu_idu_div_full;
 assign idu_cp0_ex1_sel       = ex1_eu_sel[`EU_CP0_SEL]  && !ctrl_ex1_internal_stall && rtu_idu_commit;
 //flsu and vlsu sel should be 0 when lsu or flsu/vlsu full
-assign idu_lsu_ex1_sel       = ex1_eu_sel[`EU_LSU_SEL]  && !ctrl_ex1_internal_stall && rtu_idu_commit && !lsu_idu_full
+assign idu_lsu_ex1_sel       = ex1_eu_sel[`EU_LSU_SEL]  && !ctrl_ex1_internal_stall && rtu_idu_commit && !lsu_idu_full && !dp_ctrl_dis_inst_vec
                                                         && (!ex1_eu_sel[`EU_FP_SEL]  || !vidu_idu_fp_full)
                                                         && (!ex1_eu_sel[`EU_VEC_SEL] || !vidu_idu_vec_full);
 assign idu_vidu_ex1_fp_sel   = ex1_eu_sel[`EU_FP_SEL]   && !ctrl_ex1_internal_stall && rtu_idu_commit && !vidu_idu_fp_full
@@ -643,7 +643,7 @@ assign idu_iu_ex1_alu_dp_sel   = ex1_eu_sel[`EU_ALU_SEL]  && !ctrl_ex1_internal_
 assign idu_iu_ex1_bju_dp_sel   = ex1_eu_sel[`EU_BJU_SEL]  && !ctrl_ex1_internal_stall && !iu_idu_bju_full;
 assign idu_iu_ex1_mult_dp_sel  = ex1_eu_sel[`EU_MULT_SEL] && !ctrl_ex1_internal_stall && !iu_idu_mult_full;
 assign idu_iu_ex1_div_dp_sel   = ex1_eu_sel[`EU_DIV_SEL]  && !ctrl_ex1_internal_stall && !iu_idu_div_full;
-assign idu_lsu_ex1_dp_sel      = ex1_eu_sel[`EU_LSU_SEL]  && !ctrl_ex1_internal_stall && !lsu_idu_full
+assign idu_lsu_ex1_dp_sel      = ex1_eu_sel[`EU_LSU_SEL]  && !ctrl_ex1_internal_stall && !lsu_idu_full && !dp_ctrl_dis_inst_vec
                                                           && (!ex1_eu_sel[`EU_FP_SEL]  || !vidu_idu_fp_full)
                                                           && (!ex1_eu_sel[`EU_VEC_SEL] || !vidu_idu_vec_full);
 assign idu_cp0_ex1_dp_sel      = ex1_eu_sel[`EU_CP0_SEL]  && !ctrl_ex1_internal_stall;
@@ -656,7 +656,7 @@ assign idu_alu_ex1_gateclk_sel      = ex1_eu_sel[`EU_ALU_SEL];
 assign idu_bju_ex1_gateclk_sel      = ex1_eu_sel[`EU_BJU_SEL];
 assign idu_mult_ex1_gateclk_sel     = ex1_eu_sel[`EU_MULT_SEL];
 assign idu_div_ex1_gateclk_sel      = ex1_eu_sel[`EU_DIV_SEL];
-assign idu_lsu_ex1_gateclk_sel      = ex1_eu_sel[`EU_LSU_SEL];
+assign idu_lsu_ex1_gateclk_sel      = ex1_eu_sel[`EU_LSU_SEL] && !dp_ctrl_dis_inst_vec;
 assign idu_cp0_ex1_gateclk_sel      = ex1_eu_sel[`EU_CP0_SEL];
 assign idu_vidu_ex1_fp_gateclk_sel  = ex1_eu_sel[`EU_FP_SEL];
 assign idu_vidu_ex1_vec_gateclk_sel = ex1_eu_sel[`EU_VEC_SEL];

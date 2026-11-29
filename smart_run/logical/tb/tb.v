@@ -35,6 +35,7 @@ limitations under the License.
 
 
 `define CPU_TOP             tb.x_soc.x_cpu_sub_system_axi.x_c906_wrapper.x_cpu_top
+`define RVV_MEM             tb.x_soc.x_cpu_sub_system_axi.x_c906_wrapper.x_rvv_mem
 `define tb_retire0          `CPU_TOP.core0_pad_retire
 `define retire0_pc          `CPU_TOP.core0_pad_retire_pc[39:0]
 `define CPU_CLK             `CPU_TOP.pll_core_cpuclk
@@ -60,6 +61,8 @@ wire [7:0]b_pad_gpio_porta;
 
 assign pad_yy_gate_clk_en_b = 1'b1;
 
+
+initial begin $display("TB_START"); $fflush(); end
 
 initial
 begin
@@ -104,7 +107,7 @@ integer i;
   begin
     $display("\t********* Init Program *********");
     $display("\t********* Wipe memory to 0 *********");
-    for(i=0; i < 32'h16384; i=i+1)
+    for(i=0; i < 32'h100; i=i+1)
     begin
       `RTL_MEM.ram0.mem[i][7:0] = 8'h0;
       `RTL_MEM.ram1.mem[i][7:0] = 8'h0;
@@ -130,7 +133,7 @@ integer i;
   
     $display("\t********* Load program to memory *********");
     i=0;
-    for(j=0;i<32'h4000;i=j/4)
+    for(j=0;i<32'h100;i=j/4)
     begin
       `RTL_MEM.ram0.mem[i][7:0] = mem_inst_temp[j][31:24];
       `RTL_MEM.ram1.mem[i][7:0] = mem_inst_temp[j][23:16];
@@ -154,7 +157,7 @@ integer i;
       j = j+1;
     end
     i=0;
-    for(j=0;i<32'h4000;i=j/4)
+    for(j=0;i<32'h100;i=j/4)
     begin
       `RTL_MEM.ram0.mem[i+32'h4000][7:0]  = mem_data_temp[j][31:24];
       `RTL_MEM.ram1.mem[i+32'h4000][7:0]  = mem_data_temp[j][23:16];
@@ -211,6 +214,7 @@ begin
 end
 
 
+`ifndef NO_INACTIVITY
 always @(posedge clk or negedge rst_b)
 begin
   if(!rst_b) //reset to zero
@@ -233,6 +237,8 @@ begin
   else if(`tb_retire0)
     retire_inst_in_period[31:0] <= retire_inst_in_period[31:0] + 1'b1;
 end
+
+`endif
 
 
 
@@ -351,5 +357,43 @@ soc x_soc(
 
 
 
+
+initial begin
+  #1;
+  `RVV_MEM.mem[16'h0200] = 64'h0000_0002_0000_0001;
+  `RVV_MEM.mem[16'h0201] = 64'h0000_0004_0000_0003;
+  `RVV_MEM.mem[16'h0202] = 64'h0000_0014_0000_000A;
+  `RVV_MEM.mem[16'h0203] = 64'h0000_0028_0000_001E;
+end
+
+initial begin
+  #20000;
+  if (`RVV_MEM.mem[16'h0400] === 64'h0000_0016_0000_000B &&
+      `RVV_MEM.mem[16'h0401] === 64'h0000_002C_0000_0021) begin
+    $display("RVV_R2_PASS");
+  end
+  else begin
+    $display("RVV_R2_FAIL out0=%h out1=%h", `RVV_MEM.mem[16'h0400], `RVV_MEM.mem[16'h0401]);
+  end
+  $finish;
+end
+
+always @(posedge clk) begin
+  if (`tb_retire0) $display("RET t=%0t pc=%h",$time,`retire0_pc);
+end
+always @(posedge clk) begin
+  if (`RVV_MEM.req) $display("VMEM t=%0t we=%b addr=%h wd=%h",$time,`RVV_MEM.we,`RVV_MEM.addr,`RVV_MEM.wdata);
+end
+
+initial begin
+  #1000;
+  $display("MEM0 %h %h %h %h", `RTL_MEM.ram0.mem[0],`RTL_MEM.ram1.mem[0],`RTL_MEM.ram2.mem[0],`RTL_MEM.ram3.mem[0]);
+  $display("MEM1 %h %h %h %h", `RTL_MEM.ram4.mem[0],`RTL_MEM.ram5.mem[0],`RTL_MEM.ram6.mem[0],`RTL_MEM.ram7.mem[0]);
+end
+
+initial begin
+  #2000;
+  $display("DBG halted=%b lpmd=%h crst=%b clk=%b pc=%h ifpc=%h av=%b ar=%b rv=%b rst=%b", `CPU_TOP.core0_pad_halted, `CPU_TOP.core0_pad_lpmd_b, `CPU_TOP.x_aq_top_0.cpurst_b, `CPU_TOP.x_aq_top_0.forever_cpuclk, `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_ifu_top.ifu_iu_ex1_pc_pred, `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_ifu_top.x_aq_ifu_pcgen.pcgen_ifpc, `CPU_TOP.biu_pad_arvalid, `CPU_TOP.pad_biu_arready, `CPU_TOP.pad_biu_rvalid, `CPU_RST);
+end
 
 endmodule

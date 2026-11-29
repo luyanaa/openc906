@@ -114,11 +114,27 @@ module aq_top(
   tdt_dm_dtu_resume_req,
   tdt_dm_dtu_wdata,
   tdt_dm_dtu_wr_flg,
-  tdt_dm_dtu_wr_vld
+  tdt_dm_dtu_wr_vld,
+  rvv_mem_ready,
+  rvv_mem_rdata,
+  rvv_mem_rvalid,
+  rvv_mem_addr,
+  rvv_mem_req,
+  rvv_mem_we,
+  rvv_mem_wdata,
+  rvv_mem_wstrb
 );
 
 //&Ports("compare", "../../../gen_rtl/cpu/rtl/top_golden_port.v");
 // &Ports; @29
+input            rvv_mem_ready;                   
+input   [63 :0]  rvv_mem_rdata;                   
+input            rvv_mem_rvalid;                  
+output  [39 :0]  rvv_mem_addr;                    
+output           rvv_mem_req;                     
+output           rvv_mem_we;                      
+output  [63 :0]  rvv_mem_wdata;                   
+output  [7  :0]  rvv_mem_wstrb;                   
 input            biu_ifu_arready;                 
 input   [127:0]  biu_ifu_rdata;                   
 input            biu_ifu_rid;                     
@@ -502,6 +518,14 @@ wire    [63 :0]  tdt_dm_dtu_wdata;
 wire    [1  :0]  tdt_dm_dtu_wr_flg;               
 wire             tdt_dm_dtu_wr_vld;               
 wire    [7  :0]  vidu_dtu_debug_info;             
+wire             rvv_mem_ready;                   
+wire    [63 :0]  rvv_mem_rdata;                   
+wire             rvv_mem_rvalid;                  
+wire    [39 :0]  rvv_mem_addr;                    
+wire             rvv_mem_req;                     
+wire             rvv_mem_we;                      
+wire    [63 :0]  rvv_mem_wdata;                   
+wire    [7  :0]  rvv_mem_wstrb;                   
 wire    [28 :0]  vpu_dtu_dbg_info;                
 
 
@@ -752,7 +776,15 @@ aq_core  x_aq_core (
   .rtu_yy_xx_expt_vld            (rtu_yy_xx_expt_vld           ),
   .sysio_cp0_apb_base            (sysio_cp0_apb_base           ),
   .vidu_dtu_debug_info           (vidu_dtu_debug_info          ),
-  .vpu_dtu_dbg_info              (vpu_dtu_dbg_info             )
+  .vpu_dtu_dbg_info              (vpu_dtu_dbg_info             ),
+  .rvv_mem_ready                 (rvv_mem_ready                ),
+  .rvv_mem_rdata                 (rvv_mem_rdata                ),
+  .rvv_mem_rvalid                (rvv_mem_rvalid               ),
+  .rvv_mem_addr                  (rvv_mem_addr                 ),
+  .rvv_mem_req                   (rvv_mem_req                  ),
+  .rvv_mem_we                    (rvv_mem_we                   ),
+  .rvv_mem_wdata                 (rvv_mem_wdata                ),
+  .rvv_mem_wstrb                 (rvv_mem_wstrb                )
 );
 
 

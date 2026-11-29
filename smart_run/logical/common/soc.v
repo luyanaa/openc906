@@ -140,6 +140,7 @@ wire             bvalid_s1;
 wire             bvalid_s2;            
 wire             bvalid_s3;            
 wire             clk_en;               
+assign clk_en = 1'b1;
 wire             fifo_biu_arready;     
 wire    [39 :0]  fifo_pad_araddr;      
 wire    [1  :0]  fifo_pad_arburst;     

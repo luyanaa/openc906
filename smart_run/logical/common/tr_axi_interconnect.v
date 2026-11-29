@@ -220,6 +220,14 @@ wire             pad_core0_rst_b;
 wire    [39 :0]  pad_cpu_apb_base;       
 wire             pad_cpu_rst_b;          
 wire    [39 :0]  pad_cpu_rvba;           
+wire             rvv_mem_ready;                   
+wire    [63 :0]  rvv_mem_rdata;                   
+wire             rvv_mem_rvalid;                  
+wire    [39 :0]  rvv_mem_addr;                    
+wire             rvv_mem_req;                     
+wire             rvv_mem_we;                      
+wire    [63 :0]  rvv_mem_wdata;                   
+wire    [7  :0]  rvv_mem_wstrb;                   
 wire             pad_dtm_jtg_tclk;       
 wire             pad_dtm_jtg_tdi;        
 wire             pad_dtm_jtg_tms;        
@@ -794,6 +802,18 @@ wid_entry  x_wid_entry_0 (
 
 assign biu_pad_wid[7:0] = wid_m1_8[7:0];
 
+aq_rvv_sim_mem x_rvv_mem (
+  .clk    (pll_core_cpuclk),
+  .req    (rvv_mem_req),
+  .we     (rvv_mem_we),
+  .addr   (rvv_mem_addr),
+  .wdata  (rvv_mem_wdata),
+  .wstrb  (rvv_mem_wstrb),
+  .ready  (rvv_mem_ready),
+  .rdata  (rvv_mem_rdata),
+  .rvalid (rvv_mem_rvalid)
+);
+
 openC906  x_cpu_top (
   .axim_clk_en             (axim_clk_en            ),
   .biu_pad_araddr          (biu_pad_araddr         ),
@@ -904,7 +924,15 @@ openC906  x_cpu_top (
   .tdt_dmi_psel            (tdt_dmi_psel           ),
   .tdt_dmi_pslverr         (tdt_dmi_pslverr        ),
   .tdt_dmi_pwdata          (tdt_dmi_pwdata         ),
-  .tdt_dmi_pwrite          (tdt_dmi_pwrite         )
+  .tdt_dmi_pwrite          (tdt_dmi_pwrite         ),
+  .rvv_mem_ready                    (rvv_mem_ready                   ),
+  .rvv_mem_rdata                    (rvv_mem_rdata                   ),
+  .rvv_mem_rvalid                   (rvv_mem_rvalid                  ),
+  .rvv_mem_addr                     (rvv_mem_addr                    ),
+  .rvv_mem_req                      (rvv_mem_req                     ),
+  .rvv_mem_we                       (rvv_mem_we                      ),
+  .rvv_mem_wdata                    (rvv_mem_wdata                   ),
+  .rvv_mem_wstrb                    (rvv_mem_wstrb                   )
 );
 
 always@(posedge pll_core_cpuclk or negedge pad_cpu_rst_b) begin

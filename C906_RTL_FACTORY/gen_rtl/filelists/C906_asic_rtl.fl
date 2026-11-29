@@ -59,6 +59,7 @@ ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_idu_ex1_pack.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_vec_scoreboard.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_trap_map.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_p2g_core_if.v
+${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_mem_unit.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_vpu_rtu_arb.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_vpu_rtu_bridge.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_v0_shadow.v

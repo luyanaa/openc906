@@ -138,10 +138,26 @@ module openC906(
   tdt_dmi_psel,
   tdt_dmi_pslverr,
   tdt_dmi_pwdata,
-  tdt_dmi_pwrite
+  tdt_dmi_pwrite,
+  rvv_mem_ready,
+  rvv_mem_rdata,
+  rvv_mem_rvalid,
+  rvv_mem_addr,
+  rvv_mem_req,
+  rvv_mem_we,
+  rvv_mem_wdata,
+  rvv_mem_wstrb
 );
 
 // &Ports("compare", "../../../gen_rtl/cpu/rtl/mp_top_golden_port.v"); @51
+input            rvv_mem_ready;                   
+input   [63 :0]  rvv_mem_rdata;                   
+input            rvv_mem_rvalid;                  
+output  [39 :0]  rvv_mem_addr;                    
+output           rvv_mem_req;                     
+output           rvv_mem_we;                      
+output  [63 :0]  rvv_mem_wdata;                   
+output  [7  :0]  rvv_mem_wstrb;                   
 input            axim_clk_en;                     
 input            pad_biu_arready;                 
 input            pad_biu_awready;                 
@@ -583,7 +599,15 @@ aq_top  x_aq_top_0 (
   .tdt_dm_dtu_resume_req            (tdt_dm_dtu_resume_req           ),
   .tdt_dm_dtu_wdata                 (tdt_dm_dtu_wdata                ),
   .tdt_dm_dtu_wr_flg                (tdt_dm_dtu_wr_flg               ),
-  .tdt_dm_dtu_wr_vld                (tdt_dm_dtu_wr_vld               )
+  .tdt_dm_dtu_wr_vld                (tdt_dm_dtu_wr_vld               ),
+  .rvv_mem_ready                    (rvv_mem_ready                   ),
+  .rvv_mem_rdata                    (rvv_mem_rdata                   ),
+  .rvv_mem_rvalid                   (rvv_mem_rvalid                  ),
+  .rvv_mem_addr                     (rvv_mem_addr                    ),
+  .rvv_mem_req                      (rvv_mem_req                     ),
+  .rvv_mem_we                       (rvv_mem_we                      ),
+  .rvv_mem_wdata                    (rvv_mem_wdata                   ),
+  .rvv_mem_wstrb                    (rvv_mem_wstrb                   )
 );
 
 // &Connect(.cpurst_b           (core0_rst_b )); @67
