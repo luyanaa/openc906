@@ -4,7 +4,7 @@ reg clk,cpurst_b,vset_valid; reg [1:0] vset_kind; reg rs1_x0; reg [63:0] rs1; re
 wire vset_vld; wire [63:0] rd_value,vtype_value; wire vill; wire [2:0] vsew,vlmul; wire [7:0] vl; wire [6:0] vstart; wire vtype_illegal;
 integer errors;
 aq_rvv_cp0_vset_exec dut(.cpurst_b(cpurst_b),.rvv_clk(clk),.vset_valid(vset_valid),
- .vset_kind(vset_kind),.rs1_x0(rs1_x0),.rs1(rs1),.rs2(rs2),.uimm(uimm),
+ .vset_kind(vset_kind),.rs1_x0(rs1_x0),.rs1(rs1),.rs2(rs2),.uimm(uimm),.vstart_we(1'b0),.vstart_data(7'd0),
  .vset_vld(vset_vld),.rd_value(rd_value),.vtype_value(vtype_value),.vill(vill),
  .vsew(vsew),.vlmul(vlmul),.vl(vl),.vstart(vstart),.vtype_illegal(vtype_illegal));
 task do_vset; input [1:0] kind; input x0; input [63:0] a; input [11:0] r; input [4:0] ui;

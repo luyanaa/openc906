@@ -47,6 +47,9 @@ module aq_cp0_regs(
   cp0_idu_vs,
   cp0_idu_vsew,
   cp0_idu_vstart,
+  rvv_vtype_ext,
+  rvv_vl_ext,
+  rvv_vstart_ext,
   cp0_ifu_bht_en,
   cp0_ifu_btb_clr,
   cp0_ifu_btb_en,
@@ -206,6 +209,9 @@ input   [11 :0]  iui_regs_imm;
 input            iui_regs_inst_mret;           
 input            iui_regs_inst_sret;           
 input   [63 :0]  iui_regs_wdata;               
+input   [63 :0]  rvv_vtype_ext;                  
+input   [63 :0]  rvv_vl_ext;                     
+input   [63 :0]  rvv_vstart_ext;                 
 input            iui_vsetvl_bypass;            
 input   [4  :0]  iui_vsetvl_data;              
 input   [127:0]  lsu_cp0_dcache_read_data;     
@@ -1490,7 +1496,7 @@ always @( scer2_value[63:0]
        or mtval_value[63:0]
        or scnten_value[63:0]
        or mimpid_value[63:0]
-       or vl_value[63:0]
+       or rvv_vl_ext[63:0]
        or marchid_value[63:0]
        or fxcr_value[63:0]
        or vlenb_value[63:0]
@@ -1521,10 +1527,10 @@ always @( scer2_value[63:0]
        or mapbaddr_value[63:0]
        or shcr_value[63:0]
        or mhint2_value[63:0]
-       or vtype_value[63:0]
+       or rvv_vtype_ext[63:0]
        or dtu_cp0_rdata[63:0]
        or mcor_value[63:0]
-       or vstart_value[63:0])
+       or rvv_vstart_ext[63:0])
 begin
   case (regs_csr_imm[11:0])
 //----------------------------------------------------------
@@ -1668,11 +1674,11 @@ begin
     FCSR      : regs_csr_rdata[63:0] = fcsr_value[63:0];
 
 //---------- User Vector CSRs ----------
-    VSTART    : regs_csr_rdata[63:0] = vstart_value[63:0];
+    VSTART    : regs_csr_rdata[63:0] = rvv_vstart_ext[63:0];
     VXSAT     : regs_csr_rdata[63:0] = vxsat_value[63:0];
     VXRM      : regs_csr_rdata[63:0] = vxrm_value[63:0];
-    VL        : regs_csr_rdata[63:0] = vl_value[63:0];
-    VTYPE     : regs_csr_rdata[63:0] = vtype_value[63:0];
+    VL        : regs_csr_rdata[63:0] = rvv_vl_ext[63:0];
+    VTYPE     : regs_csr_rdata[63:0] = rvv_vtype_ext[63:0];
     VLENB     : regs_csr_rdata[63:0] = vlenb_value[63:0];
 
 //-------- User Counter/Timers ---------

@@ -548,9 +548,22 @@ The internal float-CSR vtype/vl readback is still not overridden, and
 the exec state is a side CP0 state.  Scalar vector trap and RTU
 completion/trap remain.  Unit suite is 45/45; full `aq_core` elaborates.
 
-Next: P2g-3d-2e-3 (make the vset exec state authoritative for CP0 CSR
-reads and vstart), then RTU completion/trap.  P3 permutation/reduction,
-P4 VLSU, P5 A2 FP wrapper.
+P2g-3d-2e-3 made the vset execution state authoritative for the CP0
+vector CSR view:
+
+* `aq_cp0_regs` accepts external vtype/vl/vstart and uses them for the
+  VTYPE/VL/VSTART CSR reads and the VS-dirty reduction;
+* `aq_cp0_top` supplies the vset-exec vtype, vl and vstart; vstart writes
+  now go to the vset-exec CSR as well;
+* `cp0_idu_vill/vl_zero/vl/vlmul/vsew/vstart` remain sourced from the
+  vset execution state.
+
+The legacy float-CSR vector state still exists but is bypassed for these
+reads.  Scalar vector trap and RTU completion/trap remain open.  Unit
+suite is 45/45; full `aq_core` elaborates.
+
+Next: vector done/trap to vpu_rtu_* and RTU precise trap.  P3
+permutation/reduction, P4 VLSU, P5 A2 FP wrapper.
 
 ## P2v Arithmetic Datapath Fusion
 
@@ -756,7 +769,7 @@ with integer division/sqrt but the vector integer divider remains the
 parallel `aq_rvv_div`; P2g owns core scheduling, lane/VRF integration
 and the exception path.
 
-* Next: P2g-3d-2e-3.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
+* Next: RTU completion/trap.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
   wrapper.
 
 The architectural suite cannot run on the core yet:
