@@ -313,7 +313,27 @@ execution/writeback path, and integration of the exception packet into
 the core's trap logic.  The current vector decode has funct6/form
 information but no mapping to the engine's compact ALU opcode yet.
 
-Next: P2g-3b (IDU uop mapping and CP0 vset handoff); P3
+P2g-3b added the IDU decode-to-engine uop mapper and the CP0 vset
+operand handoff:
+
+* `aq_rvv_uop_map.v` maps the currently executable OPIVV subset
+  (vadd/vsub/min/max/minu/maxu/and/or/xor, vsll/vsrl/vsra/vrol/vror,
+  vmslt/vmsltu and vmv.v.v) to the compact lane ALU opcode;
+* OPIVX/OPIVI (no scalar/immediate operand path), mask/multiply/
+  reduction/FP/widen/narrow/clip and vmerge map to `supported=0`, which
+  the dispatch shell reports as an illegal-instruction packet;
+* `tb_aq_rvv_uop_map.v` drives real `aq_rvv_decd` encodings through the
+  mapper, covering both supported and deliberately unsupported forms;
+* `aq_rvv_vset_handoff.v` translates vsetvli/vsetvl/vsetivli operands
+  into the `aq_rvv_csr` vset_vld/AVL/vtype interface; the test covers
+  the AVL three-way rule, x0/VLMAX, vsetivli uimm and reserved vtype
+  (vill, vl=0).
+
+These are unit-level handoffs, not yet wired into `aq_idu_top` /
+`aq_cp0_float_csr`; the exception packet is still not connected to the
+core trap logic.
+
+Next: P2g-3c (actual IDU/CP0 wiring and trap-packet integration); P3
 permutation/reduction, P4 VLSU, P5 A2 FP wrapper.
 
 ## P2v Arithmetic Datapath Fusion
@@ -520,12 +540,12 @@ with integer division/sqrt but the vector integer divider remains the
 parallel `aq_rvv_div`; P2g owns core scheduling, lane/VRF integration
 and the exception path.
 
-* Next: P2g-3b.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
+* Next: P2g-3c.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
   wrapper.
 
 The architectural suite cannot run on the core yet:
 
-1. The physical engine has the P2g-2c integer-ALU slice (beat sequencer +
+1. The physical engine has the P2g-3b integer-ALU slice (beat sequencer +
    Math RF/operand collector + 64-bit lane/ALU + compare-mask/v0 shadow +
    two-entry beat queue + resource interlock) and a one-uop dispatch shell,
    but the real IDU/CP0 handoff, P3 permute/reduce, P4 VLSU and precise trap

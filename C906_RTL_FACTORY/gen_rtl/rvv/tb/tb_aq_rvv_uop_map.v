@@ -1,0 +1,87 @@
+`timescale 1ns/1ps
+module tb_aq_rvv_uop_map;
+reg [31:0] inst;
+wire vec_vld, vec_illegal, vm;
+wire [2:0] form, sew, lmul;
+wire [4:0] vd, vs1, vs2;
+wire supported;
+wire [4:0] uop_op;
+wire [2:0] uop_sew, uop_vlmul;
+wire [7:0] uop_vl;
+wire [6:0] uop_vstart;
+wire uop_vm;
+wire [4:0] uop_vd, uop_vs2, uop_vs1;
+integer errors;
+
+aq_rvv_decd dec(
+    .inst(inst), .rvv_vill(1'b0), .rvv_vsew(3'd2), .rvv_vlmul(3'd0),
+    .rvv_vstart(7'd0), .cp0_frm(3'd0), .cp0_fs(2'd2),
+    .vec_vld(vec_vld), .vec_illegal(vec_illegal), .vec_grp(),
+    .vec_form(form), .vec_eu(), .vec_func(), .vec_vset(), .vec_vsetvl(),
+    .vec_vset_imm(), .vec_imm_zero(), .vec_vm(vm), .vec_vd(vd),
+    .vec_vs1(vs1), .vec_vs2(vs2), .vec_width(), .vec_nf(), .vec_mop(),
+    .vec_mew(), .vec_ff(), .vec_lumop(), .vec_dstv_vld(),
+    .vec_dstv_late_vld(), .vec_dste_vld(), .vec_dst0_vld(), .vec_dstf_vld(),
+    .vec_srcv0_vld(), .vec_srcv1_vld(), .vec_srcv2_vld(), .vec_srcvm_vld(),
+    .vec_srcv0_reg(), .vec_srcv1_reg(), .vec_srcv2_reg(), .vec_src0_vld(),
+    .vec_src1_vld(), .vec_src1_imm_vld(), .vec_srcf1_vld(),
+    .vec_lsu_load(), .vec_lsu_store());
+
+aq_rvv_uop_map map(
+    .form(form), .funct6(inst[31:26]), .vm(vm), .vs2(vs2), .vs1(vs1), .vd(vd),
+    .vsew(3'd2), .vlmul(3'd0), .vl(8'd16), .vstart(7'd0),
+    .supported(supported), .uop_op(uop_op), .uop_sew(uop_sew),
+    .uop_vlmul(uop_vlmul), .uop_vl(uop_vl), .uop_vstart(uop_vstart),
+    .uop_vm(uop_vm), .uop_vd(uop_vd), .uop_vs2(uop_vs2), .uop_vs1(uop_vs1));
+
+function [31:0] mk;
+    input [5:0] f6; input v; input [4:0] s2, s1, d; input [2:0] fm;
+    begin mk = {f6, v, s2, s1, fm, d, 7'b1010111}; end
+endfunction
+
+task chk; input [255:0] nm; input [5:0] f6; input v; input [4:0] s2,s1,d;
+         input [2:0] fm; input esup; input [4:0] eop;
+    begin
+        inst = mk(f6, v, s2, s1, d, fm); #1;
+        if (supported !== esup || (esup && uop_op !== eop)) begin
+            $display("FAIL %0s form=%0d f6=%h got sup=%b op=%0d exp sup=%b op=%0d",
+                     nm, fm, f6, supported, uop_op, esup, eop);
+            errors = errors + 1;
+        end
+    end
+endtask
+
+initial begin
+    inst = 0; errors = 0;
+    chk("vadd.vv",  6'h00,1,5'd2,5'd3,5'd1,3'b000,1,5'd0);
+    chk("vsub.vv",  6'h02,1,5'd2,5'd3,5'd1,3'b000,1,5'd1);
+    chk("vminu.vv", 6'h04,1,5'd2,5'd3,5'd1,3'b000,1,5'd12);
+    chk("vmin.vv",  6'h05,1,5'd2,5'd3,5'd1,3'b000,1,5'd10);
+    chk("vmaxu.vv", 6'h06,1,5'd2,5'd3,5'd1,3'b000,1,5'd13);
+    chk("vmax.vv",  6'h07,1,5'd2,5'd3,5'd1,3'b000,1,5'd11);
+    chk("vand.vv",  6'h09,1,5'd2,5'd3,5'd1,3'b000,1,5'd2);
+    chk("vor.vv",   6'h0a,1,5'd2,5'd3,5'd1,3'b000,1,5'd3);
+    chk("vxor.vv",  6'h0b,1,5'd2,5'd3,5'd1,3'b000,1,5'd4);
+    chk("vror.vv",  6'h14,1,5'd2,5'd3,5'd1,3'b000,1,5'd17);
+    chk("vrol.vv",  6'h15,1,5'd2,5'd3,5'd1,3'b000,1,5'd16);
+    chk("vmv.v.v",  6'h17,1,5'd0,5'd3,5'd1,3'b000,1,5'd15);
+    chk("vmsltu.vv",6'h18,1,5'd2,5'd3,5'd1,3'b000,1,5'd9);
+    chk("vmslt.vv", 6'h19,1,5'd2,5'd3,5'd1,3'b000,1,5'd8);
+    chk("vsll.vv",  6'h25,1,5'd2,5'd3,5'd1,3'b000,1,5'd5);
+    chk("vsrl.vv",  6'h28,1,5'd2,5'd3,5'd1,3'b000,1,5'd6);
+    chk("vsra.vv",  6'h29,1,5'd2,5'd3,5'd1,3'b000,1,5'd7);
+    // non-engine forms / encodings
+    chk("vadd.vx",  6'h00,1,5'd2,5'd3,5'd1,3'b100,0,5'd0);
+    chk("vadd.vi",  6'h00,1,5'd2,5'd3,5'd1,3'b011,0,5'd0);
+    chk("vandn.vv", 6'h01,1,5'd2,5'd3,5'd1,3'b000,0,5'd0);
+    chk("vmerge",   6'h17,0,5'd2,5'd3,5'd1,3'b000,0,5'd0);
+    chk("vmsle.vv", 6'h1a,1,5'd2,5'd3,5'd1,3'b000,0,5'd0);
+    chk("vfadd.vv", 6'h00,1,5'd2,5'd3,5'd1,3'b001,0,5'd0);
+    if (uop_vl !== 8'd16 || uop_vstart !== 7'd0 || uop_sew !== 3'd2) begin
+        $display("FAIL uop field passthrough"); errors=errors+1;
+    end
+    if (errors==0) $display("PASS: aq_rvv_uop_map (P2g-3b)");
+    else $display("FAIL: aq_rvv_uop_map %0d errors", errors);
+    $finish;
+end
+endmodule
