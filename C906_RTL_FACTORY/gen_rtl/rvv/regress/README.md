@@ -474,9 +474,22 @@ Scalar IDU still traps vectors, the vector unit remains off the
 architectural scoreboard, and CP0 vset execution is still the tied-off
 path.  Unit suite remains 41/41; full `aq_core` elaborates.
 
-Next: P2g-3d-2b-3c-b-2 (suppress scalar vector trap and connect vector
-done/trap to scoreboard/RTU); P3 permutation/reduction, P4 VLSU, P5 A2
-FP wrapper.
+P2g-3d-2b-3c-b-2a added `aq_rvv_vpu_rtu_bridge`, the completion bridge
+between the clean vector unit and the legacy VPU->RTU interface:
+
+* `inst_done` becomes `vpu_rtu_ex1_cmplt`;
+* vec/fp dirty, fflags, GPR writeback and no_op are forwarded;
+* `trap_valid`/`busy` are accepted as future scoreboard handshake inputs
+  but the current legacy RTU interface has no sideband for them.
+
+The bridge passes Icarus and Verilator 5.032.  It is not yet instantiated
+or tied into `aq_core`; scalar vector-trap suppression and the
+architectural scoreboard/writeback decision remain open.  Unit suite is
+42/42 and full `aq_core` elaborates.
+
+Next: P2g-3d-2b-3c-b-2b (tie the bridge into RTU, suppress scalar vector
+trap, define architectural vector writeback); P3 permutation/reduction,
+P4 VLSU, P5 A2 FP wrapper.
 
 ## P2v Arithmetic Datapath Fusion
 
@@ -682,7 +695,7 @@ with integer division/sqrt but the vector integer divider remains the
 parallel `aq_rvv_div`; P2g owns core scheduling, lane/VRF integration
 and the exception path.
 
-* Next: P2g-3d-2b-3c-b-2.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
+* Next: P2g-3d-2b-3c-b-2b.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
   wrapper.
 
 The architectural suite cannot run on the core yet:
