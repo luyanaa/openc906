@@ -849,3 +849,16 @@ min/max select.  The R1 control envelope is explicit:
 Tests: `tb_aq_rvv_lane` covers e8/e16/e32/e64 carry isolation, signed
 overflow, min/max, rnu/rdn/rne rounding, source validity, byte enables and
 raw flag outputs.  Unit suite 48/48; full `aq_core` elaboration clean.
+
+## R2 checkpoint (not complete)
+
+`aq_rvv_mem_unit` implements the first unit-stride e32 vector load/store
+slice and passes `tb_aq_rvv_mem_unit`.  Vector memory ports are present
+through `aq_core`, `aq_top`, and `openC906`, with a simulation memory in
+the smart SoC.  The hand-assembled R2 smoke image is under
+`smart_run/tests/cases/ISA/ISA_VECTOR/RVV_R2`.
+
+Core bring-up is still incomplete: the smart simulation reaches the
+vector-memory check but the core has not fetched the program / written
+0x2000, and the check reports RVV_R2_FAIL.  R2 is not complete and R3 is
+not started.

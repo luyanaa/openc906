@@ -1267,7 +1267,11 @@ aq_ifu_top  x_aq_ifu_top (
   .cp0_ifu_iwpe                 (cp0_ifu_iwpe                ),
   .cp0_ifu_lpmd_req             (cp0_ifu_lpmd_req            ),
   .cp0_ifu_ras_en               (cp0_ifu_ras_en              ),
+`ifdef R2_SIM
+  .cp0_ifu_rst_inv_done         (1'b1                        ),
+`else
   .cp0_ifu_rst_inv_done         (cp0_ifu_rst_inv_done        ),
+`endif
   .cp0_xx_mrvbr                 (cp0_xx_mrvbr                ),
   .cp0_yy_clk_en                (cp0_yy_clk_en               ),
   .cpurst_b                     (cpurst_b                    ),
