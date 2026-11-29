@@ -138,8 +138,61 @@ The 64-bit baseline is being built under `rvv/rtl`:
   This is a one-transaction-at-a-time block; the beat sequencer is still
   same-width, and the per-operand EMUL/EEW address generators plus the
   integrated stream are P2g work.
-* Next: P2g integration.  P3
-  permutation/reduction, P4 VLSU, P5 A2 FP wrapper.
+## P2u Unified Math RF (before FPU/P2g)
+
+The single-issue, in-order 64-bit Math Engine can share one physical RF
+between FPR and VRF without merging architectural state.  Raw storage
+bits do not shrink (FPR and VRF must hold independent state), but ports,
+address decode, operand MUXes, forwarding and bank wiring can.
+
+Target structure (provisional; not yet a PPA commitment):
+
+| option | FPR | VRF | note |
+|---|---|---|---|
+| RF0 | independent 3R1W | independent 2R1W | performance baseline |
+| RF1 | independent 3R1W | banked 1R1W | low-cost fallback |
+| RF2 | unified 3R1W | unified 3R1W | simple, likely larger |
+| RF3 | unified 4-bank 1R1W | same | main candidate |
+| RF4 | unified 128-bit-word banks | same | vector-supply alternative |
+
+Implemented P2u-1: `aq_rvv_math_rf_map.v`, `aq_rvv_math_rf.v` and
+`tb_aq_rvv_math_rf.v`.
+
+* 4 banks, 64-bit, 1R1W each; FPR rows 0..7, VRF rows 8..
+* FPR: `bank=freg[1:0]`, `row=freg[4:2]`.
+* VRF: `bank=vreg[1:0]^vreg[3:2]^{1'b0,vreg[4]}^beat`,
+  `row=8+(vreg[4:2]*NBEATS)+beat`.
+* Static map, no renaming; VLEN 128/256; v0 is a normal VRF row
+  (a dedicated shadow port is P2u-2).
+* The RF exposes one read and one write per bank; same-bank operands
+  must be serialized by an operand collector.
+
+Preliminary bank-conflict measurements from the RTL test (representative
+aligned groups; 64-bit words):
+
+| VLEN | LMUL | vadd 2-read | vfmacc 3-read | direct-beat map |
+|---|---|---|---|---|
+| 128/256 | 1 | 6% | 20% | 100% |
+| 128/256 | 2 | 7% | 14% | 100% |
+| 128/256 | 4 | 0% | 0% | 100% |
+| 128/256 | 8 | 0% | 0% | 100% |
+
+The folded-XOR map is effective for vector groups, but a scalar FMA's
+three independent FPR reads conflict in **62%** of random FPR triples on
+the 4-bank 1R1W structure, versus 0% for RF0's independent 3R1W FPR.
+The operand collector can hide some of this, but RF1 remains the fallback
+if scalar FMA II/latency degrades too much.
+
+P2u-2 (next): double-buffered A/B/C operand collector, scalar broadcast
+latch, dedicated v0 shadow, unified writeback/forwarding arbitration;
+keep FS/VS independent and handle FPR NaN-boxing separately from vector
+tail/mask policy.  P2u-3: 128-bit-word banked RF and an RF0-RF4 synthesis
+/ PPA comparison.  Until real SRAM-macro and routing data exist, RF3 is
+provisional; no area claim is made from the DFF model.
+
+* Next: P2u-2 operand collector / v0 shadow, P2u-3 128-bit-word RF and
+  PPA, then P2g integration.  P3 permutation/reduction, P4 VLSU, P5 A2
+  FP wrapper.
 
 The architectural suite cannot run on the core yet:
 
