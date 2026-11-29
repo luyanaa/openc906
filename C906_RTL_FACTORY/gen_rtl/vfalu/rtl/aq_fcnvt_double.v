@@ -1350,9 +1350,45 @@ assign ex2_bhalf_expnt_of = !ex2_expnt[11]  && (ex2_expnt[11:0] >= 12'h080) ||
 assign ex2_single_of       = ex2_dest_single && ex2_single_expnt_of   && ex2_dest_float && !ex2_special_vld;
 assign ex2_half_of         = ex2_dest_half && ex2_half_expnt_of   && ex2_dest_float && !ex2_special_vld;
 assign ex2_bhalf_of        = ex2_dest_bhalf && ex2_bhalf_expnt_of   && ex2_dest_float && !ex2_special_vld;
-assign ex2_single_uf       = ex2_dest_single && ex2_narrow_dn   && !(single_norm_f_all_1 && single_expnt_add) && ex2_expt_nx_t && !ex2_special_vld;
-assign ex2_half_uf         = ex2_dest_half && ex2_narrow_dn   && !(half_norm_f_all_1 && half_expnt_add) && ex2_expt_nx_t && !ex2_special_vld;
-assign ex2_bhalf_uf        = ex2_dest_bhalf && ex2_narrow_dn   && !(bhalf_norm_f_all_1 && bhalf_expnt_add) && ex2_expt_nx_t && !ex2_special_vld;
+//------------------------------------------------------------------------------
+// XuanTie C906 errata: FP underflow at the narrow-conversion boundary
+//------------------------------------------------------------------------------
+// Reference: https://github.com/revyos/xuantie-c900-bugs
+//            ("C906/C920v1 floating point underflow edge case")
+//
+// 分析：
+//   原实现用 !(x_norm_f_all_1 && x_expnt_add) 抑制 UF，其中 x_expnt_add 是
+//   "按最终次正规精度舍入时的进位"（结果被舍入回最小正规数 2^emin）。
+//   IEEE 754 / RISC-V 的 tininess-after-rounding 要求：先把精确结果按
+//   "无界指数 + 目标精度(p+1 位有效数)" 舍入一次，再判断是否 < 2^emin，
+//   这与"按次正规网格舍入"不是同一个舍入：
+//     例 0x380FFFFFE1000000 做 fcvt.s.d：
+//       真值 = (2 - 0.96875*2^-23) * 2^-127，
+//       无界指数 24 位舍入 -> 2^-126 - 2^-150（仍 tiny，必须置 UF）；
+//       次正规网格 (ulp=2^-149) 舍入时该值只差 0.484 ulp，会进位到 2^-126，
+//       原实现因此把 UF 吞掉，fflags 从正确的 3 (UF+NX) 变成 1 (NX)。
+//   修法：用无界指数舍入的进位判断替代次正规舍入的进位判断。
+//   以 single 为例：次正规对齐后 f_v 的 hidden 位在 bit22，无界 24 位有效数
+//   的 LSB 是 f_v[0] 的下一位（tail[56]），舍入位是 tail[55]，sticky 是
+//   tail[54:0]；只有当 {f_v[22:0],tail[56]} 全 1 且该位舍入进位时，结果才会
+//   被抬到 2^-126（不 tiny）。half/bhalf 分别是 11/8 位有效数，逻辑相同。
+//------------------------------------------------------------------------------
+assign single_uf_all_1        = (&ex2_single0_orig_f[22:0]) && ex2_tail_lst[56];
+assign half_uf_all_1          = (&ex2_half0_orig_f[9:0])    && ex2_tail_lst[56];
+assign bhalf_uf_all_1         = (&ex2_bhalf0_orig_f[6:0])   && ex2_tail_lst[56];
+assign ex2_uf_rnd_bit         = ex2_tail_lst[55];
+assign ex2_uf_sticky          = |ex2_tail_lst[54:0];
+assign ex2_uf_rnd_add         = (ex2_rm_rup && !ex2_sign && (ex2_uf_rnd_bit || ex2_uf_sticky)) ||
+                                (ex2_rm_rdn &&  ex2_sign && (ex2_uf_rnd_bit || ex2_uf_sticky)) ||
+                                (ex2_rm_rmm && ex2_uf_rnd_bit) ||
+                                (ex2_rm_rne && ex2_uf_rnd_bit && (ex2_tail_lst[56] || ex2_uf_sticky));
+assign single_uf_tiny         = !(single_uf_all_1 && ex2_uf_rnd_add);
+assign half_uf_tiny           = !(half_uf_all_1   && ex2_uf_rnd_add);
+assign bhalf_uf_tiny          = !(bhalf_uf_all_1  && ex2_uf_rnd_add);
+
+assign ex2_single_uf       = ex2_dest_single && ex2_narrow_dn && single_uf_tiny && ex2_expt_nx_t && !ex2_special_vld;
+assign ex2_half_uf         = ex2_dest_half   && ex2_narrow_dn && half_uf_tiny   && ex2_expt_nx_t && !ex2_special_vld;
+assign ex2_bhalf_uf        = ex2_dest_bhalf  && ex2_narrow_dn && bhalf_uf_tiny  && ex2_expt_nx_t && !ex2_special_vld;
 
 
 assign ex2_expt_of   = ex2_single_of || ex2_half_of || ex2_bhalf_of;
