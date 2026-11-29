@@ -23,7 +23,7 @@ aq_rvv_math_engine #(.VLEN(VLEN),.NBEATS(NBEATS),.ROW_W(ROW_W),.TAG_W(TAG_W)) du
     .ext_v0_we(ext_v0_we), .ext_v0_beat(ext_v0_beat), .ext_v0_data(ext_v0_data));
 
 reg [63:0] rf_mem [0:31][0:1];
-integer errors, cyc, n;
+integer errors, cyc, n, max_q;
 
 function [1:0] fbank; input [4:0] r; input [1:0] bt;
   begin fbank = r[1:0] ^ r[3:2] ^ {1'b0,r[4]} ^ {1'b0,bt[0]}; end
@@ -170,6 +170,7 @@ task run_case; input [4:0] o; input [2:0] s; input [7:0] l;
       @(negedge clk); ext_v0_we=1; ext_v0_beat=0; ext_v0_data=v0w;
       @(posedge clk); #1; ext_v0_we=0;
     end
+    max_q=0;
     @(negedge clk);
     start=1; op=o; sew=s; vl=l; vstart=vs; vlmul=lm; vm=m;
     vd=d; vs2=s2; vs1=s1;
@@ -178,6 +179,9 @@ task run_case; input [4:0] o; input [2:0] s; input [7:0] l;
     while (!done && cyc<400) begin @(posedge clk); #1; cyc=cyc+1; end
     if (!done) begin $display("FAIL timeout op=%0d sew=%0d",o,s); errors=errors+1; end
     while (busy) begin @(posedge clk); #1; end
+    if (l != 0 && max_q < 2) begin
+      $display("FAIL back-to-back queue max_q=%0d op=%0d vl=%0d",max_q,o,l); errors=errors+1;
+    end
     ec = (s==0)?8:((s==1)?4:((s==2)?2:1));
     for(off=0;off<(1<<lm);off=off+1) begin
       for(bb=0;bb<2;bb=bb+1) begin
@@ -209,7 +213,7 @@ endtask
 initial begin
   clk=0; cpurst_b=0; flush=0; start=0; op=0; sew=0; vl=0; vstart=0; vlmul=0; vm=1;
   vd=0; vs2=0; vs1=0; ext_we=0; ext_wr_row=0; ext_wr_data=0;
-  ext_rd_en=0; ext_rd_row=0; ext_v0_we=0; ext_v0_beat=0; ext_v0_data=0; errors=0; n=0;
+  ext_rd_en=0; ext_rd_row=0; ext_v0_we=0; ext_v0_beat=0; ext_v0_data=0; errors=0; n=0; max_q=0;
   repeat(3) @(posedge clk); cpurst_b=1; repeat(2) @(posedge clk);
 
   $display("P2g-1: e8 add, LMUL1, vl16, unmasked");
@@ -228,9 +232,10 @@ initial begin
   $display("P2g-2: exception/interlock");
   run_exception();
 
-  if (errors==0) $display("PASS: aq_rvv_math_engine (P2g-2a)");
+  if (errors==0) $display("PASS: aq_rvv_math_engine (P2g-2b)");
   else $display("FAIL: aq_rvv_math_engine %0d errors", errors);
   $finish;
 end
+always @(posedge clk) if (dut.q_count > max_q) max_q = dut.q_count;
 always #5 clk=~clk;
 endmodule

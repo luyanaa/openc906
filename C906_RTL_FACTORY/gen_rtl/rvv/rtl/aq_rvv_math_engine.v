@@ -1,22 +1,15 @@
 //======================================================================
-// aq_rvv_math_engine.v -- P2g-1 integrated integer math-engine slice
+// aq_rvv_math_engine.v -- P2g integer math-engine slice (2-beat queue)
 //
-// First P2g cut: one vector ALU instruction at a time, expanded by the beat
-// sequencer into 64-bit beats.  Each beat is collected from the P2u four-bank
-// Math RF by the P2u operand collector, executed by the P1 64-bit lane ALU,
-// merged with the old destination under the active mask, and written back.
+// P2g-2b adds a two-entry beat descriptor queue.  The beat sequencer is
+// acknowledged when a descriptor is queued, not when its writeback
+// completes, so the next beat can be collected while the previous beat is
+// executing/writing back.  Normal ALU beats prefetch up to two entries.
+// Compare-mask beats serialize through one entry because they read-modify-
+// write the same mask word.
 //
-// Scope of this cut:
-//   * same-width integer ALU ops (add/sub/logic/shift/... as accepted by
-//     aq_rvv_alu); masking uses v0 from the dedicated v0 shadow;
-//   * tail/masked-off elements stay undisturbed (old vd bits);
-//   * single outstanding beat; the next beat is issued after writeback/ack;
-//   * vd==v0 writes also update the mask shadow.
-//
-// Not yet in this cut: compare-mask destination writes, FP/widen/narrow,
-// LSU/v0 architectural load, precise exceptions, scoreboard, and
-// back-to-back beat pipelining.  The external RF/v0 ports are the temporary
-// load/inspect ports that P4 VLSU will replace.
+// The integration still owns one instruction at a time; dispatch/IDU,
+// precise traps, FP/LSU and the resource reservation table are separate.
 //======================================================================
 module aq_rvv_math_engine #(
     parameter VLEN   = 128,
@@ -55,14 +48,27 @@ module aq_rvv_math_engine #(
     input      [63:0]    ext_v0_data
 );
     localparam integer BEAT_W = (NBEATS > 1) ? $clog2(NBEATS) : 1;
-    reg  state;
-    reg  [1:0] req_state;
-    wire beat_ack;
-    wire busy_i = (state == 1'b1) || bs_busy;
-    reg  exc_r; reg [1:0] exc_code_r;
+    // descriptor: {mshift[5:0], active[7:0], wbeat[1:0], wreg[4:0],
+    //              req_beats[5:0], req_regs[14:0]}
+    localparam integer QW = 6 + 8 + 2 + 5 + 6 + 15;
 
-    // beat sequencer
-    wire        bs_start_ready, bs_busy, bs_done, bs_beat_vld, bs_last;
+    reg        state;
+    reg  [1:0] q_count;
+    reg  [QW-1:0] q0, q1;
+    reg        q0_issued, q1_issued;
+    reg        all_issued, done_r;
+    reg        exc_r; reg [1:0] exc_code_r;
+    reg  [4:0] op_r;
+    reg  [2:0] sew_r;
+    reg        is_cmp_r;
+
+    wire op_unsupported = (op == 5'd20) || (op == 5'd21) || (op > 5'd21);
+    wire is_cmp = (op == 5'd8) || (op == 5'd9);
+
+    // ---------------------------------------------------------------
+    // beat sequencer and masks
+    // ---------------------------------------------------------------
+    wire        bs_start_ready, bs_busy, bs_done, bs_beat_vld;
     wire [7:0]  bs_beat_idx, bs_elem_base, bs_body, bs_v0, bs_active;
     wire [4:0]  bs_vd_reg, bs_vs2_reg, bs_vs1_reg;
     wire [1:0]  bs_vd_bank, bs_vs2_bank, bs_vs1_bank;
@@ -84,12 +90,14 @@ module aq_rvv_math_engine #(
         .vd_reg(bs_vd_reg), .vs2_reg(bs_vs2_reg), .vs1_reg(bs_vs1_reg),
         .vd_bank(bs_vd_bank), .vs2_bank(bs_vs2_bank), .vs1_bank(bs_vs1_bank),
         .mask_dst_reg(bs_mask_dst_reg), .mask_dst_bank(bs_mask_dst_bank),
-        .mask_dst_shift(bs_mask_dst_shift), .last_beat(bs_last));
+        .mask_dst_shift(bs_mask_dst_shift), .last_beat());
 
     wire [BEAT_W-1:0] beat_sel = bs_beat_idx[BEAT_W-1:0];
     wire [1:0] beat_sel2 = {{(2-BEAT_W){1'b0}}, beat_sel};
 
-    // v0 shadow: one 64-bit word per mask bank, updated by writeback or load
+    // ---------------------------------------------------------------
+    // v0 shadow
+    // ---------------------------------------------------------------
     wire [63:0] v0_rd;
     wire        v0_we;
     wire [BEAT_W-1:0] v0_wr_beat;
@@ -97,10 +105,35 @@ module aq_rvv_math_engine #(
     aq_rvv_v0_shadow #(.NBEATS(NBEATS), .DW(64), .BEAT_W(BEAT_W)) v0sh(
         .rvv_clk(rvv_clk), .we(v0_we), .wr_beat(v0_wr_beat),
         .wr_data(v0_wr_data), .rd_beat(bs_v0_rbank[BEAT_W-1:0]), .rd_data(v0_rd));
-    assign v0_wr_beat = busy_i ? write_beat[BEAT_W-1:0] : ext_v0_beat[BEAT_W-1:0];
     assign v0_rdata = v0_rd;
 
-    // operand collector -> Math RF -> lane
+    // new descriptor from the current beat
+    wire [4:0]  new_c_reg   = is_cmp_r ? bs_mask_dst_reg : bs_vd_reg;
+    wire [1:0]  new_c_beat  = is_cmp_r ? bs_mask_dst_bank : beat_sel2;
+    wire [4:0]  new_wreg    = is_cmp_r ? bs_mask_dst_reg : bs_vd_reg;
+    wire [1:0]  new_wbeat   = is_cmp_r ? bs_mask_dst_bank : beat_sel2;
+    wire [14:0] new_reqs    = {new_c_reg, bs_vs1_reg, bs_vs2_reg};
+    wire [5:0]  new_rbeats = {new_c_beat, beat_sel2, beat_sel2};
+    wire [QW-1:0] new_q = {bs_mask_dst_shift, bs_active, new_wbeat, new_wreg,
+                           new_rbeats, new_reqs};
+
+    // queue head fields
+    wire [14:0] q0_reqs  = q0[14:0];
+    wire [14:0] q1_reqs  = q1[14:0];
+    wire [5:0]  q0_rbeat = q0[20:15];
+    wire [5:0]  q1_rbeat = q1[20:15];
+    wire [4:0]  q0_wreg  = q0[25:21];
+    wire [4:0]  q1_wreg  = q1[25:21];
+    wire [1:0]  q0_wbeat = q0[27:26];
+    wire [1:0]  q1_wbeat = q1[27:26];
+    wire [7:0]  q0_active= q0[35:28];
+    wire [7:0]  q1_active= q1[35:28];
+    wire [5:0]  q0_mshift= q0[41:36];
+    wire [5:0]  q1_mshift= q1[41:36];
+
+    // ---------------------------------------------------------------
+    // operand collector / Math RF
+    // ---------------------------------------------------------------
     wire        col_req_ready, col_op_valid;
     wire [TAG_W-1:0] col_op_tag;
     wire [2:0]  col_op_fp;
@@ -110,150 +143,177 @@ module aq_rvv_math_engine #(
     wire        col_busy;
     wire [3:0]  col_rd_en;
     wire [4*ROW_W-1:0] col_rd_row;
-    wire op_unsupported = (op == 5'd20) || (op == 5'd21) || (op > 5'd21);
-    wire is_cmp = (op == 5'd8) || (op == 5'd9);
-    wire [4:0]  c_reg = is_cmp ? bs_mask_dst_reg : bs_vd_reg;
-    wire [1:0]  c_beat = is_cmp ? bs_mask_dst_bank : beat_sel2;
-    wire [4:0]  write_reg = is_cmp ? bs_mask_dst_reg : bs_vd_reg;
-    wire [1:0]  write_beat = is_cmp ? bs_mask_dst_bank : beat_sel2;
-    wire [2:0]  req_fp = 3'b000;
-    wire [14:0] req_reg = {c_reg, bs_vs1_reg, bs_vs2_reg};
-    wire [5:0]  req_beat = {c_beat, beat_sel2, beat_sel2};
+    wire [255:0] rf_rd_data;
     wire        col_req_valid;
+
+    assign col_req_valid = (state == 1'b1) && !pop &&
+                           ((q_count != 2'd0 && !q0_issued) ||
+                            (q_count == 2'd2 && q0_issued && !q1_issued));
+    wire req_sel0 = col_req_valid && (q_count != 0) && !q0_issued;
+    wire req_sel1 = col_req_valid && !req_sel0;
+    wire [14:0] req_regs = req_sel0 ? q0_reqs : q1_reqs;
+    wire [5:0]  req_beats = req_sel0 ? q0_rbeat : q1_rbeat;
 
     aq_rvv_op_collector #(.VLEN(VLEN), .NBEATS(NBEATS), .ROW_W(ROW_W), .TAG_W(TAG_W)) col(
         .rvv_clk(rvv_clk), .rst_b(cpurst_b), .flush(flush),
-        .req_valid(col_req_valid), .req_tag(bs_beat_idx), .req_fp(req_fp),
-        .req_reg(req_reg), .req_beat(req_beat),
+        .req_valid(col_req_valid), .req_tag({TAG_W{1'b0}}), .req_fp(3'b000),
+        .req_reg(req_regs), .req_beat(req_beats),
         .req_scalar_en(1'b0), .req_scalar(64'b0), .req_ready(col_req_ready),
-        .op_ready(beat_ack), .op_valid(col_op_valid), .op_tag(col_op_tag),
+        .op_ready(pop), .op_valid(col_op_valid), .op_tag(col_op_tag),
         .op_fp(col_op_fp), .op_a(op_a), .op_b(op_b), .op_c(op_c),
         .op_scalar_en(op_scalar_en), .op_scalar(op_scalar), .busy(col_busy),
-        .rf_rd_en(col_rd_en), .rf_rd_row(col_rd_row),
-        .rf_rd_data(rf_rd_data),
-        .wb_valid(eng_we != 4'b0000), .wb_is_fp(1'b0), .wb_reg(write_reg),
-        .wb_beat(write_beat), .wb_data(write_data));
+        .rf_rd_en(col_rd_en), .rf_rd_row(col_rd_row), .rf_rd_data(rf_rd_data),
+        .wb_valid(1'b0), .wb_is_fp(1'b0), .wb_reg(5'd0),
+        .wb_beat(2'd0), .wb_data(64'b0));
 
     wire [63:0] alu_result;
     wire [7:0]  alu_cmp_mask;
     wire        alu_sat;
     aq_rvv_alu #(.LANES(1)) alu(
-        .sew(sew), .op(op), .src0(op_a), .src1(op_b), .src2(op_c),
-        .slide_src(64'b0), .mask(bs_active),
+        .sew(sew_r), .op(op_r), .src0(op_a), .src1(op_b), .src2(op_c),
+        .slide_src(64'b0), .mask(q0_active),
         .result(alu_result), .cmp_mask(alu_cmp_mask), .sat(alu_sat));
 
     function [63:0] merge_beat;
-        input [2:0] s;
-        input [7:0] act;
-        input [63:0] nv;
-        input [63:0] ov;
+        input [2:0] s; input [7:0] act; input [63:0] nv, ov;
         integer i;
         begin
             merge_beat = ov;
             case (s)
-            3'd0: for (i=0;i<8;i=i+1) if (act[i]) merge_beat[i*8 +: 8]  = nv[i*8 +: 8];
-            3'd1: for (i=0;i<4;i=i+1) if (act[i]) merge_beat[i*16 +: 16] = nv[i*16 +: 16];
-            3'd2: for (i=0;i<2;i=i+1) if (act[i]) merge_beat[i*32 +: 32] = nv[i*32 +: 32];
+            3'd0: for (i=0;i<8;i=i+1) if (act[i]) merge_beat[i*8 +:8]  = nv[i*8 +:8];
+            3'd1: for (i=0;i<4;i=i+1) if (act[i]) merge_beat[i*16 +:16] = nv[i*16 +:16];
+            3'd2: for (i=0;i<2;i=i+1) if (act[i]) merge_beat[i*32 +:32] = nv[i*32 +:32];
             default: if (act[0]) merge_beat = nv;
             endcase
         end
     endfunction
-    wire [63:0] merged = merge_beat(sew, bs_active, alu_result, op_c);
-
     function [63:0] merge_mask;
-        input [63:0] old;
-        input [7:0]  cm;
-        input [5:0]  sh;
-        input [7:0]  act;
+        input [63:0] old; input [7:0] cm; input [5:0] sh; input [7:0] act;
         integer i;
         begin
             merge_mask = old;
-            for (i = 0; i < 8; i = i + 1)
-                if (((sh + i) < 64) && act[i])
-                    merge_mask[sh + i] = cm[i];
+            for (i=0;i<8;i=i+1)
+                if (((sh+i) < 64) && act[i]) merge_mask[sh+i] = cm[i];
         end
     endfunction
-    wire [63:0] merged_mask = merge_mask(op_c, alu_cmp_mask, bs_mask_dst_shift, bs_active);
-    wire [63:0] write_data = is_cmp ? merged_mask : merged;
+    wire [63:0] merged      = merge_beat(sew_r, q0_active, alu_result, op_c);
+    wire [63:0] merged_mask = merge_mask(op_c, alu_cmp_mask, q0_mshift, q0_active);
+    wire [63:0] write_data  = is_cmp_r ? merged_mask : merged;
 
-    // destination row/bank map
-    wire [1:0] vd_bank;
-    wire [ROW_W-1:0] vd_row;
-    aq_rvv_math_rf_map #(.VLEN(VLEN), .NBEATS(NBEATS), .ROW_W(ROW_W)) vdmap(
-        .is_fp(1'b0), .reg_id(write_reg), .beat(write_beat),
-        .bank(vd_bank), .row(vd_row));
+    wire [1:0] wbank;
+    wire [ROW_W-1:0] wrow;
+    aq_rvv_math_rf_map #(.VLEN(VLEN), .NBEATS(NBEATS), .ROW_W(ROW_W)) wmap(
+        .is_fp(1'b0), .reg_id(q0_wreg), .beat(q0_wbeat), .bank(wbank), .row(wrow));
 
-    wire      write_now = col_op_valid && (req_state == 2'd2);
-    wire [3:0] eng_we = write_now ? (4'b0001 << vd_bank) : 4'b0000;
-    wire [4*ROW_W-1:0] eng_wr_row = ({{(4*ROW_W-ROW_W){1'b0}}, vd_row} << (vd_bank*ROW_W));
-    wire [255:0] rf_wr_data_mux = busy_i ? ({192'b0, write_data} << (vd_bank*64)) : ext_wr_data;
-    wire [3:0] rf_we = busy_i ? eng_we : ext_we;
-    wire [4*ROW_W-1:0] rf_wr_row = busy_i ? eng_wr_row : ext_wr_row;
-
-    wire [3:0] rf_rd_en = busy_i ? col_rd_en : ext_rd_en;
-    wire [4*ROW_W-1:0] rf_rd_row = busy_i ? col_rd_row : ext_rd_row;
-    wire [255:0] rf_rd_data;
+    wire [3:0] eng_we = pop ? (4'b0001 << wbank) : 4'b0000;
+    wire [4*ROW_W-1:0] eng_wr_row = ({{(4*ROW_W-ROW_W){1'b0}}, wrow} << (wbank*ROW_W));
+    wire [255:0] rf_wr_data_mux = (state == 1'b1)
+        ? ({192'b0, write_data} << (wbank*64)) : ext_wr_data;
+    wire [3:0] rf_we = (state == 1'b1) ? eng_we : ext_we;
+    wire [4*ROW_W-1:0] rf_wr_row = (state == 1'b1) ? eng_wr_row : ext_wr_row;
+    wire [3:0] rf_rd_en = (state == 1'b1) ? col_rd_en : ext_rd_en;
+    wire [4*ROW_W-1:0] rf_rd_row = (state == 1'b1) ? col_rd_row : ext_rd_row;
 
     aq_rvv_math_rf #(.VLEN(VLEN), .NBEATS(NBEATS), .ROWS(8+8*NBEATS), .ROW_W(ROW_W)) rf(
         .rvv_clk(rvv_clk), .rd_en(rf_rd_en), .rd_row(rf_rd_row),
         .rd_data(rf_rd_data), .we(rf_we), .wr_row(rf_wr_row), .wr_data(rf_wr_data_mux));
-
     assign ext_rd_data = rf_rd_data;
-    // v0 shadow write arbitration
-    assign v0_we = busy_i ? (eng_we != 4'b0000 && write_reg == 5'd0) : ext_v0_we;
-    assign v0_wr_data = busy_i ? write_data : ext_v0_data;
 
-    // request/state control
-    localparam [1:0] R_IDLE = 2'd0, R_ISSUE = 2'd1, R_WAIT = 2'd2;
-    assign beat_ack = write_now;
-    assign col_req_valid = (state == 1'b1) &&
-                           ((req_state == R_ISSUE) ||
-                            (req_state == R_IDLE && bs_beat_vld));
-    assign start_ready = (state == 1'b0) && bs_start_ready;
-    assign busy = busy_i;
-    assign done = bs_done;
+    assign v0_we = (state == 1'b1) ? (pop && (q0_wreg == 5'd0)) : ext_v0_we;
+    assign v0_wr_beat = (state == 1'b1) ? q0_wbeat[BEAT_W-1:0] : ext_v0_beat[BEAT_W-1:0];
+    assign v0_wr_data = (state == 1'b1) ? write_data : ext_v0_data;
+
+    // ---------------------------------------------------------------
+    // queue pop/push and next state
+    // ---------------------------------------------------------------
+    wire pop = (state == 1'b1) && (q_count != 2'd0) && q0_issued && col_op_valid;
+    wire [1:0] free_after_pop = q_count - pop;
+    wire push_ok = (state == 1'b1) && bs_beat_vld && !all_issued && !done_r &&
+                   (free_after_pop < 2'd2) &&
+                   (!is_cmp_r || (free_after_pop == 2'd0));
+    wire push = push_ok;
+    assign beat_ack = push;
+
+    reg [QW-1:0] n0, n1;
+    reg n0i, n1i;
+    reg [1:0] ncount;
+    integer qi;
+    always @(*) begin
+        n0 = q0; n1 = q1; n0i = q0_issued; n1i = q1_issued;
+        ncount = q_count;
+        if (pop) begin
+            if (q_count == 2'd2) begin
+                n0 = q1; n0i = q1_issued;
+                if (push) begin n1 = new_q; n1i = 1'b0; end
+                else begin n1 = {QW{1'b0}}; n1i = 1'b0; end
+            end else begin
+                if (push) begin n0 = new_q; n0i = 1'b0; end
+                else begin n0 = {QW{1'b0}}; n0i = 1'b0; end
+                n1 = {QW{1'b0}}; n1i = 1'b0;
+            end
+        end else begin
+            n0 = q0; n0i = q0_issued;
+            if (q_count == 2'd2) begin n1 = q1; n1i = q1_issued; end
+            else if (q_count == 2'd1) begin
+                if (push) begin n1 = new_q; n1i = 1'b0; end
+                else begin n1 = {QW{1'b0}}; n1i = 1'b0; end
+            end else if (push) begin
+                n0 = new_q; n0i = 1'b0;
+                n1 = {QW{1'b0}}; n1i = 1'b0;
+            end else begin
+                n0 = {QW{1'b0}}; n0i = 1'b0;
+                n1 = {QW{1'b0}}; n1i = 1'b0;
+            end
+        end
+        ncount = q_count - pop + push;
+        // collector request acceptance in a no-pop cycle
+        if (!pop && col_req_valid && col_req_ready) begin
+            if (req_sel0) n0i = 1'b1;
+            else if (req_sel1) n1i = 1'b1;
+        end
+    end
+
+    wire finish = (state == 1'b1) && all_issued && ((q_count - pop) == 2'd0) && !push;
+    assign start_ready = (state == 1'b0) && bs_start_ready && !op_unsupported;
+    assign busy = (state == 1'b1) || bs_busy;
+    assign done = done_r;
     assign exc = exc_r;
     assign exc_code = exc_code_r;
 
     always @(posedge rvv_clk or negedge cpurst_b) begin
         if (!cpurst_b) begin
-            state <= 1'b0;
-            req_state <= R_IDLE;
-            exc_r <= 1'b0; exc_code_r <= 2'd0;
+            state <= 1'b0; q_count <= 2'd0; q0 <= {QW{1'b0}}; q1 <= {QW{1'b0}};
+            q0_issued <= 1'b0; q1_issued <= 1'b0; all_issued <= 1'b0;
+            done_r <= 1'b0; exc_r <= 1'b0; exc_code_r <= 2'd0;
+            op_r <= 5'd0; sew_r <= 3'd0; is_cmp_r <= 1'b0;
         end else if (flush) begin
-            state <= 1'b0;
-            req_state <= R_IDLE;
-            exc_r <= 1'b0; exc_code_r <= 2'd0;
+            state <= 1'b0; q_count <= 2'd0; q0 <= {QW{1'b0}}; q1 <= {QW{1'b0}};
+            q0_issued <= 1'b0; q1_issued <= 1'b0; all_issued <= 1'b0;
+            done_r <= 1'b0; exc_r <= 1'b0; exc_code_r <= 2'd0;
         end else begin
             exc_r <= 1'b0; exc_code_r <= 2'd0;
+            done_r <= 1'b0;
             if (state == 1'b0) begin
                 if (start) begin
                     if (op_unsupported) begin
                         exc_r <= 1'b1; exc_code_r <= 2'd1;
                     end else begin
-                        state <= 1'b1; req_state <= R_IDLE;
+                        state <= 1'b1;
+                        op_r <= op; sew_r <= sew; is_cmp_r <= is_cmp;
+                        q_count <= 2'd0; q0 <= {QW{1'b0}}; q1 <= {QW{1'b0}};
+                        q0_issued <= 1'b0; q1_issued <= 1'b0;
+                        all_issued <= 1'b0;
                     end
                 end
             end else begin
                 if (start) begin exc_r <= 1'b1; exc_code_r <= 2'd2; end
-                if (bs_done) begin
-                state <= 1'b0;
-                req_state <= R_IDLE;
-            end else begin
-                case (req_state)
-                R_IDLE: if (bs_beat_vld) begin
-                    req_state <= col_req_ready ? R_WAIT : R_ISSUE;
+                if (bs_done) all_issued <= 1'b1;
+                q0 <= n0; q1 <= n1; q0_issued <= n0i; q1_issued <= n1i;
+                q_count <= ncount;
+                if (finish) begin
+                    state <= 1'b0; done_r <= 1'b1;
                 end
-                R_ISSUE: if (col_req_ready) begin
-                    req_state <= R_WAIT;
-                end
-                R_WAIT: if (col_op_valid) begin
-                    req_state <= R_IDLE;
-                end
-                default: req_state <= R_IDLE;
-                endcase
             end
         end
-    end
     end
 endmodule

@@ -96,7 +96,11 @@ module aq_rvv_op_collector #(
                                       (s_done[1*3 +: 3] == 3'b111);
     assign op_valid = op_has & op_done;
     assign busy = |s_valid;
-    assign req_ready = (~s_valid[0]) | (~s_valid[1]);
+    // PRESERVE SLOT ORDER: slot0 is older than slot1.  A new request may
+    // only enter slot1; do not refill slot0 while slot1 still holds a
+    // younger request (which would let the younger request be emitted
+    // first).
+    assign req_ready = ~s_valid[1];
     wire ins_slot = ~s_valid[0] ? 1'b0 : 1'b1;
 
     wire sch_en = (s_valid[0] && (s_done[0*3 +: 3] != 3'b111)) ||
