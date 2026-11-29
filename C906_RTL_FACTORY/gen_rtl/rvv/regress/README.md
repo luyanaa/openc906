@@ -190,9 +190,43 @@ tail/mask policy.  P2u-3: 128-bit-word banked RF and an RF0-RF4 synthesis
 / PPA comparison.  Until real SRAM-macro and routing data exist, RF3 is
 provisional; no area claim is made from the DFF model.
 
-* Next: P2u-2 operand collector / v0 shadow, P2u-3 128-bit-word RF and
-  PPA, then P2g integration.  P3 permutation/reduction, P4 VLSU, P5 A2
-  FP wrapper.
+## P2v Arithmetic Datapath Fusion
+
+Target **Deep Fusion B** for the single-issue, in-order Math Engine:
+share the arithmetic primitives, not only the issue slot and RF.  The
+shared resources are the segmented adder, segmented shifter, multiplier
+tiles/CSA/CPA, leading-zero count, rounding incrementer and iterative
+divide/sqrt recurrence.  FP exponent/NaN/Inf handling, AGU and branch
+comparison stay dedicated; FP64 FMA wide alignment/accumulation cannot
+be squeezed into the 128-bit integer product network (the FP64 internal
+significand path is wider than 128 bits).
+
+P2v-1 implemented `aq_rvv_res_table.v` and `aq_rvv_res_profile.v`:
+
+* eight reservation resources: adder, shifter, multiplier, assembly,
+  LZC, rounder, writeback, wide FP align/accumulate;
+* six future-cycle stages; issue checks the shifted reservation table,
+  so back-to-back operations that use a resource in the same cycle stall
+  while operations in different stages overlap;
+* multi-cycle DIV/SQRT and backpressured RVV beats additionally hold the
+  `block` input; no OoO, no renaming;
+* first profiles: integer ADD/SHIFT/AVG, FP ADD, FP MUL, FP FMA.  For
+  example, FP ADD reserves adder at stage 1, so a following integer ADD
+  must wait; two FP ADDs can overlap because the shared shifter is used
+  for align at stage 0 and normalize at stage 2.
+
+P2v-2 (next) extends the P2 adder/shifter with significand alignment,
+LZC and the shared rounding incrementer.  P2v-3 unifies the multiplier /
+FMA domains (FP32 24-bit and FP64 53-bit partial products, wide assembly
+for FP64) while keeping the dedicated wide normalization path.  P2v-4
+shares the iterative integer/FP divide and sqrt recurrence.  These will
+be compared as Selective Fusion A versus Deep Fusion B; B is the target,
+A remains the lower-risk fallback.  P2u-2/3 and P2g remain in the plan.
+
+* Next: P2v-2 shared significand/LZC/rounding, P2v-3 unified multiply/
+  FMA, P2v-4 shared divide/sqrt; P2u-2 operand collector / v0 shadow and
+  P2u-3 128-bit-word RF; then P2g integration.  P3
+  permutation/reduction, P4 VLSU, P5 A2 FP wrapper.
 
 The architectural suite cannot run on the core yet:
 
