@@ -41,11 +41,32 @@ The IDU dispatch item (`decd_sel[5]`, dispatch code `6'h20`) and the full
 IDU traps every vector opcode; `RVV_MISA_V_EN` in `aq_idu_id_decd.v` is the
 cut-over switch once the datapath exists.
 
+## Physical datapath (P0/P1)
+
+The 64-bit baseline is being built under `rvv/rtl`:
+
+* `aq_rvv_vrf.v` -- 32 architectural registers, parameterized `LANES`
+  (`LANES=1`: 64-bit x 2 banks; `LANES=2`: 128-bit x 1 bank), three normal
+  read ports, a dedicated v0 mask read port, and one write port.  The
+  bank/width choice is a parameter, not a rewrite.
+* `aq_rvv_lane.v` -- one 64-bit integer lane for SEW 8/16/32/64:
+  add/sub/logic/shift/compare/min/max/merge/move.  Per-SEW adders keep
+  carries/borrows inside each element.
+* `aq_rvv_alu.v` -- `LANES` copies of the lane.  A future 2x-throughput
+  build changes `LANES`/the VRF width; the operation encoding and the
+  64-bit LSU/FPU interfaces stay unchanged.
+* Next: the 64-bit beat sequencer, multiply/divide/wide/narrow (P2),
+  permutation/reduction (P3), and VLSU integration (P4).  Vector FP (P5)
+  is the A2 plan: one element per cycle through the existing 64-bit scalar
+  FPU, with no new FP arithmetic.
+
 The architectural suite cannot run on the core yet:
 
-1. The execute/memory blocks are the 0.7.1 releases. They consume the legacy
-   2-bit `DIS_VEC_VLMUL/VSEW` view and the old `FUNC_V*` space; the RVV 1.0
-   micro-op and 3-bit `vtype` need to replace that interface.
+1. The physical engine is at P0/P1 (VRF + 64-bit lane/ALU).  The beat
+   sequencer, P2/P3 arithmetic·permute blocks, and the P4 VLSU/precise-trap
+   path are not built, and the top still references the 0.7.1 execute
+   skeleton.  The legacy 2-bit `DIS_VEC_VLMUL/VSEW` view also remains until
+   the new engine owns dispatch.
 2. The CP0 `vset*` execution path is still tied off (`aq_cp0_vector_inst`,
    `aq_cp0_iui`, `cp0_top`); only the decode/CSR state exists.
 3. `misa.V` is hardwired 0 and `mstatus.VS` starts Off.

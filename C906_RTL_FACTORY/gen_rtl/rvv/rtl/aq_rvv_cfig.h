@@ -32,6 +32,40 @@
 `define RVV_BEATS_PER_REG 2
 `define RVV_BEATS_MAX     16
 
+/* Physical vector register file.
+ * LANES is the number of 64-bit integer lanes instantiated in parallel.
+ * LANES=1 is the minimal P0 datapath (DLEN=64, two 64-bit banks per
+ * register); LANES=2 is the future 2x-throughput variant (DLEN=128,
+ * one 128-bit bank).  The VRF and lane interfaces are parameterized so
+ * the width is a compile-time choice, not a rewrite.
+ */
+`define RVV_LANES        1
+`define RVV_DATA_W       (`RVV_DLEN * `RVV_LANES)   /* 64 */
+`define RVV_NBANK        (`RVV_VLEN / `RVV_DATA_W)  /* 2  */
+`define RVV_VREG_NUM     32
+`define RVV_VREG_W       5
+`define RVV_BANK_SEL_W   2      /* supports up to 4 banks */
+
+/* 64-bit integer lane operations (P1 baseline).
+ * The lane is replicated LANES times; a future 2x build only changes
+ * LANES/the VRF width, not the operation encoding. */
+`define RVV_ALU_ADD    5'd0
+`define RVV_ALU_SUB    5'd1
+`define RVV_ALU_AND    5'd2
+`define RVV_ALU_OR     5'd3
+`define RVV_ALU_XOR    5'd4
+`define RVV_ALU_SLL    5'd5
+`define RVV_ALU_SRL    5'd6
+`define RVV_ALU_SRA    5'd7
+`define RVV_ALU_SLT    5'd8
+`define RVV_ALU_SLTU   5'd9
+`define RVV_ALU_MIN    5'd10
+`define RVV_ALU_MAX    5'd11
+`define RVV_ALU_MINU   5'd12
+`define RVV_ALU_MAXU   5'd13
+`define RVV_ALU_MERGE  5'd14
+`define RVV_ALU_MV     5'd15
+
 /* vtype CSR layout (RVV 1.0), bit positions inside the 64-bit CSR */
 `define RVV_VTYPE_VILL_BIT  63
 `define RVV_VTYPE_VMA_BIT   7
