@@ -2360,6 +2360,12 @@ aq_rtu_top  x_aq_rtu_top (
 // unit is idle until the real IDU issue and full vtype/vl interfaces are
 // wired.  Its outputs are not yet part of the architectural scoreboard.
 //==============================================================================
+// First side-unit connection: observe OP-V instructions at the IFU/IDU
+// boundary.  Scalar IDU still traps vectors (misa.V=0); this unit is idle
+// from the architectural scoreboard's point of view.
+wire rvv_ifu_vector_issue = ifu_idu_id_inst_vld &&
+                            (ifu_idu_id_inst[6:0] == 7'b1010111);
+
 wire                 rvv_unit_inst_ready;
 wire                 rvv_unit_inst_done;
 wire                 rvv_unit_trap_valid;
@@ -2374,7 +2380,7 @@ aq_rvv_p2g_core_if #(.VLEN(128), .NBEATS(2), .ROW_W(6), .TAG_W(8))
     .rvv_clk              (forever_cpuclk      ),
     .cpurst_b             (cpurst_b            ),
     .flush                (rtu_yy_xx_flush     ),
-    .inst_valid           (1'b0                ),
+    .inst_valid           (rvv_ifu_vector_issue),
     .inst_ready           (rvv_unit_inst_ready ),
     .inst                 (ifu_idu_id_inst     ),
     .pc                   (64'b0               ),

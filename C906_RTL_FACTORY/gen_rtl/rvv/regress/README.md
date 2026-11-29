@@ -406,8 +406,22 @@ The vector unit is idle in this step; it does not execute architectural
 vector instructions.  Unit suite remains 41/41 and the full `aq_core`
 elaborates.
 
-Next: P2g-3d-2b-2 (IDU vector issue/ready, full vtype/vl, CP0 vset and
-trap/RTU connections); P3 permutation/reduction, P4 VLSU, P5 A2 FP
+P2g-3d-2b-2a connected the OP-V instruction stream to the instantiated
+vector unit:
+
+* `rvv_ifu_vector_issue` observes `ifu_idu_id_inst_vld` and the OP-V
+  opcode (`1010111`);
+* the vector unit now decodes/executes those instructions in a side path,
+  updating only its own CSR/engine state;
+* the scalar IDU still traps vector instructions while `misa.V=0`, and
+  the vector unit's ready/done/trap outputs are not on the architectural
+  scoreboard or trap path; PC/rs1/uimm remain stubbed.
+
+This is a live side-unit connection, not architectural vector execution.
+Unit suite remains 41/41 and the full `aq_core` elaborates.
+
+Next: P2g-3d-2b-2b (IDU issue/ready stall, full vtype/vl/PC, CP0 vset
+and trap/RTU cut-over); P3 permutation/reduction, P4 VLSU, P5 A2 FP
 wrapper.
 
 ## P2v Arithmetic Datapath Fusion
@@ -614,7 +628,7 @@ with integer division/sqrt but the vector integer divider remains the
 parallel `aq_rvv_div`; P2g owns core scheduling, lane/VRF integration
 and the exception path.
 
-* Next: P2g-3d-2b-2.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
+* Next: P2g-3d-2b-2b.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
   wrapper.
 
 The architectural suite cannot run on the core yet:
