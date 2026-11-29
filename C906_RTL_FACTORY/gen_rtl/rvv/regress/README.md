@@ -61,8 +61,20 @@ The 64-bit baseline is being built under `rvv/rtl`:
   masked-off policies are "undisturbed" (architecturally legal for
   vta=1/vma=1).  This is the LANES=1 sequencer; the 2x build will widen
   the v0 mask window.
-* Next: multiply/divide/wide/narrow (P2), permutation/reduction (P3),
-  VLSU integration (P4), and the A2 vector-FP element wrapper (P5).
+* `aq_rvv_prefix8/4.v`, `aq_rvv_adder64.v` -- P2a partitionable prefix
+  adder.  One 64-bit slice datapath with 8-bit local Kogge-Stone CLAs;
+  the 64-bit mode uses a 3-level group prefix over the eight slices, the
+  32-bit mode two 4-slice prefixes, the 16-bit mode 2-slice chains, and
+  the 8-bit mode the per-element seeds.  There is no four-adder
+  replication; only the small group-carry network is mode-selected.
+  `seed[7:0]` covers ADD(0)/SUB(1)/ADC(v0)/SBC(~v0); `elem_cout[7:0]`
+  is the per-element carry/borrow tap for compare/min/max/saturation and
+  vmadc/vmsbc.
+* Next: P2b segmented barrel shifter (per-element shift amounts, SRA
+  sign fill, one right shifter + reversal wires for SLL/ROT); P2c lane
+  rewrite; P2d common widening/narrowing beat-rate converter; P2e
+  two-tile multiplier/iterative divider; P2f Zvbb decode; P2g
+  integration.  P3 permutation/reduction, P4 VLSU, P5 A2 FP wrapper.
 
 The architectural suite cannot run on the core yet:
 
