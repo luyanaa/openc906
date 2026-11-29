@@ -1,0 +1,101 @@
+//======================================================================
+// aq_rvv_dispatch.v -- P2g-2c dispatch-facing one-uop issue shell
+//
+// The IDU-facing side is a single valid/ready uop slot.  The shell latches
+// the vector ALU uop, holds it until aq_rvv_math_engine.start_ready (which
+// includes the P2v resource interlock), starts the engine, and reports a
+// single done or exception pulse.  It is deliberately one-entry/in-order;
+// the real IDU/dispatch scoreboard will replace this shell.
+//======================================================================
+module aq_rvv_dispatch #(
+    parameter VLEN   = 128,
+    parameter NBEATS = VLEN / 64,
+    parameter ROW_W  = 6,
+    parameter TAG_W  = 8
+)(
+    input                rvv_clk,
+    input                cpurst_b,
+    input                flush,
+    input                uop_valid,
+    output               uop_ready,
+    input      [4:0]     uop_op,
+    input      [2:0]     uop_sew,
+    input      [7:0]     uop_vl,
+    input      [6:0]     uop_vstart,
+    input      [2:0]     uop_vlmul,
+    input                uop_vm,
+    input      [4:0]     uop_vd,
+    input      [4:0]     uop_vs2,
+    input      [4:0]     uop_vs1,
+    output               uop_done,
+    output               uop_exc,
+    output     [1:0]     uop_exc_code,
+    output               busy,
+    // external RF/v0 load/inspect, forwarded to the engine
+    input      [3:0]     ext_we,
+    input      [4*ROW_W-1:0] ext_wr_row,
+    input      [255:0]   ext_wr_data,
+    input      [3:0]     ext_rd_en,
+    input      [4*ROW_W-1:0] ext_rd_row,
+    output     [255:0]   ext_rd_data,
+    input                ext_v0_we,
+    input      [1:0]     ext_v0_beat,
+    input      [63:0]    ext_v0_data
+);
+    reg        run, issued;
+    reg        done_r, exc_r;
+    reg [1:0]  exc_code_r;
+    reg [4:0]  op_r, vd_r, vs2_r, vs1_r;
+    reg [2:0]  sew_r, vlmul_r;
+    reg [7:0]  vl_r;
+    reg [6:0]  vstart_r;
+    reg        vm_r;
+
+    wire eng_start_ready, eng_busy, eng_done, eng_exc;
+    wire [1:0] eng_exc_code;
+
+    assign uop_ready = !run;
+    assign uop_done = done_r;
+    assign uop_exc = exc_r;
+    assign uop_exc_code = exc_code_r;
+    assign busy = run || eng_busy;
+
+    aq_rvv_math_engine #(.VLEN(VLEN), .NBEATS(NBEATS), .ROW_W(ROW_W), .TAG_W(TAG_W)) eng(
+        .rvv_clk(rvv_clk), .cpurst_b(cpurst_b), .flush(flush),
+        .start(run && !issued), .op(op_r), .sew(sew_r), .vl(vl_r),
+        .vstart(vstart_r), .vlmul(vlmul_r), .vm(vm_r),
+        .vd(vd_r), .vs2(vs2_r), .vs1(vs1_r),
+        .start_ready(eng_start_ready), .busy(eng_busy), .done(eng_done),
+        .exc(eng_exc), .exc_code(eng_exc_code),
+        .ext_we(ext_we), .ext_wr_row(ext_wr_row), .ext_wr_data(ext_wr_data),
+        .ext_rd_en(ext_rd_en), .ext_rd_row(ext_rd_row), .ext_rd_data(ext_rd_data),
+        .ext_v0_we(ext_v0_we), .ext_v0_beat(ext_v0_beat), .ext_v0_data(ext_v0_data));
+
+    always @(posedge rvv_clk or negedge cpurst_b) begin
+        if (!cpurst_b) begin
+            run <= 1'b0; issued <= 1'b0; done_r <= 1'b0; exc_r <= 1'b0;
+            exc_code_r <= 2'd0;
+        end else if (flush) begin
+            run <= 1'b0; issued <= 1'b0; done_r <= 1'b0; exc_r <= 1'b0;
+            exc_code_r <= 2'd0;
+        end else begin
+            done_r <= 1'b0; exc_r <= 1'b0;
+            if (!run) begin
+                if (uop_valid) begin
+                    run <= 1'b1; issued <= 1'b0;
+                    op_r <= uop_op; sew_r <= uop_sew; vl_r <= uop_vl;
+                    vstart_r <= uop_vstart; vlmul_r <= uop_vlmul; vm_r <= uop_vm;
+                    vd_r <= uop_vd; vs2_r <= uop_vs2; vs1_r <= uop_vs1;
+                end
+            end else begin
+                if (!issued && eng_start_ready) issued <= 1'b1;
+                if (eng_done) begin
+                    run <= 1'b0; issued <= 1'b0; done_r <= 1'b1;
+                end else if (eng_exc) begin
+                    run <= 1'b0; issued <= 1'b0; exc_r <= 1'b1;
+                    exc_code_r <= eng_exc_code;
+                end
+            end
+        end
+    end
+endmodule

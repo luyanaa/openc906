@@ -61,6 +61,7 @@ module aq_rvv_math_engine #(
     reg  [4:0] op_r;
     reg  [2:0] sew_r;
     reg        is_cmp_r;
+    wire       busy_i = (state == 1'b1) || bs_busy;
 
     wire op_unsupported = (op == 5'd20) || (op == 5'd21) || (op > 5'd21);
     wire is_cmp = (op == 5'd8) || (op == 5'd9);
@@ -78,9 +79,25 @@ module aq_rvv_math_engine #(
     wire [1:0]  bs_v0_rbank;
     wire [63:0] v0_rdata;
 
+    // P2v fixed-latency resource interlock.  Integer ALU operations use
+    // the adder/shifter + writeback profile; the table gates start_ready.
+    wire [3:0]  res_class = ((op == 5'd5) || (op == 5'd6) || (op == 5'd7) ||
+                             (op == 5'd16) || (op == 5'd17) ||
+                             (op == 5'd18) || (op == 5'd19)) ? 4'd1 : 4'd0;
+    wire [47:0] res_need;
+    wire        res_issue_ok;
+    wire        res_issue = start && (state == 1'b0) && !op_unsupported && bs_start_ready;
+    wire        start_ok  = start && (state == 1'b0) && !op_unsupported && res_issue_ok;
+    aq_rvv_res_profile #(.STAGES(6), .RES(8)) rprof(
+        .op_class(res_class), .need(res_need));
+    aq_rvv_res_table #(.STAGES(6), .RES(8)) rtab(
+        .rvv_clk(rvv_clk), .cpurst_b(cpurst_b), .flush(flush),
+        .issue_valid(res_issue), .block(busy_i), .need(res_need),
+        .issue_ok(res_issue_ok));
+
     aq_rvv_beat_seq #(.VLEN(VLEN), .DLEN(64), .VREG_W(5), .BANK_SEL_W(2)) bs(
         .rvv_clk(rvv_clk), .cpurst_b(cpurst_b), .flush(flush),
-        .start(start && (state == 1'b0) && !op_unsupported), .beat_ack(beat_ack),
+        .start(start_ok), .beat_ack(beat_ack),
         .vl(vl), .vstart(vstart), .vsew(sew), .vlmul(vlmul), .vm(vm),
         .vd(vd), .vs2(vs2), .vs1(vs1),
         .v0_rdata(v0_rdata), .v0_rbank(bs_v0_rbank),
@@ -274,7 +291,7 @@ module aq_rvv_math_engine #(
     end
 
     wire finish = (state == 1'b1) && all_issued && ((q_count - pop) == 2'd0) && !push;
-    assign start_ready = (state == 1'b0) && bs_start_ready && !op_unsupported;
+    assign start_ready = (state == 1'b0) && bs_start_ready && res_issue_ok;
     assign busy = (state == 1'b1) || bs_busy;
     assign done = done_r;
     assign exc = exc_r;
@@ -297,12 +314,14 @@ module aq_rvv_math_engine #(
                 if (start) begin
                     if (op_unsupported) begin
                         exc_r <= 1'b1; exc_code_r <= 2'd1;
-                    end else begin
+                    end else if (res_issue_ok) begin
                         state <= 1'b1;
                         op_r <= op; sew_r <= sew; is_cmp_r <= is_cmp;
                         q_count <= 2'd0; q0 <= {QW{1'b0}}; q1 <= {QW{1'b0}};
                         q0_issued <= 1'b0; q1_issued <= 1'b0;
                         all_issued <= 1'b0;
+                    end else begin
+                        exc_r <= 1'b1; exc_code_r <= 2'd3;
                     end
                 end
             end else begin

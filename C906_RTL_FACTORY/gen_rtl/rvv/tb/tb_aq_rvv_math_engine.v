@@ -76,6 +76,7 @@ task run_compare;
   reg [63:0] nw, expw;
   begin
     load_all();
+    while (!start_ready) @(negedge clk);
     @(negedge clk);
     start=1; op=5'd8; sew=3'd0; vl=8'd16; vstart=7'd0; vlmul=3'd0; vm=1;
     vd=5'd0; vs2=5'd8; vs1=5'd12;
@@ -97,6 +98,7 @@ task run_compare;
       $display("FAIL compare mask got=%h exp=%h",got,expmask); errors=errors+1;
     end else n=n+1;
     // compare wrote v0; a masked add must consume the v0 shadow result
+    while (!start_ready) @(negedge clk);
     @(negedge clk);
     start=1; op=5'd0; sew=3'd0; vl=8'd16; vstart=7'd0; vlmul=3'd0; vm=0;
     vd=5'd4; vs2=5'd8; vs1=5'd12;
@@ -126,6 +128,7 @@ task run_exception;
       $display("FAIL unsupported op exc=%b code=%0d busy=%b",exc,exc_code,busy); errors=errors+1;
     end else n=n+1;
     // start while busy: start_ready low, exception code 2, execution continues
+    while (!start_ready) @(negedge clk);
     @(negedge clk);
     start=1; op=5'd0; sew=3'd0; vl=8'd16; vstart=0; vlmul=0; vm=1;
     vd=5'd1; vs2=5'd2; vs1=5'd3;
@@ -171,6 +174,7 @@ task run_case; input [4:0] o; input [2:0] s; input [7:0] l;
       @(posedge clk); #1; ext_v0_we=0;
     end
     max_q=0;
+    while (!start_ready) @(negedge clk);
     @(negedge clk);
     start=1; op=o; sew=s; vl=l; vstart=vs; vlmul=lm; vm=m;
     vd=d; vs2=s2; vs1=s1;
@@ -232,7 +236,7 @@ initial begin
   $display("P2g-2: exception/interlock");
   run_exception();
 
-  if (errors==0) $display("PASS: aq_rvv_math_engine (P2g-2b)");
+  if (errors==0) $display("PASS: aq_rvv_math_engine (P2g-2c)");
   else $display("FAIL: aq_rvv_math_engine %0d errors", errors);
   $finish;
 end

@@ -270,14 +270,34 @@ P2g-2b added a two-entry beat descriptor queue:
 * the integration test checks that queue occupancy reaches two for
   multi-beat normal instructions.
 
-P2g-2b still does not include the resource-table interlock, dispatch
-connection, precise trap delivery, FP/widening/narrowing, or LSU/v0
-architectural load.  The engine is not yet dispatch-connected; the
+P2g-2b did not include the resource-table interlock, dispatch connection,
+precise trap delivery, FP/widening/narrowing, or LSU/v0 architectural
+load.
+
+P2g-2c integrated the resource table and added a dispatch-facing shell:
+
+* `aq_rvv_res_table` now has explicit `busy`/`block` sensitivity (the
+  previous `@*` loop could leave `issue_ok` X before the first issue);
+* the engine classifies integer add/logic versus shift operations into
+  the P2v resource profile, starts through the table, and drives
+  `start_ready` from `issue_ok`; a start rejected by the table reports
+  exception code 3;
+* `aq_rvv_math_engine` now has the missing `busy_i` block input used by
+  the table (the integration test caught the Z input);
+* `aq_rvv_dispatch` is a one-uop valid/ready shell: it latches an
+  IDU-facing vector ALU uop, holds it until `start_ready` (including the
+  resource interlock), starts the engine, and reports one done or
+  exception pulse;
+* the dispatch test checks result data, busy backpressure for a second
+  uop, a second accepted uop, and unsupported-op exception.
+
+P2g-2c still does not connect the real IDU/CP0 dispatch, precise traps,
+FP/widening/narrowing, LSU/v0 architectural load, or P3/P4.  The
 architectural suite remains blocked on dispatch/CP0/misa.V as noted
 below.
 
-Next: P2g-2c (resource-table interlock and dispatch-facing integration);
-P3 permutation/reduction, P4 VLSU, P5 A2 FP wrapper.
+Next: P2g-3 (real IDU/CP0 handoff and precise-exception mapping); P3
+permutation/reduction, P4 VLSU, P5 A2 FP wrapper.
 
 ## P2v Arithmetic Datapath Fusion
 
@@ -483,17 +503,17 @@ with integer division/sqrt but the vector integer divider remains the
 parallel `aq_rvv_div`; P2g owns core scheduling, lane/VRF integration
 and the exception path.
 
-* Next: P2g-2c.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
+* Next: P2g-3.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
   wrapper.
 
 The architectural suite cannot run on the core yet:
 
-1. The physical engine has the P2g-2b integer-ALU slice (beat sequencer +
+1. The physical engine has the P2g-2c integer-ALU slice (beat sequencer +
    Math RF/operand collector + 64-bit lane/ALU + compare-mask/v0 shadow +
-   two-entry beat queue) and unit-level P2/P3/FP blocks, but the
-   dispatch-facing engine top, resource-table interlock, P3 permute/reduce,
-   P4 VLSU and precise trap delivery are not integrated; the top still
-   references the 0.7.1 execute skeleton.  The legacy 2-bit `DIS_VEC_VLMUL/VSEW` view also
+   two-entry beat queue + resource interlock) and a one-uop dispatch shell,
+   but the real IDU/CP0 handoff, P3 permute/reduce, P4 VLSU and precise trap
+   delivery are not integrated; the top still references the 0.7.1 execute
+   skeleton.  The legacy 2-bit `DIS_VEC_VLMUL/VSEW` view also
    remains until the new engine owns dispatch.
 2. The CP0 `vset*` execution path is still tied off (`aq_cp0_vector_inst`,
    `aq_cp0_iui`, `cp0_top`); only the decode/CSR state exists.

@@ -29,7 +29,7 @@ module aq_rvv_res_table #(
 
     integer r, s;
 
-    always @(*) begin
+    always @(busy) begin
         shifted   = {RES*STAGES{1'b0}};
         for (r = 0; r < RES; r = r + 1) begin
             for (s = 0; s < STAGES-1; s = s + 1) begin
@@ -38,7 +38,7 @@ module aq_rvv_res_table #(
         end
     end
 
-    always @(*) begin
+    always @(block or shifted or need) begin
         issue_ok = !block;
         for (r = 0; r < RES; r = r + 1)
             if (|(shifted[r*STAGES +: STAGES] & need[r*STAGES +: STAGES]))
