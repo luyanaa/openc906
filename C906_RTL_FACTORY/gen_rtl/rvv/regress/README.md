@@ -223,10 +223,27 @@ shares the iterative integer/FP divide and sqrt recurrence.  These will
 be compared as Selective Fusion A versus Deep Fusion B; B is the target,
 A remains the lower-risk fallback.  P2u-2/3 and P2g remain in the plan.
 
-* Next: P2v-2 shared significand/LZC/rounding, P2v-3 unified multiply/
-  FMA, P2v-4 shared divide/sqrt; P2u-2 operand collector / v0 shadow and
-  P2u-3 128-bit-word RF; then P2g integration.  P3
-  permutation/reduction, P4 VLSU, P5 A2 FP wrapper.
+P2v-2 implemented the first shared significand primitives:
+
+* `aq_rvv_lzc.v`: per-element clz/clo for SEW 8/16/32/64 plus a full
+  64-bit normalization count.  The 64-bit count is the FP normalize
+  input; the per-element counts are the Zvbb vclz domain.  (vctz/vcpop
+  execution remains a later mapping.)
+* `aq_rvv_sig_align.v`: right significand alignment with an OR-reduction
+  sticky bit, or left normalization, reusing `aq_rvv_shifter` rather than
+  a second barrel.  Shift >= 64 saturates with sticky covering the whole
+  significand.
+* `aq_rvv_round_inc.v`: shared rounding decision for IEEE rm
+  (RNE/RTZ/RDN/RUP/RMM) and RVV vxrm (rnu/rne/rdn, with a rod LSB-force
+  flag); the +1 is performed by the shared `aq_rvv_adder64`, not a
+  separate incrementer.  It exposes inc/rounded/carry/inexact/rod_set.
+
+These are the 64-bit significand primitives.  FP64 FMA wide alignment /
+accumulation remains the dedicated wide path in P2v-3.
+
+* Next: P2v-3 unified multiply/FMA, P2v-4 shared divide/sqrt; P2u-2
+  operand collector / v0 shadow and P2u-3 128-bit-word RF; then P2g
+  integration.  P3 permutation/reduction, P4 VLSU, P5 A2 FP wrapper.
 
 The architectural suite cannot run on the core yet:
 
