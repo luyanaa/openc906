@@ -65,6 +65,12 @@
 `define RVV_ALU_MAXU   5'd13
 `define RVV_ALU_MERGE  5'd14
 `define RVV_ALU_MV     5'd15
+`define RVV_ALU_ROL    5'd16
+`define RVV_ALU_ROR    5'd17
+`define RVV_ALU_BSLL   5'd18
+`define RVV_ALU_BSRL   5'd19
+`define RVV_ALU_SLIDE1UP   5'd20
+`define RVV_ALU_SLIDE1DOWN 5'd21
 
 /* vtype CSR layout (RVV 1.0), bit positions inside the 64-bit CSR */
 `define RVV_VTYPE_VILL_BIT  63

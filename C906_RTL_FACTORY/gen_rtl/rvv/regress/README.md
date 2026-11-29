@@ -83,12 +83,22 @@ The 64-bit baseline is being built under `rvv/rtl`:
   (`product = sum + (carry << 1)`) for the future wide/FMA bypass.
   Intermediate carry rows are shifted at every CSA level.  No 2x16/4x8
   segmentation yet.
-* Next: P2b segmented barrel shifter (per-element shift amounts, SRA
-  sign fill, one right shifter + reversal wires for SLL/ROT); P2c lane
-  rewrite; P2d common widening/narrowing beat-rate converter; P2e-2
-  add 2x16/4x8 Booth/CSA boundaries and the second tile; iterative
-  divider; P2f Zvbb decode; P2g integration.  P3
-  permutation/reduction, P4 VLSU, P5 A2 FP wrapper.
+* `aq_rvv_sh_stage.v`, `aq_rvv_shifter.v` -- P2b segmented barrel
+  shifter.  A single 64-bit right barrel (six 1/2/4/8/16/32 stages) is
+  shared by all element widths; each stage masks the in-element shifted
+  bits and supplies the fill (zero for SRL/SLL, replicated sign for SRA,
+  wrapped low bits for ROR/ROL).  SLL/ROL run the same right barrel on
+  per-element bit-reversed data and reverse the result back.  BSLL/BSRL
+  are whole-vector byte-granular shifts with zero fill.  Physical widths
+  are 8x8, 4x16, 2x32, 1x64; per-element shift amounts are the low
+  log2(SEW) bits of each `src1` element.  Single-element slide1up/down
+  are included in the same block; variable slides and vrgather remain
+  P3 permutation.
+* Next: P2c lane rewrite (use the P2b shifter); P2d common
+  widening/narrowing beat-rate converter; P2e-2 add 2x16/4x8
+  Booth/CSA boundaries and the second tile; iterative divider; P2f Zvbb
+  decode; P2g integration.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
+  wrapper.
 
 The architectural suite cannot run on the core yet:
 
