@@ -1,62 +1,585 @@
 `timescale 1ns/1ps
+//------------------------------------------------------------------------------
+// aq_rvv_decd unit test -- RVV 1.0 encode/decode, operand set and legality
+//
+//  1. every reserved OP-V (funct3, funct6) point must trap
+//  2. directed cases for all instruction classes, operand sets and EU/func
+//  3. SEW/LMUL, widening/narrowing, alignment, overlap, vstart, FS/frm,
+//     whole-register / mask memory, vill exemptions
+//------------------------------------------------------------------------------
 module tb_aq_rvv_decd;
-    reg  [31:0] inst;
-    reg         vill;
-    wire        vld, ill, vm;
-    wire [3:0]  grp;
-    wire [5:0]  f6;
-    wire [4:0]  vd, vs1, vs2;
-    wire [2:0]  width, nf;
-    wire [1:0]  mop;
-    wire        mew, ff;
-    integer     err = 0;
 
-    aq_rvv_decd dut(.inst(inst), .rvv_vill(vill), .vec_vld(vld), .vec_illegal(ill),
-        .vec_grp(grp), .vec_funct6(f6), .vec_vm(vm), .vec_vd(vd), .vec_vs1(vs1),
-        .vec_vs2(vs2), .vec_width(width), .vec_nf(nf), .vec_mop(mop),
-        .vec_mew(mew), .vec_ff(ff));
+reg  [31:0] inst;
+reg         vill;
+reg  [2:0]  vsew, vlmul;
+reg  [6:0]  vstart;
+reg  [2:0]  frm;
+reg  [1:0]  fs;
 
-    task chk(input [255:0] nm, input e_vld, input e_ill, input [3:0] e_grp);
-        begin
-            #1;
-            if (vld !== e_vld || ill !== e_ill || grp !== e_grp) begin
-                $display("FAIL %0s: vld=%b ill=%b grp=%0d (exp %b/%b/%0d)",
-                         nm, vld, ill, grp, e_vld, e_ill, e_grp);
-                err = err + 1;
+wire        vld, ill;
+wire [3:0]  grp;
+wire [2:0]  form;
+wire [9:0]  eu;
+wire [19:0] func;
+wire        vset, vsetvl, vset_imm, imm_zero;
+wire        vm;
+wire [4:0]  vd, vs1, vs2;
+wire [2:0]  width, nf;
+wire [1:0]  mop;
+wire        mew, ff;
+wire [4:0]  lumop;
+wire        dv, dl, de, d0, df;
+wire        s0, s1, s2, sm;
+wire [4:0]  r0, r1, r2;
+wire        a0, a1, ai, af;
+wire        ld, st;
+
+integer errors;
+
+aq_rvv_decd dut (
+    .inst(inst), .rvv_vill(vill), .rvv_vsew(vsew), .rvv_vlmul(vlmul),
+    .rvv_vstart(vstart), .cp0_frm(frm), .cp0_fs(fs),
+    .vec_vld(vld), .vec_illegal(ill), .vec_grp(grp), .vec_form(form),
+    .vec_eu(eu), .vec_func(func), .vec_vset(vset), .vec_vsetvl(vsetvl),
+    .vec_vset_imm(vset_imm), .vec_imm_zero(imm_zero),
+    .vec_vm(vm), .vec_vd(vd), .vec_vs1(vs1),
+    .vec_vs2(vs2), .vec_width(width), .vec_nf(nf), .vec_mop(mop),
+    .vec_mew(mew), .vec_ff(ff), .vec_lumop(lumop),
+    .vec_dstv_vld(dv), .vec_dstv_late_vld(dl), .vec_dste_vld(de),
+    .vec_dst0_vld(d0), .vec_dstf_vld(df),
+    .vec_srcv0_vld(s0), .vec_srcv1_vld(s1), .vec_srcv2_vld(s2),
+    .vec_srcvm_vld(sm), .vec_srcv0_reg(r0), .vec_srcv1_reg(r1),
+    .vec_srcv2_reg(r2), .vec_src0_vld(a0), .vec_src1_vld(a1),
+    .vec_src1_imm_vld(ai), .vec_srcf1_vld(af),
+    .vec_lsu_load(ld), .vec_lsu_store(st)
+);
+
+localparam [9:0] EU_CP0   = 10'b0000010000,
+                 EU_VFMAU = 10'b1000000001,
+                 EU_VMULU = 10'b1000000010,
+                 EU_VFALU = 10'b1001000001,
+                 EU_VALU  = 10'b1001000010,
+                 EU_VREDU = 10'b1001000100,
+                 EU_VFCVT = 10'b1010000001,
+                 EU_VFSPU = 10'b1010000010,
+                 EU_VMISC = 10'b1010000100,
+                 EU_VSHIFT= 10'b1010001000,
+                 EU_VPERMU= 10'b1010010000,
+                 EU_VFDSU = 10'b1011000001,
+                 EU_VDIVU = 10'b1011000010,
+                 EU_VLSU  = 10'b1011100000;
+
+// spec 1.0 ch.16/17 legal funct6 per operand form
+localparam [63:0] M_OPIVV = 64'h0003ffaf3f8f5ef5,
+                  M_OPFVV = 64'hf15fff111b0d07ff,
+                  M_OPMVV = 64'hbdffaaffff950fff,
+                  M_OPIVI = 64'h0000ffa3f383de09,
+                  M_OPIVX = 64'h0000ffafff8fdefd,
+                  M_OPFVF = 64'hf155ff93bb81c755,
+                  M_OPMVX = 64'hfdffaaff0001cf00;
+
+function [31:0] opv;
+    input [2:0] f3;
+    input [5:0] f6;
+    input       v;
+    input [4:0] a2, a1, d;
+    begin
+        opv = {f6, v, a2, a1, f3, d, 7'b1010111};
+    end
+endfunction
+
+function [31:0] memop;
+    input       store;
+    input [2:0] f_nf;
+    input       f_mew;
+    input [1:0] f_mop;
+    input       v;
+    input [4:0] f20;
+    input [4:0] rs1;
+    input [2:0] f_width;
+    input [4:0] d;
+    begin
+        memop = {f_nf, f_mew, f_mop, v, f20, rs1, f_width, d,
+                 store ? 7'b0100111 : 7'b0000111};
+    end
+endfunction
+
+task setv;
+    input [2:0] sew, lmul;
+    input [6:0] start;
+    begin
+        vsew = sew; vlmul = lmul; vstart = start;
+        vill = 1'b0; frm = 3'b000; fs = 2'b11;
+    end
+endtask
+
+task chk_ef;
+    input [255:0] nm;
+    input         e_ill;
+    input [9:0]   e_eu;
+    input [19:0]  e_func;
+    begin
+        #1;
+        if (vld !== 1'b1 || ill !== e_ill ||
+            (!e_ill && (eu !== e_eu || func !== e_func))) begin
+            $display("FAIL %0s: vld=%b ill=%b eu=%h/%h func=%h/%h",
+                     nm, vld, ill, eu, e_eu, func, e_func);
+            errors = errors + 1;
+        end
+    end
+endtask
+
+task chk_val;
+    input [255:0] nm;
+    input         e_dv, e_dl, e_de, e_d0, e_df;
+    input         e_s0, e_s1, e_s2, e_sm;
+    input         e_a0, e_a1, e_ai, e_af;
+    input         e_ld, e_st;
+    begin
+        #1;
+        if ({dv,dl,de,d0,df,s0,s1,s2,sm,a0,a1,ai,af,ld,st} !==
+            {e_dv,e_dl,e_de,e_d0,e_df,e_s0,e_s1,e_s2,e_sm,e_a0,e_a1,e_ai,e_af,e_ld,e_st}) begin
+            $display("FAIL %0s valids: dv dl de d0 df s0 s1 s2 sm a0 a1 ai af ld st = %b",
+                     nm, dv,dl,de,d0,df,s0,s1,s2,sm,a0,a1,ai,af,ld,st);
+            errors = errors + 1;
+        end
+    end
+endtask
+
+task chk_regs;
+    input [255:0] nm;
+    input [4:0] e_r0, e_r1, e_r2;
+    begin
+        #1;
+        if (r0 !== e_r0 || r1 !== e_r1 || r2 !== e_r2) begin
+            $display("FAIL %0s regs: r0=%0d/%0d r1=%0d/%0d r2=%0d/%0d",
+                     nm, r0,e_r0, r1,e_r1, r2,e_r2);
+            errors = errors + 1;
+        end
+    end
+endtask
+
+integer f, c;
+reg [63:0] mask;
+
+initial begin
+    errors = 0;
+    setv(3'd2, 3'd0, 7'd0);
+
+    //--------------------------------------------------------------
+    // reserved OP-V encodings must trap for every field combination
+    //--------------------------------------------------------------
+    for (f = 0; f < 7; f = f + 1) begin
+        case (f)
+        0: mask = M_OPIVV; 1: mask = M_OPFVV; 2: mask = M_OPMVV;
+        3: mask = M_OPIVI; 4: mask = M_OPIVX; 5: mask = M_OPFVF;
+        default: mask = M_OPMVX;
+        endcase
+        for (c = 0; c < 64; c = c + 1) begin
+            if (!mask[c]) begin
+                inst = opv(f[2:0], c[5:0], 1'b1, 5'd0, 5'd0, 5'd1);
+                #1;
+                if (vld !== 1'b1 || ill !== 1'b1) begin
+                    $display("FAIL reserved f3=%0d f6=%02h: vld=%b ill=%b", f, c, vld, ill);
+                    errors = errors + 1;
+                end
             end
         end
-    endtask
-
-    initial begin
-        vill = 0;
-        inst = 32'h022180d7; chk("vadd.vv",   1,0,3);
-        if (f6!==6'h00 || vm!==1'b1 || vd!==1 || vs1!==3 || vs2!==2) begin
-            $display("FAIL vadd.vv fields"); err=err+1; end
-        inst = 32'h022fb0d7; chk("vadd.vi",   1,0,5);
-        inst = 32'h0a21c0d7; chk("vsub.vx",   1,0,4);
-        inst = 32'h262180d7; chk("vand.vv",   1,0,3);
-        inst = 32'h0e2180d7; chk("vrsub.vv",  1,1,3);
-        inst = 32'h3a2180d7; chk("vrgatherei16",1,0,3);
-        inst = 32'h022190d7; chk("vfadd.vv",  1,0,8);
-        inst = 32'h822190d7; chk("vfdiv.vv",  1,0,8);
-        inst = 32'h42202557; chk("vmv.x.s",   1,0,6);
-        inst = 32'h4222a557; chk("vmv.x.s bad vs1",1,1,6);
-        inst = 32'h5220a0d7; chk("vmsbf.m",   1,0,6);
-        inst = 32'h522020d7; chk("vmsbf vs1=0",1,1,6);
-        inst = 32'h02056087; chk("vle32.v",   1,0,10);
-        if (width!==3'b110 || vm!==1'b1 || mop!==2'b00) begin
-            $display("FAIL vle32 fields"); err=err+1; end
-        inst = 32'h020500a7; chk("vse8.v",    1,0,11);
-        inst = 32'h0a056087; chk("vlse32.v",  1,0,10);
-        if (mop!==2'b10) begin $display("FAIL vlse32 mop"); err=err+1; end
-        inst = 32'h02057057; chk("vsetvli",   1,0,0);
-        inst = 32'h80057057; chk("vsetvl",    1,0,1);
-        inst = 32'hc0f07057; chk("vsetivli",  1,0,2);
-        inst = 32'h82057057; chk("vsetvl bad",1,1,1);
-        inst = 32'h00a50513; chk("scalar",    0,0,0);
-        inst = 32'h022180d7; vill = 1; chk("vill+vadd",1,1,3);
-        if (err == 0) $display("PASS: aq_rvv_decd directed tests");
-        else         $display("FAIL: %0d checks failed", err);
-        $finish;
     end
+
+    //--------------------------------------------------------------
+    // integer binary / compare / mask
+    //--------------------------------------------------------------
+    setv(3'd2, 3'd0, 7'd0);
+    inst = opv(3'b000, 6'h00, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vadd.vv", 0, EU_VALU, {3'b000,6'h00,1'b1,5'd3,5'b0});
+    chk_val("vadd.vv", 1,0,0,0,0, 1,1,0,0, 0,0,0,0, 0,0);
+    chk_regs("vadd.vv", 5'd2, 5'd3, 5'd1);
+    inst = opv(3'b000, 6'h00, 1'b0, 5'd2, 5'd3, 5'd1);
+    chk_val("vadd.vv v0.t", 1,0,0,0,0, 1,1,1,1, 0,0,0,0, 0,0);
+    inst = opv(3'b100, 6'h00, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vadd.vx", 0, EU_VALU, {3'b100,6'h00,1'b1,5'd3,5'b0});
+    chk_val("vadd.vx", 1,0,0,0,0, 1,0,0,0, 0,1,0,0, 0,0);
+    if (imm_zero !== 1'b0) begin
+        $display("FAIL vadd.vi imm_zero"); errors = errors + 1;
+    end
+    inst = opv(3'b011, 6'h03, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vrsub.vi", 0, EU_VALU, {3'b011,6'h03,1'b1,5'd3,5'b0});
+    chk_val("vrsub.vi", 1,0,0,0,0, 1,0,0,0, 0,0,1,0, 0,0);
+    inst = opv(3'b000, 6'h09, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vand.vv", 0, EU_VMISC, {3'b000,6'h09,1'b1,5'd3,5'b0});
+    inst = opv(3'b000, 6'h25, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vsll.vv", 0, EU_VSHIFT, {3'b000,6'h25,1'b1,5'd3,5'b0});
+    inst = opv(3'b010, 6'h20, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vdivu.vv", 0, EU_VDIVU, {3'b010,6'h20,1'b1,5'd3,5'b0});
+    inst = opv(3'b010, 6'h2d, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vmacc.vv", 0, EU_VMULU, {3'b010,6'h2d,1'b1,5'd3,5'b0});
+    chk_val("vmacc.vv", 1,0,0,0,0, 1,1,1,0, 0,0,0,0, 0,0);
+    inst = opv(3'b000, 6'h18, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vmseq.vv", 0, EU_VALU, {3'b000,6'h18,1'b1,5'd3,5'b0});
+    chk_val("vmseq.vv", 1,0,0,0,0, 1,1,0,0, 0,0,0,0, 0,0);
+    inst = opv(3'b000, 6'h18, 1'b0, 5'd2, 5'd3, 5'd0);
+    chk_val("vmseq.vv v0.t vd=v0", 1,0,0,0,0, 1,1,1,1, 0,0,0,0, 0,0);
+
+    // carry / merge / move
+    inst = opv(3'b000, 6'h10, 1'b0, 5'd2, 5'd3, 5'd1);
+    chk_ef("vadc.vvm", 0, EU_VALU, {3'b000,6'h10,1'b0,5'd3,5'b0});
+    chk_val("vadc.vvm", 1,0,0,0,0, 1,1,0,1, 0,0,0,0, 0,0);
+    inst = opv(3'b000, 6'h10, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vadc vm=1 illegal", 1, EU_VALU, {3'b000,6'h10,1'b1,5'd3,5'b0});
+    inst = opv(3'b000, 6'h10, 1'b0, 5'd2, 5'd3, 5'd0);
+    chk_ef("vadc vd=0 illegal", 1, EU_VALU, {3'b000,6'h10,1'b0,5'd3,5'b0});
+    inst = opv(3'b000, 6'h11, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vmadc.vv", 0, EU_VALU, {3'b000,6'h11,1'b1,5'd3,5'b0});
+    chk_val("vmadc.vv", 1,0,0,0,0, 1,1,0,0, 0,0,0,0, 0,0);
+    inst = opv(3'b000, 6'h11, 1'b0, 5'd2, 5'd3, 5'd1);
+    chk_val("vmadc.vvm", 1,0,0,0,0, 1,1,0,1, 0,0,0,0, 0,0);
+    inst = opv(3'b000, 6'h17, 1'b0, 5'd2, 5'd3, 5'd1);
+    chk_ef("vmerge.vvm", 0, EU_VMISC, {3'b000,6'h17,1'b0,5'd3,5'b0});
+    chk_val("vmerge.vvm", 1,0,0,0,0, 1,1,0,1, 0,0,0,0, 0,0);
+    inst = opv(3'b000, 6'h17, 1'b1, 5'd0, 5'd3, 5'd1);
+    chk_ef("vmv.v.v", 0, EU_VMISC, {3'b000,6'h17,1'b1,5'd3,5'b0});
+    chk_val("vmv.v.v", 1,0,0,0,0, 0,1,0,0, 0,0,0,0, 0,0);
+    inst = opv(3'b000, 6'h17, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vmv.v.v vs2!=0 illegal", 1, EU_VMISC, {3'b000,6'h17,1'b1,5'd3,5'b0});
+    inst = opv(3'b010, 6'h19, 1'b0, 5'd2, 5'd3, 5'd1);
+    chk_ef("vmand vm=0 illegal", 1, EU_VMISC, {3'b010,6'h19,1'b0,5'd3,5'b0});
+    inst = opv(3'b010, 6'h19, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vmand.mm", 0, EU_VMISC, {3'b010,6'h19,1'b1,5'd3,5'b0});
+    chk_val("vmand.mm", 1,0,0,0,0, 1,1,0,0, 0,0,0,0, 0,0);
+
+    // reductions read vs1[0], not vd
+    inst = opv(3'b010, 6'h00, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vredsum.vs", 0, EU_VREDU, {3'b010,6'h00,1'b1,5'd3,5'b0});
+    chk_val("vredsum.vs", 0,1,0,0,0, 1,0,1,0, 0,0,0,0, 0,0);
+    chk_regs("vredsum.vs", 5'd2, 5'd3, 5'd3);
+
+    //--------------------------------------------------------------
+    // widening / narrowing
+    //--------------------------------------------------------------
+    setv(3'd2, 3'd0, 7'd0);
+    inst = opv(3'b010, 6'h33, 1'b1, 5'd0, 5'd1, 5'd2);  // vwadd.vv
+    chk_ef("vwadd.vv", 0, EU_VMULU, {3'b010,6'h33,1'b1,5'd1,5'b0});
+    inst = opv(3'b010, 6'h33, 1'b1, 5'd0, 5'd1, 5'd1);  // dest v1 misaligned
+    chk_ef("vwadd.vv vd odd illegal", 1, EU_VMULU, {3'b010,6'h33,1'b1,5'd1,5'b0});
+    setv(3'd3, 3'd0, 7'd0);
+    inst = opv(3'b010, 6'h33, 1'b1, 5'd0, 5'd1, 5'd2);
+    chk_ef("vwadd SEW=64 illegal", 1, EU_VMULU, {3'b010,6'h33,1'b1,5'd1,5'b0});
+    setv(3'd2, 3'd3, 7'd0);
+    inst = opv(3'b010, 6'h33, 1'b1, 5'd0, 5'd1, 5'd8);
+    chk_ef("vwadd LMUL=8 illegal", 1, EU_VMULU, {3'b010,6'h33,1'b1,5'd1,5'b0});
+    setv(3'd2, 3'd0, 7'd0);
+    inst = opv(3'b010, 6'h36, 1'b1, 5'd2, 5'd3, 5'd4); // vwaddu.w
+    chk_ef("vwaddu.w", 0, EU_VMULU, {3'b010,6'h36,1'b1,5'd3,5'b0});
+    inst = opv(3'b011, 6'h2c, 1'b1, 5'd0, 5'd1, 5'd0); // vnsrl.wi
+    chk_ef("vnsrl.wi vd==vs2", 0, EU_VSHIFT, {3'b011,6'h2c,1'b1,5'd1,5'b0});
+    inst = opv(3'b011, 6'h2c, 1'b1, 5'd2, 5'd1, 5'd3); // dest overlaps high part
+    chk_ef("vnsrl vd!=vs2 overlap illegal", 1, EU_VSHIFT, {3'b011,6'h2c,1'b1,5'd1,5'b0});
+    setv(3'd3, 3'd0, 7'd0);
+    inst = opv(3'b011, 6'h2c, 1'b1, 5'd0, 5'd1, 5'd0);
+    chk_ef("vnsrl SEW=64 illegal", 1, EU_VSHIFT, {3'b011,6'h2c,1'b1,5'd1,5'b0});
+    setv(3'd2, 3'd0, 7'd0);
+    inst = opv(3'b010, 6'h12, 1'b1, 5'd0, 5'd6, 5'd2); // vzext.vf2
+    chk_ef("vzext.vf2", 0, EU_VPERMU, {3'b010,6'h12,1'b1,5'd6,5'b0});
+    inst = opv(3'b010, 6'h12, 1'b1, 5'd0, 5'd6, 5'd1); // dest EMUL=2 misaligned
+    chk_ef("vzext.vf2 vd odd illegal", 1, EU_VPERMU, {3'b010,6'h12,1'b1,5'd6,5'b0});
+    setv(3'd1, 3'd0, 7'd0);
+    inst = opv(3'b010, 6'h12, 1'b1, 5'd0, 5'd2, 5'd0); // vzext.vf8 SEW=16 -> 128b
+    chk_ef("vzext.vf8 SEW16 illegal", 1, EU_VPERMU, {3'b010,6'h12,1'b1,5'd2,5'b0});
+
+    //--------------------------------------------------------------
+    // gather / slide / compress / mask unary / iota / vid
+    //--------------------------------------------------------------
+    setv(3'd2, 3'd0, 7'd0);
+    inst = opv(3'b011, 6'h0c, 1'b1, 5'd2, 5'd3, 5'd4);
+    chk_ef("vrgather.vi", 0, EU_VPERMU, {3'b011,6'h0c,1'b1,5'd3,5'b0});
+    if (imm_zero !== 1'b1) begin
+        $display("FAIL vrgather.vi imm_zero"); errors = errors + 1;
+    end
+    inst = opv(3'b000, 6'h0c, 1'b1, 5'd2, 5'd3, 5'd2);
+    chk_ef("vrgather.vv overlap illegal", 1, EU_VPERMU, {3'b000,6'h0c,1'b1,5'd3,5'b0});
+    inst = opv(3'b000, 6'h0e, 1'b1, 5'd2, 5'd3, 5'd4);
+    chk_ef("vrgatherei16", 0, EU_VPERMU, {3'b000,6'h0e,1'b1,5'd3,5'b0});
+    // vrgatherei16 index EMUL is (16/SEW)*LMUL, not LMUL
+    setv(3'd3, 3'd1, 7'd0);  // SEW=64, LMUL=2 -> index EMUL=1/2
+    inst = opv(3'b000, 6'h0e, 1'b1, 5'd4, 5'd1, 5'd2);
+    chk_ef("vrgatherei16 odd vs1 ok", 0, EU_VPERMU, {3'b000,6'h0e,1'b1,5'd1,5'b0});
+    setv(3'd0, 3'd0, 7'd0);  // SEW=8, LMUL=1 -> index EMUL=2
+    inst = opv(3'b000, 6'h0e, 1'b1, 5'd4, 5'd1, 5'd2);
+    chk_ef("vrgatherei16 index misaligned illegal", 1, EU_VPERMU, {3'b000,6'h0e,1'b1,5'd1,5'b0});
+    setv(3'd2, 3'd0, 7'd0);
+    inst = opv(3'b100, 6'h0e, 1'b1, 5'd2, 5'd3, 5'd2);
+    chk_ef("vslideup overlap illegal", 1, EU_VPERMU, {3'b100,6'h0e,1'b1,5'd3,5'b0});
+    inst = opv(3'b100, 6'h0f, 1'b1, 5'd2, 5'd3, 5'd2);
+    chk_ef("vslidedown overlap ok", 0, EU_VPERMU, {3'b100,6'h0f,1'b1,5'd3,5'b0});
+    inst = opv(3'b010, 6'h17, 1'b1, 5'd2, 5'd3, 5'd2);
+    chk_ef("vcompress dest==src illegal", 1, EU_VPERMU, {3'b010,6'h17,1'b1,5'd3,5'b0});
+    inst = opv(3'b010, 6'h17, 1'b1, 5'd2, 5'd3, 5'd4);
+    chk_ef("vcompress", 0, EU_VPERMU, {3'b010,6'h17,1'b1,5'd3,5'b0});
+    chk_val("vcompress", 1,1,0,0,0, 1,1,0,0, 0,0,0,0, 0,0);
+    inst = opv(3'b010, 6'h14, 1'b1, 5'd2, 5'd1, 5'd4);
+    chk_ef("vmsbf", 0, EU_VMISC, {3'b010,6'h14,1'b1,5'd1,5'b0});
+    inst = opv(3'b010, 6'h14, 1'b1, 5'd2, 5'd1, 5'd2);
+    chk_ef("vmsbf dest==src illegal", 1, EU_VMISC, {3'b010,6'h14,1'b1,5'd1,5'b0});
+    vstart = 7'd1;
+    inst = opv(3'b010, 6'h14, 1'b1, 5'd2, 5'd1, 5'd4);
+    chk_ef("vmsbf vstart!=0 illegal", 1, EU_VMISC, {3'b010,6'h14,1'b1,5'd1,5'b0});
+    vstart = 7'd0;
+    inst = opv(3'b010, 6'h14, 1'b1, 5'd2, 5'h10, 5'd4);
+    chk_ef("viota", 0, EU_VMISC, {3'b010,6'h14,1'b1,5'h10,5'b0});
+    inst = opv(3'b010, 6'h14, 1'b1, 5'd4, 5'h10, 5'd4);
+    chk_ef("viota dest==src illegal", 1, EU_VMISC, {3'b010,6'h14,1'b1,5'h10,5'b0});
+    inst = opv(3'b010, 6'h14, 1'b1, 5'd0, 5'h11, 5'd4);
+    chk_ef("vid", 0, EU_VMISC, {3'b010,6'h14,1'b1,5'h11,5'b0});
+    inst = opv(3'b010, 6'h14, 1'b1, 5'd2, 5'h11, 5'd4);
+    chk_ef("vid vs2!=0 illegal", 1, EU_VMISC, {3'b010,6'h14,1'b1,5'h11,5'b0});
+    inst = opv(3'b010, 6'h10, 1'b1, 5'd2, 5'h10, 5'd4);
+    chk_ef("vcpop", 0, EU_VMISC, {3'b010,6'h10,1'b1,5'h10,5'b0});
+    chk_val("vcpop", 0,0,0,1,0, 1,0,0,0, 0,0,0,0, 0,0);
+    inst = opv(3'b010, 6'h10, 1'b1, 5'd2, 5'h11, 5'd4);
+    chk_ef("vfirst", 0, EU_VMISC, {3'b010,6'h10,1'b1,5'h11,5'b0});
+    vstart = 7'd2;
+    inst = opv(3'b010, 6'h10, 1'b1, 5'd2, 5'h10, 5'd4);
+    chk_ef("vcpop vstart!=0 illegal", 1, EU_VMISC, {3'b010,6'h10,1'b1,5'h10,5'b0});
+    vstart = 7'd0;
+    inst = opv(3'b010, 6'h14, 1'b1, 5'd4, 5'h10, 5'd4);
+    chk_val("viota vd=v0 masked ok", 1,0,0,0,0, 1,0,0,0, 0,0,0,0, 0,0);
+    inst = opv(3'b010, 6'h14, 1'b0, 5'd4, 5'h10, 5'd0);
+    chk_ef("viota masked vd=v0 illegal", 1, EU_VMISC, {3'b010,6'h14,1'b0,5'h10,5'b0});
+
+    // scalar moves
+    inst = opv(3'b010, 6'h10, 1'b1, 5'd2, 5'd0, 5'd4);
+    chk_ef("vmv.x.s", 0, EU_VPERMU, {3'b010,6'h10,1'b1,5'd0,5'b0});
+    chk_val("vmv.x.s", 0,0,0,1,0, 1,0,0,0, 0,0,0,0, 0,0);
+    inst = opv(3'b010, 6'h10, 1'b0, 5'd2, 5'd0, 5'd4);
+    chk_ef("vmv.x.s vm=0 illegal", 1, EU_VPERMU, {3'b010,6'h10,1'b0,5'd0,5'b0});
+    inst = opv(3'b110, 6'h10, 1'b1, 5'd0, 5'd3, 5'd4);
+    chk_ef("vmv.s.x", 0, EU_VMISC, {3'b110,6'h10,1'b1,5'd3,5'b0});
+    chk_val("vmv.s.x", 1,0,0,0,0, 0,0,0,0, 0,1,0,0, 0,0);
+    inst = opv(3'b110, 6'h10, 1'b1, 5'd2, 5'd3, 5'd4);
+    chk_ef("vmv.s.x vs2!=0 illegal", 1, EU_VMISC, {3'b110,6'h10,1'b1,5'd3,5'b0});
+
+    // whole vector register move
+    inst = opv(3'b011, 6'h27, 1'b1, 5'd8, 5'd3, 5'd4);
+    chk_ef("vmv4r.v", 0, EU_VPERMU, {3'b011,6'h27,1'b1,5'd3,5'b0});
+    chk_val("vmv4r.v", 1,0,0,0,0, 1,0,0,0, 0,0,0,0, 0,0);
+    inst = opv(3'b011, 6'h27, 1'b1, 5'd8, 5'd2, 5'd4);
+    chk_ef("vmv<nr>r bad simm illegal", 1, EU_VPERMU, {3'b011,6'h27,1'b1,5'd2,5'b0});
+    inst = opv(3'b011, 6'h27, 1'b0, 5'd8, 5'd3, 5'd4);
+    chk_ef("vmv<nr>r vm=0 illegal", 1, EU_VPERMU, {3'b011,6'h27,1'b0,5'd3,5'b0});
+    inst = opv(3'b011, 6'h27, 1'b1, 5'd8, 5'd3, 5'd2);
+    chk_ef("vmv4r vd misaligned illegal", 1, EU_VPERMU, {3'b011,6'h27,1'b1,5'd3,5'b0});
+    vill = 1'b1;
+    inst = opv(3'b011, 6'h27, 1'b1, 5'd8, 5'd3, 5'd4);
+    chk_ef("vmv4r vill ok", 0, EU_VPERMU, {3'b011,6'h27,1'b1,5'd3,5'b0});
+    vill = 1'b0;
+
+    //--------------------------------------------------------------
+    // floating point
+    //--------------------------------------------------------------
+    setv(3'd2, 3'd0, 7'd0);
+    inst = opv(3'b001, 6'h00, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vfadd.vv", 0, EU_VFALU, {3'b001,6'h00,1'b1,5'd3,5'b0});
+    chk_val("vfadd.vv", 1,0,1,0,0, 1,1,0,0, 0,0,0,0, 0,0);
+    inst = opv(3'b101, 6'h00, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vfadd.vf", 0, EU_VFALU, {3'b101,6'h00,1'b1,5'd3,5'b0});
+    chk_val("vfadd.vf", 1,0,1,0,0, 1,0,0,0, 0,0,0,1, 0,0);
+    fs = 2'b00;
+    inst = opv(3'b001, 6'h00, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vfadd FS=off illegal", 1, EU_VFALU, {3'b001,6'h00,1'b1,5'd3,5'b0});
+    fs = 2'b11; frm = 3'd5;
+    chk_ef("vfadd frm=5 illegal", 1, EU_VFALU, {3'b001,6'h00,1'b1,5'd3,5'b0});
+    frm = 3'd0;
+    setv(3'd0, 3'd0, 7'd0);
+    inst = opv(3'b001, 6'h00, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vfadd SEW=8 illegal", 1, EU_VFALU, {3'b001,6'h00,1'b1,5'd3,5'b0});
+    setv(3'd2, 3'd0, 7'd0);
+    inst = opv(3'b001, 6'h08, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vfsgnj.vv", 0, EU_VFALU, {3'b001,6'h08,1'b1,5'd3,5'b0});
+    chk_val("vfsgnj.vv dste=0", 1,0,0,0,0, 1,1,0,0, 0,0,0,0, 0,0);
+    inst = opv(3'b001, 6'h13, 1'b1, 5'd2, 5'd0, 5'd1);
+    chk_ef("vfsqrt", 0, EU_VFDSU, {3'b001,6'h13,1'b1,5'd0,5'b0});
+    inst = opv(3'b001, 6'h13, 1'b1, 5'd2, 5'd4, 5'd1);
+    chk_ef("vfrsqrt7", 0, EU_VFSPU, {3'b001,6'h13,1'b1,5'd4,5'b0});
+    inst = opv(3'b001, 6'h13, 1'b1, 5'd2, 5'h10, 5'd1);
+    chk_ef("vfclass", 0, EU_VFSPU, {3'b001,6'h13,1'b1,5'h10,5'b0});
+    chk_val("vfclass dste=0", 1,0,0,0,0, 1,0,0,0, 0,0,0,0, 0,0);
+    inst = opv(3'b001, 6'h12, 1'b1, 5'd2, 5'd0, 5'd1);
+    chk_ef("vfcvt.xu.f.v", 0, EU_VFCVT, {3'b001,6'h12,1'b1,5'd0,5'b0});
+    setv(3'd2, 3'd0, 7'd0);
+    inst = opv(3'b001, 6'h12, 1'b1, 5'd0, 5'd8, 5'd2);
+    chk_ef("vfwcvt.xu.f.v", 0, EU_VFCVT, {3'b001,6'h12,1'b1,5'd8,5'b0});
+    inst = opv(3'b001, 6'h12, 1'b1, 5'd2, 5'h10, 5'd1);
+    chk_ef("vfncvt.xu.f.w", 0, EU_VFCVT, {3'b001,6'h12,1'b1,5'h10,5'b0});
+    setv(3'd3, 3'd0, 7'd0);
+    inst = opv(3'b001, 6'h12, 1'b1, 5'd2, 5'd8, 5'd2);
+    chk_ef("vfwcvt SEW=64 illegal", 1, EU_VFCVT, {3'b001,6'h12,1'b1,5'd8,5'b0});
+    setv(3'd2, 3'd0, 7'd0);
+    inst = opv(3'b101, 6'h10, 1'b1, 5'd0, 5'd3, 5'd4);
+    chk_ef("vfmv.s.f", 0, EU_VFSPU, {3'b101,6'h10,1'b1,5'd3,5'b0});
+    chk_val("vfmv.s.f", 1,0,0,0,0, 0,0,0,0, 0,0,0,1, 0,0);
+    inst = opv(3'b001, 6'h10, 1'b1, 5'd2, 5'd0, 5'd4);
+    chk_ef("vfmv.f.s", 0, EU_VFSPU, {3'b001,6'h10,1'b1,5'd0,5'b0});
+    chk_val("vfmv.f.s", 0,0,0,0,1, 1,0,0,0, 0,0,0,0, 0,0);
+    inst = opv(3'b101, 6'h17, 1'b0, 5'd2, 5'd3, 5'd4);
+    chk_ef("vfmerge.vfm", 0, EU_VFSPU, {3'b101,6'h17,1'b0,5'd3,5'b0});
+    inst = opv(3'b101, 6'h17, 1'b1, 5'd0, 5'd3, 5'd4);
+    chk_ef("vfmv.v.f", 0, EU_VFSPU, {3'b101,6'h17,1'b1,5'd3,5'b0});
+
+    //--------------------------------------------------------------
+    // vset
+    //--------------------------------------------------------------
+    setv(3'd2, 3'd0, 7'd0);
+    inst = 32'h0c007057;  // vsetvli
+    chk_ef("vsetvli", 0, EU_CP0, 20'b0);
+    chk_val("vsetvli", 0,0,0,1,0, 0,0,0,0, 0,1,0,0, 0,0);
+    if (!(vset && !vsetvl && !vset_imm)) begin
+        $display("FAIL vsetvli class flags"); errors = errors + 1;
+    end
+    inst = 32'h80007057;  // vsetvl
+    chk_ef("vsetvl", 0, EU_CP0, 20'b0);
+    chk_val("vsetvl", 0,0,0,1,0, 0,0,0,0, 1,1,0,0, 0,0);
+    if (!(vset && vsetvl && !vset_imm)) begin
+        $display("FAIL vsetvl class flags"); errors = errors + 1;
+    end
+    inst = 32'hc0007057;  // vsetivli
+    chk_ef("vsetivli", 0, EU_CP0, 20'b0);
+    chk_val("vsetivli", 0,0,0,1,0, 0,0,0,0, 0,0,1,0, 0,0);
+    if (!(vset && !vsetvl && vset_imm)) begin
+        $display("FAIL vsetivli class flags"); errors = errors + 1;
+    end
+    inst = 32'h82007057;  // vsetvl with reserved funct7 field
+    chk_ef("vsetvl reserved", 1, EU_CP0, 20'b0);
+    vill = 1'b1;
+    inst = 32'h0c007057;
+    chk_ef("vsetvli vill ok", 0, EU_CP0, 20'b0);
+    vill = 1'b0;
+
+    //--------------------------------------------------------------
+    // vector memory
+    //--------------------------------------------------------------
+    setv(3'd2, 3'd0, 7'd0);
+    inst = memop(0, 3'd0, 1'b0, 2'b00, 1'b1, 5'd0, 5'd5, 3'b110, 5'd1);
+    chk_ef("vle32.v", 0, EU_VLSU, {1'b1,3'd0,1'b0,1'b0,2'b00,3'b110,1'b0,7'b0,1'b0});
+    chk_val("vle32.v", 1,0,0,0,0, 0,0,0,0, 0,1,0,0, 1,0);
+    inst = memop(0, 3'd0, 1'b1, 2'b00, 1'b1, 5'd0, 5'd5, 3'b110, 5'd1);
+    chk_ef("vle32 mew=1 illegal", 1, EU_VLSU, 20'h0);
+    inst = memop(0, 3'd0, 1'b0, 2'b00, 1'b0, 5'd0, 5'd5, 3'b110, 5'd1);
+    chk_val("vle32.v v0.t", 1,0,0,0,0, 0,0,0,1, 0,1,0,0, 1,0);
+    inst = memop(0, 3'd0, 1'b0, 2'b10, 1'b1, 5'd7, 5'd5, 3'b110, 5'd1);
+    chk_val("vlse32.v stride", 1,0,0,0,0, 0,0,0,0, 1,1,0,0, 1,0);
+    inst = memop(0, 3'd0, 1'b0, 2'b01, 1'b1, 5'd7, 5'd5, 3'b110, 5'd1);
+    chk_val("vluxei32.v index", 1,0,0,0,0, 1,0,0,0, 0,1,0,0, 1,0);
+    inst = memop(0, 3'd0, 1'b0, 2'b00, 1'b1, 5'b10000, 5'd5, 3'b110, 5'd1);
+    chk_ef("vle32ff.v", 0, EU_VLSU, {1'b1,3'd0,1'b0,1'b1,2'b00,3'b110,1'b0,7'b0,1'b0});
+    if (ff !== 1'b1) begin $display("FAIL vle32ff ff"); errors=errors+1; end
+    inst = memop(1, 3'd0, 1'b0, 2'b00, 1'b1, 5'd0, 5'd5, 3'b000, 5'd1);
+    chk_val("vse8.v", 0,0,0,0,0, 0,1,0,0, 0,1,0,0, 0,1);
+    inst = memop(1, 3'd0, 1'b0, 2'b00, 1'b1, 5'b10000, 5'd5, 3'b000, 5'd1);
+    chk_ef("vse8ff illegal", 1, EU_VLSU, 20'h0);
+    inst = memop(1, 3'd0, 1'b0, 2'b00, 1'b0, 5'd0, 5'd5, 3'b000, 5'd1);
+    chk_val("vse8.v v0.t", 0,0,0,0,0, 0,1,0,1, 0,1,0,0, 0,1);
+
+    // mask load/store
+    inst = memop(0, 3'd0, 1'b0, 2'b00, 1'b1, 5'b01011, 5'd5, 3'b000, 5'd1);
+    chk_ef("vlm.v", 0, EU_VLSU, {1'b1,3'd0,1'b0,1'b0,2'b00,3'b000,1'b0,7'b0,1'b0});
+    inst = memop(0, 3'd0, 1'b0, 2'b00, 1'b0, 5'b01011, 5'd5, 3'b000, 5'd1);
+    chk_ef("vlm.v vm=0 illegal", 1, EU_VLSU, 20'h0);
+    inst = memop(0, 3'd1, 1'b0, 2'b00, 1'b1, 5'b01011, 5'd5, 3'b000, 5'd1);
+    chk_ef("vlm.v nf!=0 illegal", 1, EU_VLSU, 20'h0);
+    inst = memop(1, 3'd0, 1'b0, 2'b00, 1'b1, 5'b01011, 5'd5, 3'b000, 5'd1);
+    chk_ef("vsm.v", 0, EU_VLSU, {1'b1,3'd0,1'b0,1'b0,2'b00,3'b000,1'b0,7'b0,1'b1});
+
+    // whole-register load/store
+    inst = memop(0, 3'd0, 1'b0, 2'b00, 1'b1, 5'b01000, 5'd5, 3'b101, 5'd1);
+    chk_ef("vl1re16.v", 0, EU_VLSU, {1'b1,3'd0,1'b0,1'b0,2'b00,3'b101,1'b0,7'b0,1'b0});
+    setv(3'd2, 3'd0, 7'd0); vill = 1'b1;
+    chk_ef("vl1re16.v vill ok", 0, EU_VLSU, {1'b1,3'd0,1'b0,1'b0,2'b00,3'b101,1'b0,7'b0,1'b0});
+    vill = 1'b0;
+    inst = memop(0, 3'd3, 1'b0, 2'b00, 1'b1, 5'b01000, 5'd5, 3'b000, 5'd4);
+    chk_ef("vl4re8.v", 0, EU_VLSU, {1'b1,3'd3,1'b0,1'b0,2'b00,3'b000,1'b0,7'b0,1'b0});
+    inst = memop(0, 3'd3, 1'b0, 2'b00, 1'b1, 5'b01000, 5'd5, 3'b000, 5'd2);
+    chk_ef("vl4re8 vd misaligned illegal", 1, EU_VLSU, 20'h0);
+    inst = memop(0, 3'd2, 1'b0, 2'b00, 1'b1, 5'b01000, 5'd5, 3'b000, 5'd4);
+    chk_ef("vl<nr>r nreg=3 illegal", 1, EU_VLSU, 20'h0);
+    inst = memop(1, 3'd0, 1'b0, 2'b00, 1'b1, 5'b01000, 5'd5, 3'b000, 5'd1);
+    chk_ef("vs1r.v", 0, EU_VLSU, {1'b1,3'd0,1'b0,1'b0,2'b00,3'b000,1'b0,7'b0,1'b1});
+    inst = memop(1, 3'd0, 1'b0, 2'b00, 1'b1, 5'b01000, 5'd5, 3'b110, 5'd1);
+    chk_ef("vs1r width!=0 illegal", 1, EU_VLSU, 20'h0);
+
+    // segment: EMUL*NFIELDS and register range
+    setv(3'd0, 3'd2, 7'd0);  // SEW=8, LMUL=4 -> EMUL=4
+    inst = memop(0, 3'd1, 1'b0, 2'b00, 1'b1, 5'd0, 5'd5, 3'b000, 5'd8);
+    chk_ef("vle8 segment nf=2", 0, EU_VLSU, {1'b1,3'd1,1'b0,1'b0,2'b00,3'b000,1'b0,7'b0,1'b0});
+    inst = memop(0, 3'd3, 1'b0, 2'b00, 1'b1, 5'd0, 5'd5, 3'b000, 5'd8);
+    chk_ef("vle8 segment nf=4 span>8 illegal", 1, EU_VLSU, 20'h0);
+    inst = memop(0, 3'd1, 1'b0, 2'b00, 1'b1, 5'd0, 5'd5, 3'b000, 5'd28);
+    chk_ef("vle8 segment vd range illegal", 1, EU_VLSU, 20'h0);
+    setv(3'd0, 3'd3, 7'd0);  // LMUL=8, nf=2 -> span 16
+    inst = memop(0, 3'd1, 1'b0, 2'b00, 1'b1, 5'd0, 5'd5, 3'b000, 5'd0);
+    chk_ef("vle8 LMUL8 nf=2 illegal", 1, EU_VLSU, 20'h0);
+
+    // reserved lumop/sumop, index alignment and whole-register range
+    inst = memop(0, 3'd0, 1'b0, 2'b00, 1'b1, 5'd1, 5'd5, 3'b000, 5'd1);
+    chk_ef("vle8 reserved lumop illegal", 1, EU_VLSU, 20'h0);
+    inst = memop(1, 3'd0, 1'b0, 2'b00, 1'b1, 5'd1, 5'd5, 3'b000, 5'd1);
+    chk_ef("vse8 reserved sumop illegal", 1, EU_VLSU, 20'h0);
+    setv(3'd2, 3'd0, 7'd0);
+    inst = memop(0, 3'd0, 1'b0, 2'b01, 1'b1, 5'd3, 5'd5, 3'b111, 5'd1);
+    chk_ef("vluxei64 index misaligned illegal", 1, EU_VLSU, 20'h0);
+    inst = memop(0, 3'd0, 1'b0, 2'b01, 1'b1, 5'd4, 5'd5, 3'b111, 5'd1);
+    chk_ef("vluxei64 index ok", 0, EU_VLSU,
+          {1'b1,3'd0,1'b0,1'b0,2'b01,3'b111,1'b0,7'b0,1'b0});
+    inst = memop(0, 3'd3, 1'b0, 2'b00, 1'b1, 5'b01000, 5'd5, 3'b000, 5'd30);
+    chk_ef("vl4re8 vd+nreg>32 illegal", 1, EU_VLSU, 20'h0);
+    inst = memop(0, 3'd0, 1'b0, 2'b00, 1'b1, 5'b01011, 5'd5, 3'b000, 5'd1);
+    chk_ef("vlm.v legal", 0, EU_VLSU,
+          {1'b1,3'd0,1'b0,1'b0,2'b00,3'b000,1'b0,7'b0,1'b0});
+    chk_val("vlm.v legal", 1,0,0,0,0, 0,0,0,0, 0,1,0,0, 1,0);
+
+    // EMUL below 1/8 is a reserved memory encoding (SEW=64, LMUL=1/2)
+    setv(3'd3, 3'd7, 7'd0);
+    inst = memop(0, 3'd0, 1'b0, 2'b00, 1'b1, 5'd0, 5'd5, 3'b000, 5'd1);
+    chk_ef("vle8 EMUL<1/8 illegal", 1, EU_VLSU, 20'h0);
+    inst = memop(0, 3'd0, 1'b0, 2'b01, 1'b1, 5'd0, 5'd5, 3'b000, 5'd1);
+    chk_ef("vluxei8 index EMUL<1/8 illegal", 1, EU_VLSU, 20'h0);
+
+    // scalar FP load must stay with the FP decoder
+    inst = 32'h00012087;  // flw f1, 0(x2)
+    #1;
+    if (vld !== 1'b0) begin $display("FAIL flw claimed by vector: vld=%b", vld); errors=errors+1; end
+    inst = 32'h00013087;  // fld (width 011)
+    #1;
+    if (vld !== 1'b0) begin $display("FAIL fld claimed by vector: vld=%b", vld); errors=errors+1; end
+
+    // vill traps ordinary vector ops but not vtype-independent ones
+    vill = 1'b1;
+    inst = opv(3'b000, 6'h00, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vadd vill illegal", 1, EU_VALU, {3'b000,6'h00,1'b1,5'd3,5'b0});
+    vill = 1'b0;
+
+    // vtype reserved
+    vsew = 3'b100;
+    inst = opv(3'b000, 6'h00, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vadd vsew=4 illegal", 1, EU_VALU, {3'b000,6'h00,1'b1,5'd3,5'b0});
+    vsew = 3'd2; vlmul = 3'b100;
+    inst = opv(3'b000, 6'h00, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vadd vlmul=4 illegal", 1, EU_VALU, {3'b000,6'h00,1'b1,5'd3,5'b0});
+    vlmul = 3'd0;
+
+    // LMUL alignment
+    setv(3'd2, 3'd1, 7'd0);  // LMUL=2
+    inst = opv(3'b000, 6'h00, 1'b1, 5'd2, 5'd4, 5'd2);
+    chk_ef("vadd LMUL2 vd=2 ok", 0, EU_VALU, {3'b000,6'h00,1'b1,5'd4,5'b0});
+    inst = opv(3'b000, 6'h00, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vadd LMUL2 vd=1 illegal", 1, EU_VALU, {3'b000,6'h00,1'b1,5'd3,5'b0});
+    inst = opv(3'b000, 6'h00, 1'b1, 5'd1, 5'd3, 5'd2);
+    chk_ef("vadd LMUL2 vs2=1 illegal", 1, EU_VALU, {3'b000,6'h00,1'b1,5'd3,5'b0});
+
+    //--------------------------------------------------------------
+    if (errors == 0) $display("PASS: aq_rvv_decd directed tests");
+    else             $display("FAIL: %0d checks failed", errors);
+    $finish;
+end
+
 endmodule
