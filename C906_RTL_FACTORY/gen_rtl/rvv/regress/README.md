@@ -241,9 +241,31 @@ P2v-2 implemented the first shared significand primitives:
 These are the 64-bit significand primitives.  FP64 FMA wide alignment /
 accumulation remains the dedicated wide path in P2v-3.
 
-* Next: P2v-3 unified multiply/FMA, P2v-4 shared divide/sqrt; P2u-2
-  operand collector / v0 shadow and P2u-3 128-bit-word RF; then P2g
-  integration.  P3 permutation/reduction, P4 VLSU, P5 A2 FP wrapper.
+P2v-3a implemented the unified significand multiplier domain in
+`aq_rvv_mul64.v`.  The same two `aq_rvv_mul_tile` instances now serve:
+
+| mode | operation | latency | output |
+|---|---|---|---|
+| 0 | int64 | 2 cycles | 128-bit integer product |
+| 1 | FP64 raw significand (53-bit, unsigned) | 2 cycles | 128-bit significand product |
+| 2 | int32 | 1 cycle | 64-bit product |
+| 3 | int16 (two products) | 1 cycle | packed low 64 |
+| 4 | int8 (four products) | 1 cycle | packed low 64 |
+| 5 | two FP32 significands (24-bit) | 1 cycle | two 64-bit slots, low 48 each |
+| 6 | two FP16 significands (11-bit) | 1 cycle | packed low 64 |
+
+No second multiplier array was added: the single-cycle modes reuse the
+same tile Booth/CSA/CPA networks, and the 64-bit modes reuse the existing
+two-phase P00/P10/P01/P11 assembly.  FP64 forces unsigned significand
+multiply.  This is the raw product domain; FP exponent/NaN handling,
+normalization/rounding and the FMA wide accumulate are P2v-3b.  The
+FP64 FMA internal alignment/accumulate path remains wider than 128 bits
+and will be a dedicated wide path, not forced into the integer CSA.
+
+* Next: P2v-3b FP normalize/round and wide FMA accumulation, P2v-4
+  shared divide/sqrt; P2u-2 operand collector / v0 shadow and P2u-3
+  128-bit-word RF; then P2g integration.  P3 permutation/reduction, P4
+  VLSU, P5 A2 FP wrapper.
 
 The architectural suite cannot run on the core yet:
 
