@@ -99,11 +99,20 @@ The 64-bit baseline is being built under `rvv/rtl`:
   slide1up/down all route through `aq_rvv_shifter`; the lane and ALU take
   a 64-bit `slide_src` neighbor per lane (LANES=2 passes independent
   neighbors).  All other P1 operations are unchanged.
-* Next: P2d common
-  widening/narrowing beat-rate converter; P2e-2 add 2x16/4x8
-  Booth/CSA boundaries and the second tile; iterative divider; P2f Zvbb
-  decode; P2g integration.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
-  wrapper.
+* `aq_rvv_beat_conv.v` -- P2d common widening/narrowing beat-rate
+  converter.  WIDEN turns one 64-bit source beat of SEW-bit elements
+  into two destination beats of 2*SEW-bit elements (zero/sign extended);
+  NARROW turns two source beats of 2*SEW-bit elements into one
+  destination beat of SEW-bit elements (low-bit packing).  SAME is a
+  registered 1:1 pass.  Per-element masks are remapped with the rate
+  change; a valid/ready stream holds each destination beat until
+  `dst_ready`.  SEW 8/16/32 are supported (SEW=64 would exceed ELEN).
+  This is a one-transaction-at-a-time block; the beat sequencer is still
+  same-width, and the per-operand EMUL/EEW address generators plus the
+  integrated stream are P2g work.
+* Next: P2e-2 add 2x16/4x8 Booth/CSA boundaries and the second tile;
+  iterative divider; P2f Zvbb decode; P2g integration.  P3
+  permutation/reduction, P4 VLSU, P5 A2 FP wrapper.
 
 The architectural suite cannot run on the core yet:
 
