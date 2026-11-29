@@ -632,6 +632,25 @@ wire             iui_special_vsetvl;
 wire             iui_special_vsetvl_dp;        
 wire    [63 :0]  iui_special_vsetvl_rs1;       
 wire    [11 :0]  iui_special_vsetvl_rs2;       
+wire             iui_rvv_vset;                    
+wire    [1  :0]  iui_rvv_vset_kind;               
+wire             iui_rvv_rs1_x0;                  
+wire    [63 :0]  iui_rvv_rs1;                     
+wire    [11 :0]  iui_rvv_vtype;                   
+wire    [4  :0]  iui_rvv_uimm;                    
+wire             rvv_vill;                        
+wire    [2  :0]  rvv_vsew, rvv_vlmul;             
+wire    [7  :0]  rvv_vl;                          
+wire    [6  :0]  rvv_vstart;                      
+wire             rvv_vset_vld;                    
+wire    [63 :0]  rvv_vset_rd, rvv_vtype_value;    
+wire             rvv_vtype_illegal;               
+wire             regs_cp0_idu_vill;               
+wire             regs_cp0_idu_vl_zero;            
+wire    [7  :0]  regs_cp0_idu_vl;                 
+wire    [2  :0]  regs_cp0_idu_vlmul;              
+wire    [2  :0]  regs_cp0_idu_vsew;               
+wire    [6  :0]  regs_cp0_idu_vstart;             
 wire             iui_special_wfi;              
 wire             iui_vsetvl_bypass;            
 wire    [4  :0]  iui_vsetvl_data;              
@@ -781,6 +800,12 @@ aq_cp0_iui  x_aq_cp0_iui (
   .iui_special_vsetvl_dp         (iui_special_vsetvl_dp        ),
   .iui_special_vsetvl_rs1        (iui_special_vsetvl_rs1       ),
   .iui_special_vsetvl_rs2        (iui_special_vsetvl_rs2       ),
+  .iui_rvv_vset                  (iui_rvv_vset                 ),
+  .iui_rvv_vset_kind             (iui_rvv_vset_kind            ),
+  .iui_rvv_rs1_x0                (iui_rvv_rs1_x0               ),
+  .iui_rvv_rs1                   (iui_rvv_rs1                  ),
+  .iui_rvv_vtype                 (iui_rvv_vtype                ),
+  .iui_rvv_uimm                  (iui_rvv_uimm                 ),
   .iui_special_wfi               (iui_special_wfi              ),
   .iui_vsetvl_bypass             (iui_vsetvl_bypass            ),
   .iui_vsetvl_data               (iui_vsetvl_data              ),
@@ -801,7 +826,7 @@ aq_cp0_iui  x_aq_cp0_iui (
   .regs_iui_tw                   (regs_iui_tw                  ),
   .rtu_yy_xx_dbgon               (rtu_yy_xx_dbgon              ),
   .special_iui_stall             (special_iui_stall            ),
-  .special_iui_vsetvl_wdata      (special_iui_vsetvl_wdata     ),
+  .special_iui_vsetvl_wdata      (rvv_vset_rd                  ),
   .vidu_cp0_vid_fof_vld          (vidu_cp0_vid_fof_vld         )
 );
 
@@ -833,13 +858,13 @@ aq_cp0_regs  x_aq_cp0_regs (
   .cp0_idu_fs                    (cp0_idu_fs                   ),
   .cp0_idu_icg_en                (cp0_idu_icg_en               ),
   .cp0_idu_ucme                  (cp0_idu_ucme                 ),
-  .cp0_idu_vill                  (cp0_idu_vill                 ),
-  .cp0_idu_vl_zero               (cp0_idu_vl_zero              ),
-  .cp0_idu_vl                    (cp0_idu_vl                   ),
-  .cp0_idu_vlmul                 (cp0_idu_vlmul                ),
+  .cp0_idu_vill                  (regs_cp0_idu_vill            ),
+  .cp0_idu_vl_zero               (regs_cp0_idu_vl_zero         ),
+  .cp0_idu_vl                    (regs_cp0_idu_vl              ),
+  .cp0_idu_vlmul                 (regs_cp0_idu_vlmul           ),
   .cp0_idu_vs                    (cp0_idu_vs                   ),
-  .cp0_idu_vsew                  (cp0_idu_vsew                 ),
-  .cp0_idu_vstart                (cp0_idu_vstart               ),
+  .cp0_idu_vsew                  (regs_cp0_idu_vsew            ),
+  .cp0_idu_vstart                (regs_cp0_idu_vstart          ),
   .cp0_ifu_bht_en                (cp0_ifu_bht_en               ),
   .cp0_ifu_btb_clr               (cp0_ifu_btb_clr              ),
   .cp0_ifu_btb_en                (cp0_ifu_btb_en               ),
@@ -967,6 +992,27 @@ aq_cp0_regs  x_aq_cp0_regs (
 );
 
 
+// P2g-3d-2e-2: CP0 vset execution/rd side state
+aq_rvv_cp0_vset_exec x_aq_rvv_cp0_vset_exec (
+  .cpurst_b       (cpurst_b        ),
+  .rvv_clk        (forever_cpuclk   ),
+  .vset_valid     (iui_rvv_vset     ),
+  .vset_kind      (iui_rvv_vset_kind),
+  .rs1_x0         (iui_rvv_rs1_x0   ),
+  .rs1            (iui_rvv_rs1      ),
+  .rs2            (iui_rvv_vtype    ),
+  .uimm           (iui_rvv_uimm     ),
+  .vset_vld       (rvv_vset_vld     ),
+  .rd_value       (rvv_vset_rd      ),
+  .vtype_value    (rvv_vtype_value  ),
+  .vill           (rvv_vill         ),
+  .vsew           (rvv_vsew         ),
+  .vlmul          (rvv_vlmul        ),
+  .vl             (rvv_vl           ),
+  .vstart         (rvv_vstart       ),
+  .vtype_illegal  (rvv_vtype_illegal)
+);
+
 // &Instance("aq_cp0_special"); @33
 aq_cp0_special  x_aq_cp0_special (
   .cp0_biu_lpmd_b           (cp0_biu_lpmd_b          ),
@@ -1052,6 +1098,13 @@ assign special_vsetvl_illegal = 1'b0;
 assign iui_inst_vsetvl_decd   = 1'b0;
 
 // &ModuleEnd; @54
+assign cp0_idu_vill    = rvv_vill;
+assign cp0_idu_vl_zero = (rvv_vl == 8'd0);
+assign cp0_idu_vl      = rvv_vl;
+assign cp0_idu_vlmul   = rvv_vlmul;
+assign cp0_idu_vsew    = rvv_vsew;
+assign cp0_idu_vstart  = rvv_vstart;
+
 endmodule
 
 

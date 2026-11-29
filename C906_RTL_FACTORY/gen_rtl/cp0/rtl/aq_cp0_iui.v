@@ -97,6 +97,12 @@ module aq_cp0_iui(
   iui_special_vsetvl_dp,
   iui_special_vsetvl_rs1,
   iui_special_vsetvl_rs2,
+  iui_rvv_vset,
+  iui_rvv_vset_kind,
+  iui_rvv_rs1_x0,
+  iui_rvv_rs1,
+  iui_rvv_vtype,
+  iui_rvv_uimm,
   iui_special_wfi,
   iui_vsetvl_bypass,
   iui_vsetvl_data,
@@ -222,6 +228,12 @@ output          iui_special_vsetvl;
 output          iui_special_vsetvl_dp;        
 output  [63:0]  iui_special_vsetvl_rs1;       
 output  [11:0]  iui_special_vsetvl_rs2;       
+output          iui_rvv_vset;                    
+output  [1 :0]  iui_rvv_vset_kind;               
+output          iui_rvv_rs1_x0;                  
+output  [63:0]  iui_rvv_rs1;                     
+output  [11:0]  iui_rvv_vtype;                   
+output  [4 :0]  iui_rvv_uimm;                    
 output          iui_special_wfi;              
 output          iui_vsetvl_bypass;            
 output  [4 :0]  iui_vsetvl_data;              
@@ -380,6 +392,12 @@ wire            iui_special_vsetvl;
 wire            iui_special_vsetvl_dp;        
 wire    [63:0]  iui_special_vsetvl_rs1;       
 wire    [11:0]  iui_special_vsetvl_rs2;       
+wire             iui_rvv_vset;                    
+wire    [1 :0]  iui_rvv_vset_kind;               
+wire             iui_rvv_rs1_x0;                  
+wire    [63:0]  iui_rvv_rs1;                      
+wire    [11:0]  iui_rvv_vtype;                   
+wire    [4 :0]  iui_rvv_uimm;                    
 wire            iui_special_wfi;              
 wire            iui_uecall_expt;              
 wire            iui_umode;                    
@@ -535,9 +553,28 @@ assign iui_inst_dret   = iui_inst_vld && iui_inst_func[1]
 //------------ Vector Inst -------------
 // &Force("nonport", "iui_inst_vld_no_brir"); @160
 // &Force("nonport", "iui_inst_sel_dp"); @161
-assign iui_inst_vsetvl = 1'b0;
-assign iui_inst_vsetvl_raw = 1'b0;
-assign iui_inst_vsetvl_dp = 1'b0;
+// RVV vset decode from the raw instruction word.  vsetvli: bit31=0;
+// vsetvl: bit31=1,bit30=0,29:25=0; vsetivli: bit31=1,bit30=1.
+wire [31:0] iui_vset_inst = iui_inst_opcode;
+wire        iui_vset_enc  = iui_inst_sel &&
+                            (iui_vset_inst[6:0] == 7'b1010111) &&
+                            (iui_vset_inst[14:12] == 3'b111);
+wire        iui_vsetvli   = iui_vset_enc && !iui_vset_inst[31];
+wire        iui_vsetvl    = iui_vset_enc && iui_vset_inst[31] &&
+                            !iui_vset_inst[30] && (iui_vset_inst[29:25] == 5'b0);
+wire        iui_vsetivli  = iui_vset_enc && iui_vset_inst[31] && iui_vset_inst[30];
+assign iui_inst_vsetvl = iui_vsetvli | iui_vsetvl | iui_vsetivli;
+assign iui_inst_vsetvl_raw = iui_vsetvl;
+assign iui_inst_vsetvl_dp = iui_vsetvl;
+assign iui_rvv_vset = iui_inst_vsetvl;
+assign iui_rvv_vset_kind = iui_vsetvl ? 2'd1 : (iui_vsetivli ? 2'd2 : 2'd0);
+assign iui_rvv_rs1_x0 = (iui_vsetvl | iui_vsetvli) &&
+                        (iui_vset_inst[19:15] == 5'b0);
+assign iui_rvv_rs1 = (iui_vsetivli) ? 64'b0 : iui_inst_rs2;
+assign iui_rvv_vtype = iui_vsetvli ? iui_vset_inst[30:20] :
+                       (iui_vsetvl  ? iui_inst_rs1[11:0] :
+                                     {1'b0, iui_vset_inst[29:20]});
+assign iui_rvv_uimm = iui_vset_inst[19:15];
 // &Force("output","iui_inst_rs2"); @166
 // vector inst rs1 in src1, rs2 in src0
 assign iui_vsetvl_rs1[63:0]  = iui_inst_rs2[63:0];

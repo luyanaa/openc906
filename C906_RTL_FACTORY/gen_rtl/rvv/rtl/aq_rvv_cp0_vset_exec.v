@@ -29,6 +29,7 @@ module aq_rvv_cp0_vset_exec (
     wire [4:0]  uimm_i;
     wire [63:0] avl;
     wire [7:0]  vtype_i;
+    wire [7:0]  vset_vl;
     aq_rvv_vset_handoff hand(
         .vset_valid(vset_valid), .vset_kind(vset_kind), .rs1_x0(rs1_x0),
         .rs1(rs1), .rs2(rs2), .uimm(uimm),
@@ -43,8 +44,9 @@ module aq_rvv_cp0_vset_exec (
         .csr_vcsr_we(1'b0), .csr_wdata(64'b0),
         .rvv_vtype_value(vtype_value), .rvv_vill(vill),
         .rvv_vsew(vsew), .rvv_vlmul(vlmul), .rvv_vta(), .rvv_vma(),
-        .rvv_vl(vl), .rvv_vl_value(rd_value), .rvv_vlmax(),
-        .rvv_vset_vl(), .rvv_vtype_illegal(vtype_illegal),
+        .rvv_vl(vl), .rvv_vl_value(), .rvv_vlmax(),
+        .rvv_vset_vl(vset_vl), .rvv_vtype_illegal(vtype_illegal),
         .rvv_vstart(vstart), .rvv_vstart_eq_0(), .rvv_vxrm(),
         .rvv_vxsat(), .rvv_vlenb_value());
+    assign rd_value = {56'b0, vset_vl};
 endmodule

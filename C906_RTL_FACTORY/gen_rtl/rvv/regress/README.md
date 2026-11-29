@@ -532,8 +532,24 @@ The block passes its directed test, unit suite is 45/45 and full
 `aq_core` elaborates.  It is not yet instantiated in `aq_cp0_top` and
 the scalar GPR writeback port is not connected.
 
-Next: P2g-3d-2e-2 (wire vset exec into aq_cp0_top and vsetvl integer
-rd writeback); then RTU completion/trap.  P3 permutation/reduction,
+P2g-3d-2e-2 wired CP0 vset execution and integer rd:
+
+* `aq_cp0_iui` now decodes vsetvli/vsetvl/vsetivli from the raw OP-FP
+  instruction and exports AVL/rs1/vtype/uimm and kind;
+* `aq_cp0_top` instantiates `aq_rvv_cp0_vset_exec`; the decoded operands
+  drive the vset CSR, and its combinational new VL feeds
+  `special_iui_vsetvl_wdata`;
+* `iui_inst_vsetvl` is no longer tied to 0, so the existing CP0 integer
+  rd writeback path becomes active for vset;
+* `cp0_idu_vill/vl_zero/vl/vlmul/vsew/vstart` are muxed from the vset
+  execution state rather than the stale float-CSR view.
+
+The internal float-CSR vtype/vl readback is still not overridden, and
+the exec state is a side CP0 state.  Scalar vector trap and RTU
+completion/trap remain.  Unit suite is 45/45; full `aq_core` elaborates.
+
+Next: P2g-3d-2e-3 (make the vset exec state authoritative for CP0 CSR
+reads and vstart), then RTU completion/trap.  P3 permutation/reduction,
 P4 VLSU, P5 A2 FP wrapper.
 
 ## P2v Arithmetic Datapath Fusion
@@ -740,7 +756,7 @@ with integer division/sqrt but the vector integer divider remains the
 parallel `aq_rvv_div`; P2g owns core scheduling, lane/VRF integration
 and the exception path.
 
-* Next: P2g-3d-2e-2.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
+* Next: P2g-3d-2e-3.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
   wrapper.
 
 The architectural suite cannot run on the core yet:
