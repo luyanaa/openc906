@@ -1262,7 +1262,11 @@ aq_ifu_top  x_aq_ifu_top (
   .cp0_ifu_icache_read_req      (cp0_ifu_icache_read_req     ),
   .cp0_ifu_icache_read_tag      (cp0_ifu_icache_read_tag     ),
   .cp0_ifu_icache_read_way      (cp0_ifu_icache_read_way     ),
+`ifdef R2_SIM
+  .cp0_ifu_icg_en               (1'b1                        ),
+`else
   .cp0_ifu_icg_en               (cp0_ifu_icg_en              ),
+`endif
   .cp0_ifu_in_lpmd              (cp0_ifu_in_lpmd             ),
   .cp0_ifu_iwpe                 (cp0_ifu_iwpe                ),
   .cp0_ifu_lpmd_req             (cp0_ifu_lpmd_req            ),
@@ -1273,7 +1277,11 @@ aq_ifu_top  x_aq_ifu_top (
   .cp0_ifu_rst_inv_done         (cp0_ifu_rst_inv_done        ),
 `endif
   .cp0_xx_mrvbr                 (cp0_xx_mrvbr                ),
+`ifdef R2_SIM
+  .cp0_yy_clk_en                (1'b1                        ),
+`else
   .cp0_yy_clk_en                (cp0_yy_clk_en               ),
+`endif
   .cpurst_b                     (cpurst_b                    ),
   .dtu_ifu_debug_inst           (dtu_ifu_debug_inst          ),
   .dtu_ifu_debug_inst_vld       (dtu_ifu_debug_inst_vld      ),
