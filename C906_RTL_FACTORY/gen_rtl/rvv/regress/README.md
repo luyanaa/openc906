@@ -235,15 +235,32 @@ The test covers e8 add (LMUL1, 2 beats), masked e8 with vstart/tail,
 e32 sub, LMUL2 group addressing, and vl=0.  These exercise the
 beat -> collector -> RF -> ALU -> merge -> RF path plus the v0 shadow.
 
-P2g-1 does not yet cover compare-mask destination writes,
-FP/widening/narrowing, LSU/v0 architectural load, precise exceptions,
-scoreboard/resource interlock, or back-to-back beat pipelining.  The
-engine is not yet dispatch-connected; the architectural suite remains
-blocked on dispatch/CP0/misa.V as noted below.
+P2g-1 did not cover compare-mask destination writes, FP/widening/
+narrowing, LSU/v0 architectural load, precise exceptions, a resource
+interlock, or back-to-back beat pipelining.
 
-Next: P2g-2 (compare-mask destination, scoreboard/exception and
-back-to-back beat path); P3 permutation/reduction, P4 VLSU, P5 A2 FP
-wrapper.
+P2g-2a added compare-mask destination and a basic exception/interlock path:
+
+* for SLT/SLTU the collector's C operand selects the mask destination
+  word (`mask_dst_reg/bank`); `cmp_mask` is merged at `mask_dst_shift`
+  with the old mask bits, and the write goes to the mask destination
+  instead of vd;
+* compare writes to v0 also update the v0 shadow; the follow-on masked
+  add consumes the shadow result;
+* `exc`/`exc_code` report unsupported slide/undefined ops (code 1) and
+  a start while busy (code 2); `start_ready` is the single-entry
+  scoreboard interlock and a rejected start does not disturb execution;
+* the integration test adds compare-mask -> v0 shadow -> masked add and
+  both exception cases.
+
+P2g-2a does not yet include back-to-back beat pipelining, the
+resource-table interlock, dispatch connection, precise trap delivery,
+FP/widening/narrowing, or LSU/v0 architectural load.  The engine is not
+yet dispatch-connected; the architectural suite remains blocked on
+dispatch/CP0/misa.V as noted below.
+
+Next: P2g-2b (back-to-back beat path and resource interlock); P3
+permutation/reduction, P4 VLSU, P5 A2 FP wrapper.
 
 ## P2v Arithmetic Datapath Fusion
 
@@ -449,17 +466,17 @@ with integer division/sqrt but the vector integer divider remains the
 parallel `aq_rvv_div`; P2g owns core scheduling, lane/VRF integration
 and the exception path.
 
-* Next: P2g-2.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
+* Next: P2g-2b.  P3 permutation/reduction, P4 VLSU, P5 A2 FP
   wrapper.
 
 The architectural suite cannot run on the core yet:
 
-1. The physical engine has a P2g-1 integer-ALU slice (beat sequencer +
-   Math RF/operand collector + 64-bit lane/ALU) and unit-level P2/P3/FP
-   blocks, but the dispatch-facing engine top, compare-mask destination,
-   scoreboard/resource interlock, P3 permute/reduce, P4 VLSU and precise
-   trap path are not integrated; the top still references the 0.7.1
-   execute skeleton.  The legacy 2-bit `DIS_VEC_VLMUL/VSEW` view also
+1. The physical engine has the P2g-2a integer-ALU slice (beat sequencer +
+   Math RF/operand collector + 64-bit lane/ALU + compare-mask/v0 shadow)
+   and unit-level P2/P3/FP blocks, but the dispatch-facing engine top,
+   resource-table interlock, back-to-back beat path, P3 permute/reduce,
+   P4 VLSU and precise trap delivery are not integrated; the top still
+   references the 0.7.1 execute skeleton.  The legacy 2-bit `DIS_VEC_VLMUL/VSEW` view also
    remains until the new engine owns dispatch.
 2. The CP0 `vset*` execution path is still tied off (`aq_cp0_vector_inst`,
    `aq_cp0_iui`, `cp0_top`); only the decode/CSR state exists.

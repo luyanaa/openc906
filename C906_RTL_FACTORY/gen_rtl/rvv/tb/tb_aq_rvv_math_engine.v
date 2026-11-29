@@ -9,7 +9,7 @@ localparam VLEN=128, NBEATS=2, ROW_W=6, TAG_W=8;
 reg clk, cpurst_b, flush, start;
 reg [4:0] op; reg [2:0] sew; reg [7:0] vl; reg [6:0] vstart; reg [2:0] vlmul;
 reg vm; reg [4:0] vd,vs2,vs1;
-wire start_ready,busy,done;
+wire start_ready,busy,done,exc; wire [1:0] exc_code;
 reg [3:0] ext_we; reg [23:0] ext_wr_row; reg [255:0] ext_wr_data;
 reg [3:0] ext_rd_en; reg [23:0] ext_rd_row; wire [255:0] ext_rd_data;
 reg ext_v0_we; reg [1:0] ext_v0_beat; reg [63:0] ext_v0_data;
@@ -17,13 +17,13 @@ reg ext_v0_we; reg [1:0] ext_v0_beat; reg [63:0] ext_v0_data;
 aq_rvv_math_engine #(.VLEN(VLEN),.NBEATS(NBEATS),.ROW_W(ROW_W),.TAG_W(TAG_W)) dut(
     .rvv_clk(clk), .cpurst_b(cpurst_b), .flush(flush), .start(start),
     .op(op), .sew(sew), .vl(vl), .vstart(vstart), .vlmul(vlmul), .vm(vm),
-    .vd(vd), .vs2(vs2), .vs1(vs1), .start_ready(start_ready), .busy(busy), .done(done),
+    .vd(vd), .vs2(vs2), .vs1(vs1), .start_ready(start_ready), .busy(busy), .done(done), .exc(exc), .exc_code(exc_code),
     .ext_we(ext_we), .ext_wr_row(ext_wr_row), .ext_wr_data(ext_wr_data),
     .ext_rd_en(ext_rd_en), .ext_rd_row(ext_rd_row), .ext_rd_data(ext_rd_data),
     .ext_v0_we(ext_v0_we), .ext_v0_beat(ext_v0_beat), .ext_v0_data(ext_v0_data));
 
 reg [63:0] rf_mem [0:31][0:1];
-integer errors, cyc;
+integer errors, cyc, n;
 
 function [1:0] fbank; input [4:0] r; input [1:0] bt;
   begin fbank = r[1:0] ^ r[3:2] ^ {1'b0,r[4]} ^ {1'b0,bt[0]}; end
@@ -57,6 +57,88 @@ task load_all;
       pat = 8'h11 + rr*2 + bb; rf_mem[rr][bb] = {8{pat}};
       ext_write(rr[4:0],bb[1:0],rf_mem[rr][bb]);
     end
+  end
+endtask
+
+
+task wait_idle;
+  integer wc;
+  begin
+    wc=0;
+    while (!done && wc<500) begin @(posedge clk); #1; wc=wc+1; end
+    if (!done) begin $display("FAIL timeout wait_idle"); errors=errors+1; end
+    while (busy) begin @(posedge clk); #1; end
+  end
+endtask
+
+task run_compare;
+  integer bb,e,base; reg [63:0] expmask, av, bv, got; reg sv;
+  reg [63:0] nw, expw;
+  begin
+    load_all();
+    @(negedge clk);
+    start=1; op=5'd8; sew=3'd0; vl=8'd16; vstart=7'd0; vlmul=3'd0; vm=1;
+    vd=5'd0; vs2=5'd8; vs1=5'd12;
+    @(posedge clk); #1; start=0;
+    wait_idle();
+    // build expected mask word from the two e8 beats; each beat reads the
+    // current destination mask word, so apply beat0 then beat1.
+    expmask=rf_mem[0][0];
+    for (bb=0;bb<2;bb=bb+1) begin
+      base=bb*8;
+      for (e=0;e<8;e=e+1) begin
+        av=rf_mem[8][bb]; bv=rf_mem[12][bb];
+        sv = ($signed(av[e*8 +:8]) < $signed(bv[e*8 +:8]));
+        expmask[base+e] = sv;
+      end
+    end
+    ext_read(5'd0,1'd0,got);
+    if (got !== expmask) begin
+      $display("FAIL compare mask got=%h exp=%h",got,expmask); errors=errors+1;
+    end else n=n+1;
+    // compare wrote v0; a masked add must consume the v0 shadow result
+    @(negedge clk);
+    start=1; op=5'd0; sew=3'd0; vl=8'd16; vstart=7'd0; vlmul=3'd0; vm=0;
+    vd=5'd4; vs2=5'd8; vs1=5'd12;
+    @(posedge clk); #1; start=0;
+    wait_idle();
+    for (bb=0;bb<2;bb=bb+1) begin
+      expw=rf_mem[4][bb];
+      nw=elem_op(5'd0,3'd0,rf_mem[8][bb],rf_mem[12][bb]);
+      base=bb*8;
+      for (e=0;e<8;e=e+1) if (expmask[base+e]) expw[e*8 +:8]=nw[e*8 +:8];
+      ext_read(5'd4,bb[1:0],got);
+      if (got !== expw) begin
+        $display("FAIL compare-follow add beat %0d got=%h exp=%h",bb,got,expw); errors=errors+1;
+      end else n=n+1;
+    end
+  end
+endtask
+
+task run_exception;
+  begin
+    // unsupported slide op: exception, no busy/done
+    @(negedge clk);
+    start=1; op=5'd20; sew=3'd0; vl=8'd16; vstart=0; vlmul=0; vm=1;
+    vd=5'd1; vs2=5'd2; vs1=5'd3;
+    @(posedge clk); #1; start=0;
+    if (!exc || exc_code !== 2'd1 || busy) begin
+      $display("FAIL unsupported op exc=%b code=%0d busy=%b",exc,exc_code,busy); errors=errors+1;
+    end else n=n+1;
+    // start while busy: start_ready low, exception code 2, execution continues
+    @(negedge clk);
+    start=1; op=5'd0; sew=3'd0; vl=8'd16; vstart=0; vlmul=0; vm=1;
+    vd=5'd1; vs2=5'd2; vs1=5'd3;
+    @(posedge clk); #1; start=0;
+    repeat (3) @(posedge clk); #1;
+    if (!busy || start_ready) begin
+      $display("FAIL busy interlock busy=%b ready=%b",busy,start_ready); errors=errors+1;
+    end
+    @(negedge clk); start=1; @(posedge clk); #1; start=0;
+    if (!exc || exc_code !== 2'd2) begin
+      $display("FAIL start-while-busy exc=%b code=%0d",exc,exc_code); errors=errors+1;
+    end
+    wait_idle();
   end
 endtask
 
@@ -127,7 +209,7 @@ endtask
 initial begin
   clk=0; cpurst_b=0; flush=0; start=0; op=0; sew=0; vl=0; vstart=0; vlmul=0; vm=1;
   vd=0; vs2=0; vs1=0; ext_we=0; ext_wr_row=0; ext_wr_data=0;
-  ext_rd_en=0; ext_rd_row=0; ext_v0_we=0; ext_v0_beat=0; ext_v0_data=0; errors=0;
+  ext_rd_en=0; ext_rd_row=0; ext_v0_we=0; ext_v0_beat=0; ext_v0_data=0; errors=0; n=0;
   repeat(3) @(posedge clk); cpurst_b=1; repeat(2) @(posedge clk);
 
   $display("P2g-1: e8 add, LMUL1, vl16, unmasked");
@@ -141,7 +223,12 @@ initial begin
   $display("P2g-1: vl0 no-op");
   run_case(5'd0,3'd0,8'd0,7'd0,3'd0,1'b1,5'd4,5'd8,5'd12,64'b0);
 
-  if (errors==0) $display("PASS: aq_rvv_math_engine (P2g-1)");
+  $display("P2g-2: compare mask -> v0 shadow -> masked add");
+  run_compare();
+  $display("P2g-2: exception/interlock");
+  run_exception();
+
+  if (errors==0) $display("PASS: aq_rvv_math_engine (P2g-2a)");
   else $display("FAIL: aq_rvv_math_engine %0d errors", errors);
   $finish;
 end
