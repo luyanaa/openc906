@@ -388,12 +388,54 @@ executes.  `--encode` additionally refuses a row whose operation name does
 not appear in its mnemonic, which is the only link in the chain without an
 independent oracle and the one that broke.
 
-This does **not** yet cover decode legality: `aq_rvv_decd` still hand-writes
-the operand-form, alignment, overlap and `vstart` rules.  A legal but
-unimplemented encoding therefore decodes as legal and traps at the table --
-intended -- while the decoder-side defects (compare-group selectors,
-`VFUNARY0` conversion grouping, reserved-encoding acceptance) are still
-outstanding work against the same table.  The test passes under both Icarus and
+#### The legality oracle
+
+The execution table says what an encoding *does*; it cannot say whether the
+encoding *exists*.  That second question belongs to `aq_rvv_decd`, which
+answers it with a hand-written case over (operand form, funct6) plus, in five
+spaces, a `vs1` selector.  A hand-written table cannot police another
+hand-written table.
+
+`rvv/isa/gen_rvv_legal.py` asks a disassembler about every key the decoder
+decides over -- 7 operand forms x 64 funct6 x both `vm` values x all 32 `vs1`
+values, 28672 keys -- and emits `rvv/rtl/aq_rvv_legal.v`.  `tb_aq_rvv_legal`
+runs both and reports the disagreements per space, as a `vs1` bitmask, which
+is the form that says which case arm to open.
+
+`aq_rvv_decd` exposes `vec_op_legal` (the table hit plus the `vm` constraint,
+and nothing else) for this.  Splitting it out was necessary rather than
+cosmetic: the size, alignment, overlap and FP checks depend on vtype and on
+register indices, and as long as one verdict covered all of it a wrong table
+entry could hide behind an unrelated satisfied check.
+
+Two things the oracle taught, both of which contradicted an earlier reading
+of the spec in this document:
+
+* `OPMVV` funct6 `0x3e` is `vwmaccus` only in the **scalar** form.  The
+  vector-vector encoding is unallocated, and the decoder accepted it as a
+  widening MAC.  That was the only over-acceptance in the whole space and it
+  is now gone; the test fails if any returns, so over-accept is ratcheted
+  at zero.
+* `VMUNARY0` selectors are `1`=`vmsbf`, `2`=`vmsof`, `3`=`vmsif`, `16`=`viota`,
+  `17`=`vid`, with `0` unallocated.  The decoder was already right about
+  1/2/3; it is only missing `vid`.  An earlier note in this README claimed
+  the selectors were shifted and that `3` was reserved -- that was wrong, and
+  it was the kind of wrong that a second opinion from a disassembler settles
+  in one command.
+
+`VFUNARY0` (`OPFVV` `0x12`) is likewise already grouped correctly: the legal
+selectors are `0-3`, `6-12`, `14-23`, and the decoder's three width classes
+cover exactly those.  The earlier claim that six of them were misplaced does
+not survive the oracle.
+
+What remains open is 348 under-accepts in 13 spaces, ratcheted so it cannot
+grow: `vmv.v.v`/`vmv.v.i`/`vmv.v.x` at `OPIVV`/`OPIVI`/`OPIVX` funct6 `0x17`,
+`vid.v` at `OPMVV` `0x14` `vs1=17`, `vcpop.m`/`vfirst.m`, `vfmv.f.s`,
+`vrgather.vi`, and the widening forms.  These are instructions the decoder
+refuses to decode because the engine does not implement them.  Refusing them
+in the decoder is the wrong place to say so -- a legal instruction should
+decode and the execution table should be what traps -- but the distinction is
+invisible today because both paths end in an illegal-instruction trap.  The test passes under both Icarus and
 Verilator 5.032.
 
 The earlier top integration failure was not Icarus-specific: the mapper

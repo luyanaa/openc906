@@ -45,6 +45,7 @@ module aq_rvv_decd (
 
     output        vec_vld,
     output        vec_illegal,
+    output        vec_op_legal,      // encoding-table legality alone
     output [3:0]  vec_grp,
     output [2:0]  vec_form,
     output [9:0]  vec_eu,
@@ -569,9 +570,12 @@ always @(*) begin
         {F_OPMVV, 6'h37}, {F_OPMVX, 6'h37}:
             begin cls_r = C_BIN; eu_r = EU_VMULU; op_legal_r = 1'b1;
                   f_widen_r = 1'b1; f_widen_w_r = 1'b1; end
+        // 0x3e is vwmaccus only in the scalar form; the vector-vector encoding
+        // 011110 is unallocated.  Accepting it as a widening MAC claimed an
+        // instruction the ISA does not define.
         {F_OPMVV, 6'h3c}, {F_OPMVX, 6'h3c},
         {F_OPMVV, 6'h3d}, {F_OPMVX, 6'h3d},
-        {F_OPMVV, 6'h3e}, {F_OPMVX, 6'h3e},
+        {F_OPMVX, 6'h3e},
         {F_OPMVV, 6'h3f}, {F_OPMVX, 6'h3f}:
             begin cls_r = C_BIN; eu_r = EU_VMULU; op_legal_r = 1'b1;
                   f_widen_r = 1'b1; f_dste_r = 1'b1; f_acc_r = 1'b1; end
@@ -1326,6 +1330,13 @@ assign vec_vld     = vld_r;
 assign vec_illegal = vld_r && !(op_legal_r && vm_chk_r && vstart_chk_r &&
                                 vtype_chk_r && size_chk_r && align_chk_r &&
                                 ovl_chk_r && fp_chk_r);
+// Encoding legality on its own: the table hit plus the vm constraint, which is
+// part of the encoding rather than of the operands.  Size, alignment, overlap
+// and FP availability are excluded because they depend on vtype and on register
+// indices; mixing all of it into one verdict is what let a table entry that gave
+// vmseq the wrong operation hide behind an unrelated check.  The legality
+// oracle test compares this against the ratified ISA.
+assign vec_op_legal = op_legal_r && vm_chk_r;
 assign vec_grp     = grp_r;
 assign vec_eu      = eu_r;
 assign vec_func    = func_r;
