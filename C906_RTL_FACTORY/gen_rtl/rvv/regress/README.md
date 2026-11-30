@@ -582,6 +582,65 @@ The bound is now applied to `s0_log2`, which is already an integer, through
 and `run_unit.sh` only scans for the testbench `PASS` line, so those assertions
 could never fail a run.  They are `$fatal` now.
 
+### Rounding area: one incrementer instead of a second adder
+
+Post-shift rounding was mathematically right but structurally wrong.  The lane
+added the rounding result with a second `aq_rvv_adder64`, which is carry-
+lookahead machinery for a `+1`, and it rebuilt the guard/sticky selection that
+the shifter had already computed on the way through.
+
+`+1` is a prefix-AND problem, not an add problem: adding one flips the run of
+trailing ones plus the first zero and touches nothing else.  `aq_rvv_inc_seg`
+therefore computes
+
+```
+p[i]   = AND of a[j] for j in [element_start(i), i)
+sum[i] = a[i] ^ (inc[element(i)] & p[i])
+```
+
+with the propagate chain restarting at each element boundary, which is the same
+partition property the adder had.  The element masks are vectors rather than
+four unrolled copies of the loop, so one 64-bit pass covers every SEW.  The
+lane now decides one bit per element instead of building a 64-bit increment
+vector, so the four `case (vxrm)` arms collapse to one.
+
+`aq_rvv_shifter` gained `guard` and `sticky` outputs, because it is the only
+block that knows which bits a shift discarded.  The lane no longer owns a
+second variable-bit-select network.
+
+Measured with `yosys 0.70`, `hierarchy -top; flatten; proc; opt -full;
+techmap; opt -full; abc -lut 4; stat`, because an area claim without a number is
+just an opinion:
+
+| block | before | after | delta |
+|---|---|---|---|
+| `aq_rvv_lane` (flattened, contains the whole rounding path) | 1133 LUT4 | 731 LUT4 | **-402 (-35.5%)** |
+| `aq_rvv_adder64` alone | 252 LUT4 | -- | |
+| `aq_rvv_inc_seg` alone | -- | 129 LUT4 | **-123 (-49%) versus the adder** |
+
+Both halves of the change pay.  The incrementer replaces a 252 LUT4 adder with
+129 LUT4, and relocating guard/sticky is worth more than that again, because
+inside the lane the bits feed a one-bit decision and `abc` can optimise across
+the boundary.  Measuring the shifter as its own top instead reports +247 LUT4
+for the same block, which is why the aggregate above is quoted from the lane:
+with `guard`/`sticky` as primary outputs, no consumer exists to fold the
+reduction into, and the isolated number overstates the cost.  That trap is worth
+remembering for the next area claim.
+
+The first version of the shifter change decoded the guard position into a
+one-hot mask per element and derived the below-mask with a per-element subtract.
+That is tidier to read and measured 441 LUT4 in the shifter, about three times
+the dynamic-index form it replaced, so it was discarded after measuring rather
+than kept for looks.  The kept formulation is the original one, moved.
+
+`tb_aq_rvv_inc_seg` checks the incrementer against `aq_rvv_adder64` as an
+independent reference, which is exactly the substitution being made: all-ones
+elements, one increment at a time with quiet neighbours, exhaustive element-0
+values at e8, and random vectors over all four SEWs.  `tb_aq_rvv_shifter` gained
+guard/sticky coverage with a reference that walks the bits and compares each
+against the shift amount directly, rather than reproducing the mask arithmetic,
+plus a case asserting that a left shift reports no discarded bits.
+
 The earlier top integration failure was not Icarus-specific: the mapper
 input operand fields and its `uop_*` outputs were tied to the same
 wires, creating a combinational loop.  Separating the mapper inputs

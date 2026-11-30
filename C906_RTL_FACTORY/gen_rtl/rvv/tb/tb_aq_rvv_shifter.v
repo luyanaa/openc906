@@ -13,8 +13,10 @@ reg  [2:0]  sew;
 reg  [4:0]  op;
 reg  [63:0] src, src1, slide_src;
 wire [63:0] result;
+wire [7:0]  guard, sticky;
 
-aq_rvv_shifter dut(.sew(sew), .op(op), .src(src), .src1(src1), .slide_src(slide_src), .result(result));
+aq_rvv_shifter dut(.sew(sew), .op(op), .src(src), .src1(src1), .slide_src(slide_src),
+                   .result(result), .guard(guard), .sticky(sticky));
 
 integer errors;
 integer n, s, o;
@@ -119,6 +121,47 @@ task check;
     end
 endtask
 
+
+task check_gs;
+    input [127:0] nm;
+    integer te, ti;
+    integer tw, td;
+    reg tg, ts;
+    reg [63:0] tb_bits;
+    begin
+        #1;
+        case (sew)
+        3'd0: tw = 8;
+        3'd1: tw = 16;
+        3'd2: tw = 32;
+        default: tw = 64;
+        endcase
+        tb_bits = 64'b0;
+        for (te = 0; te < 64 / tw; te = te + 1) begin
+            case (tw)
+            8:  td = src1[te*8  +: 8]  & 8'h07;
+            16: td = src1[te*16 +: 16] & 16'h000f;
+            32: td = src1[te*32 +: 32] & 32'h0000_001f;
+            default: td = src1[5:0] & 6'h3f;
+            endcase
+            tg = 1'b0;
+            ts = 1'b0;
+            for (ti = 0; ti < tw; ti = ti + 1) begin
+                if (td != 0 && ti == td - 1) tg = tg | src[te*tw + ti];
+                if (td > 1 && ti < td - 1)   ts = ts | src[te*tw + ti];
+            end
+            tb_bits[te] = tg;
+            tb_bits[8 + te] = ts;
+        end
+        if (guard !== tb_bits[7:0] || sticky !== tb_bits[15:8]) begin
+            $display("FAIL %0s guard/sticky sew=%0d op=%0d src=%h shamt=%h got %b/%b exp %b/%b",
+                     nm, sew, op, src, src1, guard, sticky,
+                     tb_bits[7:0], tb_bits[15:8]);
+            errors = errors + 1;
+        end
+    end
+endtask
+
 initial begin
     errors = 0;
     sew = 0; op = `RVV_ALU_SRL; src = 0; src1 = 0; slide_src = 0;
@@ -188,6 +231,58 @@ initial begin
                 check("random");
             end
         end
+    end
+
+    //------------------------------------------------------------------
+    // guard / sticky of the discarded field
+    //
+    // Independent reference: walk the bits and compare each one against the
+    // shift amount directly, rather than reproducing the one-hot mask the
+    // RTL builds.  If the RTL's packed sub or its element gating is wrong,
+    // these disagree.
+    //------------------------------------------------------------------
+    for (s = 0; s < 4; s = s + 1) begin
+        for (o = 0; o < 2; o = o + 1) begin
+            sew = s[2:0];
+            op  = (o == 0) ? `RVV_ALU_SRL : `RVV_ALU_SRA;
+
+            // every shift amount, on a pattern with all three cases of a
+            // discarded field: no ones, some ones, all ones
+            for (n = 0; n < 64; n = n + 1) begin
+                case (sew)
+                3'd0: src1 = {8{n[2:0]}};
+                3'd1: src1 = {4{n[3:0]}};
+                3'd2: src1 = {2{n[4:0]}};
+                default: src1 = {64{n[5:0]}};
+                endcase
+                // amount above the element width must not reach the guard
+                case (sew)
+                3'd0: src = 64'hA5A5_5A5A_0F0F_F0F0;
+                3'd1: src = 64'h8001_7FFE_00FF_FF00;
+                3'd2: src = 64'h8000_0001_7FFF_FFFE;
+                default: src = 64'h8000_0000_0000_0001;
+                endcase
+                check_gs("directed");
+                src = 64'hFFFF_FFFF_FFFF_FFFF;
+                check_gs("all ones");
+                src = 64'h0000_0000_0000_0000;
+                check_gs("all zeros");
+            end
+
+            for (n = 0; n < 2000; n = n + 1) begin
+                src    = {$random, $random};
+                src1   = {$random, $random};
+                check_gs("random");
+            end
+        end
+    end
+
+    // A left shift or an unrelated op must not claim any discarded bits.
+    sew = 3'd2; op = `RVV_ALU_SLL; src = 64'hFFFF_FFFF_FFFF_FFFF; src1 = 64'h2;
+    #1;
+    if (guard !== 8'b0 || sticky !== 8'b0) begin
+        $display("FAIL left shift reported discarded bits g=%b s=%b", guard, sticky);
+        errors = errors + 1;
     end
 
     if (errors == 0) $display("PASS: aq_rvv_shifter (P2b segmented barrel)");

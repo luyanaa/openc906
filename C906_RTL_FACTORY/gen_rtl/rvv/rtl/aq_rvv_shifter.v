@@ -25,7 +25,14 @@ module aq_rvv_shifter(
     input  [63:0] src,
     input  [63:0] src1,      // per-element shift amounts
     input  [63:0] slide_src, // neighbor element for slide1up/down
-    output reg [63:0] result
+    output reg [63:0] result,
+    // Discarded field of a right shift, one bit per element.  The shifter is
+    // the only block that knows which bits a shift threw away, so it also owns
+    // the guard and sticky bits the rounding decision needs; rebuilding that
+    // selection in the lane duplicated the shifter's work with a second set of
+    // variable bit selects.
+    output reg [7:0]  guard,  // X[d-1]
+    output reg [7:0]  sticky  // |X[d-2:0]
 );
 
     function [7:0] rev8;
@@ -100,6 +107,64 @@ module aq_rvv_shifter(
     aq_rvv_sh_stage #(.K(5)) u_stage5(.data(s4),      .shamt(core_shamt), .sew(core_sew), .mode(core_mode), .out(s5));
 
     wire [63:0] rev_out = is_byte ? rev64(s5) : rev_elem(s5, sew);
+
+    //------------------------------------------------------------------
+    // Discarded bits of a right shift: G = X[d-1], S = |X[d-2:0]
+    //
+    // The shifter is the only block that knows which bits a shift threw
+    // away, so it also owns the guard and sticky the rounding decision
+    // needs; the lane no longer rebuilds that selection a second time.
+    //
+    // The direct formulation is kept on purpose.  A one-hot decode of the
+    // guard position, which looks tidier, measured 441 LUT4 here against
+    // about a third of that for this form, because the dynamic index and the
+    // short compare-and-OR chains are cheaper than 64 decoders plus a
+    // subtract plus two reduction trees.
+    //------------------------------------------------------------------
+    integer ge, gi;
+    reg [6:0] gd;
+    wire is_rshift = (op == `RVV_ALU_SRL) || (op == `RVV_ALU_SRA);
+
+    always @(*) begin
+        guard  = 8'b0;
+        sticky = 8'b0;
+        if (is_rshift) begin
+            case (sew)
+            3'd0: for (ge = 0; ge < 8; ge = ge + 1) begin
+                gd = {4'b0, src1[ge*8 +: 8] & 8'h07};
+                if (gd != 0) begin
+                    guard[ge] = src[ge*8 + gd - 1];
+                    for (gi = 0; gi < 7; gi = gi + 1)
+                        if (gi < gd - 1) sticky[ge] = sticky[ge] | src[ge*8 + gi];
+                end
+            end
+            3'd1: for (ge = 0; ge < 4; ge = ge + 1) begin
+                gd = {3'b0, src1[ge*16 +: 16] & 16'h000f};
+                if (gd != 0) begin
+                    guard[ge] = src[ge*16 + gd - 1];
+                    for (gi = 0; gi < 15; gi = gi + 1)
+                        if (gi < gd - 1) sticky[ge] = sticky[ge] | src[ge*16 + gi];
+                end
+            end
+            3'd2: for (ge = 0; ge < 2; ge = ge + 1) begin
+                gd = {2'b0, src1[ge*32 +: 32] & 32'h0000001f};
+                if (gd != 0) begin
+                    guard[ge] = src[ge*32 + gd - 1];
+                    for (gi = 0; gi < 31; gi = gi + 1)
+                        if (gi < gd - 1) sticky[ge] = sticky[ge] | src[ge*32 + gi];
+                end
+            end
+            default: begin
+                gd = src1[5:0] & 6'h3f;
+                if (gd != 0) begin
+                    guard[0] = src[gd - 1];
+                    for (gi = 0; gi < 63; gi = gi + 1)
+                        if (gi < gd - 1) sticky[0] = sticky[0] | src[gi];
+                end
+            end
+            endcase
+        end
+    end
 
     always @* begin
         case (op)
