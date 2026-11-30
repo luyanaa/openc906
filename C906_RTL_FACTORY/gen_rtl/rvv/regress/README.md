@@ -843,6 +843,70 @@ Also unmodeled, because they are execution rather than decode properties:
 fault-only-first partial completion, per-element trap and restart, and segment
 field ordering.
 
+### The same model, checked against qemu
+
+Every oracle above compares the decoder against a reference model written in
+this tree, so a misunderstanding shared by the decoder and the model stays
+invisible.  `regress/qemu/run_qemu_sem.sh` removes that blindness for the memory
+operands by asking a second, independent implementation of the same
+architecture.  It builds a bare-metal RVV program (`-M virt -cpu rv64,v=true,
+vlen=128,elen=64`), one case per (key, vtype, register pattern), and prints one
+character per case; qemu reports a rejected operand set as a trap, and a trap
+handler that reads `mcause` turns that into a verdict.  Spike would work the
+same way and is not installed anywhere in this tree; qemu is, on both machines
+used here, and it gives the same numbers on both.
+
+Cases are emitted as raw `.word` encodings rather than mnemonics, because
+llvm-mc refuses at assembly time exactly some of the things being tested: a
+masked load with `vd = 0`, and a whole-register group that is not aligned to its
+own size.  That filter is itself a third opinion, but it hides the cases, so the
+sweep bypasses it.
+
+Two harness bugs had to be fixed before the sweep measured anything, and both
+produced convincing green:
+
+* `vsetvli x0, x0, vtypei` leaves **vl = 0**.  The first version used it, so
+  every vector instruction after it was a silent no-op, and the sweep "agreed"
+  with the model everywhere.  With `rd != x0` the AVL is VLMAX and the
+  instructions actually run.
+* a vtype whose `SEW/LMUL` exceeds 64 is reserved, so it sets `vill` and *every*
+  later vector instruction traps for that reason rather than for its operands.
+  The first sweep reported 9,540 mismatches that were entirely this.
+
+With those fixed: 52,624 cases, 40,656 of them outside the indexed family, and
+**zero** disagreements there -- including zero cases where the model rejects
+something qemu runs.  That is an independent confirmation of the three width
+rules fixed in the last round (a store's data group sized by the memory EEW, an
+indexed op's data at SEW, its index at the memory EEW) and of the
+whole-register and mask descriptors, none of which the encoding oracle could
+see.
+
+Two real gaps came out of it.
+
+**`SEW/LMUL <= 64` was missing from `aq_rvv_csr`.**  qemu reserves exactly
+`{e16/mf8, e32/mf4, e32/mf8, e64/mf2, e64/mf4, e64/mf8}`, at VLEN = 128 and at
+VLEN = 256 alike, which says the constraint is on the ratio and not on VLMAX:
+`e16/mf8` has VLMAX = 1 and is still reserved.  The CSR computed VLMAX and
+rejected only a zero one, so it accepted `e16/mf8`, `e32/mf4` and `e64/mf2`.
+`tb_aq_rvv_csr` had the gap written into it as an expectation -- the `e64/mf2`
+case asserted `vill = 0, vl = 1` with the comment "VLMAX = 1" -- which is why
+the hole survived a VLMAX-based test.  Both the RTL and that expectation are
+fixed, and the testbench now sweeps all 64 (vsew, vlmul) pairs against an
+independent formula, so a VLMAX-only rule cannot pass again.
+
+**The indexed data/index group relation is not modelled, and the decoder does
+not check it.**  qemu rejects 3,752 indexed cases (loads and stores alike) whose
+data group overlaps the index group; the decoder rejects none, and this class is
+the whole of the remaining disagreement.  The exact predicate is *not* settled
+here, which is why nothing was changed: qemu also accepts many overlapping
+cases, and a directed grid over one variable at a time shows the verdict
+depends on where the index group sits relative to the data group and on
+fractional index EMUL.  The closest fit is the widening rule the decoder already
+has -- a narrower source may overlay only the top of the destination -- but two
+predictions of that rule disagree with qemu on multi-field and fractional cases,
+so it stays open and visible rather than guessed at.  `run_qemu_sem.sh` prints
+this class separately and fails on anything outside it.
+
 The earlier top integration failure was not Icarus-specific: the mapper
 input operand fields and its `uop_*` outputs were tied to the same
 wires, creating a combinational loop.  Separating the mapper inputs

@@ -182,6 +182,9 @@ begin
 end
 endtask
 
+integer sweep_sew, sweep_lmul, lmul_l2, elems, vlmax_c, exp_ill;
+reg [7:0] vt;
+
 initial begin
   cpurst_b      = 1'b0;
   rvv_clk       = 1'b0;
@@ -245,9 +248,14 @@ initial begin
   check_vl(8'd2); check_vlmax(8'd2);
   check_vtype(64'h0000_0000_0000_0018);
 
-  // e64,mf2 (vtype = 8'h1f) -> VLMAX = 1
+  // e64,mf2 (vtype = 8'h1f): SEW/LMUL = 128 > 64 -> vill
+  //
+  // This was written as vill=0, vl=1 because its VLMAX is 1, and that is
+  // exactly how the missing ratio rule survived: a VLMAX-only test accepts
+  // this vtype.  qemu sets vill for it at VLEN=128 and at VLEN=256 alike.
   do_vsetvli(64'd1, 8'h1f);
-  check_vill(1'b0); check_vl(8'd1); check_vlmax(8'd1);
+  check_vill(1'b1); check_vl(8'd0); check_vlmax(8'd0);
+  check_vtype(64'h8000_0000_0000_0000);
 
   // e64,mf4 (vtype = 8'h1e) -> VLMAX = 0 -> vill
   do_vsetvli(64'd1, 8'h1e);
@@ -303,6 +311,42 @@ initial begin
   if (rvv_vxrm !== 2'd3 || rvv_vxsat !== 1'b0) begin
     errors = errors + 1;
     $display("FAIL: vcsr write -> vxrm=%0d vxsat=%0d", rvv_vxrm, rvv_vxsat);
+  end
+
+  // vtype support: every (vsew, vlmul) pair, against an independent formula.
+  //
+  // A vtype is reserved when vsew[2] is set, when vlmul = 100, when VLMAX < 1,
+  // or when SEW/LMUL > 64.  The last one is the one this block was added for:
+  // it rejects e16/mf8, e32/mf4 and e64/mf2, which have VLMAX = 1 and which the
+  // CSR used to accept.  qemu sets vill for exactly these six combinations at
+  // VLEN = 128 and VLEN = 256, so the rule is on the ratio, not on VLMAX.
+  for (sweep_sew = 0; sweep_sew < 8; sweep_sew = sweep_sew + 1) begin
+    for (sweep_lmul = 0; sweep_lmul < 8; sweep_lmul = sweep_lmul + 1) begin
+      vt = {5'b0, sweep_sew[2:0], sweep_lmul[2:0]};
+      lmul_l2 = (sweep_lmul >= 4) ? (sweep_lmul - 8) : sweep_lmul;
+      elems   = 16 >> sweep_sew;
+      vlmax_c = (lmul_l2 >= 0) ? (elems << lmul_l2) : (elems >> (-lmul_l2));
+      exp_ill = (sweep_sew >= 4) || (sweep_lmul == 4) ||
+                (vlmax_c < 1) || ((sweep_sew - lmul_l2) > 3);
+      do_vsetx0(vt);
+      if (rvv_vill !== exp_ill) begin
+        errors = errors + 1;
+        $display("FAIL: vsew=%0d vlmul=%0d vill=%0d expected %0d (VLMAX=%0d)",
+                 sweep_sew, sweep_lmul, rvv_vill, exp_ill, vlmax_c);
+      end
+      else if (!exp_ill) begin
+        if (rvv_vlmax !== vlmax_c[7:0]) begin
+          errors = errors + 1;
+          $display("FAIL: vsew=%0d vlmul=%0d vlmax=%0d expected %0d",
+                   sweep_sew, sweep_lmul, rvv_vlmax, vlmax_c);
+        end
+        if (rvv_vl !== vlmax_c[7:0]) begin
+          errors = errors + 1;
+          $display("FAIL: vsew=%0d vlmul=%0d vl=%0d expected %0d (AVL=VLMAX)",
+                   sweep_sew, sweep_lmul, rvv_vl, vlmax_c);
+        end
+      end
+    end
   end
 
   if (errors == 0)

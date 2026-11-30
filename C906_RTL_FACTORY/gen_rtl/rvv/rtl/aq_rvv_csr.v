@@ -196,11 +196,24 @@ wire    [3 :0]  cur_lmul_rshift   = 4'd8 - {1'b0, vtype_vlmul};
 wire    [7 :0]  cur_vlmax         = vtype_vlmul[2] ? ({3'b0, cur_elems_per_reg} >> cur_lmul_rshift)
                                                    : ({3'b0, cur_elems_per_reg} << cur_lmul_lshift);
 
-// reserved encodings: vsew[2] (100..111), vlmul = 100, or a VLMAX below 1
-// (e.g. e64 + mf4/mf8 -> 0), which also covers "no element fits"
+// reserved encodings: vsew[2] (100..111), vlmul = 100, a VLMAX below 1
+// (e.g. e64 + mf4/mf8 -> 0), or a SEW/LMUL ratio above 64.
+//
+// The ratio limit is not the same check as VLMAX >= 1, and for a 128-bit
+// vector register it is the stricter of the two: e16/mf8 has VLMAX = 1 and is
+// still reserved.  qemu rejects exactly {e16/mf8, e32/mf4, e32/mf8, e64/mf2,
+// e64/mf4, e64/mf8} at VLEN=128 and at VLEN=256 alike, which is the ratio and
+// not the element count.  In encoded terms SEW/LMUL <= 64 is (SEW/8)/LMUL <= 8,
+// and vsew already is log2(SEW/8), so the test is a comparison on fields:
+// vsew - log2(LMUL) <= 3.
+wire signed [4:0] in_lmul_l2 = in_vlmul[2] ? ($signed({2'b0, in_vlmul}) - 5'sd8)
+                                           : $signed({2'b0, in_vlmul});
+wire            in_sew_lmul_illegal = ($signed({2'b0, in_vsew}) - in_lmul_l2) > 5'sd3;
 wire            in_vtype_reserved = |vset_vtype[63:8];
 wire            in_vlmax_changed = in_vlmax != cur_vlmax;
-wire            in_vtype_illegal = in_vtype_reserved || in_vsew[2] || (in_vlmul == 3'b100) || (in_vlmax == 8'b0) || (vset_keep_vl && in_vlmax_changed);
+wire            in_vtype_illegal = in_vtype_reserved || in_vsew[2] || (in_vlmul == 3'b100) ||
+                                   in_sew_lmul_illegal || (in_vlmax == 8'b0) ||
+                                   (vset_keep_vl && in_vlmax_changed);
 
 //------------------------------------------------------------------------------
 // AVL -> vl (RVV 1.0 three-way rule)
