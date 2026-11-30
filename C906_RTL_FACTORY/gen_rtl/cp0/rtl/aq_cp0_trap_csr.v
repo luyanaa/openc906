@@ -518,7 +518,7 @@ begin
   else
     vs[1:0] <= vs[1:0];
 end
-assign vs_dirty_upd_gate = rtu_cp0_vs_dirty_updt_dp &&
+assign vs_dirty_upd_gate = rtu_cp0_vs_dirty_updt &&
                            (vs[1:0] == 2'b01 || vs[1:0] == 2'b10);
 assign vxrm_local_en = 1'b0;
 assign vxsat_local_en = 1'b0;

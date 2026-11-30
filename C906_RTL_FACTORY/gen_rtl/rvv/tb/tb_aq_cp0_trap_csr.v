@@ -1,17 +1,22 @@
 `timescale 1ns/1ps
 // VS is a single architectural field shared by mstatus/sstatus. Exercise
-// software aliases, reset-Off and retirement dirty updates at the CSR ports.
+// software aliases, reset-Off and retirement dirty updates with clock gating,
+// including vsetvli/vsetivli completion without the register-vsetvl DP strobe.
 module tb_aq_cp0_trap_csr;
-reg clk=0, cpurst_b=0, mwe=0, swe=0, dirty=0;
+reg clk=0, cpurst_b=1, mwe=0, swe=0, dirty=0, dirty_dp=0;
 reg [63:0] wdata=0;
 wire [63:0] mstatus, sstatus;
 wire [1:0] vs;
 wire dirty_gate;
+reg float_enable=0;
+wire float_clk=clk && float_enable;
+// Model the low-phase enable latch of the shared CSR clock gate.
+always @* if(!clk) float_enable=mwe || swe || dirty_gate;
 always #5 clk=~clk;
 aq_cp0_trap_csr dut(
- .regs_clk(clk), .regs_flush_clk(clk), .float_clk(clk), .cpurst_b(cpurst_b),
+ .regs_clk(clk), .regs_flush_clk(clk), .float_clk(float_clk), .cpurst_b(cpurst_b),
  .mstatus_local_en(mwe), .sstatus_local_en(swe), .iui_regs_wdata(wdata),
- .rtu_cp0_vs_dirty_updt(dirty), .rtu_cp0_vs_dirty_updt_dp(dirty),
+ .rtu_cp0_vs_dirty_updt(dirty), .rtu_cp0_vs_dirty_updt_dp(dirty_dp),
  .mstatus_value(mstatus), .sstatus_value(sstatus), .cp0_idu_vs(vs),
  .vs_dirty_upd_gate(dirty_gate),
  .regs_mxl(2'b10), .regs_clintee(1'b0),
@@ -54,20 +59,24 @@ task write_vs;
 endtask
 task retire_vector;
  input [1:0] expected;
+ input datapath;
  begin
-  @(negedge clk); dirty=1;
+  @(negedge clk); dirty=1; dirty_dp=datapath;
   #1; if(dirty_gate !== (vs==2'b01 || vs==2'b10)) $fatal(1,"VS dirty clock gate");
-  @(negedge clk); dirty=0;
+  @(negedge clk); dirty=0; dirty_dp=0;
   check(expected);
  end
 endtask
 initial begin
+ #1; cpurst_b=0;
  repeat(3) @(negedge clk); cpurst_b=1;
  check(2'b00);
- retire_vector(2'b00);
- write_vs(0,2'b01); retire_vector(2'b11);
- write_vs(1,2'b10); retire_vector(2'b11);
- write_vs(1,2'b00); retire_vector(2'b00);
+ retire_vector(2'b00,1);
+ write_vs(0,2'b01); retire_vector(2'b11,1);
+ write_vs(1,2'b10); retire_vector(2'b11,1);
+ write_vs(1,2'b00); retire_vector(2'b00,1);
+ write_vs(0,2'b01); retire_vector(2'b11,0);
+ write_vs(1,2'b10); retire_vector(2'b11,0);
  $display("PASS: aq_cp0_trap_csr VS aliases, Off reset and retire Dirty");
  $finish;
 end

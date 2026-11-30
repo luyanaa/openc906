@@ -937,3 +937,9 @@ Final unit acceptance: all 53 testbenches pass under Icarus. The R3
 reference helpers use task-local element counters and mask/shift assembly
 for every SEW; request handshakes are sampled before sequential state
 updates, and bounded waits keep a missing response from hanging the run.
+
+VS clock gating uses the same completion strobe as the state write,
+including `vsetvli`/`vsetivli` completions without the register-`vsetvl`
+datapath strobe. The CSR bench gates its clock and drives the two strobes
+independently; both core smoke programs also require VS=Dirty immediately
+after that CP0 completion, before any vector load or arithmetic retires.

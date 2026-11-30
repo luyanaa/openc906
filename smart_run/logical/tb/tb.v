@@ -360,6 +360,18 @@ soc x_soc(
 
 // Explicit opt-in keeps the generic smart_run testbench usable by scalar tests.
 `ifdef RVV_R2_SMOKE
+reg vset_dirty_seen = 1'b0;
+always @(posedge clk) begin
+  if (`CPU_TOP.x_aq_top_0.x_aq_core.cp0_rtu_ex1_cmplt &&
+      `CPU_TOP.x_aq_top_0.x_aq_core.cp0_rtu_ex1_vs_dirty &&
+      !`CPU_TOP.x_aq_top_0.x_aq_core.cp0_rtu_ex1_vs_dirty_dp) begin
+    #1;
+    if (`CPU_TOP.x_aq_top_0.x_aq_core.cp0_idu_vs !== 2'b11)
+      $fatal(1, "RVV vset immediate completion did not set VS Dirty");
+    vset_dirty_seen = 1'b1;
+  end
+end
+
 function [63:0] r3_expected;
   input integer beat;
   begin
@@ -410,6 +422,8 @@ end
 initial begin
   if ($test$plusargs("RVV_R3_SMOKE")) #1000000;
   else #200000;
+  if (!vset_dirty_seen)
+    $fatal(1, "RVV smoke missed immediate vset Dirty retirement");
   if ($test$plusargs("RVV_R3_SMOKE")) begin
     for (r3_beat = 0; r3_beat < 20; r3_beat = r3_beat + 1)
       if (`RVV_MEM.mem[16'h0400 + r3_beat] !== r3_expected(r3_beat))
