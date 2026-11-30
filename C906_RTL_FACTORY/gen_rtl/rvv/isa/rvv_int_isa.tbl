@@ -1,0 +1,60 @@
+# rvv_int_isa.tbl -- single source of truth for the executed integer vector subset.
+#
+# Columns:  mnemonic   form        uop            vm    guard
+#   mnemonic  assembler spelling, used only to ask the assembler for the encoding
+#   form      OPIVV | OPMVV | OPMVX | OPMVV+OPMVX
+#   uop       aq_rvv_cfig.h macro name (RVV_ALU_* or RVV_MDU_*)
+#   vm        any | 1        (1 = the instruction has no masked form)
+#   guard     none | vs2=0   (extra decode predicate the instruction requires)
+#
+# The funct6 value is NOT written here.  gen_rvv_isa.py assembles each mnemonic
+# and takes the encoding from the assembler, so the encoding side of the mapping
+# cannot drift from the ratified ISA.  This file only states which operation an
+# instruction performs, and that is the only thing a human maintains.
+#
+# Adding an instruction therefore means: add a line here, add the lane/MDU
+# behaviour in RTL, rerun the generator.  Nothing else assigns meaning to a
+# funct6 value.
+
+# --- OPIVV integer ALU --------------------------------------------------------
+vadd.vv     OPIVV   RVV_ALU_ADD    any   none
+vsub.vv     OPIVV   RVV_ALU_SUB    any   none
+vand.vv     OPIVV   RVV_ALU_AND    any   none
+vor.vv      OPIVV   RVV_ALU_OR     any   none
+vxor.vv     OPIVV   RVV_ALU_XOR    any   none
+vminu.vv    OPIVV   RVV_ALU_MINU   any   none
+vmin.vv     OPIVV   RVV_ALU_MIN    any   none
+vmaxu.vv    OPIVV   RVV_ALU_MAXU   any   none
+vmax.vv     OPIVV   RVV_ALU_MAX    any   none
+vsll.vv     OPIVV   RVV_ALU_SLL    any   none
+vsrl.vv     OPIVV   RVV_ALU_SRL    any   none
+vsra.vv     OPIVV   RVV_ALU_SRA    any   none
+vmsltu.vv   OPIVV   RVV_ALU_SLTU   any   none
+vmslt.vv    OPIVV   RVV_ALU_SLT    any   none
+vror.vv     OPIVV   RVV_ALU_ROR    any   none
+vrol.vv     OPIVV   RVV_ALU_ROL    any   none
+vmv.v.v     OPIVV   RVV_ALU_MV     1     vs2=0
+
+# --- OPMVV / OPMVX multiply --------------------------------------------------
+vmul.vv     OPMVV+OPMVX  RVV_MDU_MUL      any  none
+vmulhu.vv   OPMVV+OPMVX  RVV_MDU_MULHU    any  none
+vmulh.vv    OPMVV+OPMVX  RVV_MDU_MULH     any  none
+vmulhsu.vv  OPMVV+OPMVX  RVV_MDU_MULHSU   any  none
+vmacc.vv    OPMVV+OPMVX  RVV_MDU_MAC      any  none
+vnmsac.vv   OPMVV+OPMVX  RVV_MDU_NMSAC    any  none
+vmadd.vv    OPMVV+OPMVX  RVV_MDU_MADD     any  none
+vnmsub.vv   OPMVV+OPMVX  RVV_MDU_NMSUB    any  none
+
+# --- OPMVV / OPMVX divide ----------------------------------------------------
+vdivu.vv    OPMVV+OPMVX  RVV_MDU_DIVU     any  none
+vdiv.vv     OPMVV+OPMVX  RVV_MDU_DIV      any  none
+vremu.vv    OPMVV+OPMVX  RVV_MDU_REMU     any  none
+vrem.vv     OPMVV+OPMVX  RVV_MDU_REM      any  none
+
+# --- deliberately absent -----------------------------------------------------
+# vmseq.vv (OPIVV 0x18) and vmsne.vv (0x19) are legal RVV 1.0 instructions with
+# no implementation yet, so they must trap instead of running as some other
+# compare.  The same holds for vsadd/vwadd/vredsum/vrgather and the rest of the
+# 897 legal-but-unexecutable encodings the decode harness reports.  Leaving them
+# out of this table is what makes them trap; there is no second table to fall
+# out of sync with.

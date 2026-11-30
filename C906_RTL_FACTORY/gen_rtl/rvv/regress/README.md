@@ -318,7 +318,9 @@ operand handoff:
 
 * `aq_rvv_uop_map.v` maps the currently executable OPIVV subset
   (vadd/vsub/min/max/minu/maxu/and/or/xor, vsll/vsrl/vsra/vrol/vror,
-  vmslt/vmsltu and vmv.v.v) to the compact lane ALU opcode;
+  vmslt/vmsltu and vmv.v.v) to the compact lane ALU opcode.  It is now a
+  thin adapter over `aq_rvv_isa_tbl.v`, whose contents are generated --
+  see "Generated decode table" below;
 * OPIVX/OPIVI (no scalar/immediate operand path), mask/multiply/
   reduction/FP/widen/narrow/clip and vmerge map to `supported=0`, which
   the dispatch shell reports as an illegal-instruction packet;
@@ -347,7 +349,51 @@ front-end integration:
 
 The integration test issues an encoded vsetvli (e8,m1, AVL=16), then
 vadd.vv and checks the engine RF result, then an unsupported OPIVX
-vadd.vx and checks cause/tval/PC.  The test passes under both Icarus and
+vadd.vx and checks cause/tval/PC.
+
+#### Generated decode table
+
+`aq_rvv_decd` decided legality and `aq_rvv_uop_map` decided the operation,
+in two independently hand-maintained tables that nothing related.  The
+P0-3 defect lived in that gap: funct6 0x18 is `vmseq.vv`, but the mapper
+gave it the unsigned-less-than operation, so `vmseq` silently computed a
+comparison into a full vector register while `vmsltu.vv` -- which the
+mapper did not list -- trapped as an illegal instruction.  Both encodings
+are legal and both write a mask, so no check over the two tables could
+see the difference.
+
+The mapping now has one source, in three files under `rvv/isa`:
+
+| file | kind | contains |
+|---|---|---|
+| `rvv_int_isa.tbl` | hand-written | mnemonic -> operation.  No encodings. |
+| `rvv_int_isa.enc` | generated, committed | mnemonic -> form, funct6, read out of a RISC-V assembler |
+| `rvv/rtl/aq_rvv_isa_tbl.v` | generated, committed | `aq_rvv_isa_tbl`, the table itself |
+
+`gen_rvv_isa.py --encode` is the only step that touches an assembler, so the
+encoding half of the mapping cannot drift from the ratified ISA -- `vmsltu.vv`
+is 0x1a because the assembler says so, not because someone remembered it.
+`gen_rvv_isa.py --check` needs no assembler and runs as the first unit
+target, failing when the committed Verilog is not what the committed table
+and encoding file produce.  Presenting an encoding means putting it in the
+table; leaving it out means it traps, and there is no second list that has
+to agree.
+
+`tb_aq_rvv_isa_tbl` checks the properties rather than the contents: every
+listed encoding resolves to its listed operation, the `vm`/`vs2` predicates
+gate, every operation the table can produce is inside the ALU or MDU ranges
+the engine defines, the vector and scalar forms of a multiply agree, and a
+sweep of all 8 funct3 codes x 64 funct6 finds nothing outside the table that
+executes.  `--encode` additionally refuses a row whose operation name does
+not appear in its mnemonic, which is the only link in the chain without an
+independent oracle and the one that broke.
+
+This does **not** yet cover decode legality: `aq_rvv_decd` still hand-writes
+the operand-form, alignment, overlap and `vstart` rules.  A legal but
+unimplemented encoding therefore decodes as legal and traps at the table --
+intended -- while the decoder-side defects (compare-group selectors,
+`VFUNARY0` conversion grouping, reserved-encoding acceptance) are still
+outstanding work against the same table.  The test passes under both Icarus and
 Verilator 5.032.
 
 The earlier top integration failure was not Icarus-specific: the mapper
@@ -933,7 +979,9 @@ Final integrated acceptance: the runner prints `RVV_R2_PASS` at 200us and
 VS alias readback and writes, Off-to-enabled-to-Dirty retirement, delayed
 and same-cycle read responses, VL/VSTART tails, and loaded v0 mask state.
 
-Final unit acceptance: all 53 testbenches pass under Icarus. The R3
+Final unit acceptance: all 55 unit targets pass under Icarus -- 53
+testbenches plus the generated-table drift check and the table property
+sweep described below. The R3
 reference helpers use task-local element counters and mask/shift assembly
 for every SEW; request handshakes are sampled before sequential state
 updates, and bounded waits keep a missing response from hanging the run.

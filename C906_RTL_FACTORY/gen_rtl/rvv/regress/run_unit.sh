@@ -18,6 +18,20 @@ pass=0
 fail=0
 skip=0
 
+# The decode table is generated and committed; fail early if the committed
+# copy is not what rvv_int_isa.tbl and rvv_int_isa.enc produce.  This needs no
+# RISC-V assembler, so it runs here as well as on a workstation.
+if [ -f "$RVV/isa/gen_rvv_isa.py" ]; then
+  if python3 "$RVV/isa/gen_rvv_isa.py" --check --quiet >"$OUT/gen_rvv_isa.log" 2>&1; then
+    echo "PASS gen_rvv_isa --check"
+    pass=$((pass + 1))
+  else
+    echo "FAIL gen_rvv_isa --check (table drift, see $OUT/gen_rvv_isa.log)"
+    sed -n "1,5p" "$OUT/gen_rvv_isa.log"
+    fail=$((fail + 1))
+  fi
+fi
+
 for tb in "$RVV"/tb/tb_*.v; do
   [ -e "$tb" ] || continue
   name=$(basename "$tb" .v)
@@ -35,7 +49,13 @@ for tb in "$RVV"/tb/tb_*.v; do
     done
   fi
 
-  if [ ! -f "$RTL/$dut" ]; then
+  # Some tests exercise a generated header rather than a module, e.g.
+  # tb_aq_rvv_isa_tbl -> rtl/aq_rvv_isa_tbl.vh.  Those compile standalone.
+  if [ -f "$RTL/$dut" ]; then
+    srcs=("$RTL/$dut" "$tb")
+  elif [ -f "$RVV/rtl/${name#tb_}.vh" ]; then
+    srcs=("$tb")
+  else
     echo "SKIP $name (no $dut)"
     skip=$((skip + 1))
     continue
@@ -44,7 +64,7 @@ for tb in "$RVV"/tb/tb_*.v; do
   # -y lets a DUT pull in sibling blocks (aq_idu_id_decd -> aq_rvv_decd)
   if ! iverilog -g2012 -I "$RVV/rtl" -I "$RVV/tb" -I "$RTL/idu/rtl" -I "$RTL/iu/rtl" \
        -y "$RVV/rtl" -y "$RTL/idu/rtl" -y "$RTL/iu/rtl" \
-       -o "$OUT/$name.vvp" "$RTL/$dut" "$tb" >"$log" 2>&1; then
+       -o "$OUT/$name.vvp" "${srcs[@]}" >"$log" 2>&1; then
     echo "FAIL $name (compile)"
     fail=$((fail + 1))
     [ "${1:-}" = "-v" ] && tail -5 "$log"
