@@ -21,7 +21,7 @@ skip=0
 # The decode table is generated and committed; fail early if the committed
 # copy is not what rvv_int_isa.tbl and rvv_int_isa.enc produce.  This needs no
 # RISC-V assembler, so it runs here as well as on a workstation.
-for gen in gen_rvv_isa gen_rvv_legal gen_rvv_mem; do
+for gen in gen_rvv_isa gen_rvv_legal gen_rvv_mem gen_rvv_sem; do
   if [ -f "$RVV/isa/$gen.py" ]; then
     if python3 "$RVV/isa/$gen.py" --check --quiet >"$OUT/$gen.log" 2>&1; then
       echo "PASS $gen --check"

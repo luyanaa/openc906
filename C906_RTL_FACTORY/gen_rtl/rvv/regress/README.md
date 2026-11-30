@@ -706,6 +706,80 @@ new in both scalar forms.  Still absent, and still trapping: the widening,
 narrowing, saturating and reduction families, the mask comparisons beyond
 slt/sltu, gathers and slides, and the FP forms.
 
+### The operand-semantics oracle
+
+The encoding oracle asks whether an encoding is an instruction.  Every bug of
+the last three rounds was in the *next* question, which nothing was checking:
+given that it is an instruction, which registers does it touch, at what width,
+and what may overlap what?  An extension instruction read as a widening one and
+a store data group sized by SEW instead of by the memory EEW are both perfectly
+legal encodings, so no amount of encoding sweep can see them.
+
+`rvv/isa/gen_rvv_sem.py` builds the missing reference.  The trick that makes it
+affordable is that the space does not need 897 hand-written rows: almost every
+instruction in it is an instance of one of a handful of operand *families*, and
+the family follows from the mnemonic, which the disassembler already supplies.
+So the hand-written part is a rule per mnemonic prefix, and the generated
+`rvv_vec_sem.enc` assigns a family to every one of the 16,990 legal
+(form, funct6, vm, vs1) keys.  A mnemonic that matches no rule is counted as
+UNMODELED rather than guessed at, and the testbench reports how many spaces it
+skipped: 712 of 896, currently.
+
+Families, and what each says about operands:
+
+| family | src0 | src1 | dst | overlap |
+|---|---|---|---|---|
+| SAME | SEW | SEW / scalar / imm | SEW | free |
+| CMP | SEW | SEW / scalar / imm | mask | vd != 0 when masked |
+| WIDEN | SEW | SEW / scalar / imm | 2*SEW | source only at the top |
+| NARROW | 2*SEW | SEW / scalar / imm | SEW | source only at the bottom |
+| EXT | SEW/2^f | -- | SEW | source only at the top |
+| VMV | SEW | -- | SEW | free |
+
+The reference model in `tb_aq_rvv_sem` is then one paragraph, because the
+ISA's per-family size rules all collapse into a single statement: **an operand
+is legal when its EEW is a real element width (8..64 bits) and its EMUL =
+LMUL * EEW / SEW is between mf8 and m8.**  The decoder spells this out family
+by family -- WIDEN needs SEW <= 32, NARROW needs that and a source that fits,
+EXT needs SEW/2^f >= 8 -- and every one of those is a consequence.  Which is
+the point: reading an extension as a widening instruction violates the single
+rule immediately, and that is exactly the bug class that survived four earlier
+review rounds.
+
+The sweep is 184 keys x 4 SEW x 8 LMUL x 7 register patterns: 41,216 checks,
+two ratchets at zero.
+
+Making it non-vacuous was not free, and the reason is worth recording.  The
+first version collected one key per space by asking the generated table at
+`vs1 = 0`.  Selector spaces have no entry there -- the extension selectors are
+2..7 -- so every EXT space was silently classified as unmodeled and skipped, and
+the oracle reported a clean zero while checking none of the family it was built
+for.  Re-injecting the extension-direction bug left it green, which is how the
+hole was found.  It now probes the selector range, and the same injection gives
+26 over-accept and 26 under-accept in EXT.  Any future claim that this oracle
+passes should be accompanied by that injection test.
+
+Three disagreements it found, all resolved by looking rather than guessing:
+
+* `vwredsum`/`vwredsumu` were classified as WIDEN by my rule, because their
+  mnemonic starts with `vw`.  They are reductions: the 2*SEW is the accumulator
+  width and the destination is a single element.  Every destination check for
+  them was wrong.  `vwsll` (OPIVV funct6 0x35) is the real widening shift and
+  was missing from the rule.
+* `vmv` is three operand shapes, not one: `vmv.v.*` moves a vector, `vmv.x.s`
+  writes a scalar, and `vmv.s.x` takes a scalar source.  Matching the base name
+  merged them.
+* `vlmul` 101/110/111 mean mf8/mf4/mf2, so a model that reads the field as an
+  integer puts fractional LMUL on the wrong side of the alignment rule.  The
+  testbench had to decode it, which is the same trap the decoder avoids with
+  `vlmul_l2 = vlmul[2] ? vlmul - 8 : vlmul`.
+
+What is not covered yet: memory operands.  The store data group sized by the
+memory EEW is the bug that motivated all of this, and it lives on the memory
+path, which these families do not describe -- data EEW comes from the
+instruction's width field rather than from SEW, and there is an index operand
+with its own EMUL.  That is the next family, not a variant of these.
+
 The earlier top integration failure was not Icarus-specific: the mapper
 input operand fields and its `uop_*` outputs were tied to the same
 wires, creating a combinational loop.  Separating the mapper inputs
