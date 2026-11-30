@@ -33,6 +33,12 @@ vssub.vv      OPIVV  0x23
 vsll.vv       OPIVV  0x25
 vsrl.vv       OPIVV  0x28
 vsra.vv       OPIVV  0x29
+vssrl.vv      OPIVV  0x2a
+vssra.vv      OPIVV  0x2b
+vaaddu.vv     OPMVV  0x08
+vaadd.vv      OPMVV  0x09
+vasubu.vv     OPMVV  0x0a
+vasub.vv      OPMVV  0x0b
 vdivu.vv      OPMVV  0x20
 vdiv.vv       OPMVV  0x21
 vremu.vv      OPMVV  0x22
@@ -45,6 +51,10 @@ vmadd.vv      OPMVV  0x29
 vnmsub.vv     OPMVV  0x2b
 vmacc.vv      OPMVV  0x2d
 vnmsac.vv     OPMVV  0x2f
+vaaddu.vv     OPMVX  0x08
+vaadd.vv      OPMVX  0x09
+vasubu.vv     OPMVX  0x0a
+vasub.vv      OPMVX  0x0b
 vdivu.vv      OPMVX  0x20
 vdiv.vv       OPMVX  0x21
 vremu.vv      OPMVX  0x22
@@ -84,6 +94,8 @@ vssub.vv      OPIVX  0x23
 vsll.vv       OPIVX  0x25
 vsrl.vv       OPIVX  0x28
 vsra.vv       OPIVX  0x29
+vssrl.vv      OPIVX  0x2a
+vssra.vv      OPIVX  0x2b
 vadd.vv       OPIVI  0x00
 vrsub.vx      OPIVI  0x03
 vand.vv       OPIVI  0x09
@@ -102,3 +114,5 @@ vsadd.vv      OPIVI  0x21
 vsll.vv       OPIVI  0x25
 vsrl.vv       OPIVI  0x28
 vsra.vv       OPIVI  0x29
+vssrl.vv      OPIVI  0x2a
+vssra.vv      OPIVI  0x2b

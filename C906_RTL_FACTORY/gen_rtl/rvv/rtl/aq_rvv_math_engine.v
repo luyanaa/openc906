@@ -30,6 +30,7 @@ module aq_rvv_math_engine #(
     input      [7:0]     vl,
     input      [6:0]     vstart,
     input      [2:0]     vlmul,
+    input      [1:0]     vxrm,
     input                vm,
     input      [4:0]     vd,
     input      [4:0]     vs2,
@@ -83,6 +84,7 @@ module aq_rvv_math_engine #(
     reg        scalar_en_r;
     reg [63:0] scalar_r;
     reg        mdu_pending;
+    reg  [1:0] vxrm_r;
     wire       is_mdu_r = op_r >= `RVV_MDU_MUL && op_r <= `RVV_MDU_REM;
     wire       busy_i = (state == 1'b1) || bs_busy;
 
@@ -105,6 +107,7 @@ module aq_rvv_math_engine #(
     wire op_in_range = (op <= `RVV_ALU_BSRL) || (op == `RVV_ALU_RSUB) ||
                        (op >= `RVV_ALU_SEQ && op <= `RVV_ALU_SGTU) ||
                        (op >= `RVV_ALU_SADDU && op <= `RVV_ALU_SSUB) ||
+                       (op >= `RVV_ALU_SSRL && op <= `RVV_ALU_VASUB) ||
                        (op >= `RVV_MDU_MUL && op <= `RVV_MDU_REM);
     wire op_unsupported = !op_in_range;
     // every mask-destination compare writes only vd's LSBs, so each of them
@@ -271,7 +274,9 @@ module aq_rvv_math_engine #(
         .slide_src(64'b0), .mask(q0_active),
         .src0_vld(active_bytes_v), .src1_vld(active_bytes_v),
         .src2_vld(active_bytes_v), .byte_en(active_bytes_v),
-        .vxrm(2'b0), .round_en(1'b0),
+        // the fixed-point group is the first consumer of vxrm; the plain
+        // shifts still pass round_en = 0, so vsrl/vsra never round
+        .vxrm(vxrm_r), .round_en(1'b0),
         .result(alu_result), .cmp_mask(alu_cmp_mask),
         .carry(alu_carry), .ovf(alu_ovf), .sat_v(alu_sat_v), .sat(alu_sat));
 
@@ -427,7 +432,7 @@ module aq_rvv_math_engine #(
             q0_issued <= 1'b0; q1_issued <= 1'b0; all_issued <= 1'b0;
             done_r <= 1'b0; exc_r <= 1'b0; exc_code_r <= 2'd0;
             sat_seen <= 1'b0;
-            op_r <= 6'd0; sew_r <= 3'd0; is_cmp_r <= 1'b0;
+            op_r <= 6'd0; sew_r <= 3'd0; is_cmp_r <= 1'b0; vxrm_r <= 2'd0;
             scalar_en_r <= 1'b0; scalar_r <= 64'b0; mdu_pending <= 1'b0;
         end else if (flush) begin
             state <= 1'b0; q_count <= 2'd0; q0 <= {QW{1'b0}}; q1 <= {QW{1'b0}};
@@ -447,6 +452,7 @@ module aq_rvv_math_engine #(
                     end else if (res_issue_ok) begin
                         state <= 1'b1;
                         op_r <= op; sew_r <= sew; is_cmp_r <= is_cmp;
+                        vxrm_r <= vxrm;
                         scalar_en_r <= scalar_en; scalar_r <= scalar;
                         q_count <= 2'd0; q0 <= {QW{1'b0}}; q1 <= {QW{1'b0}};
                         q0_issued <= 1'b0; q1_issued <= 1'b0;

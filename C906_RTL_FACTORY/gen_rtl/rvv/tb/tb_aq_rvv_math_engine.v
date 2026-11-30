@@ -9,7 +9,7 @@ module tb_aq_rvv_math_engine;
 localparam VLEN=128, NBEATS=2, ROW_W=6, TAG_W=8;
 reg clk, cpurst_b, flush, start;
 reg [5:0] op; reg [2:0] sew; reg [7:0] vl; reg [6:0] vstart; reg [2:0] vlmul;
-reg vm; reg [4:0] vd,vs2,vs1;
+reg vm; reg [4:0] vd,vs2,vs1; reg [1:0] vxrm;
 wire start_ready,busy,done,exc; wire [1:0] exc_code;
 reg [3:0] ext_we; reg [23:0] ext_wr_row; reg [255:0] ext_wr_data;
 reg [3:0] ext_rd_en; reg [23:0] ext_rd_row; wire [255:0] ext_rd_data;
@@ -19,6 +19,7 @@ wire vxsat_set;
 aq_rvv_math_engine #(.VLEN(VLEN),.NBEATS(NBEATS),.ROW_W(ROW_W),.TAG_W(TAG_W)) dut(
     .rvv_clk(clk), .cpurst_b(cpurst_b), .flush(flush), .start(start),
     .op(op), .sew(sew), .vl(vl), .vstart(vstart), .vlmul(vlmul), .vm(vm),
+    .vxrm(vxrm),
     .scalar_en(1'b0), .scalar(64'b0),
     .mdu_req_valid(), .mdu_req_ready(1'b0), .mdu_req_op(), .mdu_req_sew(),
     .mdu_req_a(), .mdu_req_b(), .mdu_req_c(),
@@ -67,6 +68,38 @@ task load_all;
   end
 endtask
 
+
+// The fixed-point ops are checked with one repeated operand, so each beat has
+// a single expected pattern and no reference model is needed: the numbers
+// below are what spike returned for the same vtype and vxrm.
+task check_fp;
+  input [255:0] nm; input [5:0] o; input [2:0] sw; input [1:0] vx;
+  input [63:0] av, bv, exp; input exp_sat;
+  reg [63:0] got; integer i;
+  begin
+    load_all();
+    ext_write(5'd12, 2'd0, av); ext_write(5'd12, 2'd1, av);
+    ext_write(5'd4,  2'd0, bv); ext_write(5'd4,  2'd1, bv);
+    while (!start_ready) @(negedge clk);
+    @(negedge clk); start=1; op=o; sew=sw; vl=8'd16; vstart=7'd0;
+    vlmul=3'd0; vm=1'b1; vd=5'd8; vs2=5'd12; vs1=5'd4; vxrm=vx;
+    @(posedge clk); #1; start=0;
+    cyc=0;
+    while (!done && cyc<400) begin @(posedge clk); #1; cyc=cyc+1; end
+    if (!done) begin $display("FAIL fp timeout %0s", nm); errors=errors+1; end
+    if (vxsat_set !== exp_sat) begin
+      $display("FAIL %0s vxsat=%b exp=%b", nm, vxsat_set, exp_sat); errors=errors+1;
+    end
+    for (i=0;i<2;i=i+1) begin
+      ext_read(5'd8, i[1:0], got);
+      if (got !== exp) begin
+        $display("FAIL %0s beat=%0d got=%h exp=%h", nm, i, got, exp); errors=errors+1;
+      end
+    end
+    while (busy) @(posedge clk);
+    vxrm = 2'd0;
+  end
+endtask
 
 task wait_idle;
   integer wc;
@@ -219,7 +252,7 @@ task run_case; input [4:0] o; input [2:0] s; input [7:0] l;
 endtask
 
 initial begin
-  clk=0; cpurst_b=0; flush=0; start=0; op=0; sew=0; vl=0; vstart=0; vlmul=0; vm=1;
+  clk=0; cpurst_b=0; flush=0; start=0; op=0; sew=0; vl=0; vstart=0; vlmul=0; vm=1; vxrm=0;
   vd=0; vs2=0; vs1=0; ext_we=0; ext_wr_row=0; ext_wr_data=0;
   ext_rd_en=0; ext_rd_row=0; ext_v0_we=0; ext_v0_beat=0; ext_v0_data=0; errors=0; n=0; max_q=0;
   repeat(3) @(posedge clk); cpurst_b=1; repeat(2) @(posedge clk);
@@ -263,6 +296,38 @@ initial begin
   check_sat("vssub e8 clamps to min", `RVV_ALU_SSUB, 3'd0,
             64'h8080_8080_8080_8080, 64'h0101_0101_0101_0101,
             64'h8080_8080_8080_8080, 1'b1);
+
+  //------------------------------------------------------------------
+  // fixed-point scaling shifts and averaging through the whole slice
+  //
+  // spike's values again, now read back through the RF: the opcode has to
+  // survive the collector, the lane and the writeback, and the sticky report
+  // has to come out of a non-adding operation.
+  //------------------------------------------------------------------
+  check_fp("vsaddu e8 anchor", `RVV_ALU_SADDU, 3'd0, 2'd0,
+           64'hf0f0_f0f0_f0f0_f0f0, 64'h2020_2020_2020_2020,
+           64'hffff_ffff_ffff_ffff, 1'b1);
+  check_fp("vssrl e8 0x83 rnu", `RVV_ALU_SSRL, 3'd0, 2'd0,
+           64'h8383_8383_8383_8383, 64'h0101_0101_0101_0101,
+           64'h4242_4242_4242_4242, 1'b0);
+  check_fp("vssrl e8 0x83 rdn", `RVV_ALU_SSRL, 3'd0, 2'd2,
+           64'h8383_8383_8383_8383, 64'h0101_0101_0101_0101,
+           64'h4141_4141_4141_4141, 1'b0);
+  check_fp("vssra e8 0xff rnu wraps", `RVV_ALU_SSRA, 3'd0, 2'd0,
+           64'hffff_ffff_ffff_ffff, 64'h0101_0101_0101_0101,
+           64'h0000_0000_0000_0000, 1'b1);
+  check_fp("vaaddu e8 1+0 rnu", `RVV_ALU_VAADDU, 3'd0, 2'd0,
+           64'h0101_0101_0101_0101, 64'h0000_0000_0000_0000,
+           64'h0101_0101_0101_0101, 1'b0);
+  check_fp("vaadd e8 7f+7f rnu", `RVV_ALU_VAADD, 3'd0, 2'd0,
+           64'h7f7f_7f7f_7f7f_7f7f, 64'h7f7f_7f7f_7f7f_7f7f,
+           64'h7f7f_7f7f_7f7f_7f7f, 1'b0);
+  check_fp("vasub e8 80-1 rnu", `RVV_ALU_VASUB, 3'd0, 2'd0,
+           64'h8080_8080_8080_8080, 64'h0101_0101_0101_0101,
+           64'hc0c0_c0c0_c0c0_c0c0, 1'b0);
+  check_fp("vssrl e16 0x8001 rne", `RVV_ALU_SSRL, 3'd1, 2'd1,
+           64'h8001_8001_8001_8001, 64'h0001_0001_0001_0001,
+           64'h4000_4000_4000_4000, 1'b0);
 
   // a flushed instruction must not raise it
   load_all();

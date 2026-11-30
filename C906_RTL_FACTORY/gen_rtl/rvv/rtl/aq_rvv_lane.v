@@ -58,6 +58,26 @@ module aq_rvv_lane(
     wire        is_sat_u = (op == `RVV_ALU_SADDU) || (op == `RVV_ALU_SSUBU);
     wire        is_sat_s = (op == `RVV_ALU_SADD)  || (op == `RVV_ALU_SSUB);
     wire        is_sat   = is_sat_u || is_sat_s;
+
+    //------------------------------------------------------------------
+    // Fixed-point scaling shifts and averaging
+    //
+    // vssrl/vssra are the existing right shifts with the rounding increment
+    // switched on, so they reuse inc_e; their only new piece is the
+    // saturation report.  The averaging ops need one bit more than SEW: the
+    // exact sum or difference, whose extra bit the adder's carry (or the
+    // borrow) already is, plus -- for the signed forms -- the sign of the
+    // exact result, which is the same test the compares use.  Shifting that
+    // (SEW+1)-bit value right by one is then the incrementer above with
+    // guard = bit 0 and sticky = 0.
+    //------------------------------------------------------------------
+    wire        is_ssrl = (op == `RVV_ALU_SSRL);
+    wire        is_ssra = (op == `RVV_ALU_SSRA);
+    wire        is_ssr  = is_ssrl || is_ssra;
+    wire        is_avg_u   = (op == `RVV_ALU_VAADDU) || (op == `RVV_ALU_VASUBU);
+    wire        is_avg_s   = (op == `RVV_ALU_VAADD)  || (op == `RVV_ALU_VASUB);
+    wire        is_avg_sub = (op == `RVV_ALU_VASUBU) || (op == `RVV_ALU_VASUB);
+    wire        is_avg     = is_avg_u || is_avg_s;
     // Every op that reads the adder as a *subtractor*: the min/max select, the
     // two less-than compares, and the six mask compares added on top of them.
     // Missing one of these silently makes that op compare src0 + src1 instead
@@ -70,7 +90,7 @@ module aq_rvv_lane(
     // lives on the adder inputs so the carry/overflow logic below stays one
     // statement per case instead of a second copy with the operands exchanged.
     wire        is_rsub  = (op == `RVV_ALU_RSUB);
-    wire        add_sub  = is_sub || is_cmp || is_rsub ||
+    wire        add_sub  = is_sub || is_cmp || is_rsub || is_avg_sub ||
                            (op == `RVV_ALU_SSUBU) || (op == `RVV_ALU_SSUB);
     wire [7:0]  add_seed = add_sub ? elem_lsb : 8'b0;
     wire [63:0] add_a    = is_rsub ? src1 : src0;
@@ -97,9 +117,14 @@ module aq_rvv_lane(
     //------------------------------------------------------------------
     assign shift_src = src0;
 
+    // vssrl/vssra are the same barrel shifted right with rounding, so the
+    // shifter is told the shift code rather than the fixed-point opcode.
+    wire [4:0] sh_op = is_ssrl ? `RVV_ALU_SRL :
+                       is_ssra ? `RVV_ALU_SRA : op[4:0];
     wire [7:0] sh_guard, sh_sticky;
-    wire       round_vld = round_en &&
-                           ((op == `RVV_ALU_SRL) || (op == `RVV_ALU_SRA));
+    wire       round_vld = (round_en &&
+                            ((op == `RVV_ALU_SRL) || (op == `RVV_ALU_SRA)))
+                           || is_ssr;
 
     always @(*) begin
         q0_e = 8'b0;
@@ -128,9 +153,7 @@ module aq_rvv_lane(
 
     aq_rvv_shifter u_shifter (
         .sew      (sew),
-        // the shifter's own op field is 5 bits: only the shift codes reach it,
-        // and the saturating add/sub codes live above it
-        .op       (op[4:0]),
+        .op       (sh_op),
         .src      (shift_src),
         .src1     (src1),
         .slide_src(slide_src),
@@ -142,6 +165,97 @@ module aq_rvv_lane(
     // R = Q + inc with inc in {0,1} per element.
     aq_rvv_inc_seg u_round_inc (
         .sew(sew), .a(shift_result), .inc(inc_e), .sum(round_result));
+
+    //------------------------------------------------------------------
+    // Averaging: Q = (a +/- b) >> 1 with the (SEW+1)-bit exact value, so Q's
+    // top bit is the carry (unsigned) or the sign of the exact result
+    // (signed).  Guard is bit 0 of the sum, sticky is empty, and Q[0] is
+    // bit 1 -- the same three quantities the shift rounding above uses.
+    //------------------------------------------------------------------
+    reg  [63:0] avg_q;
+    reg  [7:0]  avg_g, avg_q0, avg_inc, ssr_ovf;
+    reg         xm;
+    wire [63:0] avg_result;
+
+    always @(*) begin
+        avg_q  = 64'b0;
+        avg_g  = 8'b0;
+        avg_q0 = 8'b0;
+        case (sew)
+        3'd0: for (e = 0; e < 8; e = e + 1) begin
+            xm = is_avg_u ? (is_avg_sub ? ~add_cout[e] : add_cout[e])
+                          : (is_avg_sub
+                             ? ((add_a[e*8+7] != add_b[e*8+7]) ? add_a[e*8+7]
+                                                              : add_sum[e*8+7])
+                             : ((add_a[e*8+7] == add_b[e*8+7]) ? add_a[e*8+7]
+                                                              : add_sum[e*8+7]));
+            avg_q[e*8 +: 8] = {xm, add_sum[e*8+1 +: 7]};
+            avg_g[e]   = add_sum[e*8];
+            avg_q0[e]  = add_sum[e*8+1];
+        end
+        3'd1: for (e = 0; e < 4; e = e + 1) begin
+            xm = is_avg_u ? (is_avg_sub ? ~add_cout[e] : add_cout[e])
+                          : (is_avg_sub
+                             ? ((add_a[e*16+15] != add_b[e*16+15]) ? add_a[e*16+15]
+                                                                  : add_sum[e*16+15])
+                             : ((add_a[e*16+15] == add_b[e*16+15]) ? add_a[e*16+15]
+                                                                  : add_sum[e*16+15]));
+            avg_q[e*16 +: 16] = {xm, add_sum[e*16+1 +: 15]};
+            avg_g[e]  = add_sum[e*16];
+            avg_q0[e] = add_sum[e*16+1];
+        end
+        3'd2: for (e = 0; e < 2; e = e + 1) begin
+            xm = is_avg_u ? (is_avg_sub ? ~add_cout[e] : add_cout[e])
+                          : (is_avg_sub
+                             ? ((add_a[e*32+31] != add_b[e*32+31]) ? add_a[e*32+31]
+                                                                  : add_sum[e*32+31])
+                             : ((add_a[e*32+31] == add_b[e*32+31]) ? add_a[e*32+31]
+                                                                  : add_sum[e*32+31]));
+            avg_q[e*32 +: 32] = {xm, add_sum[e*32+1 +: 31]};
+            avg_g[e]  = add_sum[e*32];
+            avg_q0[e] = add_sum[e*32+1];
+        end
+        default: begin
+            xm = is_avg_u ? (is_avg_sub ? ~add_cout[0] : add_cout[0])
+                          : (is_avg_sub
+                             ? ((add_a[63] != add_b[63]) ? add_a[63] : add_sum[63])
+                             : ((add_a[63] == add_b[63]) ? add_a[63] : add_sum[63]));
+            avg_q  = {xm, add_sum[63:1]};
+            avg_g[0]  = add_sum[0];
+            avg_q0[0] = add_sum[1];
+        end
+        endcase
+    end
+
+    always @(*) begin
+        case (vxrm)
+        2'b00:   avg_inc = avg_g;                              // rnu
+        2'b01:   avg_inc = avg_g & avg_q0;                      // rne
+        2'b10:   avg_inc = 8'b0;                                // rdn
+        default: avg_inc = (~avg_q0) & avg_g;                   // rod
+        endcase
+        avg_inc = avg_inc & elem_lsb;
+    end
+
+    aq_rvv_inc_seg u_avg_inc (
+        .sew(sew), .a(avg_q), .inc(avg_inc), .sum(avg_result));
+
+    // A rounding increment that carries out of the element wraps and is
+    // reported, it does not clamp: spike runs vssra.vi v2, v1, 1 on 0xff with
+    // vxrm=RNU and reads back 0x00 with vxsat set.
+    always @(*) begin
+        ssr_ovf = 8'b0;
+        case (sew)
+        3'd0: for (e = 0; e < 8; e = e + 1)
+            ssr_ovf[e] = inc_e[e] && (shift_result[e*8 +: 8] == 8'hff);
+        3'd1: for (e = 0; e < 4; e = e + 1)
+            ssr_ovf[e] = inc_e[e] && (shift_result[e*16 +: 16] == 16'hffff);
+        3'd2: for (e = 0; e < 2; e = e + 1)
+            ssr_ovf[e] = inc_e[e] && (shift_result[e*32 +: 32] == 32'hffff_ffff);
+        default:
+            ssr_ovf[0] = inc_e[0] && (shift_result == 64'hffff_ffff_ffff_ffff);
+        endcase
+    end
 
     always @(*) begin
         result   = 64'b0;
@@ -364,6 +478,19 @@ module aq_rvv_lane(
                 end
             end
             endcase
+        end
+        //--------------------------------------------------------------
+        // fixed-point scaling shifts: round, wrap, report
+        //--------------------------------------------------------------
+        `RVV_ALU_SSRL, `RVV_ALU_SSRA: begin
+            result = round_result;
+            sat_v  = ssr_ovf;
+        end
+        //--------------------------------------------------------------
+        // fixed-point averaging: (a +/- b) >> 1, rounded, no clamp
+        //--------------------------------------------------------------
+        `RVV_ALU_VAADDU, `RVV_ALU_VAADD, `RVV_ALU_VASUBU, `RVV_ALU_VASUB: begin
+            result = avg_result;
         end
         //--------------------------------------------------------------
         // min / max, selected by the same subtractor comparison

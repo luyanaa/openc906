@@ -59,6 +59,7 @@ module aq_cp0_top(
   cp0_idu_vsetvl_dis_stall,
   cp0_idu_vsew,
   cp0_idu_vstart,
+  cp0_idu_vxrm,
   cp0_ifu_bht_en,
   cp0_ifu_bht_inv,
   cp0_ifu_btb_clr,
@@ -337,6 +338,7 @@ output  [1  :0]  cp0_idu_vs;
 output           cp0_idu_vsetvl_dis_stall;     
 output  [2  :0]  cp0_idu_vsew;                 
 output  [6  :0]  cp0_idu_vstart;               
+output  [1  :0]  cp0_idu_vxrm;                 
 output           cp0_ifu_bht_en;               
 output           cp0_ifu_bht_inv;              
 output           cp0_ifu_btb_clr;              
@@ -481,6 +483,7 @@ wire    [1  :0]  cp0_idu_vs;
 wire             cp0_idu_vsetvl_dis_stall;     
 wire    [2  :0]  cp0_idu_vsew;                 
 wire    [6  :0]  cp0_idu_vstart;               
+wire    [1  :0]  cp0_idu_vxrm;                 
 wire             cp0_ifu_bht_en;               
 wire             cp0_ifu_bht_inv;              
 wire             cp0_ifu_btb_clr;              
@@ -1147,6 +1150,7 @@ assign cp0_idu_vl      = rvv_vl;
 assign cp0_idu_vlmul   = rvv_vlmul;
 assign cp0_idu_vsew    = rvv_vsew;
 assign cp0_idu_vstart  = rvv_vstart;
+assign cp0_idu_vxrm    = rvv_vxrm;
 
 endmodule
 

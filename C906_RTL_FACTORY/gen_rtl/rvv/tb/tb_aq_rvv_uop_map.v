@@ -109,6 +109,17 @@ initial begin
     chk("vsaddu.vx",6'h20,1,5'd2,5'd3,5'd1,3'b100,1,6'd44);
     chk("vsaddu.vi",6'h20,1,5'd2,5'd3,5'd1,3'b011,1,6'd44);
     chk("vssub.vx", 6'h23,1,5'd2,5'd3,5'd1,3'b100,1,6'd47);
+    // fixed-point scaling shifts and averaging: the shift pair shares the
+    // barrel with vsrl/vsra, the averages are the OP-MVV 0x08..0x0b group
+    chk("vssrl.vv", 6'h2a,1,5'd2,5'd3,5'd1,3'b000,1,6'd48);
+    chk("vssra.vv", 6'h2b,1,5'd2,5'd3,5'd1,3'b000,1,6'd49);
+    chk("vssrl.vx", 6'h2a,1,5'd2,5'd3,5'd1,3'b100,1,6'd48);
+    chk("vssra.vi", 6'h2b,1,5'd2,5'd3,5'd1,3'b011,1,6'd49);
+    chk("vaaddu.vv",6'h08,1,5'd2,5'd3,5'd1,3'b010,1,6'd50);
+    chk("vaadd.vv", 6'h09,1,5'd2,5'd3,5'd1,3'b010,1,6'd51);
+    chk("vasubu.vv",6'h0a,1,5'd2,5'd3,5'd1,3'b010,1,6'd52);
+    chk("vasub.vv", 6'h0b,1,5'd2,5'd3,5'd1,3'b010,1,6'd53);
+    chk("vaaddu.vx",6'h08,1,5'd2,5'd3,5'd1,3'b110,1,6'd50);
     // vsmul is still unimplemented and must stay unsupported: a legal
     // encoding the table deliberately has no uop for
     chk("vsmul.vv", 6'h27,1,5'd2,5'd3,5'd1,3'b000,0,5'd0);

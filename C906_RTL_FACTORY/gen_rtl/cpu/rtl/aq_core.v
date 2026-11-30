@@ -605,6 +605,7 @@ wire    [1  :0]  cp0_idu_vs;
 wire             cp0_idu_vsetvl_dis_stall;        
 wire    [2  :0]  cp0_idu_vsew;                    
 wire    [6  :0]  cp0_idu_vstart;                  
+wire    [1  :0]  cp0_idu_vxrm;                    
 wire             cp0_ifu_bht_en;                  
 wire             cp0_ifu_bht_inv;                 
 wire             cp0_ifu_btb_clr;                 
@@ -2073,6 +2074,7 @@ aq_cp0_top  x_aq_cp0_top (
   .cp0_idu_vsetvl_dis_stall     (cp0_idu_vsetvl_dis_stall    ),
   .cp0_idu_vsew                 (cp0_idu_vsew                ),
   .cp0_idu_vstart               (cp0_idu_vstart              ),
+  .cp0_idu_vxrm                 (cp0_idu_vxrm                ),
   .cp0_ifu_bht_en               (cp0_ifu_bht_en              ),
   .cp0_ifu_bht_inv              (cp0_ifu_bht_inv             ),
   .cp0_ifu_btb_clr              (cp0_ifu_btb_clr             ),
@@ -2572,6 +2574,7 @@ aq_rvv_p2g_core_if #(.VLEN(128), .NBEATS(2), .ROW_W(6), .TAG_W(8),
     .cp0_vsew             (cp0_idu_vsew        ),
     .cp0_vlmul            (cp0_idu_vlmul       ),
     .cp0_vstart           (cp0_idu_vstart      ),
+    .cp0_vxrm             (cp0_idu_vxrm        ),
     .cp0_vl               (cp0_idu_vl          ),
     .inst_done            (rvv_unit_inst_done  ),
     .vxsat_set            (rvv_unit_vxsat_set  ),

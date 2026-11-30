@@ -250,6 +250,81 @@ initial begin
   check("e64 ssubu zero",64'h0,8'h0);
   if (sv!==8'h01 || sat!==1'b1) begin $display("FAIL e64 ssubu sat_v=%h sat=%b",sv,sat); errors=errors+1; end
 
+  //--------------------------------------------------------------------
+  // Fixed-point scaling shifts and averaging
+  //
+  // Every expectation here is a value spike produced for the same vtype,
+  // operands and vxrm, not a value derived from the RTL: the four rounding
+  // modes of vssrl on 0x83, the wrap on vssra of 0xff, and the sign of the
+  // exact (SEW+1)-bit difference for vasub.
+  //
+  //   vssrl 0x83 >>1   RNU 0x42   RDN 0x41   RNE 0x42   ROD 0x41
+  //   vssrl 0x81 >>1   RNE 0x40
+  //   vssra 0xff >>1   RNU 0x00 and vxsat
+  //   vaaddu 0x01+0x00 RNU 0x01   RDN 0x00
+  //   vasubu 0x01-0x02 RNU 0x00
+  //   vasub  0x7f-0xff RNU 0x40
+  //   vasub  0x80-0x01 RNU 0xc0   RDN 0xbf
+  //   e16 vaaddu 0xffff+0xffff RNU 0xffff, vssrl 0x8001>>1 RNE 0x4000
+  //   e32 vasub 0x8000_0000-1 RNU 0xc000_0000
+  //--------------------------------------------------------------------
+  rnd=0;  // the scaling shifts round because of their opcode, not this bit
+  sew=0; vxrm=0;
+  op=`RVV_ALU_SSRL;
+  a=64'h8383_8383_8383_8383; b=64'h0101_0101_0101_0101;
+  check("e8 vssrl 0x83 rnu",64'h4242_4242_4242_4242,8'h0);
+  if (sat!==1'b0) begin $display("FAIL vssrl raised vxsat"); errors=errors+1; end
+  vxrm=2; check("e8 vssrl 0x83 rdn",64'h4141_4141_4141_4141,8'h0);
+  vxrm=1; check("e8 vssrl 0x83 rne",64'h4242_4242_4242_4242,8'h0);
+  vxrm=3; check("e8 vssrl 0x83 rod",64'h4141_4141_4141_4141,8'h0);
+  vxrm=1;
+  a=64'h8181_8181_8181_8181;
+  check("e8 vssrl 0x81 rne",64'h4040_4040_4040_4040,8'h0);
+  vxrm=0; op=`RVV_ALU_SSRA;
+  a=64'hffff_ffff_ffff_ffff; b=64'h0101_0101_0101_0101;
+  check("e8 vssra 0xff rnu wraps",64'h0000_0000_0000_0000,8'h0);
+  if (sv!==8'hff || sat!==1'b1) begin
+    $display("FAIL e8 vssra wrap sv=%h sat=%b",sv,sat); errors=errors+1; end
+
+  op=`RVV_ALU_VAADDU; vxrm=0;
+  a=64'h0101_0101_0101_0101; b=64'h0000_0000_0000_0000;
+  check("e8 vaaddu 1+0 rnu",64'h0101_0101_0101_0101,8'h0);
+  vxrm=2; check("e8 vaaddu 1+0 rdn",64'h0000_0000_0000_0000,8'h0);
+  vxrm=0;
+  a=64'hffff_ffff_ffff_ffff; b=64'hffff_ffff_ffff_ffff;
+  check("e8 vaaddu max rnu",64'hffff_ffff_ffff_ffff,8'h0);
+  if (sat!==1'b0) begin $display("FAIL vaaddu raised vxsat"); errors=errors+1; end
+  op=`RVV_ALU_VAADD;
+  a=64'h7f7f_7f7f_7f7f_7f7f; b=64'h7f7f_7f7f_7f7f_7f7f;
+  check("e8 vaadd 7f rnu",64'h7f7f_7f7f_7f7f_7f7f,8'h0);
+  op=`RVV_ALU_VASUBU;
+  a=64'h0101_0101_0101_0101; b=64'h0202_0202_0202_0202;
+  check("e8 vasubu borrow rnu",64'h0000_0000_0000_0000,8'h0);
+  op=`RVV_ALU_VASUB;
+  a=64'h7f7f_7f7f_7f7f_7f7f; b=64'hffff_ffff_ffff_ffff;
+  check("e8 vasub 7f-ff rnu",64'h4040_4040_4040_4040,8'h0);
+  vxrm=0;
+  a=64'h8080_8080_8080_8080; b=64'h0101_0101_0101_0101;
+  check("e8 vasub 80-1 rnu",64'hc0c0_c0c0_c0c0_c0c0,8'h0);
+  vxrm=2; check("e8 vasub 80-1 rdn",64'hbfbf_bfbf_bfbf_bfbf,8'h0);
+
+  // e16: the same arithmetic one element wider
+  sew=1; vxrm=0;
+  op=`RVV_ALU_VAADDU;
+  a=64'hffff_ffff_ffff_ffff; b=64'hffff_ffff_ffff_ffff;
+  check("e16 vaaddu max rnu",64'hffff_ffff_ffff_ffff,8'h0);
+  op=`RVV_ALU_SSRL; vxrm=1;
+  a=64'h8001_8001_8001_8001; b=64'h0001_0001_0001_0001;
+  check("e16 vssrl 0x8001 rne",64'h4000_4000_4000_4000,8'h0);
+
+  // e32: the exact difference needs SEW+1 bits, and the sign has to come from
+  // the compare test rather than from the sum's own sign bit
+  sew=2; vxrm=0;
+  op=`RVV_ALU_VASUB;
+  a=64'h8000_0000_8000_0000; b=64'h0000_0001_0000_0001;
+  check("e32 vasub min-1 rnu",64'hc000_0000_c000_0000,8'h0);
+  sew=0; vxrm=0; rnd=0;
+
   if (errors==0) $display("PASS: aq_rvv_lane R1 adder/flags/round/valid/byte-enable");
   else $display("FAIL: aq_rvv_lane %0d errors",errors);
   $finish;

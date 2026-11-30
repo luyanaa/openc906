@@ -11,7 +11,7 @@ integer errors;
 aq_rvv_p2g_core_if #(.VLEN(VLEN),.NBEATS(NBEATS),.ROW_W(ROW_W)) dut(
  .rvv_clk(clk),.cpurst_b(cpurst_b),.flush(flush),.inst_valid(inst_valid),.inst_ready(inst_ready),
  .inst(inst),.pc(pc),.rs1_data(rs1_data),.rs1_is_x0(rs1_is_x0),.uimm(uimm),
- .use_cp0_state(1'b0),.cp0_vill(1'b0),.cp0_vsew(3'd0),.cp0_vlmul(3'd0),.cp0_vstart(7'd0),.cp0_vl(8'd0),
+ .use_cp0_state(1'b0),.cp0_vill(1'b0),.cp0_vsew(3'd0),.cp0_vlmul(3'd0),.cp0_vstart(7'd0),.cp0_vl(8'd0),.cp0_vxrm(2'b0),
  .inst_done(inst_done),.vxsat_set(vxsat_set),.trap_valid(trap_valid),.mcause(mcause),.mepc(mepc),.mtval(mtval),.busy(busy),
  .mdu_req_valid(), .mdu_req_ready(1'b0), .mdu_req_op(), .mdu_req_sew(),
  .mdu_req_a(), .mdu_req_b(), .mdu_req_c(),

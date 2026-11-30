@@ -978,11 +978,10 @@ boundary rather than inside the block that owns the signal:
   rather than sampling at `inst_done`, so the off-by-a-cycle is stated rather
   than papered over.
 
-What is still missing from the family, and why it is not a rounding question:
-vsmul, vssrl, vssra, vnclip and vnclipu need the rounded shift that R1 already
-built (guard/sticky from the shifter, segmented incrementer), so they are the
-next four opcodes rather than another clamp.  vaadd/vasub need the same rounded
-shift with a different increment rule.
+What was still missing at that point: vssrl, vssra, vaaddu, vaadd, vasubu and
+vasub needed the rounded shift R1 had already built with a different operand,
+and they are the next section.  vsmul and the narrowing clip pair need the
+product halves and the width gearbox respectively, so they stay out.
 
 Directed tests were added at four levels, and the two guards that had been
 standing in for "unimplemented scalar form" had to move again:
@@ -1017,6 +1016,101 @@ from 191 (form, funct6) rows / 725 encodings to 181 / 685:
 Ten rows and forty encodings, and ten is exactly four OPIVV rows (the four
 instructions), four OPIVX rows (the two adds and the two subtracts) and two
 OPIVI rows (the adds only, since the subtracts have no immediate form).
+
+### Fixed-point: the scaling shifts and the averaging group
+
+Two of the four remaining fixed-point groups need no new arithmetic, so they
+went in together.  vssrl/vssra are the existing barrel shifted right with the
+R1 rounding increment switched on, and vaaddu/vaadd/vasubu/vasub are
+`(a +/- b) >> 1` on a sum the adder already produces.
+
+**The scaling shifts.**  The lane already computed `Q = X >> d` with guard and
+sticky from the shifter, and already had the per-element increment decision --
+it was simply never reachable, because `round_en` was tied to zero and vxrm was
+hardwired.  So vssrl/vssra are two opcodes, a shifter-opcode mux (the fixed-point
+codes are 48..53 and the shifter's own field is five bits, so passing
+`op[4:0]` would have handed it a rotate code), and a rounding decision that is
+on because of the opcode rather than because of an outside enable.
+
+The one genuinely new piece is the saturation report.  A rounding increment can
+carry out of the element, and the architecture does **not** clamp there: spike
+runs `vssra.vi v2, v1, 1` on 0xff with vxrm=RNU and reads back 0x00 with vxsat
+set.  So the wrap falls out of the incrementer, and the lane only has to notice
+it -- `inc_e[e] && the shifted element is all ones` -- and raise `sat_v`.  That
+is the first saturation source that is not an adding operation, and it goes
+through the same sticky path the previous round built.
+
+**The averaging group.**  `(a ± b) >> 1` needs one bit more than SEW for the
+exact value, and both halves of that bit were already available:
+
+| operand form | the (SEW+1)-th bit |
+|---|---|
+| vaaddu / vaadd | the adder's element carry |
+| vasubu / vasub | the borrow, i.e. `~carry` |
+| vaadd (signed) | both operands share a sign → that sign, else the sum's sign |
+| vasub (signed) | the operands differ in sign → the first operand's sign, else the sum's |
+
+The signed rows are the same expression the lane's vmslt uses, which is why
+`vasub 0x80 - 0x01` gives 0xc0 under RNU and 0xbf under RDN: the exact value is
+-129, which does not fit in eight bits, and taking the sum's own sign bit would
+have produced a positive average.  Guard is bit 0 of the sum, sticky is empty,
+and Q[0] is bit 1, so the four vxrm modes reuse the incrementer with no second
+adder.
+
+A note on where these live: the averaging ops are funct6 0x08..0x0b in the
+**OP-MVV** major opcode, next to the reductions, not in OPIVV.  The decoder
+already accepted them as integer binary operations; the assembler is what says
+which opcode they are, and `rvv_int_isa.tbl` names them there.
+
+**vxrm is now a wire from CP0 to the lane.**  It was a CSR with no consumer:
+`aq_rvv_csr` recorded it, `aq_rvv_cp0_vset_exec` exposed it, `aq_cp0_top` read
+it back for software, and the engine drove the lane with a literal `2'b0`.  The
+mode now travels `cp0_idu_vxrm` → the vector unit → the shell (latched with the
+rest of the descriptor, so a vset between issue and execution cannot change it)
+→ the lane.  Nothing else changed: vsrl/vsra still pass `round_en = 0`, so plain
+shifts never round.
+
+**Test expectations came from spike, not from the RTL.**  Every directed number
+in tb_aq_rvv_lane and tb_aq_rvv_math_engine is a value spike produced for the
+same vtype, operands and vxrm:
+
+| case | RNU | RDN | RNE | ROD |
+|---|---|---|---|---|
+| vssrl e8 `0x83 >> 1` | 0x42 | 0x41 | 0x42 | 0x41 |
+| vssrl e8 `0x81 >> 1` | — | — | 0x40 | — |
+
+plus vaaddu `0x01+0x00` (1 / 0), vasubu `0x01-0x02` (0x00), vasub `0x7f-0xff`
+(0x40) and `0x80-0x01` (0xc0 / 0xbf), e16 vaaddu `0xffff+0xffff` (0xffff),
+e16 vssrl `0x8001 >> 1` RNE (0x4000), e32 vasub `0x8000_0000 - 1` (0xc000_0000),
+and vssra `0xff >> 1` RNU (0x00 with vxsat).
+
+Getting the spike harness to answer took a detour worth recording, because it
+is the difference between an oracle and a plausible number.  This build of
+spike (1.1.1-dev) **hangs** on every narrowing instruction -- `vnsrl.wi`,
+`vnsrl.wv`, `vnclip.wi`, `vnclip.wv`, at e8 and e16, from any vtype -- so
+vnclip has no execution oracle from spike at all, and that is why the clip pair
+is not in this change.  The harness itself needs `mstatus.FS/VS` set before it
+touches vxrm or any vector instruction (the CSR write traps otherwise, and with
+no trap handler the run turns into an infinite trap loop that looks exactly
+like a hang), `tohost`/`fromhost` declared `.globl` for the HTIF exit, and one
+byte of answer per run because the exit code is eight bits.
+
+With the six new opcodes executable, the decode harness's work list drops from
+181 (form, funct6) rows / 685 encodings to 167 / 629:
+
+| family | rows | encodings |
+|---|---|---|
+| OPIVV (form 0) | 16 | 58 |
+| OPFVV (form 1) | 37 | 148 |
+| OPMVV (form 2) | 32 | 110 |
+| OPIVI (form 3) | 11 | 41 |
+| OPIVX (form 4) | 15 | 55 |
+| OPFVF (form 5) | 38 | 148 |
+| OPMVX (form 6) | 18 | 69 |
+
+Fourteen rows and fifty-six encodings: six from vssrl/vssra (three operand
+forms each) and eight from the averaging group (four instructions times the two
+forms the ISA defines).
 
 ### The same model, checked against qemu
 

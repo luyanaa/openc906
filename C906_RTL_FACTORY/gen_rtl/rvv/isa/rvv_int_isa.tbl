@@ -56,6 +56,19 @@ vsaddu.vv   OPIVV+OPIVX+OPIVI  RVV_ALU_SADDU  any   none
 vsadd.vv    OPIVV+OPIVX+OPIVI  RVV_ALU_SADD   any   none
 vssubu.vv   OPIVV+OPIVX        RVV_ALU_SSUBU  any   none
 vssub.vv    OPIVV+OPIVX        RVV_ALU_SSUB   any   none
+
+# --- fixed-point scaling shifts and averaging --------------------------------
+# vssrl/vssra are the plain right shifts with the vxrm rounding increment on,
+# and the same three operand forms exist.  The averaging ops live in the OP-MVV
+# major opcode next to the reductions (funct6 001000..001011), not in OPIVV,
+# and the assembler is the oracle for that; vaadd/vaaddu have a scalar form and
+# none of the four has an immediate form.
+vssrl.vv    OPIVV+OPIVX+OPIVI  RVV_ALU_SSRL   any   none
+vssra.vv    OPIVV+OPIVX+OPIVI  RVV_ALU_SSRA   any   none
+vaaddu.vv   OPMVV+OPMVX        RVV_ALU_VAADDU   any   none
+vaadd.vv    OPMVV+OPMVX        RVV_ALU_VAADD    any   none
+vasubu.vv   OPMVV+OPMVX        RVV_ALU_VASUBU  any   none
+vasub.vv    OPMVV+OPMVX        RVV_ALU_VASUB   any   none
 vror.vv     OPIVV+OPIVX+OPIVI  RVV_ALU_ROR    any   none
 vrol.vv     OPIVV+OPIVX        RVV_ALU_ROL    any   none
 vmv.v.v     OPIVV   RVV_ALU_MV     1     vs2=0

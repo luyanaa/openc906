@@ -101,6 +101,31 @@
 `define RVV_ALU_SSUBU  6'd46
 `define RVV_ALU_SSUB   6'd47
 
+/* The rest of the fixed-point group.  All of them are the R1 rounding
+ * machinery pointed at one more operation, not new arithmetic:
+ *
+ *   vssrl/vssra  the existing right shifts with the rounding increment on.
+ *                The shifter already reports guard and sticky, so the only
+ *                new piece is the saturation report -- the increment can
+ *                carry out of the element and the architecture wraps there
+ *                and sets vxsat rather than clamping (measured on spike).
+ *   vaaddu/vaadd/vasubu/vasub
+ *                (a +/- b) >> 1.  The exact sum needs SEW+1 bits, and the
+ *                adder's carry already has that bit; for the signed forms
+ *                the sign of the exact result comes from the same test the
+ *                compares use.  Rounding is the guard bit alone.
+ *
+ * vsmul, vnclip and vnclipu are deliberately not here yet: vsmul needs the
+ * product halves from the shared MDU, and the clip pair narrows, which is the
+ * P2 gearbox rather than a lane operation.
+ */
+`define RVV_ALU_SSRL   6'd48
+`define RVV_ALU_SSRA   6'd49
+`define RVV_ALU_VAADDU 6'd50
+`define RVV_ALU_VAADD  6'd51
+`define RVV_ALU_VASUBU 6'd52
+`define RVV_ALU_VASUB  6'd53
+
 /* Integer MDU uops; low four bits match aq_rvv_int_mdu operations. */
 `define RVV_MDU_MUL     6'd32
 `define RVV_MDU_MULHU   6'd33

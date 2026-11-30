@@ -122,6 +122,7 @@ module tb_aq_rvv_isa_tbl;
             if (!((g_op < 6'd20) || (g_op == `RVV_ALU_RSUB) ||
                   (g_op >= `RVV_ALU_SEQ && g_op <= `RVV_ALU_SGTU) ||
                   (g_op >= `RVV_ALU_SADDU && g_op <= `RVV_ALU_SSUB) ||
+                  (g_op >= `RVV_ALU_SSRL && g_op <= `RVV_ALU_VASUB) ||
                   (g_op >= `RVV_MDU_MUL && g_op <= `RVV_MDU_REM))) begin
                 $display("FAIL entry %0d: funct6=%02h yields op %0d, outside the ALU and MDU ranges",
                          i, gr[i][17:12], g_op);
