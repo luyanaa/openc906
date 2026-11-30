@@ -446,6 +446,16 @@ encoding, it is an encoding that does not exist -- and it is now part of
 memory legality matches the ISA exactly: 0 over-accept and 0 under-accept over
 all 5120 keys.
 
+One thing about that zero was wrong until later: only the over-accept ratchet
+was armed.  The memory test carried `MAX_UNDER = 999999`, so an under-accept
+anywhere in the memory space would have printed its line and passed anyway --
+the arithmetic oracle has had both ratchets at zero since the 348-under-accept
+sweep, and the memory one quietly had no gate at all.  Both are zero now, and
+the gate is proved to bite rather than assumed to: rejecting one legal load
+class in a scratch copy of the decoder (`width = 111` loads) turns the report
+into 276 under-accepts and `FAIL tb_aq_rvv_mem_legal: under-accept grew past
+0`, and the scratch edit is reverted before the next run.
+
 Two more corrections, both from the data:
 
 * Whole-register loads with a non-zero width are **not** reserved.

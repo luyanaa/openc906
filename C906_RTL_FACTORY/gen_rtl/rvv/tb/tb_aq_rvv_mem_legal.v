@@ -19,7 +19,7 @@
 module tb_aq_rvv_mem_legal;
 
     localparam integer MAX_OVER  = 0;
-    localparam integer MAX_UNDER = 999999;
+    localparam integer MAX_UNDER = 0;
 
     reg  [31:0] inst;
     reg         vill;
