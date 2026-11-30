@@ -774,11 +774,74 @@ Three disagreements it found, all resolved by looking rather than guessing:
   testbench had to decode it, which is the same trap the decoder avoids with
   `vlmul_l2 = vlmul[2] ? vlmul - 8 : vlmul`.
 
-What is not covered yet: memory operands.  The store data group sized by the
-memory EEW is the bug that motivated all of this, and it lives on the memory
-path, which these families do not describe -- data EEW comes from the
+What is not covered here is memory operands: data EEW comes from the
 instruction's width field rather than from SEW, and there is an index operand
-with its own EMUL.  That is the next family, not a variant of these.
+with its own EMUL.  That is a separate family, described next.
+
+### The memory operand oracle
+
+Memory does not need the disassembler the arithmetic families needed, because
+the *fields* name the operation: `mop` separates unit-stride from strided from
+indexed, and for unit-stride `lumop` separates the plain form from whole
+register, mask and fault-only-first.  So `rvv/isa/gen_rvv_mem_sem.py` reads the
+legal-encoding table `gen_rvv_mem.py` already produces and attaches a family to
+each of its 598 legal (store, mop, lumop, width, nf, vm) keys.  `lumop` is
+folded to zero when `mop != 0`, because those five bits are the vs2 register
+number there and all five spellings in the legal table name the same
+instruction.
+
+One guard is worth naming because it is the failure mode that cost the two
+earlier rounds: the family derived from the encoding fields is asserted equal
+to the family derived from the mnemonic the disassembler produced, on all 139
+legal rows.  The fields are authoritative, but a mapping written by hand from a
+table and what an assembler actually calls the instruction are made to check
+each other rather than trusted separately.
+
+The families differ in exactly one respect -- which EEW sizes which group:
+
+| family | encoding | data group | index group |
+|---|---|---|---|
+| UNIT | mop=00 lumop=00000 | EEW = width, nf fields | -- |
+| FF | mop=00 lumop=10000 | as UNIT, load only | -- |
+| STRIDED | mop=10 | as UNIT | -- |
+| INDEXED | mop=01, 11 | EEW = SEW, nf fields | vs2, EEW = width |
+| WHOLE | mop=00 lumop=01000 | one group, EMUL = nf+1 | -- |
+| MASKMEM | mop=00 lumop=01011 | one group, EMUL = m1 | -- |
+
+Everything else is the same single rule the arithmetic model uses: a group is
+legal when its EEW is a real element width, its EMUL is between mf8 and m8, it
+is aligned to its own size, it fits under v31, and a multi-field span is at
+most eight registers.  One extra rule is architectural rather than
+size-related: a masked load may not write v0.
+
+The sweep is 598 keys x 8 LMUL x 4 SEW x 4 register patterns: 66,976 checks and
+two ratchets at zero.  41,116 of those checks (61%) expect a rejection, which is
+the number that says the sweep is not merely agreeing with itself.
+
+Non-vacuity was established the same way as for the arithmetic oracle, by
+re-injecting each half of the removed bug and requiring a failure that is
+*localised to the family it belongs to*:
+
+| injected fault | over-accept | under-accept | families hit |
+|---|---|---|---|
+| store data group sized by SEW instead of memory EEW | 1000 | 436 | UNIT, STRIDED |
+| indexed data group sized by memory EEW instead of SEW | 1616 | 816 | INDEXED |
+| indexed index group sized by LMUL instead of memory EEW | 2864 | 48 | INDEXED |
+
+The disjoint signatures are the useful part: the first fault does not touch
+INDEXED and the second does not touch UNIT, which is the distinction the model
+exists to make.  All three leave the 598-key encoding sweep green, which is why
+this oracle had to be built.
+
+What the model deliberately does not say, because there is no oracle for it in
+this tree: whether an indexed op's destination group may overlap its index
+group.  `deps/riscv-vector-tests` never generates such a pair (its generator
+places the index at `vs2 = vd * 2`), and no specification text is vendored
+here, so the rule stays unmodeled rather than guessed at.  The decoder does
+not enforce it either; that remains an open item, recorded rather than closed.
+Also unmodeled, because they are execution rather than decode properties:
+fault-only-first partial completion, per-element trap and restart, and segment
+field ordering.
 
 The earlier top integration failure was not Icarus-specific: the mapper
 input operand fields and its `uop_*` outputs were tied to the same
@@ -1363,9 +1426,8 @@ Final integrated acceptance: the runner prints `RVV_R2_PASS` at 200us and
 VS alias readback and writes, Off-to-enabled-to-Dirty retirement, delayed
 and same-cycle read responses, VL/VSTART tails, and loaded v0 mask state.
 
-Final unit acceptance: all 55 unit targets pass under Icarus -- 53
-testbenches plus the generated-table drift check and the table property
-sweep described below. The R3
+Final unit acceptance: all 64 unit targets pass under Icarus -- 59
+testbenches plus the five generated-table drift checks. The R3
 reference helpers use task-local element counters and mask/shift assembly
 for every SEW; request handshakes are sampled before sequential state
 updates, and bounded waits keep a missing response from hanging the run.
