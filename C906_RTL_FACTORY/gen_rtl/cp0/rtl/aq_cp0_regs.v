@@ -540,6 +540,7 @@ wire             regs_csr_write_no_imm_ill;
 wire             regs_flush_clk;               
 wire             regs_flush_clk_en;            
 wire             regs_fs_off;                  
+wire             regs_vs_off;                  
 wire             regs_iui_csr_inv;             
 wire             regs_iui_mcins_stall;         
 wire             regs_iui_mcor_stall;          
@@ -970,10 +971,14 @@ assign regs_csr_imm[11:0]   = iui_regs_imm[11:0];
 assign regs_iui_trigger_mro   = regs_csr_imm[11:0] == TINFO;
 assign regs_iui_trigger_smode = regs_csr_imm[11:0] == SCONTEXT;
 
+// RVV 1.0: the vector CSRs are illegal while mstatus.VS is Off.
+assign regs_vs_off = (cp0_idu_vs[1:0] == 2'b00);
+
 // &CombBeg; @364
 always @( regs_ext_imm_inv
        or regs_smode
        or regs_fs_off
+       or regs_vs_off
        or rtu_yy_xx_dbgon
        or regs_csr_imm[11:0]
        or regs_ucnt_inv
@@ -1116,6 +1121,17 @@ begin
     FFLAGS,
     FRM,
     FCSR      : regs_imm_inv = regs_fs_off;
+
+//------ User Vector CSRs (RVV 1.0) ------
+// VSTART/VXSAT/VXRM/VCSR are read-write; VL/VTYPE/VLENB are read-only
+// and are protected against writes by the iui_csr_write_inv 11:10 rule.
+    VSTART,
+    VXSAT,
+    VXRM,
+    VCSR,
+    VL,
+    VTYPE,
+    VLENB     : regs_imm_inv = regs_vs_off;
 
 
 //-------- User Counter/Timers ---------

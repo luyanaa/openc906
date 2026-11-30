@@ -61,8 +61,11 @@ module aq_rvv_uop_map (
             6'h14: begin supported=1'b1; uop_op=A_ROR;  end
             6'h15: begin supported=1'b1; uop_op=A_ROL;  end
             6'h17: if (vm && (vs2 == 5'd0)) begin supported=1'b1; uop_op=A_MV; end
-            6'h18: begin supported=1'b1; uop_op=A_SLTU; end
-            6'h19: begin supported=1'b1; uop_op=A_SLT;  end
+            // 0x18 = vmseq and 0x19 = vmsne are mask-producing equality
+            // compares and are not implemented; they must trap rather
+            // than run as a less-than.  vmsltu/vmslt are 0x1a/0x1b.
+            6'h1a: begin supported=1'b1; uop_op=A_SLTU; end
+            6'h1b: begin supported=1'b1; uop_op=A_SLT;  end
             6'h25: begin supported=1'b1; uop_op=A_SLL;  end
             6'h28: begin supported=1'b1; uop_op=A_SRL;  end
             6'h29: begin supported=1'b1; uop_op=A_SRA;  end

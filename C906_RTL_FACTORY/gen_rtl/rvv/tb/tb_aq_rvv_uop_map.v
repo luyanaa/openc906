@@ -65,8 +65,10 @@ initial begin
     chk("vror.vv",  6'h14,1,5'd2,5'd3,5'd1,3'b000,1,5'd17);
     chk("vrol.vv",  6'h15,1,5'd2,5'd3,5'd1,3'b000,1,5'd16);
     chk("vmv.v.v",  6'h17,1,5'd0,5'd3,5'd1,3'b000,1,5'd15);
-    chk("vmsltu.vv",6'h18,1,5'd2,5'd3,5'd1,3'b000,1,5'd9);
-    chk("vmslt.vv", 6'h19,1,5'd2,5'd3,5'd1,3'b000,1,5'd8);
+    // RVV 1.0 encodes vmsltu at 0x1a and vmslt at 0x1b; 0x18/0x19 are
+    // vmseq/vmsne, which are mask equality compares and unimplemented.
+    chk("vmsltu.vv",6'h1a,1,5'd2,5'd3,5'd1,3'b000,1,5'd9);
+    chk("vmslt.vv", 6'h1b,1,5'd2,5'd3,5'd1,3'b000,1,5'd8);
     chk("vsll.vv",  6'h25,1,5'd2,5'd3,5'd1,3'b000,1,5'd5);
     chk("vsrl.vv",  6'h28,1,5'd2,5'd3,5'd1,3'b000,1,5'd6);
     chk("vsra.vv",  6'h29,1,5'd2,5'd3,5'd1,3'b000,1,5'd7);
@@ -87,7 +89,9 @@ initial begin
     chk("vadd.vi",  6'h00,1,5'd2,5'd3,5'd1,3'b011,0,5'd0);
     chk("vandn.vv", 6'h01,1,5'd2,5'd3,5'd1,3'b000,0,5'd0);
     chk("vmerge",   6'h17,0,5'd2,5'd3,5'd1,3'b000,0,5'd0);
-    chk("vmsle.vv", 6'h1a,1,5'd2,5'd3,5'd1,3'b000,0,5'd0);
+    chk("vmseq.vv", 6'h18,1,5'd2,5'd3,5'd1,3'b000,0,5'd0);
+    chk("vmsne.vv", 6'h19,1,5'd2,5'd3,5'd1,3'b000,0,5'd0);
+    chk("vmsleu.vv",6'h1c,1,5'd2,5'd3,5'd1,3'b000,0,5'd0);
     chk("vfadd.vv", 6'h00,1,5'd2,5'd3,5'd1,3'b001,0,5'd0);
     if (errors==0) $display("PASS: aq_rvv_uop_map (P2g-3b)");
     else $display("FAIL: aq_rvv_uop_map %0d errors", errors);

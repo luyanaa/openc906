@@ -64,6 +64,37 @@ initial begin
   check("e8 round rdn",64'h0000_0000_0000_0001,8'h0);
   vxrm=1;
   check("e8 round rne",64'h0000_0000_0000_0002,8'h0);
+
+  // Element-boundary and round-to-odd cases.  These are exactly the
+  // inputs the old pre-shift half-bias scheme got wrong: the bias was
+  // added inside the element width, so the carry out of the element was
+  // dropped (255>>1 RNU -> 0 instead of 128, 127>>1 SRA RNU -> -64
+  // instead of 64), and ROD cannot be expressed as a fixed pre-add.
+  sew=0; op=`RVV_ALU_SRL; rnd=1;
+  a=64'h0000_0000_0000_00ff; b=64'h0000_0000_0000_0001;
+  vxrm=0; check("e8 255>>1 rnu",64'h0000_0000_0000_0080,8'h0);
+  vxrm=2; check("e8 255>>1 rdn",64'h0000_0000_0000_007f,8'h0);
+  vxrm=3; check("e8 255>>1 rod",64'h0000_0000_0000_007f,8'h0);
+  a=64'h0000_0000_0000_0080; vxrm=3;
+  check("e8 128>>1 rod",64'h0000_0000_0000_0040,8'h0);
+  a=64'h0000_0000_0000_0081;
+  check("e8 129>>1 rod",64'h0000_0000_0000_0041,8'h0);
+  a=64'h0000_0000_0000_0005; b=64'h0000_0000_0000_0001;
+  check("e8 5>>1 rod",64'h0000_0000_0000_0003,8'h0);
+  a=64'h0000_0000_0000_0007; b=64'h0000_0000_0000_0002;
+  check("e8 7>>2 rod",64'h0000_0000_0000_0001,8'h0);
+  vxrm=1; a=64'h0000_0000_0000_0006;
+  check("e8 6>>2 rne",64'h0000_0000_0000_0002,8'h0);
+  a=64'h0000_0000_0000_0004;
+  check("e8 4>>2 rne",64'h0000_0000_0000_0001,8'h0);
+  // arithmetic right shift keeps the sign and still rounds the magnitude
+  op=`RVV_ALU_SRA; a=64'h0000_0000_0000_007f; b=64'h0000_0000_0000_0001;
+  vxrm=0; check("e8 127>>1 sra rnu",64'h0000_0000_0000_0040,8'h0);
+  a=64'h0000_0000_0000_0080;
+  check("e8 -128>>1 sra rnu",64'h0000_0000_0000_00c0,8'h0);
+  // e16 boundary
+  sew=1; op=`RVV_ALU_SRL; a=64'h0000_0000_0000_ffff; b=64'h0000_0000_0000_0001;
+  vxrm=0; check("e16 65535>>1 rnu",64'h0000_0000_0000_8000,8'h0);
   rnd=0;
 
   // source valid/byte enable: inactive bytes preserve src2

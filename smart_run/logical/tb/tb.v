@@ -434,6 +434,9 @@ initial begin
     $display("RVV_R3_PASS");
   end
   else begin
+  // P0-1: the R2 program reads vlenb (`csrr t1, vlenb`) and skips the
+  // final vector store unless it equals 16.  A trapped vector CSR read
+  // leaves vlenb = 0, so this signature check reports out0 = 0.
   if (`RVV_MEM.mem[16'h0400] === 64'h0000_0016_0000_000B &&
       `RVV_MEM.mem[16'h0401] === 64'h0000_002C_0000_0021 &&
       `CPU_TOP.x_aq_top_0.x_aq_core.cp0_idu_vs === 2'b11) begin

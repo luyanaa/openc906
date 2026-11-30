@@ -2227,7 +2227,7 @@ aq_cp0_top  x_aq_cp0_top (
   .rtu_cp0_vstart_vld           (rtu_cp0_vstart_vld          ),
   .rtu_cp0_vxsat                (rtu_cp0_vxsat               ),
   .rtu_cp0_vxsat_vld            (rtu_cp0_vxsat_vld           ),
-  .rvv_vstart_clear             (rvv_unit_inst_done          ),
+  .rvv_vstart_clear             (rvv_normal_complete         ),
   .rtu_yy_xx_dbgon              (rtu_yy_xx_dbgon             ),
   .rtu_yy_xx_expt_int           (rtu_yy_xx_expt_int          ),
   .rtu_yy_xx_expt_vec           (rtu_yy_xx_expt_vec          ),
@@ -2484,6 +2484,10 @@ wire                 rvv_mem_inst;
 wire                 rvv_mem_issue;
 wire                 rvv_mem_busy;
 wire                 rvv_mem_done;
+// RVV 1.0: vstart is cleared by any vector instruction that completes
+// normally, whether it executed in the arithmetic engine or the memory
+// unit (including the vl = 0 / vstart >= vl no-op cases).
+wire                 rvv_normal_complete = rvv_unit_inst_done || rvv_mem_done;
 wire                 rvv_mem_trap;
 wire                 rvv_issue_score_ok;
 wire [3:0]           rvv_ext_we;

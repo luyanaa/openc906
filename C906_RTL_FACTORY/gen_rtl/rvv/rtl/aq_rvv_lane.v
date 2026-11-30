@@ -38,16 +38,18 @@ module aq_rvv_lane(
     output reg [7:0]  sat_v,
     output reg        sat
 );
-    integer e, b;
+    integer e, b, k;
     reg [63:0] round_inc;
-    reg [63:0] round_src;
     reg [6:0]  shamt;
-    reg [63:0] elem_src;
     reg [63:0] elem_inc;
+    reg        elem_g;
+    reg        elem_s;
+    reg        elem_q0;
     reg        lt_e;
 
     wire [63:0] shift_result;
     wire [63:0] shift_src;
+    wire [63:0] round_result;
     wire [63:0] add_sum;
     wire [7:0]  add_cout;
     wire [7:0]  elem_lsb = (sew == 3'd0) ? 8'hff :
@@ -65,84 +67,111 @@ module aq_rvv_lane(
         .a(src0), .b(src1), .sew(sew), .sub(add_sub), .seed(add_seed),
         .sum(add_sum), .elem_cout(add_cout), .slice_cout());
 
-    // Rounding increment and rounded shift source.  For a right shift with
-    // rounding the increment is added before the shifter; the partitionable
-    // adder keeps the increment inside each element.
+    //------------------------------------------------------------------
+    // Rounding increment (RVV 1.0, applied AFTER the shift)
+    //
+    //   Q = X >> d        G = X[d-1]        S = |X[d-2:0]
+    //   RNU: G            RNE: G & (S | Q[0])
+    //   RDN: 0            ROD: ~Q[0] & (G | S)
+    //
+    // The previous implementation added a half-value bias to X inside the
+    // element width before shifting.  That lost the element carry-out, so
+    // u8 255>>1 RNU produced 0 instead of 128 and i8 127>>1 RNU produced -64
+    // instead of 64, and no fixed pre-add can express ROD at all.
+    //------------------------------------------------------------------
     always @(*) begin
         round_inc = 64'b0;
+        elem_inc  = 64'b0;
+        elem_g    = 1'b0;
+        elem_s    = 1'b0;
+        elem_q0   = 1'b0;
         if (round_en && ((op == `RVV_ALU_SRL) || (op == `RVV_ALU_SRA))) begin
             case (sew)
             3'd0: for (e = 0; e < 8; e = e + 1) begin
-                shamt = src1[e*8 +: 8] & 7;
-                elem_src = {56'b0, src0[e*8 +: 8]};
-                elem_inc = 64'b0;
+                shamt   = src1[e*8 +: 8] & 8'h7;
+                elem_g  = 1'b0;
+                elem_s  = 1'b0;
+                elem_q0 = shift_result[e*8];
                 if (shamt != 0) begin
-                    elem_inc = 64'd1 << (shamt - 1);
-                    case (vxrm)
-                    2'b00: ;
-                    2'b01: elem_inc = elem_inc - 1 + ((elem_src >> shamt) & 1);
-                    2'b10: elem_inc = 64'b0;
-                    2'b11: elem_inc = elem_inc - 1;
-                    endcase
+                    elem_g = src0[e*8 + shamt - 1];
+                    for (k = 0; k < 7; k = k + 1)
+                        if (k < shamt - 1) elem_s = elem_s | src0[e*8 + k];
                 end
+                case (vxrm)
+                2'b00: elem_inc = {63'b0, elem_g};
+                2'b01: elem_inc = {63'b0, elem_g & (elem_s | elem_q0)};
+                2'b10: elem_inc = 64'b0;
+                2'b11: elem_inc = {63'b0, (~elem_q0) & (elem_g | elem_s)};
+                endcase
                 round_inc[e*8 +: 8] = elem_inc[7:0];
             end
             3'd1: for (e = 0; e < 4; e = e + 1) begin
-                shamt = src1[e*16 +: 16] & 15;
-                elem_src = {48'b0, src0[e*16 +: 16]};
-                elem_inc = 64'b0;
+                shamt   = src1[e*16 +: 16] & 16'hf;
+                elem_g  = 1'b0;
+                elem_s  = 1'b0;
+                elem_q0 = shift_result[e*16];
                 if (shamt != 0) begin
-                    elem_inc = 64'd1 << (shamt - 1);
-                    case (vxrm)
-                    2'b00: ;
-                    2'b01: elem_inc = elem_inc - 1 + ((elem_src >> shamt) & 1);
-                    2'b10: elem_inc = 64'b0;
-                    2'b11: elem_inc = elem_inc - 1;
-                    endcase
+                    elem_g = src0[e*16 + shamt - 1];
+                    for (k = 0; k < 15; k = k + 1)
+                        if (k < shamt - 1) elem_s = elem_s | src0[e*16 + k];
                 end
+                case (vxrm)
+                2'b00: elem_inc = {63'b0, elem_g};
+                2'b01: elem_inc = {63'b0, elem_g & (elem_s | elem_q0)};
+                2'b10: elem_inc = 64'b0;
+                2'b11: elem_inc = {63'b0, (~elem_q0) & (elem_g | elem_s)};
+                endcase
                 round_inc[e*16 +: 16] = elem_inc[15:0];
             end
             3'd2: for (e = 0; e < 2; e = e + 1) begin
-                shamt = src1[e*32 +: 32] & 31;
-                elem_src = {32'b0, src0[e*32 +: 32]};
-                elem_inc = 64'b0;
+                shamt   = src1[e*32 +: 32] & 32'h1f;
+                elem_g  = 1'b0;
+                elem_s  = 1'b0;
+                elem_q0 = shift_result[e*32];
                 if (shamt != 0) begin
-                    elem_inc = 64'd1 << (shamt - 1);
-                    case (vxrm)
-                    2'b00: ;
-                    2'b01: elem_inc = elem_inc - 1 + ((elem_src >> shamt) & 1);
-                    2'b10: elem_inc = 64'b0;
-                    2'b11: elem_inc = elem_inc - 1;
-                    endcase
+                    elem_g = src0[e*32 + shamt - 1];
+                    for (k = 0; k < 31; k = k + 1)
+                        if (k < shamt - 1) elem_s = elem_s | src0[e*32 + k];
                 end
+                case (vxrm)
+                2'b00: elem_inc = {63'b0, elem_g};
+                2'b01: elem_inc = {63'b0, elem_g & (elem_s | elem_q0)};
+                2'b10: elem_inc = 64'b0;
+                2'b11: elem_inc = {63'b0, (~elem_q0) & (elem_g | elem_s)};
+                endcase
                 round_inc[e*32 +: 32] = elem_inc[31:0];
             end
             default: begin
-                shamt = src1[5:0];
-                elem_src = src0;
-                elem_inc = 64'b0;
+                shamt   = src1[5:0] & 6'h3f;
+                elem_g  = 1'b0;
+                elem_s  = 1'b0;
+                elem_q0 = shift_result[0];
                 if (shamt != 0) begin
-                    elem_inc = 64'd1 << (shamt - 1);
-                    case (vxrm)
-                    2'b00: ;
-                    2'b01: elem_inc = elem_inc - 1 + ((elem_src >> shamt) & 1);
-                    2'b10: elem_inc = 64'b0;
-                    2'b11: elem_inc = elem_inc - 1;
-                    endcase
+                    elem_g = src0[shamt - 1];
+                    for (k = 0; k < 63; k = k + 1)
+                        if (k < shamt - 1) elem_s = elem_s | src0[k];
                 end
+                case (vxrm)
+                2'b00: elem_inc = {63'b0, elem_g};
+                2'b01: elem_inc = {63'b0, elem_g & (elem_s | elem_q0)};
+                2'b10: elem_inc = 64'b0;
+                2'b11: elem_inc = {63'b0, (~elem_q0) & (elem_g | elem_s)};
+                endcase
                 round_inc = elem_inc;
             end
             endcase
         end
     end
 
-    aq_rvv_adder64 u_round(
-        .a(src0), .b(round_inc), .sew(sew), .sub(1'b0), .seed(8'b0),
-        .sum(round_src), .elem_cout(), .slice_cout());
+    // The shifter always sees the raw source: rounding is a post-shift add.
+    assign shift_src = src0;
 
-    assign shift_src = (round_en &&
-                        ((op == `RVV_ALU_SRL) || (op == `RVV_ALU_SRA)))
-                       ? round_src : src0;
+    // The rounded result is Q + increment.  elem_cout is deliberately left
+    // open: it becomes the saturation / vxsat source once the fixed-point
+    // shifting forms (vssrl/vssra/vnclip) are mapped.
+    aq_rvv_adder64 u_round(
+        .a(shift_result), .b(round_inc), .sew(sew), .sub(1'b0), .seed(8'b0),
+        .sum(round_result), .elem_cout(), .slice_cout());
 
     aq_rvv_shifter u_shifter (
         .sew      (sew),
@@ -180,8 +209,11 @@ module aq_rvv_lane(
         //--------------------------------------------------------------
         // shifts: the amount is the low bits of each element
         //--------------------------------------------------------------
-        `RVV_ALU_SLL, `RVV_ALU_SRL, `RVV_ALU_SRA,
-        `RVV_ALU_ROL, `RVV_ALU_ROR,
+        // Rounding only applies to the right shifts; the increment is a
+        // post-shift add, so the rounded value comes from u_round.
+        `RVV_ALU_SRL, `RVV_ALU_SRA:
+            result = round_en ? round_result : shift_result;
+        `RVV_ALU_SLL, `RVV_ALU_ROL, `RVV_ALU_ROR,
         `RVV_ALU_BSLL, `RVV_ALU_BSRL,
         `RVV_ALU_SLIDE1UP, `RVV_ALU_SLIDE1DOWN:
             result = shift_result;
