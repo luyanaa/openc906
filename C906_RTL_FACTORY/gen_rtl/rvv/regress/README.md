@@ -459,12 +459,23 @@ Two more corrections, both from the data:
   for the vector unit" for the right reason; the script says so rather than
   silently scoring them.
 
-What a legality oracle cannot see is which *register* an operand role maps to.
-`vrgatherei16.vv` takes its index in vs2, and an earlier note claimed the
-decoder analysed the index group on vs1 instead.  That would be invisible to a
-sweep over (form, funct6, vm, vs1) -- the encoding is legal either way.  It
-needs a directed assertion on the decoder's operand-role outputs, and that is
-outstanding.
+What a legality oracle cannot see is which *register* an operand role maps to,
+so operand roles need directed tests instead.  One was reported wrong and is
+not: `vrgatherei16.vv` takes its 16-bit index in **vs1** and its data in vs2,
+which is what `deps/riscv-vector-tests` states outright in
+`generator/insn_vdvs2vs1vm.go` ("vrgatherei16 reads vs1 (16-bit indices) and
+vs2 (SEW data)") and what the RTL does with `i_log2 = lmul + 4 - sew`.  The
+claim that the index was analysed on the wrong register was inverted.
+
+`tb_aq_rvv_decd` now pins it with cases that a vs2-indexed implementation fails
+rather than with a restatement: at e8/m1 the index group is two registers, so
+an index on vs1 forces vs1 even and leaves vs2 free, while an index on vs2
+would do the opposite.  Swapping `i_align`/`i_range` to vs2 by hand makes
+exactly the discriminating case fail, so the assertions are not vacuous.  A
+second case pins the 16-bit EEW independently of SEW (at e32/m1 the index group
+falls below one register and carries no alignment requirement), and a third
+keeps plain `vrgather.vv` on SEW/LMUL indexing so the special case cannot leak
+across the two instructions.
 
 What remains open is 348 under-accepts in 13 spaces, ratcheted so it cannot
 grow: `vmv.v.v`/`vmv.v.i`/`vmv.v.x` at `OPIVV`/`OPIVI`/`OPIVX` funct6 `0x17`,

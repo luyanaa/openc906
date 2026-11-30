@@ -740,6 +740,53 @@ initial begin
     $display("NOTE: %0d legal vector encodings are decoded but not executable",
              x_lns);
 
+    //------------------------------------------------------------------
+    // Gather operand roles (vrgatherei16.vv)
+    //
+    // A review claimed the decoder analysed the gather-16 index group on the
+    // wrong register.  It does not: the index is vs1 with a 16-bit EEW, which
+    // is what deps/riscv-vector-tests says in generator/insn_vdvs2vs1vm.go
+    // ("vrgatherei16 reads vs1 (16-bit indices) and vs2 (SEW data)") and what
+    // the RTL does through i_log2 = lmul + 4 - sew.  Pinning it here rather
+    // than re-arguing it later, with cases chosen so that a vs2-indexed
+    // implementation fails: at e8/m1 the index group is two registers, so an
+    // index on vs1 forces vs1 even and leaves vs2 free, and an index on vs2
+    // would do the opposite.
+    //------------------------------------------------------------------
+    setv(3'd0, 3'd0, 7'd0);              // e8, m1: i_log2 = 0 + 4 - 3 = 1
+    inst = opv(3'b000, 6'h0e, 1'b1, 5'd1, 5'd4, 5'd8);
+    #1;
+    if (ill) begin
+        $display("FAIL gather16: indexed on vs1 with vs1 even/vs2 odd must be legal (form=%b vm=%b)",
+                 inst[14:12], inst[25]);
+        errors = errors + 1;
+    end
+    inst = opv(3'b000, 6'h0e, 1'b1, 5'd1, 5'd5, 5'd8);
+    #1;
+    if (!ill) begin
+        $display("FAIL gather16: vs1 odd is misaligned for a 2-register index group, must be illegal");
+        errors = errors + 1;
+    end
+
+    // the 16-bit index EEW holds regardless of SEW, so at e32/m1 the index
+    // group is half a register and imposes no alignment at all
+    setv(3'd2, 3'd0, 7'd0);              // e32, m1: i_log2 = 0 + 4 - 5 = -1
+    inst = opv(3'b000, 6'h0e, 1'b1, 5'd1, 5'd5, 5'd8);
+    #1;
+    if (ill) begin
+        $display("FAIL gather16: at e32 the 16-bit index group is below one register and unconstrained");
+        errors = errors + 1;
+    end
+
+    // plain vrgather keeps SEW/LMUL indexing, so the same odd vs1 is fine
+    setv(3'd0, 3'd0, 7'd0);
+    inst = opv(3'b000, 6'h0c, 1'b1, 5'd1, 5'd5, 5'd8);
+    #1;
+    if (ill) begin
+        $display("FAIL vrgather: vs1 indexing must follow SEW/LMUL, not the 16-bit rule");
+        errors = errors + 1;
+    end
+
     if (errors == 0) $display("PASS: aq_rvv_decd directed tests");
     else             $display("FAIL: %0d checks failed", errors);
     $finish;
