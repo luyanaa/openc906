@@ -428,6 +428,44 @@ selectors are `0-3`, `6-12`, `14-23`, and the decoder's three width classes
 cover exactly those.  The earlier claim that six of them were misplaced does
 not survive the oracle.
 
+#### The load/store oracle
+
+`rvv/isa/gen_rvv_mem.py` does the same job for the vector load/store opcodes,
+over 5120 encodings: is_store x mop x lumop x width x nf x mew x vm.  The
+decoder's memory legality is set-theoretic in a way the arithmetic space is
+not -- whole-register forms restrict nf to the register counts that exist, mask
+forms forbid the masked encoding, indexed forms put a register where lumop
+would otherwise be -- so a table read out of a disassembler is worth more here
+than anywhere else.
+
+It found one real gap: `nreg_ok`, which rejects whole-register accesses whose
+nf field spells a register count that does not exist, was only feeding the
+alignment check.  That is the wrong bin -- an nf of 3 is not a misaligned
+encoding, it is an encoding that does not exist -- and it is now part of
+`vec_op_legal`, where the oracle can see it.  With that moved, the decoder's
+memory legality matches the ISA exactly: 0 over-accept and 0 under-accept over
+all 5120 keys.
+
+Two more corrections, both from the data:
+
+* Whole-register loads with a non-zero width are **not** reserved.
+  `vl1re16.v`, `vl1re32.v` and `vl1re64.v` are real instructions, so requiring
+  width 000 on the load side would have been an under-accept, not the missing
+  check an earlier note claimed.  Only the store form restricts width.
+
+* The `width` field's 010 and 011 are not vector widths at all -- they are the
+  scalar `flw`/`fld` sharing the opcode.  The oracle records nothing for those
+  encodings and the vector decoder claims nothing, so they agree at "illegal
+  for the vector unit" for the right reason; the script says so rather than
+  silently scoring them.
+
+What a legality oracle cannot see is which *register* an operand role maps to.
+`vrgatherei16.vv` takes its index in vs2, and an earlier note claimed the
+decoder analysed the index group on vs1 instead.  That would be invisible to a
+sweep over (form, funct6, vm, vs1) -- the encoding is legal either way.  It
+needs a directed assertion on the decoder's operand-role outputs, and that is
+outstanding.
+
 What remains open is 348 under-accepts in 13 spaces, ratcheted so it cannot
 grow: `vmv.v.v`/`vmv.v.i`/`vmv.v.x` at `OPIVV`/`OPIVI`/`OPIVX` funct6 `0x17`,
 `vid.v` at `OPMVV` `0x14` `vs1=17`, `vcpop.m`/`vfirst.m`, `vfmv.f.s`,

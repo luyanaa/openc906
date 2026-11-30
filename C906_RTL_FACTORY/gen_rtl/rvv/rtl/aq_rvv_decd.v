@@ -1336,7 +1336,10 @@ assign vec_illegal = vld_r && !(op_legal_r && vm_chk_r && vstart_chk_r &&
 // indices; mixing all of it into one verdict is what let a table entry that gave
 // vmseq the wrong operation hide behind an unrelated check.  The legality
 // oracle test compares this against the ratified ISA.
-assign vec_op_legal = op_legal_r && vm_chk_r;
+// nreg_ok belongs here rather than with the alignment checks: the nf field of a
+// whole-register access spells the register count, so an nf of 3 is not a
+// misaligned encoding, it is an encoding that does not exist.
+assign vec_op_legal = op_legal_r && vm_chk_r && nreg_ok;
 assign vec_grp     = grp_r;
 assign vec_eu      = eu_r;
 assign vec_func    = func_r;
