@@ -2,7 +2,7 @@
 `include "aq_rvv_cfig.h"
 
 module tb_aq_rvv_lane;
-reg [2:0] sew; reg [4:0] op;
+reg [2:0] sew; reg [5:0] op;
 reg [63:0] a,b,c,slide; reg [7:0] mask;
 reg [7:0] s0v,s1v,s2v,ben; reg [1:0] vxrm; reg rnd;
 wire [63:0] r; wire [7:0] cm,cy,ov,sv; wire sat;
@@ -185,6 +185,70 @@ initial begin
   op=`RVV_ALU_SEQ;
   a=64'hdead_beef_0000_0000; b=64'hdead_beef_0000_0000;
   check("e64 seq",64'h0,8'h01);
+
+  //------------------------------------------------------------------
+  // fixed-point saturating add/sub
+  //
+  // The clamp reuses the adder's element carry (unsigned) and sign test
+  // (signed), so each case is chosen to fail if the wrong one is used, if the
+  // clamp direction follows the *result* instead of the first operand, or if
+  // the saturating flag is raised on an operation that stayed in range.
+  //------------------------------------------------------------------
+  sew=0; op=`RVV_ALU_SADDU;
+  a=64'hf0f0_f0f0_f0f0_f0f0; b=64'h2020_2020_2020_2020;
+  check("e8 saddu carries",64'hffff_ffff_ffff_ffff,8'h0);
+  if (sv!==8'hff || sat!==1'b1) begin $display("FAIL e8 saddu sat_v=%h sat=%b",sv,sat); errors=errors+1; end
+  a=64'h0101_0101_0101_0101; b=64'h0101_0101_0101_0101;
+  check("e8 saddu in range",64'h0202_0202_0202_0202,8'h0);
+  if (sv!==8'h00 || sat!==1'b0) begin $display("FAIL e8 saddu clean sat_v=%h",sv); errors=errors+1; end
+
+  op=`RVV_ALU_SADD;
+  a=64'h7f7f_7f7f_7f7f_7f7f; b=64'h0101_0101_0101_0101;
+  check("e8 sadd positive overflow clamps to max",64'h7f7f_7f7f_7f7f_7f7f,8'h0);
+  if (sv!==8'hff || sat!==1'b1) begin $display("FAIL e8 sadd max sat_v=%h",sv); errors=errors+1; end
+  a=64'h8080_8080_8080_8080; b=64'hffff_ffff_ffff_ffff;
+  check("e8 sadd negative overflow clamps to min",64'h8080_8080_8080_8080,8'h0);
+  a=64'h1010_1010_1010_1010; b=64'h2020_2020_2020_2020;
+  check("e8 sadd in range",64'h3030_3030_3030_3030,8'h0);
+  if (sv!==8'h00 || sat!==1'b0) begin $display("FAIL e8 sadd clean sat_v=%h",sv); errors=errors+1; end
+
+  op=`RVV_ALU_SSUBU;
+  a=64'h0101_0101_0101_0101; b=64'h0202_0202_0202_0202;
+  check("e8 ssubu borrow clamps to zero",64'h0,8'h0);
+  if (sv!==8'hff || sat!==1'b1) begin $display("FAIL e8 ssubu sat_v=%h",sv); errors=errors+1; end
+  a=64'h2020_2020_2020_2020; b=64'h1010_1010_1010_1010;
+  check("e8 ssubu in range",64'h1010_1010_1010_1010,8'h0);
+
+  op=`RVV_ALU_SSUB;
+  a=64'h8080_8080_8080_8080; b=64'h0101_0101_0101_0101;
+  check("e8 ssub negative overflow clamps to min",64'h8080_8080_8080_8080,8'h0);
+  if (sv!==8'hff || sat!==1'b1) begin $display("FAIL e8 ssub sat_v=%h",sv); errors=errors+1; end
+  a=64'h7f7f_7f7f_7f7f_7f7f; b=64'hffff_ffff_ffff_ffff;
+  check("e8 ssub positive overflow clamps to max",64'h7f7f_7f7f_7f7f_7f7f,8'h0);
+  a=64'h1010_1010_1010_1010; b=64'h0505_0505_0505_0505;
+  check("e8 ssub in range",64'h0b0b_0b0b_0b0b_0b0b,8'h0);
+  if (sv!==8'h00 || sat!==1'b0) begin $display("FAIL e8 ssub clean sat_v=%h",sv); errors=errors+1; end
+
+  // e16 and e32 boundaries, so a SEW-partition mistake shows up
+  sew=1; op=`RVV_ALU_SADD;
+  a=64'h7fff_7fff_7fff_7fff; b=64'h0001_0001_0001_0001;
+  check("e16 sadd max",64'h7fff_7fff_7fff_7fff,8'h0);
+  sew=2; op=`RVV_ALU_SADD;
+  a=64'h8000_0000_8000_0000; b=64'hffff_ffff_ffff_ffff;
+  check("e32 sadd min",64'h8000_0000_8000_0000,8'h0);
+
+  // e64: the clamp value is the whole register
+  sew=3; op=`RVV_ALU_SADDU;
+  a=64'hffff_ffff_ffff_ffff; b=64'h0000_0000_0000_0001;
+  check("e64 saddu saturates",64'hffff_ffff_ffff_ffff,8'h0);
+  if (sat!==1'b1) begin $display("FAIL e64 saddu sat"); errors=errors+1; end
+  op=`RVV_ALU_SADD;
+  a=64'h8000_0000_0000_0000; b=64'hffff_ffff_ffff_ffff;
+  check("e64 sadd min",64'h8000_0000_0000_0000,8'h0);
+  op=`RVV_ALU_SSUBU;
+  a=64'h0000_0000_0000_0000; b=64'h0000_0000_0000_0001;
+  check("e64 ssubu zero",64'h0,8'h0);
+  if (sv!==8'h01 || sat!==1'b1) begin $display("FAIL e64 ssubu sat_v=%h sat=%b",sv,sat); errors=errors+1; end
 
   if (errors==0) $display("PASS: aq_rvv_lane R1 adder/flags/round/valid/byte-enable");
   else $display("FAIL: aq_rvv_lane %0d errors",errors);

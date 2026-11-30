@@ -100,8 +100,18 @@ initial begin
     chk("vmsle.vv", 6'h1d,1,5'd2,5'd3,5'd1,3'b000,1,5'd25);
     chk("vmsgtu.vx",6'h1e,1,5'd2,5'd3,5'd1,3'b100,1,5'd28);
     chk("vmsgt.vx", 6'h1f,1,5'd2,5'd3,5'd1,3'b100,1,5'd27);
-    // vsaddu is still unimplemented and must stay unsupported
-    chk("vsaddu.vv",6'h20,1,5'd2,5'd3,5'd1,3'b000,0,5'd0);
+    // saturating add/sub: one opcode per instruction, shared by the operand
+    // forms, with the clamp itself done in the lane
+    chk("vsaddu.vv",6'h20,1,5'd2,5'd3,5'd1,3'b000,1,6'd44);
+    chk("vsadd.vv", 6'h21,1,5'd2,5'd3,5'd1,3'b000,1,6'd45);
+    chk("vssubu.vv",6'h22,1,5'd2,5'd3,5'd1,3'b000,1,6'd46);
+    chk("vssub.vv", 6'h23,1,5'd2,5'd3,5'd1,3'b000,1,6'd47);
+    chk("vsaddu.vx",6'h20,1,5'd2,5'd3,5'd1,3'b100,1,6'd44);
+    chk("vsaddu.vi",6'h20,1,5'd2,5'd3,5'd1,3'b011,1,6'd44);
+    chk("vssub.vx", 6'h23,1,5'd2,5'd3,5'd1,3'b100,1,6'd47);
+    // vsmul is still unimplemented and must stay unsupported: a legal
+    // encoding the table deliberately has no uop for
+    chk("vsmul.vv", 6'h27,1,5'd2,5'd3,5'd1,3'b000,0,5'd0);
     chk("vfadd.vv", 6'h00,1,5'd2,5'd3,5'd1,3'b001,0,5'd0);
     if (errors==0) $display("PASS: aq_rvv_uop_map (P2g-3b)");
     else $display("FAIL: aq_rvv_uop_map %0d errors", errors);

@@ -867,7 +867,9 @@ Three things came out of doing it rather than describing it.
   its example of "an OPIVX form with no uop must trap".  Implementing vmseq made
   that assertion fail, which is the guard working: the property under test is
   that an unimplemented scalar form traps, not that this particular encoding
-  does.  Both moved to vsaddu.vx, which is still unimplemented.
+  does.  Both moved to vsaddu.vx, which was unimplemented at the time; it has
+  since been implemented too, so the guard lives on vwsll.vx now -- see the
+  fixed-point section below.
 * A masked compare **may** name v0 as its destination.  Assumed illegal and
   written as an assertion; spike runs `vmseq.vv v0, v8, v9, v0.t` without
   complaint, because masked-off elements of a mask destination are undisturbed
@@ -895,10 +897,116 @@ count, which is enough to read the remaining coverage off the log:
 counts 4 encodes and a selector space fewer.
 
 The note itself went from 789 encodings to 725, and the six compares are the
-whole of that difference: 16 (form, funct6) rows x 4 encodes-per-row.  Folded
+whole of that difference: 16 (form, funct6) rows x 4 encodes-per-row.  It is
+685 after the saturating family, in the fixed-point section below.  Folded
 fixed-point (vsadd/vsaddu/vssub/vssubu/vsmul/vssrl/vssra/vnclip/vnclipu), the
 carry family (vadc/vmadc/vsbc/vmsbc), reductions, permutes and all of FP are
 still in the list, and each of them needs arithmetic the lane does not have yet.
+
+### Fixed-point: the saturating add/sub family
+
+vsaddu, vsadd, vssubu and vssub were the cheapest quadrant of the fixed-point
+group, and the only one that needs no new arithmetic at all: saturation is a
+clamp on a sum the lane already computes.  The existing adder produces each
+element's sum and an element carry, so
+
+* unsigned add saturates exactly when the element carries out,
+* unsigned subtract saturates exactly when it borrows, which is `~carry` of
+  `a - b`,
+* signed add overflows when both operands share a sign and the sum's sign
+  differs, and signed subtract when they differ and the sum's sign follows the
+  subtrahend.
+
+so the clamp is one comparator-free `case` over `add_cout[e]`, the result's sign
+bit and `add_a`'s sign bit per SEW, choosing all-ones, all-zeros, or the signed
+min/max literal.  The four opcodes cost the lane a 6-bit `sat_e` register and
+one `case`; they cost aq_rvv_alu and aq_rvv_math_engine nothing but the range
+statement (`op_in_range`), which is the part that fails silently if forgotten --
+an omitted code makes the lane add where it should compare.
+
+**The opcode space forced a width change.**  The 5-bit ALU opcode could not
+hold four more codes: 0..19 are the original ALU operations, 20..28 are taken by
+the mask compares added last round, and 29..31 are all that is left.  So the
+saturating family sits at 44..47, immediately after the MDU range (32..43), and
+`op` became 6 bits from `aq_rvv_lane` through `aq_rvv_alu` to the engine
+instantiation.  That width change reached the generator, and the generator had
+a latent bug: `op_expr()` assembled every opcode with a literal `{1'b0, ...}`,
+which was correct only while every macro was 5 bits wide.  Widening the macros
+made it drop the high bit -- the supported flag -- so the whole table read as
+"no uop" and every vector instruction in the integrated tests became an illegal
+instruction trap.  `read_cfig()` now returns each macro's declared width and
+`op_expr()` zero-extends to 6 bits instead of assuming it.
+
+**vxsat finally has a source.**  D9 in the earlier control-plane review noted
+that the sticky saturation flag could never become 1: the CSR existed, the
+engine had no way to report a saturation, and `vxsat_we` was only driven by
+software writes that all trapped.  The last of those was fixed when the vector
+CSRs were made reachable (they are now in the CSR legality table, gated on
+`mstatus.VS`), so software writes work; this round adds the hardware side.
+The lane raises `sat_v` per element, the engine accumulates it into `sat_seen`
+while the instruction runs and reports it as `vxsat_set` in the same cycle as
+`done`, dispatch forwards it as `uop_vxsat_set` only when `run` is set, `done_r`
+is not yet set and there is no exception, and aq_rvv_csr ORs it into the flag --
+so a same-cycle software write cannot clear a hardware saturation.  A flushed
+instruction reports nothing, which is what the new engine test checks.
+
+Two things about that path were wrong on the first attempt and only the
+core-facing test caught them, which is the argument for asserting at the
+boundary rather than inside the block that owns the signal:
+
+* aq_rvv_dispatch connected the engine's report pin to the shell's *own*
+  output (`vxsat_set(uop_vxsat_set)` with `uop_vxsat_set` reading that same
+  pin) instead of to an intermediate wire.  That is a combinational loop that
+  simulates without complaint and reports nothing; the unit tests on the
+  engine and on the wrapper both passed while the flag was dead.
+* the engine raises the report in the cycle its own done is high, which is a
+  cycle before the shell presents `uop_done`, and two before the core-facing
+  `inst_done` (the wrapper registers it).  Forwarding the pin combinationally
+  would have pulsed the flag a cycle early and needed a `!done_r` guard to
+  stop it re-reporting.  The shell now latches it and presents it with
+  `uop_done`, and the test watches the flag across the whole instruction
+  rather than sampling at `inst_done`, so the off-by-a-cycle is stated rather
+  than papered over.
+
+What is still missing from the family, and why it is not a rounding question:
+vsmul, vssrl, vssra, vnclip and vnclipu need the rounded shift that R1 already
+built (guard/sticky from the shifter, segmented incrementer), so they are the
+next four opcodes rather than another clamp.  vaadd/vasub need the same rounded
+shift with a different increment rule.
+
+Directed tests were added at four levels, and the two guards that had been
+standing in for "unimplemented scalar form" had to move again:
+
+| level | what is pinned |
+|---|---|
+| aq_rvv_lane | every saturation boundary per SEW: carry/borrow, signed pos/neg overflow, and the in-range case that must not clamp |
+| aq_rvv_math_engine | the four clamps read back through the RF, the reporting cycle of `vxsat_set`, and that a flushed instruction does not raise it |
+| aq_rvv_decd | the three legal forms, plus OPIVI 0x22/0x23 as reserved, with `EU_VALU` and the uop fields |
+| aq_rvv_uop_map, aq_rvv_isa_tbl | the four opcodes and their place in the engine's executable range |
+
+The trap guard in tb_aq_rvv_p2g_top and tb_aq_rvv_p2g_core_if moved from
+vsaddu.vx to vwsll.vx (funct6 0x35, widening shift).  That is the third time the
+same assertion has had to move -- vmseq.vx, then vsaddu.vx, now this -- and it
+is worth naming as a pattern: "a legal encoding with no uop must trap" is a
+property that has to be re-pointed at whatever is still unimplemented, so the
+example is a moving target by construction and its comment records the chain.
+
+With the saturating family executable, the decode harness's work list drops
+from 191 (form, funct6) rows / 725 encodings to 181 / 685:
+
+| family | legal-but-unexecuted rows | encodings |
+|---|---|---|
+| OPIVV (form 0) | 18 | 66 |
+| OPFVV (form 1) | 37 | 148 |
+| OPMVV (form 2) | 36 | 126 |
+| OPIVI (form 3) | 13 | 49 |
+| OPIVX (form 4) | 17 | 63 |
+| OPFVF (form 5) | 38 | 148 |
+| OPMVX (form 6) | 22 | 85 |
+
+Ten rows and forty encodings, and ten is exactly four OPIVV rows (the four
+instructions), four OPIVX rows (the two adds and the two subtracts) and two
+OPIVI rows (the adds only, since the subtracts have no immediate form).
 
 ### The same model, checked against qemu
 

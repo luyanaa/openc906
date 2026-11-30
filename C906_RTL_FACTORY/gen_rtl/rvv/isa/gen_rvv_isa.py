@@ -75,11 +75,19 @@ def read_tbl():
 
 
 def read_cfig():
+    """macro -> (declared width, value).
+
+    The width is kept because the generated concatenation has to pad to the
+    operation field's six bits: a 5-bit macro concatenated without padding puts
+    the supported bit in the wrong place, and a 6-bit macro padded anyway loses
+    it.  Both mistakes produce a table that looks plausible and rejects
+    everything, which is why the width is read rather than assumed.
+    """
     vals = {}
     for line in open(CFIG):
         m = re.match(r"`define\s+(RVV_(?:ALU|MDU)_\w+)\s+(\d+)'d(\d+)", line)
         if m:
-            vals[m.group(1)] = int(m.group(3))
+            vals[m.group(1)] = (int(m.group(2)), int(m.group(3)))
     if not vals:
         raise Bad("no RVV_ALU_*/RVV_MDU_* found in %s" % CFIG)
     return vals
@@ -222,11 +230,19 @@ def read_enc():
 
 
 # ---------------------------------------------------------------- emit
+OP_W = 6
+
+
 def op_expr(uop):
-    # 7-bit {supported, uop_op}; ALU macros are 5-bit so they are zero-extended
-    if uop.startswith("RVV_ALU_"):
-        return "{1'b1, {1'b0, `%s}}" % uop
-    return "{1'b1, `%s}" % uop
+    """7-bit {supported, uop_op} with the operation padded to six bits."""
+    width = CFIG_CACHE[uop][0]
+    pad = OP_W - width
+    if pad < 0:
+        raise Bad("%s is %d bits wide, the operation field is %d"
+                  % (uop, width, OP_W))
+    if pad == 0:
+        return "{1'b1, `%s}" % uop
+    return "{1'b1, {%d{1'b0}}, `%s}" % (pad, uop)
 
 
 def check_semantics(rows):
@@ -381,7 +397,7 @@ def emit(entries, mc_note):
           % (i, format(FORM_FUNCT3[form], "03b"), f6,
              "1'b1" if vm == "1" else "1'b0",
              "5'd0" if guard == "vs2=0" else "5'd2",
-             ("{1'b0, `%s}" % uop) if uop.startswith("RVV_ALU_") else "`%s" % uop,
+             op_expr(uop).replace("{1'b1, ", "").rstrip("}"),
              mn))
     a("        default: ;")
     a("        endcase")

@@ -49,6 +49,9 @@ module aq_rvv_math_engine #(
     output               start_ready,
     output               busy,
     output               done,
+    // any element of this instruction saturated; sticky at the architectural
+    // level, so it is reported once, with done, and never per beat
+    output               vxsat_set,
     output               exc,
     output     [1:0]     exc_code,
     // external RF load/inspect (temporary P4 VLSU stand-in)
@@ -101,6 +104,7 @@ module aq_rvv_math_engine #(
     // boundary, so slide1 must trap until it does.
     wire op_in_range = (op <= `RVV_ALU_BSRL) || (op == `RVV_ALU_RSUB) ||
                        (op >= `RVV_ALU_SEQ && op <= `RVV_ALU_SGTU) ||
+                       (op >= `RVV_ALU_SADDU && op <= `RVV_ALU_SSUB) ||
                        (op >= `RVV_MDU_MUL && op <= `RVV_MDU_REM);
     wire op_unsupported = !op_in_range;
     // every mask-destination compare writes only vd's LSBs, so each of them
@@ -263,7 +267,7 @@ module aq_rvv_math_engine #(
     wire [7:0]  alu_carry, alu_ovf, alu_sat_v;
     wire        alu_sat;
     aq_rvv_alu #(.LANES(1)) alu(
-        .sew(sew_r), .op(op_r[4:0]), .src0(op_a), .src1(alu_src1), .src2(op_c),
+        .sew(sew_r), .op(op_r), .src0(op_a), .src1(alu_src1), .src2(op_c),
         .slide_src(64'b0), .mask(q0_active),
         .src0_vld(active_bytes_v), .src1_vld(active_bytes_v),
         .src2_vld(active_bytes_v), .byte_en(active_bytes_v),
@@ -404,6 +408,13 @@ module aq_rvv_math_engine #(
     end
 
     wire finish = (state == 1'b1) && all_issued && ((q_count - pop) == 2'd0) && !push;
+
+    // vxsat is a sticky architectural bit: the instruction contributes one
+    // event, not one per saturating element and not one per beat.  The
+    // accumulator is cleared when the instruction starts and reported with
+    // done, so a flushed instruction updates nothing.
+    reg  sat_seen;
+    assign vxsat_set = done_r && sat_seen;
     assign start_ready = (state == 1'b0) && bs_start_ready && res_issue_ok;
     assign busy = (state == 1'b1) || bs_busy;
     assign done = done_r;
@@ -415,12 +426,14 @@ module aq_rvv_math_engine #(
             state <= 1'b0; q_count <= 2'd0; q0 <= {QW{1'b0}}; q1 <= {QW{1'b0}};
             q0_issued <= 1'b0; q1_issued <= 1'b0; all_issued <= 1'b0;
             done_r <= 1'b0; exc_r <= 1'b0; exc_code_r <= 2'd0;
+            sat_seen <= 1'b0;
             op_r <= 6'd0; sew_r <= 3'd0; is_cmp_r <= 1'b0;
             scalar_en_r <= 1'b0; scalar_r <= 64'b0; mdu_pending <= 1'b0;
         end else if (flush) begin
             state <= 1'b0; q_count <= 2'd0; q0 <= {QW{1'b0}}; q1 <= {QW{1'b0}};
             q0_issued <= 1'b0; q1_issued <= 1'b0; all_issued <= 1'b0;
             done_r <= 1'b0; exc_r <= 1'b0; exc_code_r <= 2'd0;
+            sat_seen <= 1'b0;
             mdu_pending <= 1'b0;
         end else begin
             exc_r <= 1'b0; exc_code_r <= 2'd0;
@@ -438,6 +451,7 @@ module aq_rvv_math_engine #(
                         q_count <= 2'd0; q0 <= {QW{1'b0}}; q1 <= {QW{1'b0}};
                         q0_issued <= 1'b0; q1_issued <= 1'b0;
                         all_issued <= 1'b0;
+                        sat_seen <= 1'b0;
                     end else begin
                         exc_r <= 1'b1; exc_code_r <= 2'd3;
                     end
@@ -445,6 +459,7 @@ module aq_rvv_math_engine #(
             end else begin
                 if (start) begin exc_r <= 1'b1; exc_code_r <= 2'd2; end
                 if (bs_done) all_issued <= 1'b1;
+                if (pop && !flush && alu_sat) sat_seen <= 1'b1;
                 q0 <= n0; q1 <= n1; q0_issued <= n0i; q1_issued <= n1i;
                 q_count <= ncount;
                 if (finish) begin

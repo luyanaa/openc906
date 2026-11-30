@@ -19,7 +19,7 @@
 
 module aq_rvv_lane(
     input  [2:0]  sew,          // 0=e8, 1=e16, 2=e32, 3=e64
-    input  [4:0]  op,
+    input  [5:0]  op,           // 6 bits: the ALU block ends at 28, the MDU at 32..43
     input  [63:0] src0,
     input  [63:0] src1,
     input  [63:0] src2,         // vd: merge/accumulator input
@@ -42,6 +42,7 @@ module aq_rvv_lane(
     reg [7:0]  q0_e;            // Q[0] per element, for RNE and ROD
     reg [7:0]  inc_e;           // decide +1 per element, not a 64-bit vector
     reg        lt_e;
+    reg        sat_e;           // this element left its range
 
     wire [63:0] shift_result;
     wire [63:0] shift_src;
@@ -52,6 +53,11 @@ module aq_rvv_lane(
                            (sew == 3'd1) ? 8'h0f :
                            (sew == 3'd2) ? 8'h03 : 8'h01;
     wire        is_sub  = (op == `RVV_ALU_SUB);
+    // saturating add/sub read the adder as an adder or a subtractor and then
+    // clamp, so they join add_sub below rather than the compare group
+    wire        is_sat_u = (op == `RVV_ALU_SADDU) || (op == `RVV_ALU_SSUBU);
+    wire        is_sat_s = (op == `RVV_ALU_SADD)  || (op == `RVV_ALU_SSUB);
+    wire        is_sat   = is_sat_u || is_sat_s;
     // Every op that reads the adder as a *subtractor*: the min/max select, the
     // two less-than compares, and the six mask compares added on top of them.
     // Missing one of these silently makes that op compare src0 + src1 instead
@@ -64,7 +70,8 @@ module aq_rvv_lane(
     // lives on the adder inputs so the carry/overflow logic below stays one
     // statement per case instead of a second copy with the operands exchanged.
     wire        is_rsub  = (op == `RVV_ALU_RSUB);
-    wire        add_sub  = is_sub || is_cmp || is_rsub;
+    wire        add_sub  = is_sub || is_cmp || is_rsub ||
+                           (op == `RVV_ALU_SSUBU) || (op == `RVV_ALU_SSUB);
     wire [7:0]  add_seed = add_sub ? elem_lsb : 8'b0;
     wire [63:0] add_a    = is_rsub ? src1 : src0;
     wire [63:0] add_b    = is_rsub ? src0 : src1;
@@ -121,7 +128,9 @@ module aq_rvv_lane(
 
     aq_rvv_shifter u_shifter (
         .sew      (sew),
-        .op       (op),
+        // the shifter's own op field is 5 bits: only the shift codes reach it,
+        // and the saturating add/sub codes live above it
+        .op       (op[4:0]),
         .src      (shift_src),
         .src1     (src1),
         .slide_src(slide_src),
@@ -272,6 +281,87 @@ module aq_rvv_lane(
                 cmp_mask[0] = ((op == `RVV_ALU_SGT) || (op == `RVV_ALU_SGTU))
                               ? ~(lt_e | (add_sum == 64'b0))
                               :  (lt_e | (add_sum == 64'b0));
+            end
+            endcase
+        end
+        //--------------------------------------------------------------
+        // fixed-point saturating add/sub
+        //
+        // The clamp needs no second adder: the element carry says whether an
+        // unsigned operation left its range (carry for the add, borrow for the
+        // subtract) and the sign test says the same for the signed ones.  The
+        // clamped value is all ones, all zeros, or the element's own maximum or
+        // minimum, chosen by the sign of the first operand -- which is the side
+        // the result ran off.
+        //--------------------------------------------------------------
+        `RVV_ALU_SADDU, `RVV_ALU_SADD, `RVV_ALU_SSUBU, `RVV_ALU_SSUB: begin
+            result = add_sum;
+            case (sew)
+            3'd0: for (e = 0; e < 8; e = e + 1) begin
+                if (is_sat_u)
+                    sat_e = (op == `RVV_ALU_SADDU) ? add_cout[e] : ~add_cout[e];
+                else
+                    sat_e = (op == `RVV_ALU_SADD)
+                            ? ((add_a[e*8+7] == add_b[e*8+7]) &&
+                               (add_sum[e*8+7] != add_a[e*8+7]))
+                            : ((add_a[e*8+7] != add_b[e*8+7]) &&
+                               (add_sum[e*8+7] != add_a[e*8+7]));
+                sat_v[e] = sat_e;
+                if (sat_e) begin
+                    if (op == `RVV_ALU_SADDU)       result[e*8 +: 8] = 8'hff;
+                    else if (op == `RVV_ALU_SSUBU)  result[e*8 +: 8] = 8'h00;
+                    else result[e*8 +: 8] = add_a[e*8+7] ? 8'h80 : 8'h7f;
+                end
+            end
+            3'd1: for (e = 0; e < 4; e = e + 1) begin
+                if (is_sat_u)
+                    sat_e = (op == `RVV_ALU_SADDU) ? add_cout[e] : ~add_cout[e];
+                else
+                    sat_e = (op == `RVV_ALU_SADD)
+                            ? ((add_a[e*16+15] == add_b[e*16+15]) &&
+                               (add_sum[e*16+15] != add_a[e*16+15]))
+                            : ((add_a[e*16+15] != add_b[e*16+15]) &&
+                               (add_sum[e*16+15] != add_a[e*16+15]));
+                sat_v[e] = sat_e;
+                if (sat_e) begin
+                    if (op == `RVV_ALU_SADDU)       result[e*16 +: 16] = 16'hffff;
+                    else if (op == `RVV_ALU_SSUBU)  result[e*16 +: 16] = 16'h0000;
+                    else result[e*16 +: 16] = add_a[e*16+15] ? 16'h8000 : 16'h7fff;
+                end
+            end
+            3'd2: for (e = 0; e < 2; e = e + 1) begin
+                if (is_sat_u)
+                    sat_e = (op == `RVV_ALU_SADDU) ? add_cout[e] : ~add_cout[e];
+                else
+                    sat_e = (op == `RVV_ALU_SADD)
+                            ? ((add_a[e*32+31] == add_b[e*32+31]) &&
+                               (add_sum[e*32+31] != add_a[e*32+31]))
+                            : ((add_a[e*32+31] != add_b[e*32+31]) &&
+                               (add_sum[e*32+31] != add_a[e*32+31]));
+                sat_v[e] = sat_e;
+                if (sat_e) begin
+                    if (op == `RVV_ALU_SADDU)       result[e*32 +: 32] = 32'hffff_ffff;
+                    else if (op == `RVV_ALU_SSUBU)  result[e*32 +: 32] = 32'h0000_0000;
+                    else result[e*32 +: 32] = add_a[e*32+31] ? 32'h8000_0000
+                                                             : 32'h7fff_ffff;
+                end
+            end
+            default: begin
+                if (is_sat_u)
+                    sat_e = (op == `RVV_ALU_SADDU) ? add_cout[0] : ~add_cout[0];
+                else
+                    sat_e = (op == `RVV_ALU_SADD)
+                            ? ((add_a[63] == add_b[63]) && (add_sum[63] != add_a[63]))
+                            : ((add_a[63] != add_b[63]) && (add_sum[63] != add_a[63]));
+                sat_v[0] = sat_e;
+                if (sat_e) begin
+                    if (op == `RVV_ALU_SADDU)
+                        result = 64'hffff_ffff_ffff_ffff;
+                    else if (op == `RVV_ALU_SSUBU)
+                        result = 64'h0000_0000_0000_0000;
+                    else result = add_a[63] ? 64'h8000_0000_0000_0000
+                                            : 64'h7fff_ffff_ffff_ffff;
+                end
             end
             endcase
         end

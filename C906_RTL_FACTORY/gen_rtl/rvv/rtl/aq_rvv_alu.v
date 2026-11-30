@@ -13,7 +13,7 @@ module aq_rvv_alu #(
     parameter LANES = `RVV_LANES
 )(
     input  [2:0]              sew,
-    input  [4:0]              op,
+    input  [5:0]              op,
     input  [64*LANES-1:0]     src0,
     input  [64*LANES-1:0]     src1,
     input  [64*LANES-1:0]     src2,

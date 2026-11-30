@@ -78,6 +78,7 @@ module aq_rvv_csr(
   csr_vstart_we,
   csr_vxrm_we,
   csr_vxsat_we,
+  csr_vxsat_set,
   csr_vcsr_we,
   csr_wdata,
   rvv_vtype_value,
@@ -111,6 +112,7 @@ input   [63:0]  vset_vtype;
 input           csr_vstart_we;
 input           csr_vxrm_we;
 input           csr_vxsat_we;
+input           csr_vxsat_set;   // hardware sticky set (saturation)
 input           csr_vcsr_we;
 input   [63:0]  csr_wdata;
 output  [63:0]  rvv_vtype_value;
@@ -275,6 +277,11 @@ begin
       vxrm_vxrm[1:0]     <= csr_wdata[2:1];
       vxsat_vxsat     <= csr_wdata[0];
     end
+    // Hardware saturation sets the sticky bit and is not overridden by a
+    // same-cycle software write: losing a saturation event would be a silent
+    // wrong result in any fixed-point kernel, while the extra set is harmless.
+    if (csr_vxsat_set)
+      vxsat_vxsat     <= 1'b1;
   end
 end
 

@@ -91,6 +91,16 @@
 `define RVV_ALU_SGT    5'd27
 `define RVV_ALU_SGTU   5'd28
 
+/* Fixed-point saturating add/sub (RVV 1.0 vsaddu/vsadd/vssubu/vssub).  They sit
+ * above the MDU block because the ALU discipline had only five bits to spare;
+ * the opcode is six bits wide everywhere now, as it is in the ISA table, so the
+ * numbering no longer has to dodge the multiplier.  Each of the four clamps with
+ * the adder's own element carry or overflow and raises vxsat. */
+`define RVV_ALU_SADDU  6'd44
+`define RVV_ALU_SADD   6'd45
+`define RVV_ALU_SSUBU  6'd46
+`define RVV_ALU_SSUB   6'd47
+
 /* Integer MDU uops; low four bits match aq_rvv_int_mdu operations. */
 `define RVV_MDU_MUL     6'd32
 `define RVV_MDU_MULHU   6'd33

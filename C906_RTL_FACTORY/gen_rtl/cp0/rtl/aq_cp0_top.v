@@ -211,6 +211,7 @@ module aq_cp0_top(
   rtu_cp0_vs_dirty_updt_dp,
   rtu_cp0_vstart,
   rtu_cp0_vstart_vld,
+  rvv_vxsat_set,
   rtu_cp0_vxsat,
   rtu_cp0_vxsat_vld,
   rvv_vstart_clear,
@@ -291,6 +292,7 @@ input   [6  :0]  rtu_cp0_vstart;
 input            rtu_cp0_vstart_vld;           
 input            rtu_cp0_vxsat;                
 input            rtu_cp0_vxsat_vld;            
+input            rvv_vxsat_set;                // vector saturation, sticky
 input            rvv_vstart_clear;             
 input            rtu_yy_xx_dbgon;              
 input            rtu_yy_xx_expt_int;           
@@ -1014,6 +1016,9 @@ aq_cp0_regs  x_aq_cp0_regs (
 assign vstart_sw_we = iui_regs_csr_wen && (iui_regs_imm == 12'h008);
 assign vxrm_we      = iui_regs_csr_wen && (iui_regs_imm == 12'h00A);
 assign vxsat_we     = iui_regs_csr_wen && (iui_regs_imm == 12'h009);
+// A saturating vector instruction sets vxsat in hardware.  Until now the only
+// writer was a software csrw, which the CSR legitimacy table rejects for every
+// vector address, so vxsat could not become 1 at all.
 assign vcsr_we      = iui_regs_csr_wen && (iui_regs_imm == 12'h00F);
 wire vstart_we      = vstart_sw_we || rtu_cp0_vstart_vld || rvv_vstart_clear;
 assign vstart_wdata = vstart_sw_we      ? iui_regs_wdata[6:0] :
@@ -1033,6 +1038,7 @@ aq_rvv_cp0_vset_exec x_aq_rvv_cp0_vset_exec (
   .uimm           (iui_rvv_uimm     ),
   .vxrm_we        (vxrm_we          ),
   .vxsat_we       (vxsat_we         ),
+  .vxsat_set      (rvv_vxsat_set     ),
   .vcsr_we        (vcsr_we          ),
   .csr_wdata      (iui_regs_wdata   ),
   .vstart_we      (vstart_we        ),

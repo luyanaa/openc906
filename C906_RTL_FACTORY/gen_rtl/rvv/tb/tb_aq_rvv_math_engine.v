@@ -1,4 +1,5 @@
 `timescale 1ns/1ps
+`include "aq_rvv_cfig.h"
 //------------------------------------------------------------------------------
 // P2g-1 integrated math-engine slice test
 //   beat seq -> operand collector -> Math RF -> lane/ALU -> masked writeback
@@ -13,6 +14,7 @@ wire start_ready,busy,done,exc; wire [1:0] exc_code;
 reg [3:0] ext_we; reg [23:0] ext_wr_row; reg [255:0] ext_wr_data;
 reg [3:0] ext_rd_en; reg [23:0] ext_rd_row; wire [255:0] ext_rd_data;
 reg ext_v0_we; reg [1:0] ext_v0_beat; reg [63:0] ext_v0_data;
+wire vxsat_set;
 
 aq_rvv_math_engine #(.VLEN(VLEN),.NBEATS(NBEATS),.ROW_W(ROW_W),.TAG_W(TAG_W)) dut(
     .rvv_clk(clk), .cpurst_b(cpurst_b), .flush(flush), .start(start),
@@ -21,7 +23,8 @@ aq_rvv_math_engine #(.VLEN(VLEN),.NBEATS(NBEATS),.ROW_W(ROW_W),.TAG_W(TAG_W)) du
     .mdu_req_valid(), .mdu_req_ready(1'b0), .mdu_req_op(), .mdu_req_sew(),
     .mdu_req_a(), .mdu_req_b(), .mdu_req_c(),
     .mdu_resp_valid(1'b0), .mdu_resp_ready(), .mdu_resp_data(64'b0),
-    .vd(vd), .vs2(vs2), .vs1(vs1), .start_ready(start_ready), .busy(busy), .done(done), .exc(exc), .exc_code(exc_code),
+    .vd(vd), .vs2(vs2), .vs1(vs1), .start_ready(start_ready), .busy(busy), .done(done),
+    .vxsat_set(vxsat_set), .exc(exc), .exc_code(exc_code),
     .ext_we(ext_we), .ext_wr_row(ext_wr_row), .ext_wr_data(ext_wr_data),
     .ext_rd_en(ext_rd_en), .ext_rd_row(ext_rd_row), .ext_rd_data(ext_rd_data),
     .ext_v0_we(ext_v0_we), .ext_v0_beat(ext_v0_beat), .ext_v0_data(ext_v0_data));
@@ -237,9 +240,82 @@ initial begin
   $display("P2g-2: exception/interlock");
   run_exception();
 
+  //------------------------------------------------------------------
+  // vxsat: one sticky event per instruction, reported with done
+  //
+  // The value checks are the lane's clamp cases carried up to the engine, so
+  // what is under test here is the reporting: the bit must be raised once, in
+  // the same cycle as done, and must not be raised by an instruction that
+  // stayed in range -- nor by one that was flushed before it finished.
+  //------------------------------------------------------------------
+  check_sat("vsaddu e8 carries", `RVV_ALU_SADDU, 3'd0,
+            64'hf0f0_f0f0_f0f0_f0f0, 64'h2020_2020_2020_2020,
+            64'hffff_ffff_ffff_ffff, 1'b1);
+  check_sat("vsadd e8 positive overflow", `RVV_ALU_SADD, 3'd0,
+            64'h7f7f_7f7f_7f7f_7f7f, 64'h0101_0101_0101_0101,
+            64'h7f7f_7f7f_7f7f_7f7f, 1'b1);
+  check_sat("vsaddu e8 in range", `RVV_ALU_SADDU, 3'd0,
+            64'h0101_0101_0101_0101, 64'h0101_0101_0101_0101,
+            64'h0202_0202_0202_0202, 1'b0);
+  check_sat("vssubu e8 borrow", `RVV_ALU_SSUBU, 3'd0,
+            64'h0101_0101_0101_0101, 64'h0202_0202_0202_0202,
+            64'h0, 1'b1);
+  check_sat("vssub e8 clamps to min", `RVV_ALU_SSUB, 3'd0,
+            64'h8080_8080_8080_8080, 64'h0101_0101_0101_0101,
+            64'h8080_8080_8080_8080, 1'b1);
+
+  // a flushed instruction must not raise it
+  load_all();
+  ext_write(5'd12, 2'd0, 64'hf0f0_f0f0_f0f0_f0f0);
+  ext_write(5'd4,  2'd0, 64'h2020_2020_2020_2020);
+  while (!start_ready) @(negedge clk);
+  @(negedge clk); start=1; op=`RVV_ALU_SADDU; sew=3'd0; vl=8'd8;
+  vstart=7'd0; vlmul=3'd0; vm=1'b1; vd=5'd8; vs2=5'd12; vs1=5'd4;
+  @(posedge clk); #1; start=0;
+  flush=1; @(posedge clk); #1; flush=0;
+  if (vxsat_set) begin
+    $display("FAIL a flushed saturating op raised vxsat"); errors=errors+1;
+  end
+  for (n = 0; n < 20; n = n + 1) begin
+    @(posedge clk); #1;
+    if (vxsat_set) begin
+      $display("FAIL vxsat after flush at cycle %0d", n); errors=errors+1;
+      n = 20;
+    end
+  end
+  // a flushed instruction never reports done, so drain on busy only
+  while (busy) @(posedge clk);
+
   if (errors==0) $display("PASS: aq_rvv_math_engine (P2g-2c)");
   else $display("FAIL: aq_rvv_math_engine %0d errors", errors);
   $finish;
 end
+
+task check_sat; input [255:0] nm; input [5:0] o; input [2:0] sw;
+  input [63:0] a, b, exp; input exp_sat;
+  reg [63:0] got;
+  begin
+    load_all();
+    ext_write(5'd12, 2'd0, a);
+    ext_write(5'd4,  2'd0, b);
+    while (!start_ready) @(negedge clk);
+    @(negedge clk); start=1; op=o; sew=sw; vl=8'd8;
+    vstart=7'd0; vlmul=3'd0; vm=1'b1; vd=5'd8; vs2=5'd12; vs1=5'd4;
+    @(posedge clk); #1; start=0;
+    cyc=0;
+    while (!done && cyc<400) begin @(posedge clk); #1; cyc=cyc+1; end
+    if (!done) begin $display("FAIL %0s timeout", nm); errors=errors+1; end
+    if (vxsat_set !== exp_sat) begin
+      $display("FAIL %0s vxsat=%b expected %b", nm, vxsat_set, exp_sat);
+      errors=errors+1;
+    end
+    ext_read(5'd8, 2'd0, got);
+    if (got !== exp) begin
+      $display("FAIL %0s vd=%h expected %h", nm, got, exp);
+      errors=errors+1;
+    end
+    wait_idle();
+  end
+endtask
 always #5 clk=~clk;
 endmodule

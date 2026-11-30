@@ -828,6 +828,51 @@ initial begin
     chk_ef("vmseq.vvm writing v0", 0, EU_VALU, {3'b000, 6'h18, 1'b0, 5'd3, 5'b0});
 
     //--------------------------------------------------------------
+    // Saturating add / subtract
+    //
+    // All four are OPIVV.  vsaddu and vsadd also have .vx and .vi; the signed
+    // and unsigned subtract take no immediate, which is why OPIVI 0x22 and
+    // 0x23 stay reserved.  The three operand forms share one ALU opcode because
+    // the difference between them is decided before the engine (x[rs1] or the
+    // sign-extended immediate in the vs1 field), so the micro-op carries the
+    // form and the engine sees the same 0x2c..0x2f either way.
+    //--------------------------------------------------------------
+    inst = opv(3'b000, 6'h20, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vsaddu.vv", 0, EU_VALU, {3'b000, 6'h20, 1'b1, 5'd3, 5'b0});
+    chk_val("vsaddu.vv", 1,0,1,0,0, 1,1,0,0, 0,0,0,0, 0,0);
+    inst = opv(3'b000, 6'h21, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vsadd.vv", 0, EU_VALU, {3'b000, 6'h21, 1'b1, 5'd3, 5'b0});
+    inst = opv(3'b000, 6'h22, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vssubu.vv", 0, EU_VALU, {3'b000, 6'h22, 1'b1, 5'd3, 5'b0});
+    chk_val("vssubu.vv", 1,0,1,0,0, 1,1,0,0, 0,0,0,0, 0,0);
+    inst = opv(3'b000, 6'h23, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vssub.vv", 0, EU_VALU, {3'b000, 6'h23, 1'b1, 5'd3, 5'b0});
+    // masked: same uop, vm clear, and the execution mask is the extra source
+    inst = opv(3'b000, 6'h20, 1'b0, 5'd2, 5'd3, 5'd1);
+    chk_ef("vsaddu.vvm", 0, EU_VALU, {3'b000, 6'h20, 1'b0, 5'd3, 5'b0});
+    chk_val("vsaddu.vvm", 1,0,1,0,0, 1,1,1,1, 0,0,0,0, 0,0);
+    // scalar forms: x[rs1] replaces vs1
+    inst = opv(3'b100, 6'h20, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vsaddu.vx", 0, EU_VALU, {3'b100, 6'h20, 1'b1, 5'd3, 5'b0});
+    chk_val("vsaddu.vx", 1,0,1,0,0, 1,0,0,0, 0,1,0,0, 0,0);
+    inst = opv(3'b100, 6'h21, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vsadd.vx", 0, EU_VALU, {3'b100, 6'h21, 1'b1, 5'd3, 5'b0});
+    inst = opv(3'b100, 6'h22, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vssubu.vx", 0, EU_VALU, {3'b100, 6'h22, 1'b1, 5'd3, 5'b0});
+    inst = opv(3'b100, 6'h23, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vssub.vx", 0, EU_VALU, {3'b100, 6'h23, 1'b1, 5'd3, 5'b0});
+    // immediate forms: only the two adds exist
+    inst = opv(3'b011, 6'h20, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vsaddu.vi", 0, EU_VALU, {3'b011, 6'h20, 1'b1, 5'd3, 5'b0});
+    chk_val("vsaddu.vi", 1,0,1,0,0, 1,0,0,0, 0,0,1,0, 0,0);
+    inst = opv(3'b011, 6'h21, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vsadd.vi", 0, EU_VALU, {3'b011, 6'h21, 1'b1, 5'd3, 5'b0});
+    inst = opv(3'b011, 6'h22, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vssubu.vi reserved", 1, 0, 0);
+    inst = opv(3'b011, 6'h23, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vssub.vi reserved", 1, 0, 0);
+
+    //--------------------------------------------------------------
     // The vs2 field, pinned
     //
     // The four-dimensional legality sweep holds vs2 at zero, because several

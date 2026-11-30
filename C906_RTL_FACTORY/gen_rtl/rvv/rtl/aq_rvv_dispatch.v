@@ -19,6 +19,7 @@ module aq_rvv_dispatch #(
     input                flush,
     input                uop_valid,
     output               uop_ready,
+    output               uop_vxsat_set,
     input      [5:0]     uop_op,
     input      [2:0]     uop_sew,
     input      [7:0]     uop_vl,
@@ -62,6 +63,7 @@ module aq_rvv_dispatch #(
 );
     reg        run, issued;
     reg        done_r, exc_r;
+    reg        vxsat_r;
     reg [1:0]  exc_code_r;
     reg [5:0]  op_r;
     reg [4:0]  vd_r, vs2_r, vs1_r;
@@ -77,11 +79,19 @@ module aq_rvv_dispatch #(
     reg [63:0] tval_r;
     reg [63:0] epc_r;
 
-    wire eng_start_ready, eng_busy, eng_done, eng_exc;
+    wire eng_start_ready, eng_busy, eng_done, eng_exc, eng_vxsat_set;
     wire [1:0] eng_exc_code;
 
     assign uop_ready = !run;
     assign uop_done = done_r;
+    // The engine raises its saturation report in the cycle its own done is
+    // high, which is one cycle before this shell presents uop_done.  Forwarding
+    // the pin combinationally would therefore pulse vxsat a cycle early and
+    // would need the `!done_r` guard to keep it from re-reporting; latching it
+    // instead puts the report in the retire cycle, next to uop_done, which is
+    // where a CSR write-back expects to see it.  A flushed or cancelled
+    // instruction clears the latch below and never reports at all.
+    assign uop_vxsat_set = done_r && vxsat_r;
     assign uop_exc = exc_r;
     assign uop_exc_code = exc_code_r;
     assign exc_cause = cause_r;
@@ -102,6 +112,7 @@ module aq_rvv_dispatch #(
         .mdu_resp_valid(mdu_resp_valid), .mdu_resp_ready(mdu_resp_ready),
         .mdu_resp_data(mdu_resp_data),
         .start_ready(eng_start_ready), .busy(eng_busy), .done(eng_done),
+        .vxsat_set(eng_vxsat_set),
         .exc(eng_exc), .exc_code(eng_exc_code),
         .ext_we(ext_we), .ext_wr_row(ext_wr_row), .ext_wr_data(ext_wr_data),
         .ext_rd_en(ext_rd_en), .ext_rd_row(ext_rd_row), .ext_rd_data(ext_rd_data),
@@ -110,12 +121,18 @@ module aq_rvv_dispatch #(
     always @(posedge rvv_clk or negedge cpurst_b) begin
         if (!cpurst_b) begin
             run <= 1'b0; issued <= 1'b0; done_r <= 1'b0; exc_r <= 1'b0;
+            vxsat_r <= 1'b0;
             exc_code_r <= 2'd0; cause_r <= 4'd0; tval_r <= 64'b0; epc_r <= 64'b0;
         end else if (flush) begin
             run <= 1'b0; issued <= 1'b0; done_r <= 1'b0; exc_r <= 1'b0;
+            vxsat_r <= 1'b0;
             exc_code_r <= 2'd0; cause_r <= 4'd0; tval_r <= 64'b0; epc_r <= 64'b0;
         end else begin
             done_r <= 1'b0; exc_r <= 1'b0;
+            // one sticky event per instruction: cleared when the shell accepts
+            // a new one, set only while the resident instruction is running
+            if (!run) vxsat_r <= 1'b0;
+            else if (eng_vxsat_set) vxsat_r <= 1'b1;
             if (!run) begin
                 if (uop_valid) begin
                     run <= 1'b1; issued <= 1'b0;

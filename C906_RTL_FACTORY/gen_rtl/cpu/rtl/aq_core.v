@@ -2227,6 +2227,7 @@ aq_cp0_top  x_aq_cp0_top (
   .rtu_cp0_vstart_vld           (rtu_cp0_vstart_vld          ),
   .rtu_cp0_vxsat                (rtu_cp0_vxsat               ),
   .rtu_cp0_vxsat_vld            (rtu_cp0_vxsat_vld           ),
+  .rvv_vxsat_set                (rvv_unit_vxsat_set          ),
   .rvv_vstart_clear             (rvv_normal_complete         ),
   .rtu_yy_xx_dbgon              (rtu_yy_xx_dbgon             ),
   .rtu_yy_xx_expt_int           (rtu_yy_xx_expt_int          ),
@@ -2499,6 +2500,7 @@ wire                 rvv_mem_v0_we;
 wire [1:0]           rvv_mem_v0_beat;
 wire [63:0]          rvv_mem_v0_data;
 wire                 rvv_unit_inst_done;
+wire                 rvv_unit_vxsat_set;   // sticky saturation from the engine
 wire                 rvv_unit_trap_valid;
 wire [63:0]          rvv_unit_mcause;
 wire [63:0]          rvv_unit_mepc;
@@ -2572,6 +2574,7 @@ aq_rvv_p2g_core_if #(.VLEN(128), .NBEATS(2), .ROW_W(6), .TAG_W(8),
     .cp0_vstart           (cp0_idu_vstart      ),
     .cp0_vl               (cp0_idu_vl          ),
     .inst_done            (rvv_unit_inst_done  ),
+    .vxsat_set            (rvv_unit_vxsat_set  ),
     .trap_valid           (rvv_unit_trap_valid ),
     .mcause               (rvv_unit_mcause     ),
     .mepc                 (rvv_unit_mepc       ),

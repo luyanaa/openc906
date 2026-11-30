@@ -26,6 +26,10 @@ vmsltu.vv     OPIVV  0x1a
 vmslt.vv      OPIVV  0x1b
 vmsleu.vv     OPIVV  0x1c
 vmsle.vv      OPIVV  0x1d
+vsaddu.vv     OPIVV  0x20
+vsadd.vv      OPIVV  0x21
+vssubu.vv     OPIVV  0x22
+vssub.vv      OPIVV  0x23
 vsll.vv       OPIVV  0x25
 vsrl.vv       OPIVV  0x28
 vsra.vv       OPIVV  0x29
@@ -73,6 +77,10 @@ vmsleu.vv     OPIVX  0x1c
 vmsle.vv      OPIVX  0x1d
 vmsgtu.vx     OPIVX  0x1e
 vmsgt.vx      OPIVX  0x1f
+vsaddu.vv     OPIVX  0x20
+vsadd.vv      OPIVX  0x21
+vssubu.vv     OPIVX  0x22
+vssub.vv      OPIVX  0x23
 vsll.vv       OPIVX  0x25
 vsrl.vv       OPIVX  0x28
 vsra.vv       OPIVX  0x29
@@ -89,6 +97,8 @@ vmsleu.vv     OPIVI  0x1c
 vmsle.vv      OPIVI  0x1d
 vmsgtu.vx     OPIVI  0x1e
 vmsgt.vx      OPIVI  0x1f
+vsaddu.vv     OPIVI  0x20
+vsadd.vv      OPIVI  0x21
 vsll.vv       OPIVI  0x25
 vsrl.vv       OPIVI  0x28
 vsra.vv       OPIVI  0x29

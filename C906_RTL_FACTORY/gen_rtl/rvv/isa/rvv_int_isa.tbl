@@ -46,6 +46,16 @@ vmsleu.vv   OPIVV+OPIVX+OPIVI  RVV_ALU_SLEU   any   none
 vmsle.vv    OPIVV+OPIVX+OPIVI  RVV_ALU_SLE    any   none
 vmsgtu.vx   OPIVX+OPIVI        RVV_ALU_SGTU   any   none
 vmsgt.vx    OPIVX+OPIVI        RVV_ALU_SGT    any   none
+
+# --- fixed-point saturating add/sub ------------------------------------------
+# The clamp reuses the adder's element carry and sign test, so these four only
+# needed an opcode and the direction rule.  vsaddu and vsadd have all three
+# operand forms; vssub and vssubu have no immediate form, which the assembler
+# enforces.
+vsaddu.vv   OPIVV+OPIVX+OPIVI  RVV_ALU_SADDU  any   none
+vsadd.vv    OPIVV+OPIVX+OPIVI  RVV_ALU_SADD   any   none
+vssubu.vv   OPIVV+OPIVX        RVV_ALU_SSUBU  any   none
+vssub.vv    OPIVV+OPIVX        RVV_ALU_SSUB   any   none
 vror.vv     OPIVV+OPIVX+OPIVI  RVV_ALU_ROR    any   none
 vrol.vv     OPIVV+OPIVX        RVV_ALU_ROL    any   none
 vmv.v.v     OPIVV   RVV_ALU_MV     1     vs2=0
@@ -67,7 +77,7 @@ vremu.vv    OPMVV+OPMVX  RVV_MDU_REMU     any  none
 vrem.vv     OPMVV+OPMVX  RVV_MDU_REM      any  none
 
 # --- deliberately absent -----------------------------------------------------
-# vsadd/vwadd/vredsum/vrgather and the rest of the legal-but-unexecutable
+# vwadd/vredsum/vrgather and the rest of the legal-but-unexecutable
 # encodings the decode harness counts are legal RVV 1.0 instructions with no
 # implementation yet, so they must trap instead of running as some other
 # operation.  Leaving them out of this table is what makes them trap; there is

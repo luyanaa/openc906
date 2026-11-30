@@ -4,6 +4,7 @@ localparam VLEN=128, NBEATS=2, ROW_W=6;
 reg clk,cpurst_b,flush,inst_valid;
 reg [31:0] inst; reg [63:0] pc,rs1_data; reg rs1_is_x0; reg [4:0] uimm;
 wire inst_ready,inst_done,trap_valid,busy; wire [63:0] mcause,mepc,mtval;
+wire vxsat_set;
 reg [3:0] ext_we,ext_rd_en; reg [23:0] ext_wr_row,ext_rd_row; reg [255:0] ext_wr_data; wire [255:0] ext_rd_data;
 reg ext_v0_we; reg [1:0] ext_v0_beat; reg [63:0] ext_v0_data;
 integer errors;
@@ -11,7 +12,7 @@ aq_rvv_p2g_core_if #(.VLEN(VLEN),.NBEATS(NBEATS),.ROW_W(ROW_W)) dut(
  .rvv_clk(clk),.cpurst_b(cpurst_b),.flush(flush),.inst_valid(inst_valid),.inst_ready(inst_ready),
  .inst(inst),.pc(pc),.rs1_data(rs1_data),.rs1_is_x0(rs1_is_x0),.uimm(uimm),
  .use_cp0_state(1'b0),.cp0_vill(1'b0),.cp0_vsew(3'd0),.cp0_vlmul(3'd0),.cp0_vstart(7'd0),.cp0_vl(8'd0),
- .inst_done(inst_done),.trap_valid(trap_valid),.mcause(mcause),.mepc(mepc),.mtval(mtval),.busy(busy),
+ .inst_done(inst_done),.vxsat_set(vxsat_set),.trap_valid(trap_valid),.mcause(mcause),.mepc(mepc),.mtval(mtval),.busy(busy),
  .mdu_req_valid(), .mdu_req_ready(1'b0), .mdu_req_op(), .mdu_req_sew(),
  .mdu_req_a(), .mdu_req_b(), .mdu_req_c(),
  .mdu_resp_valid(1'b0), .mdu_resp_ready(), .mdu_resp_data(64'b0),
@@ -27,6 +28,31 @@ task ext_read; input [4:0] r; input [1:0] bt; output [63:0] d; reg [1:0] bk; reg
 function [31:0] vsetvli; input [10:0] vt; input [4:0] rs1; input [4:0] rd; begin vsetvli={vt,rs1,3'b111,rd,7'b1010111}; end endfunction
 function [31:0] vadd; input [4:0] vs2,vs1,vd; begin vadd={6'h00,1'b1,vs2,vs1,3'b000,vd,7'b1010111}; end endfunction
 function [31:0] vaddvx; input [4:0] vs2,vs1,vd; begin vaddvx={6'h00,1'b1,vs2,vs1,3'b100,vd,7'b1010111}; end endfunction
+// The saturation report is raised while the instruction runs and reaches the
+// core boundary one cycle before inst_done (the shell presents uop_done first
+// and the wrapper registers it).  So the property worth pinning is "the flag
+// is seen during this instruction, and not at all for an instruction that
+// stays in range", not "the flag is high exactly when inst_done is".
+task send_watch; input [31:0] i; input [63:0] p; input exp_vxsat;
+  integer c; reg seen;
+  begin
+    seen = 1'b0;
+    @(negedge clk); inst_valid=1; inst=i; pc=p; rs1_data=0; rs1_is_x0=1'b0; uimm=5'd0;
+    while(!inst_ready) @(negedge clk);
+    @(posedge clk); #1; inst_valid=0;
+    c=0;
+    while(!inst_done && !trap_valid && c<400) begin
+      if (vxsat_set) seen = 1'b1;
+      @(posedge clk); #1; c=c+1;
+    end
+    if (vxsat_set) seen = 1'b1;
+    if (!inst_done && !trap_valid) begin $display("FAIL watch timeout"); errors=errors+1; end
+    if (seen !== exp_vxsat) begin
+      $display("FAIL watch vxsat seen=%b exp=%b", seen, exp_vxsat); errors=errors+1;
+    end
+  end
+endtask
+
 task send; input [31:0] i; input [63:0] p; input [63:0] r; input x0; input [4:0] ui; integer c;
  begin
   @(negedge clk); inst_valid=1; inst=i; pc=p; rs1_data=r; rs1_is_x0=x0; uimm=ui;
@@ -50,12 +76,39 @@ initial begin
  send(vaddvx(5'd12,5'd8,5'd4),64'h8000_0008,64'd5,1'b0,5'd0);
  if(!inst_done || trap_valid) begin $display("FAIL core_if vadd.vx done=%b trap=%b",inst_done,trap_valid); errors=errors+1; end
  for(i=0;i<2;i=i+1) begin ext_read(5'd4,i[1:0],got); if(got!==64'h0707070707070707) begin $display("FAIL core_if vadd.vx beat=%0d got=%h",i,got); errors=errors+1; end end
+// The sticky saturation flag has to survive the trip out of the engine: the
+// lane raises it per element, the engine keeps it while the instruction runs,
+// and the shell must forward it on exactly the cycle the instruction retires.
+// Wiring the engine's pin to the shell's own output instead of to an
+// intermediate wire makes this look right in a unit test and lose the flag
+// here, so it is asserted at the core-facing boundary.
+for(i=0;i<2;i=i+1) begin
+  ext_write(5'd8,i[1:0],64'h2020_2020_2020_2020);
+  ext_write(5'd12,i[1:0],64'hf0f0_f0f0_f0f0_f0f0);
+  ext_write(5'd4,i[1:0],0);
+end
+send_watch({6'h20,1'b1,5'd12,5'd8,3'b000,5'd4,7'b1010111},64'h8000_0020,1'b1);
+if(!inst_done || trap_valid) begin $display("FAIL core_if vsaddu done=%b trap=%b",inst_done,trap_valid); errors=errors+1; end
+for(i=0;i<2;i=i+1) begin ext_read(5'd4,i[1:0],got);
+  if(got!==64'hffff_ffff_ffff_ffff) begin $display("FAIL core_if vsaddu beat=%0d got=%h",i,got); errors=errors+1; end end
+// and an add that stays in range must leave the flag alone
+for(i=0;i<2;i=i+1) begin
+  ext_write(5'd8,i[1:0],64'h0101_0101_0101_0101);
+  ext_write(5'd12,i[1:0],64'h0101_0101_0101_0101);
+end
+send_watch({6'h20,1'b1,5'd12,5'd8,3'b000,5'd4,7'b1010111},64'h8000_0024,1'b0);
+if(!inst_done || trap_valid) begin $display("FAIL core_if vsaddu2 done=%b trap=%b",inst_done,trap_valid); errors=errors+1; end
+for(i=0;i<2;i=i+1) begin ext_read(5'd4,i[1:0],got);
+  if(got!==64'h0202_0202_0202_0202) begin $display("FAIL core_if vsaddu2 beat=%0d got=%h",i,got); errors=errors+1; end end
 // an OPIVX form the engine still does not implement must still trap, so the
 // scalar path cannot have widened what is claimed as supported.  vmseq.vx was
-// the example until it was implemented; vsaddu.vx is one now.
- send({6'h20,1'b1,5'd12,5'd8,3'b100,5'd4,7'b1010111},64'h8000_0009,64'd5,1'b0,5'd0);
+// the example until it was implemented, then vsaddu.vx; both have uops now, so
+// the guard sits on vwsll.vx (funct6 0x35): a widening shift that decodes
+// legally at e8/m1 and has no table entry, which makes the trap below a report
+// of "no uop", not of "bad encoding".
+ send({6'h35,1'b1,5'd12,5'd8,3'b100,5'd4,7'b1010111},64'h8000_0009,64'd5,1'b0,5'd0);
  if(!trap_valid || mcause!==64'd2 || mepc!==64'h8000_0009 ||
-    mtval!=={32'b0,{6'h20,1'b1,5'd12,5'd8,3'b100,5'd4,7'b1010111}}) begin
+    mtval!=={32'b0,{6'h35,1'b1,5'd12,5'd8,3'b100,5'd4,7'b1010111}}) begin
   $display("FAIL core_if trap=%b cause=%h epc=%h tval=%h",trap_valid,mcause,mepc,mtval); errors=errors+1;
  end
  if(errors==0) $display("PASS: aq_rvv_p2g_core_if (P2g-3d-2a)");
