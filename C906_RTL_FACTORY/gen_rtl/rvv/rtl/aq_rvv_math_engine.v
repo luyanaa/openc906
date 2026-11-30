@@ -83,7 +83,19 @@ module aq_rvv_math_engine #(
     wire       is_mdu_r = op_r >= `RVV_MDU_MUL && op_r <= `RVV_MDU_REM;
     wire       busy_i = (state == 1'b1) || bs_busy;
 
-    wire op_unsupported = (op >= 6'd20 && op < `RVV_MDU_MUL) || (op > `RVV_MDU_REM);
+    // beat_ack is driven below (assign beat_ack = push) and consumed by
+    // the beat sequencer instance above; declare it explicitly rather
+    // than relying on an implicit wire.
+    wire       beat_ack;
+
+    // Executable ALU uops are RVV_ALU_ADD..RVV_ALU_BSRL; MDU uops are
+    // RVV_MDU_MUL..RVV_MDU_REM.  RVV_ALU_SLIDE1UP/SLIDE1DOWN live inside the
+    // rejected range on purpose: the lane can shift a neighbour in, but the
+    // engine drives slide_src to zero and the element sequencer never
+    // crosses a beat boundary, so slide1 must stay unsupported until it
+    // does.
+    wire op_unsupported = (op > `RVV_ALU_BSRL && op < `RVV_MDU_MUL) ||
+                          (op > `RVV_MDU_REM);
     wire is_cmp = (op == 5'd8) || (op == 5'd9);
 
     // ---------------------------------------------------------------

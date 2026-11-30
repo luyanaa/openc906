@@ -1133,7 +1133,6 @@ begin
     VTYPE,
     VLENB     : regs_imm_inv = regs_vs_off;
 
-
 //-------- User Counter/Timers ---------
     CYCLE,
     TIME,

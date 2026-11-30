@@ -54,6 +54,50 @@ aq_rvv_decd dut (
     .vec_lsu_load(ld), .vec_lsu_store(st)
 );
 
+//------------------------------------------------------------------------------
+// Decode / execute agreement harness
+//
+// aq_rvv_decd decides legality; aq_rvv_uop_map decides what the engine will
+// actually run.  They are two independently hand-kept tables and nothing
+// related them.  The sweep below asserts the one direction that must always
+// hold -- everything the engine executes must decode as legal, so a supported
+// op can never come back as an illegal-instruction trap -- over the whole
+// OP-V arithmetic encoding space.
+//
+// It deliberately does NOT cover the other P0-3 failure mode, where funct6
+// 0x18 (vmseq) was mapped onto the vsltu operation.  Both encodings are legal
+// and both write a mask, so legality and destination form agree; only the
+// encoding->operation identity is wrong.  No invariant over these two tables
+// can see that, which is why the replacement for them is one generated table
+// rather than another hand-kept cross-check.
+//------------------------------------------------------------------------------
+reg  [2:0]  um_form;
+reg  [5:0]  um_f6;
+reg         um_vm;
+reg  [4:0]  um_vs2, um_vs1, um_vd;
+reg  [2:0]  um_vsew, um_vlmul;
+reg  [7:0]  um_vl;
+reg  [6:0]  um_vstart;
+wire        um_sup;
+wire [5:0]  um_op;
+wire [2:0]  um_sew, um_lmul;
+wire [7:0]  um_vl_o;
+wire [6:0]  um_vstart_o;
+wire        um_vm_o, um_scalar;
+wire [4:0]  um_vd_o, um_vs2_o, um_vs1_o;
+integer     xf, xf6, xvmi, xv2, x_lns;
+reg  [2:0]  x_frm3;
+reg  [4:0]  x_v2sel;
+
+aq_rvv_uop_map um (
+    .form(um_form), .funct6(um_f6), .vm(um_vm),
+    .vs2(um_vs2), .vs1(um_vs1), .vd(um_vd),
+    .vsew(um_vsew), .vlmul(um_vlmul), .vl(um_vl), .vstart(um_vstart),
+    .supported(um_sup), .uop_op(um_op), .uop_sew(um_sew),
+    .uop_vlmul(um_lmul), .uop_vl(um_vl_o), .uop_vstart(um_vstart_o),
+    .uop_vm(um_vm_o), .uop_vd(um_vd_o), .uop_vs2(um_vs2_o),
+    .uop_vs1(um_vs1_o), .uop_scalar_en(um_scalar));
+
 localparam [9:0] EU_CP0   = 10'b0000010000,
                  EU_VFMAU = 10'b1000000001,
                  EU_VMULU = 10'b1000000010,
@@ -654,6 +698,47 @@ initial begin
     chk_ef("Zvbb vs1=f reserved", 1, 0, 0);
     inst = opv(3'b011, 6'h15, 1'b1, 5'd2, 5'd3, 5'd1);
     chk_ef("vrol.vi reserved", 1, 0, 0);
+
+    //--------------------------------------------------------------
+    // E1: decode / execute agreement sweep
+    //--------------------------------------------------------------
+    x_lns = 0;
+    for (xf = 0; xf < 7; xf = xf + 1) begin
+        case (xf)
+        0: x_frm3 = 3'b000;   // OPIVV
+        1: x_frm3 = 3'b001;   // OPFVV
+        2: x_frm3 = 3'b010;   // OPMVV
+        3: x_frm3 = 3'b011;   // OPIVI
+        4: x_frm3 = 3'b100;   // OPIVX
+        5: x_frm3 = 3'b101;   // OPFVF
+        default: x_frm3 = 3'b110; // OPMVX
+        endcase
+        for (xf6 = 0; xf6 < 64; xf6 = xf6 + 1) begin
+            for (xvmi = 0; xvmi < 2; xvmi = xvmi + 1) begin
+                for (xv2 = 0; xv2 < 2; xv2 = xv2 + 1) begin
+                    x_v2sel = xv2 ? 5'd0 : 5'd10;
+                    // benign state: e32/m1, vstart 0, FS Dirty, frm RNE,
+                    // even vd so group alignment and overlap rules are free
+                    setv(3'd2, 3'd0, 7'd0);
+                    fs = 2'b11; frm = 3'b000;
+                    inst = opv(x_frm3, xf6[5:0], xvmi[0], x_v2sel, 5'd2, 5'd8);
+                    um_form = x_frm3; um_f6 = xf6[5:0]; um_vm = xvmi[0];
+                    um_vs2 = x_v2sel; um_vs1 = 5'd2; um_vd = 5'd8;
+                    um_vsew = vsew; um_vlmul = vlmul;
+                    um_vl = 8'd4; um_vstart = vstart;
+                    #1;
+                    if (um_sup && (!vld || ill)) begin
+                        $display("FAIL engine executes an illegal encoding: form=%b xf6=%h vm=%b vs2=%0d vld=%b ill=%b",
+                                 x_frm3, xf6[5:0], xvmi[0], x_v2sel, vld, ill);
+                        errors = errors + 1;
+                    end
+                    if (vld && !ill && !um_sup) x_lns = x_lns + 1;
+                end
+            end
+        end
+    end
+    $display("NOTE: %0d legal vector encodings are decoded but not executable",
+             x_lns);
 
     if (errors == 0) $display("PASS: aq_rvv_decd directed tests");
     else             $display("FAIL: %0d checks failed", errors);
