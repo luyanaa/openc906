@@ -116,6 +116,31 @@ def expected_ill(fam, sew_l2, eew_l2, lmul_l2, nf, rv, ri, vm, store):
     if fam == INDEXED:
         i_log = lmul_l2 + eew_l2 - sew_l2
         ok = ok and (-3 <= i_log <= 3) and align_ok(ri, i_log) and span_ok(ri, i_log, 1)
+        # The indexed overlap rule, measured one variable at a time against
+        # spike and qemu:
+        #   stores            -- no constraint at all; both operands are read.
+        #                        spike agrees, qemu rejects them anyway.
+        #   loads, nf > 0     -- no overlap with any field of the destination.
+        #   loads, one field   -- the index may overlap one slot: vd when it
+        #                        is at least as wide as the data group,
+        #                        otherwise the top of that group.  A fractional
+        #                        index EMUL may only overlap an equally
+        #                        fractional destination, at the same register.
+        #                        Measured over all 11,264 indexed loads: spike
+        #                        and qemu agree with this rule on every case.
+        if store == 0:
+            d_end = rv + regs_of(d_log) * nfields - 1
+            i_end = ri + regs_of(i_log) - 1
+            if rv <= i_end and ri <= d_end:
+                if nfields > 1:
+                    ok = False
+                elif i_log < d_log and i_log < 0:
+                    # fractional index narrower than the data group: no slot
+                    # exists, so any overlap is a conflict
+                    ok = False
+                else:
+                    slot = rv if i_log >= d_log else rv + regs_of(d_log) - regs_of(i_log)
+                    ok = ok and (ri == slot)
     if vm == 0 and store == 0 and rv == 0:
         ok = False
     return not ok

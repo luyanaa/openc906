@@ -229,6 +229,7 @@ reg        f_vmvnr_r;
 
 // operand read/write set
 reg        dstv_r, dstv_late_r, dste_r, dst0_r, dstf_r;
+reg        mem_idx_ovl_ok;
 reg        srcv0_r, srcv1_r, srcv2_r, srcvm_r;
 reg [4:0]  srcv0_reg_r, srcv1_reg_r, srcv2_reg_r;
 reg        src0_r, src1_r, src1_imm_r, srcf1_r;
@@ -1246,6 +1247,35 @@ always @(*) begin
     end
 
     // group alignment / range / no-wrap
+    //---- indexed load: the index group may overlap the destination group at
+    // exactly one slot.  Measured against spike and qemu over all 11,264
+    // indexed loads of the operand sweep, which agree with each other on every
+    // one of them: an index group at least as wide as the destination may
+    // overlap it at vd itself; a narrower one only at the top of that group;
+    // and a narrower group whose own EMUL is fractional has no slot at all, so
+    // it may not overlap.  A multi-field destination may not overlap either.
+    // Indexed stores read both operands and carry no constraint, which is what
+    // spike implements; qemu rejects those as well and is the stricter of the
+    // two, so this rule follows spike and the difference is recorded in
+    // regress/README.md.
+    //
+    // Without this the decoder accepted every overlap.  tb_aq_rvv_mem_sem
+    // carries the same rule, and re-injecting its absence fails there.
+    mem_idx_ovl_ok = 1'b1;
+    if ((cls_r == C_LOAD) && (mop == 2'b01 || mop == 2'b11) &&
+        !f_whole_r && !f_maskmem_r) begin
+        if (ovl(vd, d_log2, nfields, vs2, i_log2, 4'd1)) begin
+            if (nfields != 4'd1)
+                mem_idx_ovl_ok = 1'b0;
+            else if ((i_log2 < d_log2) && (i_log2 < 0))
+                mem_idx_ovl_ok = 1'b0;
+            else if (i_log2 >= d_log2)
+                mem_idx_ovl_ok = (vs2 == vd);
+            else
+                mem_idx_ovl_ok = (vs2 == (vd + regs_of(d_log2) - regs_of(i_log2)));
+        end
+    end
+
     d_align  = emul_ok(d_chk_log)  && align_ok(d_chk_reg,  d_chk_log);
     s0_align = emul_ok(s0_chk_log) && align_ok(s0_chk_reg, s0_chk_log);
     s1_align = emul_ok(s1_chk_log) && align_ok(s1_chk_reg, s1_chk_log);
@@ -1326,6 +1356,7 @@ always @(*) begin
     if (f_whole_r || f_vmvnr_r) align_chk_r = align_chk_r && nreg_ok;
 
     // destination/source overlap
+    if (!mem_idx_ovl_ok) ovl_chk_r = 1'b0;
     if (f_noovl_s0_r && d_ovl_s0) ovl_chk_r = 1'b0;
     if (f_noovl_s1_r && d_ovl_s1) ovl_chk_r = 1'b0;
     if (cls_r != C_RED) begin

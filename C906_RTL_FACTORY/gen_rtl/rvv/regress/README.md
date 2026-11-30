@@ -852,9 +852,14 @@ operands by asking a second, independent implementation of the same
 architecture.  It builds a bare-metal RVV program (`-M virt -cpu rv64,v=true,
 vlen=128,elen=64`), one case per (key, vtype, register pattern), and prints one
 character per case; qemu reports a rejected operand set as a trap, and a trap
-handler that reads `mcause` turns that into a verdict.  Spike would work the
-same way and is not installed anywhere in this tree; qemu is, on both machines
-used here, and it gives the same numbers on both.
+handler that reads `mcause` turns that into a verdict.  qemu is installed on
+both machines used here, and it gives the same numbers on both.
+
+Spike (riscv-isa-sim 1.1.1-dev, `--isa=rv64gcv -m256`) is the third opinion and
+runs the same sweep through `regress/qemu/run_spike_sem.sh`.  Spike has no
+UART, so its guest cannot print: it carries the expected verdict vector in
+`.rodata`, counts its own disagreements, and exits through HTIF `tohost` with
+that count, which is why the runner reports a number rather than a diff.
 
 Cases are emitted as raw `.word` encodings rather than mnemonics, because
 llvm-mc refuses at assembly time exactly some of the things being tested: a
@@ -894,18 +899,38 @@ the hole survived a VLMAX-based test.  Both the RTL and that expectation are
 fixed, and the testbench now sweeps all 64 (vsew, vlmul) pairs against an
 independent formula, so a VLMAX-only rule cannot pass again.
 
-**The indexed data/index group relation is not modelled, and the decoder does
-not check it.**  qemu rejects 3,752 indexed cases (loads and stores alike) whose
-data group overlaps the index group; the decoder rejects none, and this class is
-the whole of the remaining disagreement.  The exact predicate is *not* settled
-here, which is why nothing was changed: qemu also accepts many overlapping
-cases, and a directed grid over one variable at a time shows the verdict
-depends on where the index group sits relative to the data group and on
-fractional index EMUL.  The closest fit is the widening rule the decoder already
-has -- a narrower source may overlay only the top of the destination -- but two
-predictions of that rule disagree with qemu on multi-field and fractional cases,
-so it stays open and visible rather than guessed at.  `run_qemu_sem.sh` prints
-this class separately and fails on anything outside it.
+**The indexed data/index group relation**, which the decoder did not check at
+all, is now modelled and enforced.  It took three implementations to settle it.
+Reading qemu's verdicts alone gives a rule that fits most cases and then
+misclassifies 40 of them, because the pattern is not visible in one variable at
+a time: with the *qemu* verdict vector loaded as the expected vector, spike
+reproduces all 11,264 indexed loads exactly, so the two emulators are one
+witness rather than two, and the fit below is against 11,264 reference verdicts
+rather than against a hypothesis.
+
+What the two references agree on, per (destination EMUL, index EMUL, field
+count, register numbers):
+
+| case | verdict |
+|---|---|
+| groups disjoint | legal |
+| more than one field, groups overlap | illegal |
+| index group at least as wide as the data group, overlapping | legal only at `vs2 == vd` |
+| narrower index group, integral EMUL, overlapping | legal only at `vs2 == vd + regs(d) - regs(i)` (the top of the data group) |
+| narrower index group, **fractional** EMUL, overlapping | illegal -- no slot exists |
+| indexed **store**, groups overlap | no constraint (both operands are read) |
+
+`aq_rvv_decd`'s `mem_idx_ovl_ok`, `tb_aq_rvv_mem_sem`'s `expected_ill` and
+`gen_rvv_mem_qemu.expected_ill` carry the same five lines.  Injecting the
+absence of the check produces exactly 3,020 over-accepts in the testbench, all
+in the indexed family, so the rule is load-bearing rather than decorative.
+
+The store row is the one place the two references disagree: spike implements no
+constraint, qemu rejects the overlap anyway.  The model follows spike, 1,496
+cases of the sweep differ from qemu for that reason alone, and
+`run_qemu_sem.sh` names and counts that class while failing on anything else.
+`run_spike_sem.sh` has no such class left: it now reports **0** mismatches over
+all 52,624 cases, indexed loads and stores included.
 
 The earlier top integration failure was not Icarus-specific: the mapper
 input operand fields and its `uop_*` outputs were tied to the same

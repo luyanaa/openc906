@@ -163,7 +163,7 @@ function expected_ill;
     input [4:0]   ri_i;             // the vs2 field  (index for INDEXED)
     input         vm_i;
     input         store_i;
-    integer d_log, i_log, nfields;
+    integer d_log, i_log, nfields, d_end, i_end;
     reg ok;
     begin
         ok = 1'b1;
@@ -183,6 +183,26 @@ function expected_ill;
             ok = ok && (i_log >= -3) && (i_log <= 3);
             ok = ok && align_ok(ri_i, i_log);
             ok = ok && span_ok(ri_i, i_log, 1);
+            // The index group may overlap the destination group at one slot
+            // only: at vd when the index is at least as wide, otherwise at the
+            // top of the destination.  A narrower index group with a fractional
+            // EMUL has no slot and may not overlap, nor may a multi-field
+            // destination.  A store is exempt because both of its operands are
+            // read.  Checked against spike and qemu on every case.
+            if (!store_i) begin
+                d_end = rv_i + regs_of(d_log) * nfields - 1;
+                i_end = ri_i + regs_of(i_log) - 1;
+                if ((rv_i <= i_end) && (ri_i <= d_end)) begin
+                    if (nfields != 1)
+                        ok = 1'b0;
+                    else if ((i_log < d_log) && (i_log < 0))
+                        ok = 1'b0;
+                    else if (i_log >= d_log)
+                        ok = ok && (ri_i == rv_i);
+                    else
+                        ok = ok && (ri_i == (rv_i + regs_of(d_log) - regs_of(i_log)));
+                end
+            end
         end
 
         // a masked load may not write v0

@@ -92,12 +92,13 @@ for (i, c) in over + under:
 if by:
     print("  by family: " + ", ".join("%s %d" % kv for kv in sorted(by.items())))
 
-# One discrepancy class is known and open: qemu rejects some indexed encodings
-# whose data group overlaps the index group, and the decoder does not check it.
-# Nothing here decides the exact predicate -- qemu accepts some overlapping
-# cases too, so the rule is not simply "no overlap", and guessing at it is how
-# the last four rounds went wrong.  The class is named, counted, and kept
-# visible; every other disagreement still fails the run.
+# One discrepancy class is expected, and it is qemu that is the outlier there.
+#
+# The indexed data/index overlap rule was measured against both emulators, one
+# variable at a time (see README).  Stores are the disagreement: both operands
+# of an indexed store are read, so there is no hazard and spike accepts any
+# overlap; qemu rejects them anyway.  The model follows spike.  The class is
+# named and counted here, and any other disagreement still fails the run.
 W = {0: 0, 5: 1, 6: 2, 7: 3}
 
 
@@ -106,6 +107,7 @@ def regs(l):
 
 
 def group_overlap(c):
+    """Does the index group touch the data group?  Indexed data is SEW wide."""
     _st, _mop, _lum, w, nf, _vm, _fam, sew, lm, rv, ri, _e = c
     lmul_l2 = (int(lm) - 8) if int(lm) >= 4 else int(lm)
     i_log = lmul_l2 + W[int(w)] - int(sew)
@@ -114,10 +116,11 @@ def group_overlap(c):
     return int(rv) <= i_end and int(ri) <= d_end
 
 
-known = [(i, c) for (i, c) in under if names[int(c[6])] == "INDEXED" and group_overlap(c)]
+known = [(i, c) for (i, c) in under
+         if names[int(c[6])] == "INDEXED" and c[0] == "1" and group_overlap(c)]
 unknown = [(i, c) for (i, c) in list(over) + list(under) if (i, c) not in known]
 if known:
-    print("  known-open, not modelled (indexed data/index group overlap): %d" % len(known))
+    print("  known: qemu rejects indexed *store* overlaps, spike and we accept: %d" % len(known))
 if unknown or other:
     print("  UNEXPLAINED: %d" % (len(unknown) + len(other)))
     for (i, c) in unknown[:10]:
