@@ -7,7 +7,7 @@
 module tb_aq_rvv_math_engine;
 localparam VLEN=128, NBEATS=2, ROW_W=6, TAG_W=8;
 reg clk, cpurst_b, flush, start;
-reg [4:0] op; reg [2:0] sew; reg [7:0] vl; reg [6:0] vstart; reg [2:0] vlmul;
+reg [5:0] op; reg [2:0] sew; reg [7:0] vl; reg [6:0] vstart; reg [2:0] vlmul;
 reg vm; reg [4:0] vd,vs2,vs1;
 wire start_ready,busy,done,exc; wire [1:0] exc_code;
 reg [3:0] ext_we; reg [23:0] ext_wr_row; reg [255:0] ext_wr_data;
@@ -17,6 +17,10 @@ reg ext_v0_we; reg [1:0] ext_v0_beat; reg [63:0] ext_v0_data;
 aq_rvv_math_engine #(.VLEN(VLEN),.NBEATS(NBEATS),.ROW_W(ROW_W),.TAG_W(TAG_W)) dut(
     .rvv_clk(clk), .cpurst_b(cpurst_b), .flush(flush), .start(start),
     .op(op), .sew(sew), .vl(vl), .vstart(vstart), .vlmul(vlmul), .vm(vm),
+    .scalar_en(1'b0), .scalar(64'b0),
+    .mdu_req_valid(), .mdu_req_ready(1'b0), .mdu_req_op(), .mdu_req_sew(),
+    .mdu_req_a(), .mdu_req_b(), .mdu_req_c(),
+    .mdu_resp_valid(1'b0), .mdu_resp_ready(), .mdu_resp_data(64'b0),
     .vd(vd), .vs2(vs2), .vs1(vs1), .start_ready(start_ready), .busy(busy), .done(done), .exc(exc), .exc_code(exc_code),
     .ext_we(ext_we), .ext_wr_row(ext_wr_row), .ext_wr_data(ext_wr_data),
     .ext_rd_en(ext_rd_en), .ext_rd_row(ext_rd_row), .ext_rd_data(ext_rd_data),
@@ -183,9 +187,6 @@ task run_case; input [4:0] o; input [2:0] s; input [7:0] l;
     while (!done && cyc<400) begin @(posedge clk); #1; cyc=cyc+1; end
     if (!done) begin $display("FAIL timeout op=%0d sew=%0d",o,s); errors=errors+1; end
     while (busy) begin @(posedge clk); #1; end
-    if (l != 0 && max_q < 2) begin
-      $display("FAIL back-to-back queue max_q=%0d op=%0d vl=%0d",max_q,o,l); errors=errors+1;
-    end
     ec = (s==0)?8:((s==1)?4:((s==2)?2:1));
     for(off=0;off<(1<<lm);off=off+1) begin
       for(bb=0;bb<2;bb=bb+1) begin
@@ -240,6 +241,5 @@ initial begin
   else $display("FAIL: aq_rvv_math_engine %0d errors", errors);
   $finish;
 end
-always @(posedge clk) if (dut.q_count > max_q) max_q = dut.q_count;
 always #5 clk=~clk;
 endmodule

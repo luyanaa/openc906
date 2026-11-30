@@ -10,7 +10,8 @@ module aq_rvv_p2g_core_if #(
     parameter VLEN   = 128,
     parameter NBEATS = VLEN / 64,
     parameter ROW_W  = 6,
-    parameter TAG_W  = 8
+    parameter TAG_W  = 8,
+    parameter EXTERNAL_MDU = 0
 )(
     input                rvv_clk,
     input                cpurst_b,
@@ -34,6 +35,16 @@ module aq_rvv_p2g_core_if #(
     output     [63:0]    mepc,
     output     [63:0]    mtval,
     output               busy,
+    output               mdu_req_valid,
+    input                mdu_req_ready,
+    output     [3:0]     mdu_req_op,
+    output     [2:0]     mdu_req_sew,
+    output     [63:0]    mdu_req_a,
+    output     [63:0]    mdu_req_b,
+    output     [63:0]    mdu_req_c,
+    input                mdu_resp_valid,
+    output               mdu_resp_ready,
+    input      [63:0]    mdu_resp_data,
     input      [3:0]     ext_we,
     input      [4*ROW_W-1:0] ext_wr_row,
     input      [255:0]   ext_wr_data,
@@ -51,7 +62,8 @@ module aq_rvv_p2g_core_if #(
     wire [3:0] trap_cause;
     wire [63:0] trap_tval, trap_epc;
 
-    aq_rvv_p2g_top #(.VLEN(VLEN), .NBEATS(NBEATS), .ROW_W(ROW_W), .TAG_W(TAG_W)) top(
+    aq_rvv_p2g_top #(.VLEN(VLEN), .NBEATS(NBEATS), .ROW_W(ROW_W),
+                     .TAG_W(TAG_W), .EXTERNAL_MDU(EXTERNAL_MDU)) top(
         .rvv_clk(rvv_clk), .cpurst_b(cpurst_b), .flush(flush),
         .inst_valid(inst_valid), .inst_ready(inst_ready), .inst(inst),
         .pc(pc), .rs1_data(rs1_data), .rs1_is_x0(rs1_is_x0), .uimm(uimm),
@@ -60,6 +72,11 @@ module aq_rvv_p2g_core_if #(
         .cp0_vstart(cp0_vstart), .cp0_vl(cp0_vl),
         .inst_done(top_done), .inst_exc(top_exc), .exc_cause(top_cause),
         .exc_tval(top_tval), .exc_pc(top_pc), .busy(top_busy),
+        .mdu_req_valid(mdu_req_valid), .mdu_req_ready(mdu_req_ready),
+        .mdu_req_op(mdu_req_op), .mdu_req_sew(mdu_req_sew),
+        .mdu_req_a(mdu_req_a), .mdu_req_b(mdu_req_b), .mdu_req_c(mdu_req_c),
+        .mdu_resp_valid(mdu_resp_valid), .mdu_resp_ready(mdu_resp_ready),
+        .mdu_resp_data(mdu_resp_data),
         .ext_we(ext_we), .ext_wr_row(ext_wr_row), .ext_wr_data(ext_wr_data),
         .ext_rd_en(ext_rd_en), .ext_rd_row(ext_rd_row), .ext_rd_data(ext_rd_data),
         .ext_v0_we(ext_v0_we), .ext_v0_beat(ext_v0_beat), .ext_v0_data(ext_v0_data));

@@ -2,7 +2,7 @@
 module tb_aq_rvv_dispatch;
 localparam VLEN=128, NBEATS=2, ROW_W=6;
 reg clk, cpurst_b, flush, uop_valid;
-reg [4:0] uop_op; reg [2:0] uop_sew; reg [7:0] uop_vl; reg [6:0] uop_vstart; reg [2:0] uop_vlmul; reg uop_vm;
+reg [5:0] uop_op; reg [2:0] uop_sew; reg [7:0] uop_vl; reg [6:0] uop_vstart; reg [2:0] uop_vlmul; reg uop_vm;
 reg [4:0] uop_vd,uop_vs2,uop_vs1; reg [63:0] uop_pc; reg [31:0] uop_inst;
 wire uop_ready,uop_done,uop_exc,busy; wire [1:0] uop_exc_code; wire [3:0] exc_cause; wire [63:0] exc_tval,exc_pc;
 reg [3:0] ext_we,ext_rd_en; reg [23:0] ext_wr_row,ext_rd_row; reg [255:0] ext_wr_data; wire [255:0] ext_rd_data;
@@ -15,6 +15,10 @@ aq_rvv_dispatch #(.VLEN(VLEN),.NBEATS(NBEATS),.ROW_W(ROW_W)) dut(
     .uop_valid(uop_valid), .uop_ready(uop_ready), .uop_op(uop_op), .uop_sew(uop_sew),
     .uop_vl(uop_vl), .uop_vstart(uop_vstart), .uop_vlmul(uop_vlmul), .uop_vm(uop_vm),
     .uop_vd(uop_vd), .uop_vs2(uop_vs2), .uop_vs1(uop_vs1), .uop_pc(uop_pc), .uop_inst(uop_inst),
+    .uop_scalar_en(1'b0), .uop_scalar(64'b0),
+    .mdu_req_valid(), .mdu_req_ready(1'b0), .mdu_req_op(), .mdu_req_sew(),
+    .mdu_req_a(), .mdu_req_b(), .mdu_req_c(),
+    .mdu_resp_valid(1'b0), .mdu_resp_ready(), .mdu_resp_data(64'b0),
     .uop_done(uop_done), .uop_exc(uop_exc), .uop_exc_code(uop_exc_code),
     .exc_cause(exc_cause), .exc_tval(exc_tval), .exc_pc(exc_pc), .busy(busy),
     .ext_we(ext_we), .ext_wr_row(ext_wr_row), .ext_wr_data(ext_wr_data),

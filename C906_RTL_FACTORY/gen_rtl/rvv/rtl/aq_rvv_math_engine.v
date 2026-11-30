@@ -11,17 +11,21 @@
 // The integration still owns one instruction at a time; dispatch/IDU,
 // precise traps, FP/LSU and the resource reservation table are separate.
 //======================================================================
+`ifndef RVV_VLEN
+`include "aq_rvv_cfig.h"
+`endif
 module aq_rvv_math_engine #(
     parameter VLEN   = 128,
     parameter NBEATS = VLEN / 64,
     parameter ROW_W  = 6,
-    parameter TAG_W  = 8
+    parameter TAG_W  = 8,
+    parameter EXTERNAL_MDU = 0
 )(
     input                rvv_clk,
     input                cpurst_b,
     input                flush,
     input                start,
-    input      [4:0]     op,
+    input      [5:0]     op,
     input      [2:0]     sew,
     input      [7:0]     vl,
     input      [6:0]     vstart,
@@ -30,6 +34,18 @@ module aq_rvv_math_engine #(
     input      [4:0]     vd,
     input      [4:0]     vs2,
     input      [4:0]     vs1,
+    input                scalar_en,
+    input      [63:0]    scalar,
+    output               mdu_req_valid,
+    input                mdu_req_ready,
+    output     [3:0]     mdu_req_op,
+    output     [2:0]     mdu_req_sew,
+    output     [63:0]    mdu_req_a,
+    output     [63:0]    mdu_req_b,
+    output     [63:0]    mdu_req_c,
+    input                mdu_resp_valid,
+    output               mdu_resp_ready,
+    input      [63:0]    mdu_resp_data,
     output               start_ready,
     output               busy,
     output               done,
@@ -58,12 +74,16 @@ module aq_rvv_math_engine #(
     reg        q0_issued, q1_issued;
     reg        all_issued, done_r;
     reg        exc_r; reg [1:0] exc_code_r;
-    reg  [4:0] op_r;
+    reg  [5:0] op_r;
     reg  [2:0] sew_r;
     reg        is_cmp_r;
+    reg        scalar_en_r;
+    reg [63:0] scalar_r;
+    reg        mdu_pending;
+    wire       is_mdu_r = op_r >= `RVV_MDU_MUL && op_r <= `RVV_MDU_REM;
     wire       busy_i = (state == 1'b1) || bs_busy;
 
-    wire op_unsupported = (op == 5'd20) || (op == 5'd21) || (op > 5'd21);
+    wire op_unsupported = (op >= 6'd20 && op < `RVV_MDU_MUL) || (op > `RVV_MDU_REM);
     wire is_cmp = (op == 5'd8) || (op == 5'd9);
 
     // ---------------------------------------------------------------
@@ -175,7 +195,7 @@ module aq_rvv_math_engine #(
         .rvv_clk(rvv_clk), .rst_b(cpurst_b), .flush(flush),
         .req_valid(col_req_valid), .req_tag({TAG_W{1'b0}}), .req_fp(3'b000),
         .req_reg(req_regs), .req_beat(req_beats),
-        .req_scalar_en(1'b0), .req_scalar(64'b0), .req_ready(col_req_ready),
+        .req_scalar_en(scalar_en_r), .req_scalar(scalar_r), .req_ready(col_req_ready),
         .op_ready(pop), .op_valid(col_op_valid), .op_tag(col_op_tag),
         .op_fp(col_op_fp), .op_a(op_a), .op_b(op_b), .op_c(op_c),
         .op_scalar_en(op_scalar_en), .op_scalar(op_scalar), .busy(col_busy),
@@ -201,13 +221,55 @@ module aq_rvv_math_engine #(
     wire [7:0]  alu_carry, alu_ovf, alu_sat_v;
     wire        alu_sat;
     aq_rvv_alu #(.LANES(1)) alu(
-        .sew(sew_r), .op(op_r), .src0(op_a), .src1(op_b), .src2(op_c),
+        .sew(sew_r), .op(op_r[4:0]), .src0(op_a), .src1(op_b), .src2(op_c),
         .slide_src(64'b0), .mask(q0_active),
         .src0_vld(active_bytes_v), .src1_vld(active_bytes_v),
         .src2_vld(active_bytes_v), .byte_en(active_bytes_v),
         .vxrm(2'b0), .round_en(1'b0),
         .result(alu_result), .cmp_mask(alu_cmp_mask),
         .carry(alu_carry), .ovf(alu_ovf), .sat_v(alu_sat_v), .sat(alu_sat));
+
+    // Keep the collector's oldest operands and descriptor until MDU writeback.
+    // Request acceptance alone never advances the architectural beat.
+    wire exec_req = (state == 1'b1) && q_count != 0 && q0_issued &&
+                    col_op_valid && is_mdu_r && !mdu_pending && !flush;
+    wire exec_ready, exec_valid;
+    wire [63:0] exec_data;
+    wire exec_resp_ready = (state == 1'b1) && mdu_pending && !flush;
+    reg [63:0] mdu_b;
+    always @(*) begin
+        mdu_b = op_b;
+        if (op_scalar_en) begin
+            case (sew_r)
+            3'd0: mdu_b = {8{op_scalar[7:0]}};
+            3'd1: mdu_b = {4{op_scalar[15:0]}};
+            3'd2: mdu_b = {2{op_scalar[31:0]}};
+            default: mdu_b = op_scalar;
+            endcase
+        end
+    end
+    assign mdu_req_valid = EXTERNAL_MDU ? exec_req : 1'b0;
+    assign mdu_req_op = op_r[3:0];
+    assign mdu_req_sew = sew_r;
+    assign mdu_req_a = op_a;
+    assign mdu_req_b = mdu_b;
+    assign mdu_req_c = op_c;
+    assign mdu_resp_ready = EXTERNAL_MDU ? exec_resp_ready : 1'b0;
+    generate
+        if (EXTERNAL_MDU) begin : g_shared_mdu
+            assign exec_ready = mdu_req_ready;
+            assign exec_valid = mdu_resp_valid;
+            assign exec_data = mdu_resp_data;
+        end else begin : g_local_mdu
+            aq_rvv_int_mdu mdu(
+                .rvv_clk(rvv_clk), .cpurst_b(cpurst_b), .flush(flush),
+                .req_valid(exec_req), .req_ready(exec_ready),
+                .req_op(op_r[3:0]), .req_sew(sew_r),
+                .req_a(op_a), .req_b(mdu_b), .req_c(op_c),
+                .resp_valid(exec_valid), .resp_ready(exec_resp_ready),
+                .resp_data(exec_data));
+        end
+    endgenerate
 
     function [63:0] merge_beat;
         input [2:0] s; input [7:0] act; input [63:0] nv, ov;
@@ -231,7 +293,8 @@ module aq_rvv_math_engine #(
                 if (((sh+i) < 64) && act[i]) merge_mask[sh+i] = cm[i];
         end
     endfunction
-    wire [63:0] merged      = merge_beat(sew_r, q0_active, alu_result, op_c);
+    wire [63:0] merged      = merge_beat(sew_r, q0_active,
+                                        is_mdu_r ? exec_data : alu_result, op_c);
     wire [63:0] merged_mask = merge_mask(op_c, alu_cmp_mask, q0_mshift, q0_active);
     wire [63:0] write_data  = is_cmp_r ? merged_mask : merged;
 
@@ -261,7 +324,8 @@ module aq_rvv_math_engine #(
     // ---------------------------------------------------------------
     // queue pop/push and next state
     // ---------------------------------------------------------------
-    wire pop = (state == 1'b1) && (q_count != 2'd0) && q0_issued && col_op_valid;
+    wire pop = (state == 1'b1) && (q_count != 2'd0) && q0_issued && col_op_valid &&
+               (!is_mdu_r || (mdu_pending && exec_valid));
     wire [1:0] free_after_pop = q_count - pop;
     wire push_ok = (state == 1'b1) && bs_beat_vld && !all_issued && !done_r &&
                    (free_after_pop < 2'd2) &&
@@ -320,14 +384,18 @@ module aq_rvv_math_engine #(
             state <= 1'b0; q_count <= 2'd0; q0 <= {QW{1'b0}}; q1 <= {QW{1'b0}};
             q0_issued <= 1'b0; q1_issued <= 1'b0; all_issued <= 1'b0;
             done_r <= 1'b0; exc_r <= 1'b0; exc_code_r <= 2'd0;
-            op_r <= 5'd0; sew_r <= 3'd0; is_cmp_r <= 1'b0;
+            op_r <= 6'd0; sew_r <= 3'd0; is_cmp_r <= 1'b0;
+            scalar_en_r <= 1'b0; scalar_r <= 64'b0; mdu_pending <= 1'b0;
         end else if (flush) begin
             state <= 1'b0; q_count <= 2'd0; q0 <= {QW{1'b0}}; q1 <= {QW{1'b0}};
             q0_issued <= 1'b0; q1_issued <= 1'b0; all_issued <= 1'b0;
             done_r <= 1'b0; exc_r <= 1'b0; exc_code_r <= 2'd0;
+            mdu_pending <= 1'b0;
         end else begin
             exc_r <= 1'b0; exc_code_r <= 2'd0;
             done_r <= 1'b0;
+            if (exec_req && exec_ready) mdu_pending <= 1'b1;
+            else if (pop) mdu_pending <= 1'b0;
             if (state == 1'b0) begin
                 if (start) begin
                     if (op_unsupported) begin
@@ -335,6 +403,7 @@ module aq_rvv_math_engine #(
                     end else if (res_issue_ok) begin
                         state <= 1'b1;
                         op_r <= op; sew_r <= sew; is_cmp_r <= is_cmp;
+                        scalar_en_r <= scalar_en; scalar_r <= scalar;
                         q_count <= 2'd0; q0 <= {QW{1'b0}}; q1 <= {QW{1'b0}};
                         q0_issued <= 1'b0; q1_issued <= 1'b0;
                         all_issued <= 1'b0;

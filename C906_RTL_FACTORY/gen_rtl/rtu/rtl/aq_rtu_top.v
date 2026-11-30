@@ -179,7 +179,6 @@ module aq_rtu_top(
   rtu_ifu_dbg_mask,
   rtu_ifu_flush_fe,
   rtu_iu_div_wb_grant,
-  rtu_iu_div_wb_grant_for_full,
   rtu_iu_ex1_cmplt,
   rtu_iu_ex1_cmplt_dp,
   rtu_iu_ex1_inst_len,
@@ -187,7 +186,6 @@ module aq_rtu_top(
   rtu_iu_ex2_cur_pc,
   rtu_iu_ex2_next_pc,
   rtu_iu_mul_wb_grant,
-  rtu_iu_mul_wb_grant_for_full,
   rtu_lsu_async_expt_ack,
   rtu_lsu_expt_ack,
   rtu_lsu_expt_exit,
@@ -405,7 +403,6 @@ output          rtu_ifu_chgflw_vld;
 output          rtu_ifu_dbg_mask;                
 output          rtu_ifu_flush_fe;                
 output          rtu_iu_div_wb_grant;             
-output          rtu_iu_div_wb_grant_for_full;    
 output          rtu_iu_ex1_cmplt;                
 output          rtu_iu_ex1_cmplt_dp;             
 output          rtu_iu_ex1_inst_len;             
@@ -413,7 +410,6 @@ output          rtu_iu_ex1_inst_split;
 output  [39:0]  rtu_iu_ex2_cur_pc;               
 output  [39:0]  rtu_iu_ex2_next_pc;              
 output          rtu_iu_mul_wb_grant;             
-output          rtu_iu_mul_wb_grant_for_full;    
 output          rtu_lsu_async_expt_ack;          
 output          rtu_lsu_expt_ack;                
 output          rtu_lsu_expt_exit;               
@@ -636,7 +632,6 @@ wire            rtu_ifu_chgflw_vld;
 wire            rtu_ifu_dbg_mask;                
 wire            rtu_ifu_flush_fe;                
 wire            rtu_iu_div_wb_grant;             
-wire            rtu_iu_div_wb_grant_for_full;    
 wire            rtu_iu_ex1_cmplt;                
 wire            rtu_iu_ex1_cmplt_dp;             
 wire            rtu_iu_ex1_inst_len;             
@@ -644,7 +639,6 @@ wire            rtu_iu_ex1_inst_split;
 wire    [39:0]  rtu_iu_ex2_cur_pc;               
 wire    [39:0]  rtu_iu_ex2_next_pc;              
 wire            rtu_iu_mul_wb_grant;             
-wire            rtu_iu_mul_wb_grant_for_full;    
 wire            rtu_lsu_async_expt_ack;          
 wire            rtu_lsu_expt_ack;                
 wire            rtu_lsu_expt_exit;               
@@ -846,9 +840,7 @@ aq_rtu_rbus  x_aq_rtu_rbus (
   .rtu_idu_fwd2_reg             (rtu_idu_fwd2_reg            ),
   .rtu_idu_fwd2_vld             (rtu_idu_fwd2_vld            ),
   .rtu_iu_div_wb_grant          (rtu_iu_div_wb_grant         ),
-  .rtu_iu_div_wb_grant_for_full (rtu_iu_div_wb_grant_for_full),
   .rtu_iu_mul_wb_grant          (rtu_iu_mul_wb_grant         ),
-  .rtu_iu_mul_wb_grant_for_full (rtu_iu_mul_wb_grant_for_full),
   .vlsu_rtu_vl_updt_data        (vlsu_rtu_vl_updt_data       ),
   .vlsu_rtu_vl_updt_vld         (vlsu_rtu_vl_updt_vld        ),
   .vpu_rtu_ex1_cmplt            (vpu_rtu_ex1_cmplt           ),

@@ -14,6 +14,9 @@ aq_rvv_p2g_top #(.VLEN(VLEN),.NBEATS(NBEATS),.ROW_W(ROW_W)) dut(
  .inst(inst),.pc(pc),.rs1_data(rs1_data),.rs1_is_x0(rs1_is_x0),.uimm(uimm),
  .use_cp0_state(use_cp0_state),.cp0_vill(cp0_vill),.cp0_vsew(cp0_vsew),.cp0_vlmul(cp0_vlmul),.cp0_vstart(cp0_vstart),.cp0_vl(cp0_vl),
  .inst_done(inst_done),.inst_exc(inst_exc),.exc_cause(exc_cause),.exc_tval(exc_tval),.exc_pc(exc_pc),.busy(busy),
+ .mdu_req_valid(), .mdu_req_ready(1'b0), .mdu_req_op(), .mdu_req_sew(),
+ .mdu_req_a(), .mdu_req_b(), .mdu_req_c(),
+ .mdu_resp_valid(1'b0), .mdu_resp_ready(), .mdu_resp_data(64'b0),
  .ext_we(ext_we),.ext_wr_row(ext_wr_row),.ext_wr_data(ext_wr_data),
  .ext_rd_en(ext_rd_en),.ext_rd_row(ext_rd_row),.ext_rd_data(ext_rd_data),
  .ext_v0_we(ext_v0_we),.ext_v0_beat(ext_v0_beat),.ext_v0_data(ext_v0_data));
@@ -49,7 +52,92 @@ task send; input [31:0] i; input [63:0] p; input [63:0] r; input x0; input [4:0]
   if(!inst_done && !inst_exc) begin $display("FAIL p2g timeout"); errors=errors+1; end
  end endtask
 
-integer i; reg [63:0] got;
+function [5:0] mdu_funct6;
+ input integer o;
+ begin
+  case(o)
+  0:mdu_funct6=6'h25; 1:mdu_funct6=6'h24; 2:mdu_funct6=6'h27; 3:mdu_funct6=6'h26;
+  4:mdu_funct6=6'h2d; 5:mdu_funct6=6'h2f; 6:mdu_funct6=6'h29; 7:mdu_funct6=6'h2b;
+  8:mdu_funct6=6'h20; 9:mdu_funct6=6'h21; 10:mdu_funct6=6'h22; default:mdu_funct6=6'h23;
+  endcase
+ end
+endfunction
+function [63:0] mdu_reference;
+ input integer o,s;
+ input [63:0] av,bv,cv;
+ integer e,w;
+ reg [63:0] m,x,y,z,r;
+ reg signed [127:0] sx,sy,sp;
+ reg [127:0] up;
+ begin
+  w=8<<s; m=~64'b0>>(64-w); mdu_reference=0;
+  for(e=0;e<64/w;e=e+1) begin
+   x=(av>>(e*w))&m; y=(bv>>(e*w))&m; z=(cv>>(e*w))&m;
+   sx=$signed({1'b0,x}); sy=$signed({1'b0,y});
+   if(x[w-1]) sx=sx-(128'd1<<w);
+   if(y[w-1]) sy=sy-(128'd1<<w);
+   up={64'b0,x}*{64'b0,y}; sp=sx*sy; r=0;
+   case(o)
+   0:r=up[63:0]; 1:r=up>>w; 2:r=sp>>>w;
+   3:begin sp=sx*$signed({1'b0,y}); r=sp>>>w; end
+   4:r=z+x*y; 5:r=z-x*y; 6:r=x+y*z; 7:r=x-y*z;
+   8:r=y==0?m:x/y;
+   9:begin if(y==0) r=m; else r=sx/sy; end
+   10:r=y==0?x:x%y;
+   11:begin if(y==0) r=x; else r=sx%sy; end
+   endcase
+   mdu_reference=mdu_reference|((r&m)<<(e*w));
+  end
+ end
+endfunction
+task run_mdu;
+ input integer o,s,is_scalar,masked,alias_dest;
+ integer bt,e,w,base,cnt;
+ reg [63:0] av,bv,cv,exp,calc,gotm,maskw;
+ reg [31:0] instruction;
+ begin
+  w=8<<s; cnt=128/w; maskw=64'h5555555555555555;
+  use_cp0_state=1; cp0_vill=0; cp0_vsew=s; cp0_vlmul=0;
+  cp0_vstart=masked?1:0; cp0_vl=masked?cnt-1:cnt;
+  for(bt=0;bt<2;bt=bt+1) begin
+   av=bt?64'h7fffffff80000000:64'h80ff7f01fe027fff;
+   bv=bt?64'hffffffff00000000:64'hff03000480ff0201;
+   ext_write(5'd8,bt,av); ext_write(5'd12,bt,bv);
+   ext_write(5'd4,bt,64'h123456789abcdef0);
+  end
+  @(negedge clk); ext_v0_we=1; ext_v0_beat=0; ext_v0_data=maskw;
+  @(posedge clk); #1; ext_v0_we=0;
+  instruction={mdu_funct6(o),!masked[0],alias_dest==1?5'd4:5'd8,
+               alias_dest==2?5'd4:5'd12,is_scalar?3'b110:3'b010,5'd4,7'b1010111};
+  send(instruction,64'h80000100,64'hfffffffffffffffd,1'b0,5'd0);
+  if(!inst_done||inst_exc) $fatal(1,"MDU instruction o=%0d sew=%0d scalar=%0d",o,s,is_scalar);
+  for(bt=0;bt<2;bt=bt+1) begin
+   av=bt?64'h7fffffff80000000:64'h80ff7f01fe027fff;
+   bv=bt?64'hffffffff00000000:64'hff03000480ff0201;
+   if(alias_dest==1) av=64'h123456789abcdef0;
+   if(alias_dest==2) bv=64'h123456789abcdef0;
+   if(is_scalar) begin
+    case(s)
+    0:bv={8{8'hfd}}; 1:bv={4{16'hfffd}}; 2:bv={2{32'hfffffffd}}; default:bv=64'hfffffffffffffffd;
+    endcase
+   end
+   cv=64'h123456789abcdef0; exp=cv; calc=mdu_reference(o,s,av,bv,cv);
+   for(e=0;e<64/w;e=e+1) begin
+    base=bt*(64/w)+e;
+    if(base>=cp0_vstart && base<cp0_vl && (!masked || maskw[base])) begin
+     case(s)
+     0:exp[e*8+:8]=calc[e*8+:8]; 1:exp[e*16+:16]=calc[e*16+:16];
+     2:exp[e*32+:32]=calc[e*32+:32]; default:exp=calc;
+     endcase
+    end
+   end
+   ext_read(5'd4,bt,gotm);
+   if(gotm!==exp) $fatal(1,"MDU o=%0d sew=%0d scalar=%0d masked=%0d beat=%0d got=%h exp=%h",o,s,is_scalar,masked,bt,gotm,exp);
+  end
+ end
+endtask
+
+integer i,mo,ms; reg [63:0] got;
 initial begin
  clk=0;cpurst_b=0;flush=0;inst_valid=0;inst=0;pc=0;rs1_data=0;rs1_is_x0=0;uimm=0;
  use_cp0_state=0;cp0_vill=0;cp0_vsew=0;cp0_vlmul=0;cp0_vstart=0;cp0_vl=0;
@@ -79,6 +167,15 @@ initial begin
  ext_read(5'd4,1'd1,got);
  if(got!==64'h0) begin $display("FAIL ext-state beat1 got=%h",got); errors=errors+1; end
  use_cp0_state=0;
+ for(ms=0;ms<4;ms=ms+1) for(mo=0;mo<12;mo=mo+1) begin
+  run_mdu(mo,ms,0,0,0);
+  run_mdu(mo,ms,1,0,0);
+  run_mdu(mo,ms,0,1,0);
+  run_mdu(mo,ms,1,1,0);
+  run_mdu(mo,ms,0,0,1);
+  run_mdu(mo,ms,0,0,2);
+  run_mdu(mo,ms,1,0,1);
+ end
  if(errors==0) $display("PASS: aq_rvv_p2g_top (P2g-3c)");
  else $display("FAIL: aq_rvv_p2g_top %0d errors",errors);
  $finish;

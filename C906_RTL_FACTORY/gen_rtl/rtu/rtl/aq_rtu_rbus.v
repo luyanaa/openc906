@@ -67,9 +67,7 @@ module aq_rtu_rbus(
   rtu_idu_fwd2_reg,
   rtu_idu_fwd2_vld,
   rtu_iu_div_wb_grant,
-  rtu_iu_div_wb_grant_for_full,
   rtu_iu_mul_wb_grant,
-  rtu_iu_mul_wb_grant_for_full,
   vlsu_rtu_vl_updt_data,
   vlsu_rtu_vl_updt_vld,
   vpu_rtu_ex1_cmplt,
@@ -138,9 +136,7 @@ output  [63:0]  rtu_idu_fwd2_data;
 output  [5 :0]  rtu_idu_fwd2_reg;            
 output          rtu_idu_fwd2_vld;            
 output          rtu_iu_div_wb_grant;         
-output          rtu_iu_div_wb_grant_for_full; 
 output          rtu_iu_mul_wb_grant;         
-output          rtu_iu_mul_wb_grant_for_full; 
 
 // &Regs; @26
 reg     [63:0]  rbus_ex1_data;               
@@ -198,7 +194,6 @@ wire    [63:0]  rbus_div_data;
 wire    [5 :0]  rbus_div_preg;               
 wire            rbus_div_wb_dp;              
 wire            rbus_div_wb_grant;           
-wire            rbus_div_wb_grant_for_full;  
 wire            rbus_div_wb_vld;             
 wire            rbus_ex1_alu_fwd_vld;        
 wire            rbus_ex1_bju_fwd_vld;        
@@ -222,7 +217,6 @@ wire            rbus_mul_fwd_vld;
 wire    [5 :0]  rbus_mul_preg;               
 wire            rbus_mul_wb_dp;              
 wire            rbus_mul_wb_grant;           
-wire            rbus_mul_wb_grant_for_full;  
 wire            rbus_mul_wb_vld;             
 wire    [63:0]  rbus_wb_rbus_wb_data;        
 wire            rbus_wb_rbus_wb_dp;          
@@ -248,9 +242,7 @@ wire    [63:0]  rtu_idu_fwd2_data;
 wire    [5 :0]  rtu_idu_fwd2_reg;            
 wire            rtu_idu_fwd2_vld;            
 wire            rtu_iu_div_wb_grant;         
-wire            rtu_iu_div_wb_grant_for_full; 
 wire            rtu_iu_mul_wb_grant;         
-wire            rtu_iu_mul_wb_grant_for_full; 
 wire    [7 :0]  vlsu_rtu_vl_updt_data;       
 wire            vlsu_rtu_vl_updt_vld;        
 wire            vpu_rtu_ex1_cmplt;           
@@ -467,8 +459,6 @@ end
 assign rbus_div_wb_grant = !rbus_ex1_wb_dp;
 assign rbus_mul_wb_grant = !rbus_ex1_wb_dp && !rbus_div_wb_dp;
 
-assign rbus_div_wb_grant_for_full = 1'b1;
-assign rbus_mul_wb_grant_for_full = !rbus_div_wb_vld;
 
 //==========================================================
 //                          Output
@@ -502,8 +492,6 @@ assign rbus_wb_rbus_wb_data[63:0]  = rbus_wb_data[63:0];
 assign rtu_iu_div_wb_grant = rbus_div_wb_grant;
 assign rtu_iu_mul_wb_grant = rbus_mul_wb_grant;
 
-assign rtu_iu_div_wb_grant_for_full = rbus_div_wb_grant_for_full;
-assign rtu_iu_mul_wb_grant_for_full = rbus_mul_wb_grant_for_full;
 
 //----------------------------------------------------------
 //                         For CP0

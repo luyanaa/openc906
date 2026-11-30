@@ -623,9 +623,9 @@ P2v-3a implemented the unified significand multiplier domain in
 |---|---|---|---|
 | 0 | int64 | 2 cycles | 128-bit integer product |
 | 1 | FP64 raw significand (53-bit, unsigned) | 2 cycles | 128-bit significand product |
-| 2 | int32 | 1 cycle | 64-bit product |
-| 3 | int16 (two products) | 1 cycle | packed low 64 |
-| 4 | int8 (four products) | 1 cycle | packed low 64 |
+| 2 | two int32 elements | 1 cycle | two full 64-bit products (128 bits) |
+| 3 | four int16 elements | 1 cycle | four full 32-bit products (128 bits) |
+| 4 | eight int8 elements | 1 cycle | eight full 16-bit products (128 bits) |
 | 5 | two FP32 significands (24-bit) | 1 cycle | two 64-bit slots, low 48 each |
 | 6 | two FP16 significands (11-bit) | 1 cycle | packed low 64 |
 
@@ -850,15 +850,90 @@ Tests: `tb_aq_rvv_lane` covers e8/e16/e32/e64 carry isolation, signed
 overflow, min/max, rnu/rdn/rne rounding, source validity, byte enables and
 raw flag outputs.  Unit suite 48/48; full `aq_core` elaboration clean.
 
-## R2 checkpoint (not complete)
+## R2: first full-core vector program
 
-`aq_rvv_mem_unit` implements the first unit-stride e32 vector load/store
-slice and passes `tb_aq_rvv_mem_unit`.  Vector memory ports are present
-through `aq_core`, `aq_top`, and `openC906`, with a simulation memory in
-the smart SoC.  The hand-assembled R2 smoke image is under
-`smart_run/tests/cases/ISA/ISA_VECTOR/RVV_R2`.
+`aq_rvv_mem_unit` implements the unit-stride e32 load/store slice. The
+smart SoC runs `vsetvli -> vle32 -> vle32 -> vadd.vv -> vse32` through
+the real `aq_core` IFU/IDU/CP0/RTU, with a simulation vector memory port.
+`run_core_smoke.sh` builds the testbench and requires `RVV_R2_PASS`:
 
-Core bring-up is still incomplete: the smart simulation reaches the
-vector-memory check but the core has not fetched the program / written
-0x2000, and the check reports RVV_R2_FAIL.  R2 is not complete and R3 is
-not started.
+```sh
+TMPDIR=/grid/tmp_compile ./run_core_smoke.sh
+```
+
+Acceptance checks 0x2000 = `000000160000000b`, 0x2008 =
+`0000002c00000021`, and retired VS=Dirty. The program explicitly enables
+VS after the architectural Off reset; mstatus/sstatus expose VS at bits
+10:9. RVV readiness enters IDU's existing `vec_full` path, so EX1 and
+its payload hold until accepted, rather than stalling IFU alone and
+losing blocked instructions. Memory and arithmetic share the scoreboard
+and never overlap ownership of the VRF. Vector memory instructions do
+not also issue into the scalar LSU.
+The bounded memory slice supports naturally aligned unmasked unit-stride
+e32, LMUL=1 only; other memory forms trap. Accepted read requests are not
+repeated while awaiting data. Per-element VRF merges and byte strobes
+preserve pre-vstart/tail elements, and loads into v0 update its mask shadow.
+
+The smoke is opt-in (`RVV_R2_SMOKE`); ordinary smart_run tests retain
+their original termination mechanism. This proves the simulation memory
+path, not cache/MMU-backed vector memory. The same runner also executes
+the mixed scalar/vector R3 program described below.
+
+## R3: shared scalar/vector integer execution
+
+`aq_core` instantiates one `aq_rvv_shared_mdu`. Its scalar client is
+`aq_iu_mdu`; its vector client is the existing collector/math engine,
+with `EXTERNAL_MDU=1`. Standalone vector unit tests use the same
+`aq_rvv_int_mdu` locally. The old scalar multiplier, divider, and their
+private Booth/shift kernels are removed from the RTL and filelist.
+
+The two existing multiplier tiles cover all 64 input bits in packed
+e8/e16/e32 modes, producing 128 bits of full per-element products.
+`signed_a` and `signed_b` are independent; `vmulhsu` treats vs2 as
+signed and vs1 as unsigned. The integer backend extracts per-element
+low or high halves and implements `vmacc`, `vnmsac`, `vmadd`, and
+`vnmsub`, using the old destination as the third operand. The existing
+segmented divider supplies signed/unsigned quotient and remainder.
+OPMVV and OPMVX forms support e8/e16/e32/e64; scalar operands are
+truncated to SEW then broadcast. Widening and fixed-point multiply
+forms remain unsupported.
+
+Requests use valid/ready; each response and its owner remain stable
+until consumed. Scalar requests have priority only when idle. An
+accepted request is never preempted. The scalar adapter retains its
+destination and result until the corresponding RTU writeback grant;
+all W results, including DIVUW/REMUW, are sign-extended from bit 31.
+Accepted scalar instructions drain across front-end flush. Shared
+backend cancellation matches the vector engine's back-end flush, so
+an in-flight vector instruction cannot lose its response during RTU
+front-end drain. Vector beats advance only after writeback and preserve
+inactive, pre-vstart and tail elements.
+
+`smart_run/tests/cases/ISA/ISA_VECTOR/RVV_R3/rvv_r3.S` is the core
+program source; its byte-lane `inst.pat` runs without an assembler
+dependency. It interleaves scalar M/W operations with vector
+mixed-sign high multiply, scalar broadcast, MAC/subtract, DIV and REM.
+Branches compare scalar results, including division by zero, signed
+overflow, and unsigned-W sign extension. A mask loaded into v0 gates a
+following multiply, preserving inactive destination elements. The final
+signature is stored only after every scalar comparison succeeds. The
+testbench checks all 20 stored 64-bit words and VS=Dirty, then prints
+`RVV_R3_PASS`.
+
+Run the unit regressions and both real-core programs from the repo root:
+
+```sh
+C906_RTL_FACTORY/gen_rtl/rvv/regress/run_all.sh -v
+TMPDIR=/grid/tmp_compile C906_RTL_FACTORY/gen_rtl/rvv/regress/run_core_smoke.sh
+```
+
+Final integrated acceptance: the runner prints `RVV_R2_PASS` at 200us and
+`RVV_R3_PASS` at 1ms. Logs are kept in `regress/out/core/RVV_R2.log`,
+`RVV_R3.log` and `build.log`. Focused state/memory coverage also checks
+VS alias readback and writes, Off-to-enabled-to-Dirty retirement, delayed
+and same-cycle read responses, VL/VSTART tails, and loaded v0 mask state.
+
+Final unit acceptance: all 53 testbenches pass under Icarus. The R3
+reference helpers use task-local element counters and mask/shift assembly
+for every SEW; request handshakes are sampled before sequential state
+updates, and bounded waits keep a missing response from hanging the run.

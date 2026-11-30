@@ -411,7 +411,6 @@ wire    [63:0]  stvec_value;
 wire    [1 :0]  sxl;                     
 wire    [1 :0]  uxl;                     
 wire    [39:0]  vec_int_pc;              
-wire    [1 :0]  vs;                      
 wire            vs_dirty_upd_gate;       
 wire            vxrm_local_en;           
 wire            vxsat_local_en;          
@@ -485,12 +484,12 @@ wire    [1 :0]  xs;
 // ===============================================================
 // |63|62 40| 39|38 36|35 34|33 32|31 25|24 23| 22|21| 20| 19| 18|
 // +--+-----+---+-----+-----+-----+-----+-----+---+--+---+---+---+
-// |SD| Res |MPV| Res | SXL | UXL | Res | VS  |TSR|TM|TVM|MXR|SUM|
+// |SD| Res |MPV| Res | SXL | UXL | Res | Res |TSR|TM|TVM|MXR|SUM|
 // ===============================================================
 // ===================================================================
 // | 17 |16 15|14 13|12 11|10 9| 8 |  7 | 6 |  5 | 4 | 3 | 2 | 1 | 0 |
 // +----+-----+-----+-----+----+---+----+---+----+---+---+---+---+---+
-// |MPRV| Res | FS  | MPP | Res|SPP|MPIE|Res|SPIE|Res|MIE|Res|SIE|Res|
+// |MPRV| Res | FS  | MPP | VS |SPP|MPIE|Res|SPIE|Res|MIE|Res|SIE|Res|
 // ===================================================================
 assign sd = vs[1:0] == 2'b11 || fs_reg[1:0] == 2'b11 || xs[1:0] == 2'b11;
 
@@ -502,8 +501,25 @@ assign uxl[1:0] = regs_mxl[1:0];
 
 // &Force("input", "rtu_cp0_vs_dirty_updt"); @134
 // &Force("input", "rtu_cp0_vs_dirty_updt_dp"); @135
-assign vs = 2'b0;
-assign vs_dirty_upd_gate = 1'b0;
+reg  [1:0] vs;
+wire        vs_wen;
+wire [1:0]  vs_wdata;
+// mstatus/sstatus.VS aliases bits 10:9; reset Off and dirty on vector retire.
+assign vs_wen      = mstatus_local_en || sstatus_local_en;
+assign vs_wdata[1:0] = iui_regs_wdata[10:9];
+always @(posedge float_clk or negedge cpurst_b)
+begin
+  if(!cpurst_b)
+    vs[1:0] <= 2'b00;
+  else if(vs_wen)
+    vs[1:0] <= vs_wdata[1:0];
+  else if(rtu_cp0_vs_dirty_updt && (vs[1:0] != 2'b00))
+    vs[1:0] <= 2'b11;
+  else
+    vs[1:0] <= vs[1:0];
+end
+assign vs_dirty_upd_gate = rtu_cp0_vs_dirty_updt_dp &&
+                           (vs[1:0] == 2'b01 || vs[1:0] == 2'b10);
 assign vxrm_local_en = 1'b0;
 assign vxsat_local_en = 1'b0;
 
@@ -726,9 +742,9 @@ begin
     sie_bit <= sie_bit;
 end
 
-assign mstatus_value[63:0]  = {sd, 23'b0, mpv, 3'b0, sxl[1:0], uxl[1:0], 7'b0, vs[1:0],
-                               tsr, tw, tvm, mxr, sum, mprv, 
-                               xs[1:0], fs_reg[1:0], mpp[1:0], 2'b0, spp,
+assign mstatus_value[63:0]  = {sd, 23'b0, mpv, 3'b0, sxl[1:0], uxl[1:0], 9'b0,
+                               tsr, tw, tvm, mxr, sum, mprv,
+                               xs[1:0], fs_reg[1:0], mpp[1:0], vs[1:0], spp,
                                mpie, 1'b0, spie, 1'b0, mie_bit, 1'b0, sie_bit, 1'b0};
 
 //==========================================================
@@ -739,9 +755,9 @@ assign mstatus_value[63:0]  = {sd, 23'b0, mpv, 3'b0, sxl[1:0], uxl[1:0], 7'b0, v
 //  Providing the CPU Status
 //  the definiton for SSTATUS register is listed as follows
 //==========================================================
-assign sstatus_value[63:0]  = {sd, 29'b0, uxl[1:0], 7'b0, vs[1:0], 3'b0,
+assign sstatus_value[63:0]  = {sd, 29'b0, uxl[1:0], 12'b0,
                                mxr, sum, 1'b0, xs[1:0], fs_reg[1:0],
-                               4'b0, sstatus_spp, 2'b0, spie, 1'b0,
+                               2'b0, vs[1:0], sstatus_spp, 2'b0, spie, 1'b0,
                                2'b0, sie_bit, 1'b0};
 
 //==========================================================

@@ -754,7 +754,6 @@ wire             idu_cp0_ex1_sel;
 wire             idu_cp0_ex1_split;               
 wire    [63 :0]  idu_cp0_ex1_src0_data;           
 wire    [63 :0]  idu_cp0_ex1_src1_data;           
-wire             idu_div_ex1_gateclk_sel;         
 wire    [14 :0]  idu_dtu_debug_info;              
 wire             idu_hpcp_backend_stall;          
 wire             idu_hpcp_frontend_stall;         
@@ -799,7 +798,6 @@ wire             idu_lsu_ex1_src2_ready;
 wire    [5  :0]  idu_lsu_ex1_src2_reg;            
 wire    [1  :0]  idu_lsu_ex1_vlmul;               
 wire    [1  :0]  idu_lsu_ex1_vsew;                
-wire             idu_mult_ex1_gateclk_sel;        
 wire             idu_vidu_ex1_fp_dp_sel;          
 wire             idu_vidu_ex1_fp_gateclk_sel;     
 wire             idu_vidu_ex1_fp_sel;             
@@ -1117,7 +1115,6 @@ wire             rtu_ifu_chgflw_vld;
 wire             rtu_ifu_dbg_mask;                
 wire             rtu_ifu_flush_fe;                
 wire             rtu_iu_div_wb_grant;             
-wire             rtu_iu_div_wb_grant_for_full;    
 wire             rtu_iu_ex1_cmplt;                
 wire             rtu_iu_ex1_cmplt_dp;             
 wire             rtu_iu_ex1_inst_len;             
@@ -1125,7 +1122,6 @@ wire             rtu_iu_ex1_inst_split;
 wire    [39 :0]  rtu_iu_ex2_cur_pc;               
 wire    [39 :0]  rtu_iu_ex2_next_pc;              
 wire             rtu_iu_mul_wb_grant;             
-wire             rtu_iu_mul_wb_grant_for_full;    
 wire             rtu_lsu_async_expt_ack;          
 wire             rtu_lsu_expt_ack;                
 wire             rtu_lsu_expt_exit;               
@@ -1418,7 +1414,6 @@ aq_idu_top  x_aq_idu_top (
   .idu_cp0_ex1_split            (idu_cp0_ex1_split           ),
   .idu_cp0_ex1_src0_data        (idu_cp0_ex1_src0_data       ),
   .idu_cp0_ex1_src1_data        (idu_cp0_ex1_src1_data       ),
-  .idu_div_ex1_gateclk_sel      (idu_div_ex1_gateclk_sel     ),
   .idu_dtu_debug_info           (idu_dtu_debug_info          ),
   .idu_hpcp_backend_stall       (idu_hpcp_backend_stall      ),
   .idu_hpcp_frontend_stall      (idu_hpcp_frontend_stall     ),
@@ -1463,7 +1458,6 @@ aq_idu_top  x_aq_idu_top (
   .idu_lsu_ex1_src2_reg         (idu_lsu_ex1_src2_reg        ),
   .idu_lsu_ex1_vlmul            (idu_lsu_ex1_vlmul           ),
   .idu_lsu_ex1_vsew             (idu_lsu_ex1_vsew            ),
-  .idu_mult_ex1_gateclk_sel     (idu_mult_ex1_gateclk_sel    ),
   .idu_vidu_ex1_fp_dp_sel       (idu_vidu_ex1_fp_dp_sel      ),
   .idu_vidu_ex1_fp_gateclk_sel  (idu_vidu_ex1_fp_gateclk_sel ),
   .idu_vidu_ex1_fp_sel          (idu_vidu_ex1_fp_sel         ),
@@ -1600,7 +1594,6 @@ aq_iu_top  x_aq_iu_top (
   .hpcp_iu_cnt_en               (hpcp_iu_cnt_en              ),
   .idu_alu_ex1_gateclk_sel      (idu_alu_ex1_gateclk_sel     ),
   .idu_bju_ex1_gateclk_sel      (idu_bju_ex1_gateclk_sel     ),
-  .idu_div_ex1_gateclk_sel      (idu_div_ex1_gateclk_sel     ),
   .idu_iu_ex1_alu_dp_sel        (idu_iu_ex1_alu_dp_sel       ),
   .idu_iu_ex1_alu_sel           (idu_iu_ex1_alu_sel          ),
   .idu_iu_ex1_bht_pred          (idu_iu_ex1_bht_pred         ),
@@ -1624,7 +1617,6 @@ aq_iu_top  x_aq_iu_top (
   .idu_iu_ex1_src1_ready        (idu_iu_ex1_src1_ready       ),
   .idu_iu_ex1_src1_reg          (idu_iu_ex1_src1_reg         ),
   .idu_iu_ex1_src2_data         (idu_iu_ex1_src2_data        ),
-  .idu_mult_ex1_gateclk_sel     (idu_mult_ex1_gateclk_sel    ),
   .ifu_iu_chgflw_pc             (ifu_iu_chgflw_pc            ),
   .ifu_iu_chgflw_vld            (ifu_iu_chgflw_vld           ),
   .ifu_iu_ex1_pc_pred           (ifu_iu_ex1_pc_pred          ),
@@ -1697,7 +1689,6 @@ aq_iu_top  x_aq_iu_top (
   .mmu_xx_mmu_en                (mmu_xx_mmu_en               ),
   .pad_yy_icg_scan_en           (pad_yy_icg_scan_en          ),
   .rtu_iu_div_wb_grant          (rtu_iu_div_wb_grant         ),
-  .rtu_iu_div_wb_grant_for_full (rtu_iu_div_wb_grant_for_full),
   .rtu_iu_ex1_cmplt             (rtu_iu_ex1_cmplt            ),
   .rtu_iu_ex1_cmplt_dp          (rtu_iu_ex1_cmplt_dp         ),
   .rtu_iu_ex1_inst_len          (rtu_iu_ex1_inst_len         ),
@@ -1705,7 +1696,16 @@ aq_iu_top  x_aq_iu_top (
   .rtu_iu_ex2_cur_pc            (rtu_iu_ex2_cur_pc           ),
   .rtu_iu_ex2_next_pc           (rtu_iu_ex2_next_pc          ),
   .rtu_iu_mul_wb_grant          (rtu_iu_mul_wb_grant         ),
-  .rtu_iu_mul_wb_grant_for_full (rtu_iu_mul_wb_grant_for_full),
+  .mdu_req_valid               (scalar_mdu_valid           ),
+  .mdu_req_ready               (scalar_mdu_ready           ),
+  .mdu_req_op                  (scalar_mdu_op              ),
+  .mdu_req_sew                 (scalar_mdu_sew             ),
+  .mdu_req_a                   (scalar_mdu_a               ),
+  .mdu_req_b                   (scalar_mdu_b               ),
+  .mdu_req_c                   (scalar_mdu_c               ),
+  .mdu_resp_valid              (scalar_mdu_resp_valid      ),
+  .mdu_resp_ready              (scalar_mdu_resp_ready      ),
+  .mdu_resp_data               (scalar_mdu_resp_data       ),
   .rtu_yy_xx_flush_fe           (rtu_yy_xx_flush_fe          )
 );
 
@@ -2407,7 +2407,6 @@ aq_rtu_top  x_aq_rtu_top (
   .rtu_ifu_dbg_mask              (rtu_ifu_dbg_mask             ),
   .rtu_ifu_flush_fe              (rtu_ifu_flush_fe             ),
   .rtu_iu_div_wb_grant           (rtu_iu_div_wb_grant          ),
-  .rtu_iu_div_wb_grant_for_full  (rtu_iu_div_wb_grant_for_full ),
   .rtu_iu_ex1_cmplt              (rtu_iu_ex1_cmplt             ),
   .rtu_iu_ex1_cmplt_dp           (rtu_iu_ex1_cmplt_dp          ),
   .rtu_iu_ex1_inst_len           (rtu_iu_ex1_inst_len          ),
@@ -2415,7 +2414,6 @@ aq_rtu_top  x_aq_rtu_top (
   .rtu_iu_ex2_cur_pc             (rtu_iu_ex2_cur_pc            ),
   .rtu_iu_ex2_next_pc            (rtu_iu_ex2_next_pc           ),
   .rtu_iu_mul_wb_grant           (rtu_iu_mul_wb_grant          ),
-  .rtu_iu_mul_wb_grant_for_full  (rtu_iu_mul_wb_grant_for_full ),
   .rtu_lsu_async_expt_ack        (rtu_lsu_async_expt_ack       ),
   .rtu_lsu_expt_ack              (rtu_lsu_expt_ack             ),
   .rtu_lsu_expt_exit             (rtu_lsu_expt_exit            ),
@@ -2453,7 +2451,7 @@ aq_rtu_top  x_aq_rtu_top (
 
 aq_rvv_vec_scoreboard x_aq_rvv_vec_scoreboard (
     .rvv_clk(forever_cpuclk), .cpurst_b(cpurst_b), .flush(rtu_yy_xx_flush),
-    .issue_valid(rvv_issue_fire),
+    .issue_valid(rvv_issue_fire || rvv_mem_issue),
     .issue_vd(rvv_idu_vd), .issue_vlmul(cp0_idu_vlmul),
     .complete_valid(rvv_unit_inst_done || rvv_unit_trap_valid ||
                      rvv_mem_done || rvv_mem_trap),
@@ -2493,6 +2491,9 @@ wire [23:0]          rvv_ext_wr_row;
 wire [255:0]         rvv_ext_wr_data;
 wire [3:0]           rvv_ext_rd_en;
 wire [23:0]          rvv_ext_rd_row;
+wire                 rvv_mem_v0_we;
+wire [1:0]           rvv_mem_v0_beat;
+wire [63:0]          rvv_mem_v0_data;
 wire                 rvv_unit_inst_done;
 wire                 rvv_unit_trap_valid;
 wire [63:0]          rvv_unit_mcause;
@@ -2501,19 +2502,57 @@ wire [63:0]          rvv_unit_mtval;
 wire                 rvv_unit_busy;
 wire [255:0]         rvv_unit_ext_rd_data;
 
-assign idu_rvv_ready = rvv_unit_inst_ready;
+wire scalar_mdu_valid, scalar_mdu_ready;
+wire [3:0] scalar_mdu_op;
+wire [2:0] scalar_mdu_sew;
+wire [63:0] scalar_mdu_a, scalar_mdu_b, scalar_mdu_c;
+wire scalar_mdu_resp_valid, scalar_mdu_resp_ready;
+wire [63:0] scalar_mdu_resp_data;
+wire vec_mdu_valid, vec_mdu_ready;
+wire [3:0] vec_mdu_op;
+wire [2:0] vec_mdu_sew;
+wire [63:0] vec_mdu_a, vec_mdu_b, vec_mdu_c;
+wire vec_mdu_resp_valid, vec_mdu_resp_ready;
+wire [63:0] vec_mdu_resp_data;
+
+aq_rvv_shared_mdu x_aq_rvv_shared_mdu (
+    .rvv_clk(forever_cpuclk), .cpurst_b(cpurst_b), .flush(rtu_yy_xx_flush),
+    .scalar_valid(scalar_mdu_valid), .scalar_ready(scalar_mdu_ready),
+    .scalar_op(scalar_mdu_op), .scalar_sew(scalar_mdu_sew),
+    .scalar_a(scalar_mdu_a), .scalar_b(scalar_mdu_b), .scalar_c(scalar_mdu_c),
+    .scalar_resp_valid(scalar_mdu_resp_valid), .scalar_resp_ready(scalar_mdu_resp_ready),
+    .scalar_resp_data(scalar_mdu_resp_data),
+    .vec_valid(vec_mdu_valid), .vec_ready(vec_mdu_ready),
+    .vec_op(vec_mdu_op), .vec_sew(vec_mdu_sew),
+    .vec_a(vec_mdu_a), .vec_b(vec_mdu_b), .vec_c(vec_mdu_c),
+    .vec_resp_valid(vec_mdu_resp_valid), .vec_resp_ready(vec_mdu_resp_ready),
+    .vec_resp_data(vec_mdu_resp_data)
+);
+// One VRF port owner at a time; IDU holds EX1 until this accept condition.
+assign idu_rvv_ready = !rvv_mem_busy && !rvv_unit_busy && rvv_unit_inst_ready;
 assign rvv_mem_inst = (rvv_idu_ex1_inst[6:0] == 7'b0000111) ||
                       (rvv_idu_ex1_inst[6:0] == 7'b0100111);
-assign rvv_issue_score_ok = rvv_mem_inst ? 1'b1 : rvv_vec_score_ok;
-assign rvv_issue_fire = idu_rvv_issue && rvv_unit_inst_ready
+assign rvv_issue_score_ok = rvv_vec_score_ok;
+assign rvv_issue_fire = idu_rvv_issue && idu_rvv_ready
                      && rvv_vec_score_ok && !rvv_mem_inst;
-assign rvv_mem_issue  = idu_rvv_issue && rvv_unit_inst_ready
-                     && rvv_mem_inst && !rvv_mem_busy;
+assign rvv_mem_issue  = idu_rvv_issue && idu_rvv_ready
+                     && rvv_vec_score_ok && rvv_mem_inst;
 
-aq_rvv_p2g_core_if #(.VLEN(128), .NBEATS(2), .ROW_W(6), .TAG_W(8))
+aq_rvv_p2g_core_if #(.VLEN(128), .NBEATS(2), .ROW_W(6), .TAG_W(8),
+                     .EXTERNAL_MDU(1))
   x_aq_rvv_p2g_core_if (
     .rvv_clk              (forever_cpuclk      ),
     .cpurst_b             (cpurst_b            ),
+    .mdu_req_valid        (vec_mdu_valid       ),
+    .mdu_req_ready        (vec_mdu_ready       ),
+    .mdu_req_op           (vec_mdu_op          ),
+    .mdu_req_sew          (vec_mdu_sew         ),
+    .mdu_req_a            (vec_mdu_a           ),
+    .mdu_req_b            (vec_mdu_b           ),
+    .mdu_req_c            (vec_mdu_c           ),
+    .mdu_resp_valid       (vec_mdu_resp_valid  ),
+    .mdu_resp_ready       (vec_mdu_resp_ready  ),
+    .mdu_resp_data        (vec_mdu_resp_data   ),
     .flush                (rtu_yy_xx_flush     ),
     .inst_valid           (rvv_issue_fire      ),
     .inst_ready           (rvv_unit_inst_ready ),
@@ -2540,9 +2579,9 @@ aq_rvv_p2g_core_if #(.VLEN(128), .NBEATS(2), .ROW_W(6), .TAG_W(8))
     .ext_rd_en            (rvv_ext_rd_en       ),
     .ext_rd_row           (rvv_ext_rd_row      ),
     .ext_rd_data          (rvv_unit_ext_rd_data),
-    .ext_v0_we            (1'b0                ),
-    .ext_v0_beat          (2'b0                ),
-    .ext_v0_data          (64'b0               )
+    .ext_v0_we            (rvv_mem_v0_we       ),
+    .ext_v0_beat          (rvv_mem_v0_beat     ),
+    .ext_v0_data          (rvv_mem_v0_data     )
   );
 
 aq_rvv_mem_unit x_aq_rvv_mem_unit (
@@ -2565,6 +2604,9 @@ aq_rvv_mem_unit x_aq_rvv_mem_unit (
     .rf_rd_en             (rvv_ext_rd_en       ),
     .rf_rd_row            (rvv_ext_rd_row      ),
     .rf_rd_data           (rvv_unit_ext_rd_data),
+    .rf_v0_we             (rvv_mem_v0_we       ),
+    .rf_v0_beat           (rvv_mem_v0_beat     ),
+    .rf_v0_data           (rvv_mem_v0_data     ),
     .mem_req              (rvv_mem_req         ),
     .mem_we               (rvv_mem_we          ),
     .mem_addr             (rvv_mem_addr        ),

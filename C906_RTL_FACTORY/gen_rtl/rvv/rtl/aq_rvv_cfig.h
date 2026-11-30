@@ -72,6 +72,20 @@
 `define RVV_ALU_SLIDE1UP   5'd20
 `define RVV_ALU_SLIDE1DOWN 5'd21
 
+/* Integer MDU uops; low four bits match aq_rvv_int_mdu operations. */
+`define RVV_MDU_MUL     6'd32
+`define RVV_MDU_MULHU   6'd33
+`define RVV_MDU_MULH    6'd34
+`define RVV_MDU_MULHSU  6'd35
+`define RVV_MDU_MAC     6'd36
+`define RVV_MDU_NMSAC   6'd37
+`define RVV_MDU_MADD    6'd38
+`define RVV_MDU_NMSUB   6'd39
+`define RVV_MDU_DIVU    6'd40
+`define RVV_MDU_DIV     6'd41
+`define RVV_MDU_REMU    6'd42
+`define RVV_MDU_REM     6'd43
+
 /* vtype CSR layout (RVV 1.0), bit positions inside the 64-bit CSR */
 `define RVV_VTYPE_VILL_BIT  63
 `define RVV_VTYPE_VMA_BIT   7

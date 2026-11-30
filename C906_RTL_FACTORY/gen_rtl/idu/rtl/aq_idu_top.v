@@ -53,7 +53,6 @@ module aq_idu_top(
   idu_cp0_ex1_split,
   idu_cp0_ex1_src0_data,
   idu_cp0_ex1_src1_data,
-  idu_div_ex1_gateclk_sel,
   idu_dtu_debug_info,
   idu_hpcp_backend_stall,
   idu_hpcp_frontend_stall,
@@ -98,7 +97,6 @@ module aq_idu_top(
   idu_lsu_ex1_src2_reg,
   idu_lsu_ex1_vlmul,
   idu_lsu_ex1_vsew,
-  idu_mult_ex1_gateclk_sel,
   idu_vidu_ex1_fp_dp_sel,
   idu_vidu_ex1_fp_gateclk_sel,
   idu_vidu_ex1_fp_sel,
@@ -240,7 +238,6 @@ output           idu_cp0_ex1_sel;
 output           idu_cp0_ex1_split;               
 output  [63 :0]  idu_cp0_ex1_src0_data;           
 output  [63 :0]  idu_cp0_ex1_src1_data;           
-output           idu_div_ex1_gateclk_sel;         
 output  [14 :0]  idu_dtu_debug_info;              
 output           idu_hpcp_backend_stall;          
 output           idu_hpcp_frontend_stall;         
@@ -285,7 +282,6 @@ output           idu_lsu_ex1_src2_ready;
 output  [5  :0]  idu_lsu_ex1_src2_reg;            
 output  [1  :0]  idu_lsu_ex1_vlmul;               
 output  [1  :0]  idu_lsu_ex1_vsew;                
-output           idu_mult_ex1_gateclk_sel;        
 output           idu_vidu_ex1_fp_dp_sel;          
 output           idu_vidu_ex1_fp_gateclk_sel;     
 output           idu_vidu_ex1_fp_sel;             
@@ -393,7 +389,6 @@ wire             idu_cp0_ex1_sel;
 wire             idu_cp0_ex1_split;               
 wire    [63 :0]  idu_cp0_ex1_src0_data;           
 wire    [63 :0]  idu_cp0_ex1_src1_data;           
-wire             idu_div_ex1_gateclk_sel;         
 wire    [14 :0]  idu_dtu_debug_info;              
 wire             idu_hpcp_backend_stall;          
 wire             idu_hpcp_frontend_stall;         
@@ -439,7 +434,6 @@ wire             idu_lsu_ex1_src2_ready;
 wire    [5  :0]  idu_lsu_ex1_src2_reg;            
 wire    [1  :0]  idu_lsu_ex1_vlmul;               
 wire    [1  :0]  idu_lsu_ex1_vsew;                
-wire             idu_mult_ex1_gateclk_sel;        
 wire             idu_vidu_ex1_fp_dp_sel;          
 wire             idu_vidu_ex1_fp_gateclk_sel;     
 wire             idu_vidu_ex1_fp_sel;             
@@ -771,7 +765,6 @@ aq_idu_id_ctrl  x_aq_idu_id_ctrl (
   .idu_cp0_ex1_dp_sel               (idu_cp0_ex1_dp_sel              ),
   .idu_cp0_ex1_gateclk_sel          (idu_cp0_ex1_gateclk_sel         ),
   .idu_cp0_ex1_sel                  (idu_cp0_ex1_sel                 ),
-  .idu_div_ex1_gateclk_sel          (idu_div_ex1_gateclk_sel         ),
   .idu_hpcp_backend_stall           (idu_hpcp_backend_stall          ),
   .idu_hpcp_frontend_stall          (idu_hpcp_frontend_stall         ),
   .idu_hpcp_inst_type               (idu_hpcp_inst_type              ),
@@ -790,7 +783,6 @@ aq_idu_id_ctrl  x_aq_idu_id_ctrl (
   .idu_lsu_ex1_dp_sel               (idu_lsu_ex1_dp_sel              ),
   .idu_lsu_ex1_gateclk_sel          (idu_lsu_ex1_gateclk_sel         ),
   .idu_lsu_ex1_sel                  (idu_lsu_ex1_sel                 ),
-  .idu_mult_ex1_gateclk_sel         (idu_mult_ex1_gateclk_sel        ),
   .idu_vidu_ex1_fp_dp_sel           (idu_vidu_ex1_fp_dp_sel          ),
   .idu_vidu_ex1_fp_gateclk_sel      (idu_vidu_ex1_fp_gateclk_sel     ),
   .idu_vidu_ex1_fp_sel              (idu_vidu_ex1_fp_sel             ),
@@ -818,7 +810,7 @@ aq_idu_id_ctrl  x_aq_idu_id_ctrl (
   .split_ctrl_inst_vld              (split_ctrl_inst_vld             ),
   .split_dp_inst_sel                (split_dp_inst_sel               ),
   .vidu_idu_fp_full                 (vidu_idu_fp_full                ),
-  .vidu_idu_vec_full                (vidu_idu_vec_full               ),
+  .vidu_idu_vec_full                (vidu_idu_vec_full || !idu_rvv_ready || !idu_rvv_score_ok),
   .wbt_ctrl_dst0_info               (wbt_ctrl_dst0_info              ),
   .wbt_ctrl_dst1_info               (wbt_ctrl_dst1_info              ),
   .wbt_ctrl_src0_info               (wbt_ctrl_src0_info              ),
@@ -847,8 +839,7 @@ assign idu_rvv_vsew   = cp0_idu_vsew;
 assign idu_rvv_vlmul  = cp0_idu_vlmul;
 assign idu_rvv_vstart = cp0_idu_vstart;
 
-assign idu_ifu_id_stall = idu_ifu_id_stall_ctrl ||
-                          (idu_rvv_issue && (!idu_rvv_ready || !idu_rvv_score_ok));
+assign idu_ifu_id_stall = idu_ifu_id_stall_ctrl;
 
 endmodule
 

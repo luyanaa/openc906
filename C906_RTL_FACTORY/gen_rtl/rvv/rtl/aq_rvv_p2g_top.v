@@ -13,7 +13,8 @@ module aq_rvv_p2g_top #(
     parameter VLEN   = 128,
     parameter NBEATS = VLEN / 64,
     parameter ROW_W  = 6,
-    parameter TAG_W  = 8
+    parameter TAG_W  = 8,
+    parameter EXTERNAL_MDU = 0
 )(
     input                rvv_clk,
     input                cpurst_b,
@@ -37,6 +38,16 @@ module aq_rvv_p2g_top #(
     output     [63:0]    exc_tval,
     output     [63:0]    exc_pc,
     output               busy,
+    output               mdu_req_valid,
+    input                mdu_req_ready,
+    output     [3:0]     mdu_req_op,
+    output     [2:0]     mdu_req_sew,
+    output     [63:0]    mdu_req_a,
+    output     [63:0]    mdu_req_b,
+    output     [63:0]    mdu_req_c,
+    input                mdu_resp_valid,
+    output               mdu_resp_ready,
+    input      [63:0]    mdu_resp_data,
     // external RF/v0 load/inspect for the integration test
     input      [3:0]     ext_we,
     input      [4*ROW_W-1:0] ext_wr_row,
@@ -88,7 +99,8 @@ module aq_rvv_p2g_top #(
     wire [63:0] vset_avl;
     wire [63:0] vset_vtype;
     wire        uop_supported;
-    wire [4:0]  uop_op;
+    wire [5:0]  uop_op;
+    wire        uop_scalar_en;
     wire [2:0]  uop_sew, uop_vlmul;
     wire [7:0]  uop_vl;
     wire [6:0]  uop_vstart;
@@ -148,20 +160,27 @@ module aq_rvv_p2g_top #(
         .supported(uop_supported), .uop_op(uop_op), .uop_sew(uop_sew),
         .uop_vlmul(uop_vlmul), .uop_vl(uop_vl), .uop_vstart(uop_vstart),
         .uop_vm(uop_vm), .uop_vd(uop_vd), .uop_vs2(uop_vs2),
-        .uop_vs1(uop_vs1));
+        .uop_vs1(uop_vs1), .uop_scalar_en(uop_scalar_en));
 
     wire        disp_ready, disp_done, disp_exc, disp_busy;
     wire [1:0]  disp_exc_code;
     wire [3:0]  disp_cause;
     wire [63:0] disp_tval, disp_epc;
     wire        uop_valid = (state == S_ARITH) && !arith_issued;
-    aq_rvv_dispatch disp(
+    aq_rvv_dispatch #(.VLEN(VLEN), .NBEATS(NBEATS), .ROW_W(ROW_W),
+                      .TAG_W(TAG_W), .EXTERNAL_MDU(EXTERNAL_MDU)) disp(
         .rvv_clk(rvv_clk), .cpurst_b(cpurst_b), .flush(flush),
         .uop_valid(uop_valid), .uop_ready(disp_ready),
         .uop_op(uop_op), .uop_sew(uop_sew), .uop_vl(uop_vl),
         .uop_vstart(uop_vstart), .uop_vlmul(uop_vlmul), .uop_vm(uop_vm),
         .uop_vd(uop_vd), .uop_vs2(uop_vs2), .uop_vs1(uop_vs1),
         .uop_pc(pc_r), .uop_inst(inst_r), .uop_done(disp_done),
+        .uop_scalar_en(uop_scalar_en), .uop_scalar(rs1_r),
+        .mdu_req_valid(mdu_req_valid), .mdu_req_ready(mdu_req_ready),
+        .mdu_req_op(mdu_req_op), .mdu_req_sew(mdu_req_sew),
+        .mdu_req_a(mdu_req_a), .mdu_req_b(mdu_req_b), .mdu_req_c(mdu_req_c),
+        .mdu_resp_valid(mdu_resp_valid), .mdu_resp_ready(mdu_resp_ready),
+        .mdu_resp_data(mdu_resp_data),
         .uop_exc(disp_exc), .uop_exc_code(disp_exc_code),
         .exc_cause(disp_cause), .exc_tval(disp_tval), .exc_pc(disp_epc),
         .busy(disp_busy), .ext_we(ext_we), .ext_wr_row(ext_wr_row),

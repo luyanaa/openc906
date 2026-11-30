@@ -11,14 +11,15 @@ module aq_rvv_dispatch #(
     parameter VLEN   = 128,
     parameter NBEATS = VLEN / 64,
     parameter ROW_W  = 6,
-    parameter TAG_W  = 8
+    parameter TAG_W  = 8,
+    parameter EXTERNAL_MDU = 0
 )(
     input                rvv_clk,
     input                cpurst_b,
     input                flush,
     input                uop_valid,
     output               uop_ready,
-    input      [4:0]     uop_op,
+    input      [5:0]     uop_op,
     input      [2:0]     uop_sew,
     input      [7:0]     uop_vl,
     input      [6:0]     uop_vstart,
@@ -29,6 +30,18 @@ module aq_rvv_dispatch #(
     input      [4:0]     uop_vs1,
     input      [63:0]    uop_pc,
     input      [31:0]    uop_inst,
+    input                uop_scalar_en,
+    input      [63:0]    uop_scalar,
+    output               mdu_req_valid,
+    input                mdu_req_ready,
+    output     [3:0]     mdu_req_op,
+    output     [2:0]     mdu_req_sew,
+    output     [63:0]    mdu_req_a,
+    output     [63:0]    mdu_req_b,
+    output     [63:0]    mdu_req_c,
+    input                mdu_resp_valid,
+    output               mdu_resp_ready,
+    input      [63:0]    mdu_resp_data,
     output               uop_done,
     output               uop_exc,
     output     [1:0]     uop_exc_code,
@@ -50,11 +63,14 @@ module aq_rvv_dispatch #(
     reg        run, issued;
     reg        done_r, exc_r;
     reg [1:0]  exc_code_r;
-    reg [4:0]  op_r, vd_r, vs2_r, vs1_r;
+    reg [5:0]  op_r;
+    reg [4:0]  vd_r, vs2_r, vs1_r;
     reg [2:0]  sew_r, vlmul_r;
     reg [7:0]  vl_r;
     reg [6:0]  vstart_r;
     reg        vm_r;
+    reg        scalar_en_r;
+    reg [63:0] scalar_r;
     reg [63:0] pc_r;
     reg [31:0] inst_r;
     reg [3:0]  cause_r;
@@ -73,11 +89,18 @@ module aq_rvv_dispatch #(
     assign exc_pc = epc_r;
     assign busy = run || eng_busy;
 
-    aq_rvv_math_engine #(.VLEN(VLEN), .NBEATS(NBEATS), .ROW_W(ROW_W), .TAG_W(TAG_W)) eng(
+    aq_rvv_math_engine #(.VLEN(VLEN), .NBEATS(NBEATS), .ROW_W(ROW_W),
+                        .TAG_W(TAG_W), .EXTERNAL_MDU(EXTERNAL_MDU)) eng(
         .rvv_clk(rvv_clk), .cpurst_b(cpurst_b), .flush(flush),
         .start(run && !issued), .op(op_r), .sew(sew_r), .vl(vl_r),
         .vstart(vstart_r), .vlmul(vlmul_r), .vm(vm_r),
         .vd(vd_r), .vs2(vs2_r), .vs1(vs1_r),
+        .scalar_en(scalar_en_r), .scalar(scalar_r),
+        .mdu_req_valid(mdu_req_valid), .mdu_req_ready(mdu_req_ready),
+        .mdu_req_op(mdu_req_op), .mdu_req_sew(mdu_req_sew),
+        .mdu_req_a(mdu_req_a), .mdu_req_b(mdu_req_b), .mdu_req_c(mdu_req_c),
+        .mdu_resp_valid(mdu_resp_valid), .mdu_resp_ready(mdu_resp_ready),
+        .mdu_resp_data(mdu_resp_data),
         .start_ready(eng_start_ready), .busy(eng_busy), .done(eng_done),
         .exc(eng_exc), .exc_code(eng_exc_code),
         .ext_we(ext_we), .ext_wr_row(ext_wr_row), .ext_wr_data(ext_wr_data),
@@ -98,6 +121,7 @@ module aq_rvv_dispatch #(
                     run <= 1'b1; issued <= 1'b0;
                     op_r <= uop_op; sew_r <= uop_sew; vl_r <= uop_vl;
                     vstart_r <= uop_vstart; vlmul_r <= uop_vlmul; vm_r <= uop_vm;
+                    scalar_en_r <= uop_scalar_en; scalar_r <= uop_scalar;
                     vd_r <= uop_vd; vs2_r <= uop_vs2; vs1_r <= uop_vs1;
                     pc_r <= uop_pc; inst_r <= uop_inst;
                 end

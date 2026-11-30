@@ -358,42 +358,80 @@ soc x_soc(
 
 
 
+// Explicit opt-in keeps the generic smart_run testbench usable by scalar tests.
+`ifdef RVV_R2_SMOKE
+function [63:0] r3_expected;
+  input integer beat;
+  begin
+    case (beat)
+      0: r3_expected = 64'h00000003ffffffff;
+      1: r3_expected = 64'h0000000880000007;
+      2: r3_expected = 64'h00000002ffffffff;
+      3: r3_expected = 64'h0000000080000000;
+      4: r3_expected = 64'hfffffff700000006;
+      5: r3_expected = 64'hffffffeb80000000;
+      6: r3_expected = 64'hfffffffd00000000;
+      7: r3_expected = 64'hffffffff80000000;
+      8: r3_expected = 64'h00000000fffffffe;
+      9: r3_expected = 64'h00000001fffffffe;
+      10: r3_expected = 64'h00000000fffffffb;
+      11: r3_expected = 64'h00000007fffffff9;
+      12: r3_expected = 64'h0000000300000001;
+      13: r3_expected = 64'h000000077ffffff9;
+      14: r3_expected = 64'h00000006fffffffb;
+      15: r3_expected = 64'h00000007fffffff9;
+      16: r3_expected = 64'h00000006fffffffa;
+      17: r3_expected = 64'h0000000780000000;
+      18: r3_expected = 64'h00000003fffffffe;
+      19: r3_expected = 64'h0000000780000000;
+      default: r3_expected = 64'bx;
+    endcase
+  end
+endfunction
+integer r3_beat;
 initial begin
   #1;
   `RVV_MEM.mem[16'h0200] = 64'h0000_0002_0000_0001;
   `RVV_MEM.mem[16'h0201] = 64'h0000_0004_0000_0003;
   `RVV_MEM.mem[16'h0202] = 64'h0000_0014_0000_000A;
   `RVV_MEM.mem[16'h0203] = 64'h0000_0028_0000_001E;
+  if ($test$plusargs("RVV_R3_SMOKE")) begin
+    `RVV_MEM.mem[16'h0200] = 64'h0000_0003_ffff_fffe;
+    `RVV_MEM.mem[16'h0201] = 64'h0000_0007_8000_0000;
+    `RVV_MEM.mem[16'h0202] = 64'hffff_ffff_0000_0003;
+    `RVV_MEM.mem[16'h0203] = 64'h0000_0000_ffff_ffff;
+    `RVV_MEM.mem[16'h0204] = 64'h0000_0006_0000_0005;
+    `RVV_MEM.mem[16'h0205] = 64'h0000_0008_0000_0007;
+    `RVV_MEM.mem[16'h0206] = 64'h0000_0000_0000_0005;
+    `RVV_MEM.mem[16'h0207] = 64'h0000_0000_0000_0000;
+  end
 end
 
 initial begin
-  #20000;
+  if ($test$plusargs("RVV_R3_SMOKE")) #1000000;
+  else #200000;
+  if ($test$plusargs("RVV_R3_SMOKE")) begin
+    for (r3_beat = 0; r3_beat < 20; r3_beat = r3_beat + 1)
+      if (`RVV_MEM.mem[16'h0400 + r3_beat] !== r3_expected(r3_beat))
+        $fatal(1, "RVV_R3_FAIL beat=%0d got=%h expected=%h", r3_beat,
+               `RVV_MEM.mem[16'h0400 + r3_beat], r3_expected(r3_beat));
+    if (`CPU_TOP.x_aq_top_0.x_aq_core.cp0_idu_vs !== 2'b11)
+      $fatal(1, "RVV_R3_FAIL VS is not Dirty");
+    $display("RVV_R3_PASS");
+  end
+  else begin
   if (`RVV_MEM.mem[16'h0400] === 64'h0000_0016_0000_000B &&
-      `RVV_MEM.mem[16'h0401] === 64'h0000_002C_0000_0021) begin
+      `RVV_MEM.mem[16'h0401] === 64'h0000_002C_0000_0021 &&
+      `CPU_TOP.x_aq_top_0.x_aq_core.cp0_idu_vs === 2'b11) begin
     $display("RVV_R2_PASS");
   end
   else begin
-    $display("RVV_R2_FAIL out0=%h out1=%h", `RVV_MEM.mem[16'h0400], `RVV_MEM.mem[16'h0401]);
+    $fatal(1, "RVV_R2_FAIL out0=%h out1=%h", `RVV_MEM.mem[16'h0400], `RVV_MEM.mem[16'h0401]);
+  end
   end
   $finish;
 end
+`endif
 
-always @(posedge clk) begin
-  if (`tb_retire0) $display("RET t=%0t pc=%h",$time,`retire0_pc);
-end
-always @(posedge clk) begin
-  if (`RVV_MEM.req) $display("VMEM t=%0t we=%b addr=%h wd=%h",$time,`RVV_MEM.we,`RVV_MEM.addr,`RVV_MEM.wdata);
-end
-
-initial begin
-  #1000;
-  $display("MEM0 %h %h %h %h", `RTL_MEM.ram0.mem[0],`RTL_MEM.ram1.mem[0],`RTL_MEM.ram2.mem[0],`RTL_MEM.ram3.mem[0]);
-  $display("MEM1 %h %h %h %h", `RTL_MEM.ram4.mem[0],`RTL_MEM.ram5.mem[0],`RTL_MEM.ram6.mem[0],`RTL_MEM.ram7.mem[0]);
-end
-
-initial begin
-  #2000;
-  $display("DBG vecst=%h warm=%h haltreq=%b halted=%b lpmd=%h crst=%b clk=%b pc=%h ifpc=%h av=%b ar=%b rv=%b rst=%b", `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_ifu_top.x_aq_ifu_vec.vec_cur_state, `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_ifu_top.x_aq_ifu_vec.warm_up_cnt, `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_ifu_top.ifu_rtu_reset_halt_req, `CPU_TOP.core0_pad_halted, `CPU_TOP.core0_pad_lpmd_b, `CPU_TOP.x_aq_top_0.cpurst_b, `CPU_TOP.x_aq_top_0.forever_cpuclk, `CPU_TOP.core0_pad_halted, `CPU_TOP.core0_pad_lpmd_b, `CPU_TOP.x_aq_top_0.cpurst_b, `CPU_TOP.x_aq_top_0.forever_cpuclk, `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_ifu_top.ifu_iu_ex1_pc_pred, `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_ifu_top.x_aq_ifu_pcgen.pcgen_ifpc, `CPU_TOP.biu_pad_arvalid, `CPU_TOP.pad_biu_arready, `CPU_TOP.pad_biu_rvalid, `CPU_RST);
-end
 
 endmodule

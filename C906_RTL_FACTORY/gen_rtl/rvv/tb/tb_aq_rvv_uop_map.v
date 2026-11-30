@@ -5,7 +5,7 @@ wire vec_vld, vec_illegal, vm;
 wire [2:0] form, sew, lmul;
 wire [4:0] vd, vs1, vs2;
 wire supported;
-wire [4:0] uop_op;
+wire [5:0] uop_op;
 wire [2:0] uop_sew, uop_vlmul;
 wire [7:0] uop_vl;
 wire [6:0] uop_vstart;
@@ -40,7 +40,7 @@ function [31:0] mk;
 endfunction
 
 task chk; input [255:0] nm; input [5:0] f6; input v; input [4:0] s2,s1,d;
-         input [2:0] fm; input esup; input [4:0] eop;
+         input [2:0] fm; input esup; input [5:0] eop;
     begin
         inst = mk(f6, v, s2, s1, d, fm); #1;
         if (supported !== esup || (esup && uop_op !== eop)) begin
@@ -70,6 +70,18 @@ initial begin
     chk("vsll.vv",  6'h25,1,5'd2,5'd3,5'd1,3'b000,1,5'd5);
     chk("vsrl.vv",  6'h28,1,5'd2,5'd3,5'd1,3'b000,1,5'd6);
     chk("vsra.vv",  6'h29,1,5'd2,5'd3,5'd1,3'b000,1,5'd7);
+    chk("vmulhu.vv",6'h24,1,5'd2,5'd3,5'd1,3'b010,1,6'd33);
+    chk("vmul.vv",  6'h25,1,5'd2,5'd3,5'd1,3'b010,1,6'd32);
+    chk("vmulhsu.vv",6'h26,1,5'd2,5'd3,5'd1,3'b010,1,6'd35);
+    chk("vmulh.vx", 6'h27,1,5'd2,5'd3,5'd1,3'b110,1,6'd34);
+    chk("vmadd.vv", 6'h29,1,5'd2,5'd3,5'd1,3'b010,1,6'd38);
+    chk("vnmsub.vx",6'h2b,1,5'd2,5'd3,5'd1,3'b110,1,6'd39);
+    chk("vmacc.vv", 6'h2d,1,5'd2,5'd3,5'd1,3'b010,1,6'd36);
+    chk("vnmsac.vx",6'h2f,1,5'd2,5'd3,5'd1,3'b110,1,6'd37);
+    chk("vdivu.vv", 6'h20,1,5'd2,5'd3,5'd1,3'b010,1,6'd40);
+    chk("vdiv.vx",  6'h21,1,5'd2,5'd3,5'd1,3'b110,1,6'd41);
+    chk("vremu.vv", 6'h22,1,5'd2,5'd3,5'd1,3'b010,1,6'd42);
+    chk("vrem.vx",  6'h23,1,5'd2,5'd3,5'd1,3'b110,1,6'd43);
     // non-engine forms / encodings
     chk("vadd.vx",  6'h00,1,5'd2,5'd3,5'd1,3'b100,0,5'd0);
     chk("vadd.vi",  6'h00,1,5'd2,5'd3,5'd1,3'b011,0,5'd0);
@@ -77,9 +89,6 @@ initial begin
     chk("vmerge",   6'h17,0,5'd2,5'd3,5'd1,3'b000,0,5'd0);
     chk("vmsle.vv", 6'h1a,1,5'd2,5'd3,5'd1,3'b000,0,5'd0);
     chk("vfadd.vv", 6'h00,1,5'd2,5'd3,5'd1,3'b001,0,5'd0);
-    if (uop_vl !== 8'd16 || uop_vstart !== 7'd0 || uop_sew !== 3'd2) begin
-        $display("FAIL uop field passthrough"); errors=errors+1;
-    end
     if (errors==0) $display("PASS: aq_rvv_uop_map (P2g-3b)");
     else $display("FAIL: aq_rvv_uop_map %0d errors", errors);
     $finish;

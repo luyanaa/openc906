@@ -12,6 +12,9 @@ aq_rvv_p2g_core_if #(.VLEN(VLEN),.NBEATS(NBEATS),.ROW_W(ROW_W)) dut(
  .inst(inst),.pc(pc),.rs1_data(rs1_data),.rs1_is_x0(rs1_is_x0),.uimm(uimm),
  .use_cp0_state(1'b0),.cp0_vill(1'b0),.cp0_vsew(3'd0),.cp0_vlmul(3'd0),.cp0_vstart(7'd0),.cp0_vl(8'd0),
  .inst_done(inst_done),.trap_valid(trap_valid),.mcause(mcause),.mepc(mepc),.mtval(mtval),.busy(busy),
+ .mdu_req_valid(), .mdu_req_ready(1'b0), .mdu_req_op(), .mdu_req_sew(),
+ .mdu_req_a(), .mdu_req_b(), .mdu_req_c(),
+ .mdu_resp_valid(1'b0), .mdu_resp_ready(), .mdu_resp_data(64'b0),
  .ext_we(ext_we),.ext_wr_row(ext_wr_row),.ext_wr_data(ext_wr_data),
  .ext_rd_en(ext_rd_en),.ext_rd_row(ext_rd_row),.ext_rd_data(ext_rd_data),
  .ext_v0_we(ext_v0_we),.ext_v0_beat(ext_v0_beat),.ext_v0_data(ext_v0_data));
