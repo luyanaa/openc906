@@ -31,7 +31,7 @@ module tb_aq_rvv_isa_tbl;
     reg         xvm;
     wire [6:0]  sel;
 
-    reg  [5:0]  gidx;
+    reg  [6:0]  gidx;          // must span the row count, not 64
     wire [20:0] gold;
     reg  [20:0] gr [0:`AQ_RVV_ISA_N-1];
 
@@ -76,7 +76,7 @@ module tb_aq_rvv_isa_tbl;
         integer q;
         begin
             for (q = 0; q < `AQ_RVV_ISA_N; q = q + 1) begin
-                gidx = q[5:0];
+                gidx = q;      // not q[5:0]: rows above 63 would alias
                 #1;
                 gr[q] = gold;
             end
@@ -114,10 +114,11 @@ module tb_aq_rvv_isa_tbl;
                 errors = errors + 1;
             end
 
-            // an operation outside both ranges cannot be executed by the
+            // an operation outside these ranges cannot be executed by the
             // engine -- RVV_ALU_SLIDE1UP/DOWN sit in 20/21 and must stay
-            // unreachable until the element sequencer crosses beat boundaries
-            if (!((g_op < 6'd20) ||
+            // unreachable until the element sequencer crosses beat boundaries,
+            // while 22 is vrsub and is executable
+            if (!((g_op < 6'd20) || (g_op == 6'd22) ||
                   (g_op >= `RVV_MDU_MUL && g_op <= `RVV_MDU_REM))) begin
                 $display("FAIL entry %0d: funct6=%02h yields op %0d, outside the ALU and MDU ranges",
                          i, gr[i][17:12], g_op);

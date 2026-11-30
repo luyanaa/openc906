@@ -94,8 +94,14 @@ module aq_rvv_math_engine #(
     // engine drives slide_src to zero and the element sequencer never
     // crosses a beat boundary, so slide1 must stay unsupported until it
     // does.
-    wire op_unsupported = (op > `RVV_ALU_BSRL && op < `RVV_MDU_MUL) ||
-                          (op > `RVV_MDU_REM);
+    // Executable range, stated positively so a new ALU code is supported the
+    // moment it is added to the enumeration.  SLIDE1UP/DOWN stay out on
+    // purpose: the lane can shift a neighbour in, but the engine drives
+    // slide_src to zero and the element sequencer never crosses a beat
+    // boundary, so slide1 must trap until it does.
+    wire op_in_range = (op <= `RVV_ALU_BSRL) || (op == `RVV_ALU_RSUB) ||
+                       (op >= `RVV_MDU_MUL && op <= `RVV_MDU_REM);
+    wire op_unsupported = !op_in_range;
     wire is_cmp = (op == 5'd8) || (op == 5'd9);
 
     // ---------------------------------------------------------------
@@ -228,12 +234,32 @@ module aq_rvv_math_engine #(
         end
     endfunction
     wire [7:0] active_bytes_v = active_bytes(sew_r, q0_active);
+    // One broadcast for every consumer of a scalar operand: the ALU takes the
+    // scalar in place of vs1 for the .vx/.vi forms, and the MDU has always
+    // taken it in place of the multiplier.  The immediate forms are
+    // sign-extended to 64 bits upstream, so truncating to SEW here yields the
+    // SEW-wide sign extension the ISA asks for.
+    function [63:0] bcast;
+        input [2:0]  s;
+        input [63:0] v;
+        begin
+            case (s)
+            3'd0:    bcast = {8{v[7:0]}};
+            3'd1:    bcast = {4{v[15:0]}};
+            3'd2:    bcast = {2{v[31:0]}};
+            default: bcast = v;
+            endcase
+        end
+    endfunction
+    wire [63:0] scalar_b = bcast(sew_r, op_scalar);
+    wire [63:0] alu_src1 = op_scalar_en ? scalar_b : op_b;
+
     wire [63:0] alu_result;
     wire [7:0]  alu_cmp_mask;
     wire [7:0]  alu_carry, alu_ovf, alu_sat_v;
     wire        alu_sat;
     aq_rvv_alu #(.LANES(1)) alu(
-        .sew(sew_r), .op(op_r[4:0]), .src0(op_a), .src1(op_b), .src2(op_c),
+        .sew(sew_r), .op(op_r[4:0]), .src0(op_a), .src1(alu_src1), .src2(op_c),
         .slide_src(64'b0), .mask(q0_active),
         .src0_vld(active_bytes_v), .src1_vld(active_bytes_v),
         .src2_vld(active_bytes_v), .byte_en(active_bytes_v),
@@ -248,18 +274,7 @@ module aq_rvv_math_engine #(
     wire exec_ready, exec_valid;
     wire [63:0] exec_data;
     wire exec_resp_ready = (state == 1'b1) && mdu_pending && !flush;
-    reg [63:0] mdu_b;
-    always @(*) begin
-        mdu_b = op_b;
-        if (op_scalar_en) begin
-            case (sew_r)
-            3'd0: mdu_b = {8{op_scalar[7:0]}};
-            3'd1: mdu_b = {4{op_scalar[15:0]}};
-            3'd2: mdu_b = {2{op_scalar[31:0]}};
-            default: mdu_b = op_scalar;
-            endcase
-        end
-    end
+    wire [63:0] mdu_b = alu_src1;
     assign mdu_req_valid = EXTERNAL_MDU ? exec_req : 1'b0;
     assign mdu_req_op = op_r[3:0];
     assign mdu_req_sew = sew_r;

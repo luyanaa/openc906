@@ -69,6 +69,13 @@ module aq_rvv_uop_map (
     assign uop_vd     = vd;
     assign uop_vs2    = vs2;
     assign uop_vs1    = vs1;
-    // Only the scalar multiply/divide forms take an x-register operand.
-    assign uop_scalar_en = (form == F_OPMVX);
+    // Every scalar form takes its second operand from outside the vector
+    // register file: the .vx forms from x[rs1], the .vi forms from a
+    // sign-extended immediate in the vs1 field.  The engine does not need to
+    // tell those apart, because both arrive already sign-extended to 64 bits.
+    localparam [2:0] F_OPIVX = 3'b100;
+    localparam [2:0] F_OPIVI = 3'b011;
+
+    assign uop_scalar_en = (form == F_OPMVX) || (form == F_OPIVX) ||
+                           (form == F_OPIVI);
 endmodule

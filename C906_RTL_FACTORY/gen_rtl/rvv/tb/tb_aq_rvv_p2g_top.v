@@ -153,10 +153,29 @@ initial begin
  if(!inst_done||inst_exc) begin $display("FAIL vadd done=%b exc=%b",inst_done,inst_exc); errors=errors+1; end
  for(i=0;i<2;i=i+1) begin ext_read(5'd4,i[1:0],got);
    if(got!==64'h0303030303030303) begin $display("FAIL p2g add beat=%0d got=%h",i,got); errors=errors+1; end end
- // unsupported OPIVX form -> local exception
- send(vaddvx(5'd8,5'd12,5'd4),64'h8000_0008,64'd0,1'b0,5'd0);
- if(!inst_exc || exc_cause!==4'd2 || exc_tval!=={32'b0, vaddvx(5'd8,5'd12,5'd4)} || exc_pc!==64'h8000_0008) begin
-   $display("FAIL p2g exc=%b cause=%0d tval=%h pc=%h",inst_exc,exc_cause,exc_tval,exc_pc); errors=errors+1; end
+ // vadd.vx v4, v12, x8: the second operand is the scalar input, not vs1.
+ // vaddvx's first argument is vs2, so the vector side is v12 (0x02).
+ send(vaddvx(5'd12,5'd8,5'd4),64'h8000_0008,64'd5,1'b0,5'd0);
+ if(!inst_done||inst_exc) begin $display("FAIL p2g vadd.vx done=%b exc=%b",inst_done,inst_exc); errors=errors+1; end
+ for(i=0;i<2;i=i+1) begin ext_read(5'd4,i[1:0],got);
+   if(got!==64'h0707070707070707) begin $display("FAIL p2g vadd.vx beat=%0d got=%h",i,got); errors=errors+1; end end
+ // vadd.vi v4, v12, -1: the immediate is a signed 5-bit field in rs1, so the
+ // result is 0x02-1 and not 0x02+31.  Sign extension has to reach SEW, not
+ // just the low element.
+ send({6'h00,1'b1,5'd12,5'b11111,3'b011,5'd4,7'b1010111},64'h8000_0009,64'd0,1'b0,5'd0);
+ if(!inst_done||inst_exc) begin $display("FAIL p2g vadd.vi done=%b exc=%b",inst_done,inst_exc); errors=errors+1; end
+ for(i=0;i<2;i=i+1) begin ext_read(5'd4,i[1:0],got);
+   if(got!==64'h0101010101010101) begin $display("FAIL p2g vadd.vi beat=%0d got=%h",i,got); errors=errors+1; end end
+ // vrsub.vx v4, v12, x8: x8 - v12, so the operands are the other way round
+ send({6'h03,1'b1,5'd12,5'd8,3'b100,5'd4,7'b1010111},64'h8000_000b,64'd5,1'b0,5'd0);
+ if(!inst_done||inst_exc) begin $display("FAIL p2g vrsub done=%b exc=%b",inst_done,inst_exc); errors=errors+1; end
+ for(i=0;i<2;i=i+1) begin ext_read(5'd4,i[1:0],got);
+   if(got!==64'h0303030303030303) begin $display("FAIL p2g vrsub beat=%0d got=%h",i,got); errors=errors+1; end end
+ // an OPIVX form that is still unimplemented must trap, so the scalar path
+ // cannot quietly widen what the engine claims to support
+ send({6'h18,1'b1,5'd12,5'd8,3'b100,5'd4,7'b1010111},64'h8000_000a,64'd5,1'b0,5'd0);
+ if(!inst_exc || exc_cause!==4'd2 || exc_tval!=={32'b0,{6'h18,1'b1,5'd12,5'd8,3'b100,5'd4,7'b1010111}} || exc_pc!==64'h8000_000a) begin
+   $display("FAIL p2g vmseq.vx exc=%b cause=%0d tval=%h pc=%h",inst_exc,exc_cause,exc_tval,exc_pc); errors=errors+1; end
  // external CP0 state: use vl=8 without a new vsetvli, so only beat 0 executes
  for(i=0;i<2;i=i+1) ext_write(5'd4,i[1:0],0);
  use_cp0_state=1; cp0_vill=0; cp0_vsew=3'd0; cp0_vlmul=3'd0; cp0_vstart=7'd0; cp0_vl=8'd8;

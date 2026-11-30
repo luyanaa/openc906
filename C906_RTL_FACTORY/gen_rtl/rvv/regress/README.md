@@ -641,6 +641,71 @@ guard/sticky coverage with a reference that walks the bits and compares each
 against the shift amount directly, rather than reproducing the mask arithmetic,
 plus a case asserting that a left shift reports no discarded bits.
 
+### Scalar and immediate operand forms
+
+The engine executed 41 encodings, all of them `.vv`.  The scalar forms were
+decoded as legal RVV and then trapped as unimplemented, which is consistent but
+left the most valuable headroom on the table: the multiplier already took a
+scalar operand, so the ALU forms needed a source path, not new arithmetic.
+
+What was actually missing, once the path is traced:
+
+* `aq_rvv_uop_map` asserted the scalar operand for `OPMVX` only, so a `.vx`
+  ALU op reached the engine with `scalar_en` low and quietly ran as if `vs1`
+  were the second vector operand.
+* `aq_rvv_math_engine` wired `.src1(op_b)` into the ALU unconditionally.  The
+  scalar broadcast existed, but only on the MDU operand.  Both now share one
+  `bcast` function and one `alu_src1` mux, so there is a single place where a
+  scalar becomes an element-wide operand.
+* The immediate forms have no register to read: the 5-bit signed immediate sits
+  in the `vs1` field.  `aq_rvv_p2g_top` selects `{{59{inst[19]}}, inst[19:15]}`
+  for `OPIVI`, sign-extended to 64 bits, so the engine's per-SEW truncation
+  produces the SEW-wide sign extension without needing to know it is an
+  immediate.  `vadd.vi vd, vs2, -1` therefore adds minus one, not 31.
+* `vrsub` subtracts the other way round.  It is its own lane operation
+  (`RVV_ALU_RSUB`) rather than a flag on `SUB`, because the operand order is a
+  property of the instruction.  The swap happens on the adder inputs, so the
+  carry and overflow logic stays one statement per element width instead of a
+  second copy with the operands exchanged.
+
+The table is where the decision lives, so the new forms are lines in
+`rvv_int_isa.enc`'s source, and the generator learned to handle them: a row may
+name several forms with `+`, the suffix comes from the form rather than from the
+spelling in the table, and every spelling that assembles is recorded rather than
+just the first.  That last point matters more than it looks.  `vror.vi`'s rotate
+amount is six bits and does not fit in `vs1`, so `imm[5]` is the low bit of
+funct6: `0x14` and `0x15` are two halves of one instruction.  Encoding one
+spelling would have left half of `vror.vi` unimplemented, which is the same bug
+class the decoder had.
+
+Two latent defects surfaced while crossing 41 -> 68 table rows, both invisible
+below 64:
+
+* the generated golden module took its index as `input [5:0] i`, so rows 64 and
+  up aliased onto 0 and up, and the table test lost exactly the two rows that
+  had just been added;
+* `load_golden` in the same testbench passed `q[5:0]`, so it aliased the same
+  way even after the port grew.
+
+Both now derive their width from the row count.  The lesson generalises: a fixed
+index width in a generated artifact is a limit that only announces itself at the
+boundary.
+
+Three unit tests had encoded the gap as an expectation -- `vadd.vx` and
+`vadd.vi` asserted unsupported in the uop-map test, and both the p2g tests
+asserted that a `vadd.vx` traps.  Each became an execution case with a checked
+result, plus a trap case for an `OPIVX` form that is still unimplemented
+(`vmseq.vx`), so the scalar path cannot have widened what the engine claims to
+support without a test noticing.  The `vadd.vx` case is also what caught an
+argument-order mistake in my own test: `vaddvx`'s first argument is `vs2`, not
+`vd`, and the first version silently checked the wrong operands.
+
+Coverage now: 68 encodings, from 41.  Everything the ALU can already compute
+has its scalar and immediate forms where the ISA defines them, and `vrsub` is
+new in both scalar forms.  Still absent, and still trapping: the widening,
+narrowing, saturating and reduction families, the mask comparisons beyond
+slt/sltu, gathers and slides, and the FP forms.
+
 The earlier top integration failure was not Icarus-specific: the mapper
 input operand fields and its `uop_*` outputs were tied to the same
 wires, creating a combinational loop.  Separating the mapper inputs

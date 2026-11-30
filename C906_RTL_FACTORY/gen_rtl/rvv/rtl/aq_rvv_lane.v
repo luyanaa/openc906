@@ -55,12 +55,18 @@ module aq_rvv_lane(
     wire        is_cmp  = (op == `RVV_ALU_SLT)  || (op == `RVV_ALU_SLTU) ||
                           (op == `RVV_ALU_MIN)  || (op == `RVV_ALU_MAX)  ||
                           (op == `RVV_ALU_MINU) || (op == `RVV_ALU_MAXU);
-    wire        add_sub = is_sub || is_cmp;
+    // vrsub.vx/vi is x[rs1] - vs2, so the arithmetic operands swap.  The swap
+    // lives on the adder inputs so the carry/overflow logic below stays one
+    // statement per case instead of a second copy with the operands exchanged.
+    wire        is_rsub  = (op == `RVV_ALU_RSUB);
+    wire        add_sub  = is_sub || is_cmp || is_rsub;
     wire [7:0]  add_seed = add_sub ? elem_lsb : 8'b0;
+    wire [63:0] add_a    = is_rsub ? src1 : src0;
+    wire [63:0] add_b    = is_rsub ? src0 : src1;
 
     // Main arithmetic/compare adder.
     aq_rvv_adder64 u_add(
-        .a(src0), .b(src1), .sew(sew), .sub(add_sub), .seed(add_seed),
+        .a(add_a), .b(add_b), .sew(sew), .sub(add_sub), .seed(add_seed),
         .sum(add_sum), .elem_cout(add_cout), .slice_cout());
 
     //------------------------------------------------------------------
@@ -139,6 +145,9 @@ module aq_rvv_lane(
             result = add_sum;
         end
         `RVV_ALU_SUB: begin
+            result = add_sum;
+        end
+        `RVV_ALU_RSUB: begin
             result = add_sum;
         end
         //--------------------------------------------------------------
@@ -254,37 +263,38 @@ module aq_rvv_lane(
         //------------------------------------------------------------------
         // carry/overflow flags for add/sub
         //------------------------------------------------------------------
-        if ((op == `RVV_ALU_ADD) || (op == `RVV_ALU_SUB)) begin
+        if ((op == `RVV_ALU_ADD) || (op == `RVV_ALU_SUB) ||
+            (op == `RVV_ALU_RSUB)) begin
             case (sew)
             3'd0: for (e = 0; e < 8; e = e + 1) begin
                 carry[e] = add_cout[e];
                 ovf[e]   = (op == `RVV_ALU_ADD)
-                           ? ((src0[e*8+7] == src1[e*8+7]) &&
-                              (add_sum[e*8+7] != src0[e*8+7]))
-                           : ((src0[e*8+7] != src1[e*8+7]) &&
-                              (add_sum[e*8+7] != src0[e*8+7]));
+                           ? ((add_a[e*8+7] == add_b[e*8+7]) &&
+                              (add_sum[e*8+7] != add_a[e*8+7]))
+                           : ((add_a[e*8+7] != add_b[e*8+7]) &&
+                              (add_sum[e*8+7] != add_a[e*8+7]));
             end
             3'd1: for (e = 0; e < 4; e = e + 1) begin
                 carry[e] = add_cout[e];
                 ovf[e]   = (op == `RVV_ALU_ADD)
-                           ? ((src0[e*16+15] == src1[e*16+15]) &&
-                              (add_sum[e*16+15] != src0[e*16+15]))
-                           : ((src0[e*16+15] != src1[e*16+15]) &&
-                              (add_sum[e*16+15] != src0[e*16+15]));
+                           ? ((add_a[e*16+15] == add_b[e*16+15]) &&
+                              (add_sum[e*16+15] != add_a[e*16+15]))
+                           : ((add_a[e*16+15] != add_b[e*16+15]) &&
+                              (add_sum[e*16+15] != add_a[e*16+15]));
             end
             3'd2: for (e = 0; e < 2; e = e + 1) begin
                 carry[e] = add_cout[e];
                 ovf[e]   = (op == `RVV_ALU_ADD)
-                           ? ((src0[e*32+31] == src1[e*32+31]) &&
-                              (add_sum[e*32+31] != src0[e*32+31]))
-                           : ((src0[e*32+31] != src1[e*32+31]) &&
-                              (add_sum[e*32+31] != src0[e*32+31]));
+                           ? ((add_a[e*32+31] == add_b[e*32+31]) &&
+                              (add_sum[e*32+31] != add_a[e*32+31]))
+                           : ((add_a[e*32+31] != add_b[e*32+31]) &&
+                              (add_sum[e*32+31] != add_a[e*32+31]));
             end
             default: begin
                 carry[0] = add_cout[0];
                 ovf[0]   = (op == `RVV_ALU_ADD)
-                           ? ((src0[63] == src1[63]) && (add_sum[63] != src0[63]))
-                           : ((src0[63] != src1[63]) && (add_sum[63] != src0[63]));
+                           ? ((add_a[63] == add_b[63]) && (add_sum[63] != add_a[63]))
+                           : ((add_a[63] != add_b[63]) && (add_sum[63] != add_a[63]));
             end
             endcase
         end

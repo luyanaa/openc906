@@ -101,6 +101,12 @@ module aq_rvv_p2g_top #(
     wire        uop_supported;
     wire [5:0]  uop_op;
     wire        uop_scalar_en;
+    wire        is_opivi = (vec_form == 3'b011);
+    // The .vi forms carry a 5-bit signed immediate in the rs1 field, so there is
+    // no register to read.  Sign-extending to 64 bits here means the engine's
+    // per-SEW truncation produces the SEW-wide sign extension for free.
+    wire [63:0] scalar_src = is_opivi ? {{59{inst_r[19]}}, inst_r[19:15]}
+                                      : rs1_r;
     wire [2:0]  uop_sew, uop_vlmul;
     wire [7:0]  uop_vl;
     wire [6:0]  uop_vstart;
@@ -175,7 +181,7 @@ module aq_rvv_p2g_top #(
         .uop_vstart(uop_vstart), .uop_vlmul(uop_vlmul), .uop_vm(uop_vm),
         .uop_vd(uop_vd), .uop_vs2(uop_vs2), .uop_vs1(uop_vs1),
         .uop_pc(pc_r), .uop_inst(inst_r), .uop_done(disp_done),
-        .uop_scalar_en(uop_scalar_en), .uop_scalar(rs1_r),
+        .uop_scalar_en(uop_scalar_en), .uop_scalar(scalar_src),
         .mdu_req_valid(mdu_req_valid), .mdu_req_ready(mdu_req_ready),
         .mdu_req_op(mdu_req_op), .mdu_req_sew(mdu_req_sew),
         .mdu_req_a(mdu_req_a), .mdu_req_b(mdu_req_b), .mdu_req_c(mdu_req_c),

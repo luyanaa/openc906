@@ -71,6 +71,11 @@
 `define RVV_ALU_BSRL   5'd19
 `define RVV_ALU_SLIDE1UP   5'd20
 `define RVV_ALU_SLIDE1DOWN 5'd21
+/* Reverse subtract: the scalar/immediate form subtracts the vector from the
+ * scalar (vrsub.vx/vi vd, vs2, x[rs1] = x[rs1] - vs2), so the lane swaps its
+ * adder operands.  Kept next to the slide ops rather than reusing SUB with a
+ * swap flag, because the swap is a property of the operation, not of wiring. */
+`define RVV_ALU_RSUB   5'd22
 
 /* Integer MDU uops; low four bits match aq_rvv_int_mdu operations. */
 `define RVV_MDU_MUL     6'd32

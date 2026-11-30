@@ -16,23 +16,28 @@
 # behaviour in RTL, rerun the generator.  Nothing else assigns meaning to a
 # funct6 value.
 
-# --- OPIVV integer ALU --------------------------------------------------------
-vadd.vv     OPIVV   RVV_ALU_ADD    any   none
-vsub.vv     OPIVV   RVV_ALU_SUB    any   none
-vand.vv     OPIVV   RVV_ALU_AND    any   none
-vor.vv      OPIVV   RVV_ALU_OR     any   none
-vxor.vv     OPIVV   RVV_ALU_XOR    any   none
-vminu.vv    OPIVV   RVV_ALU_MINU   any   none
-vmin.vv     OPIVV   RVV_ALU_MIN    any   none
-vmaxu.vv    OPIVV   RVV_ALU_MAXU   any   none
-vmax.vv     OPIVV   RVV_ALU_MAX    any   none
-vsll.vv     OPIVV   RVV_ALU_SLL    any   none
-vsrl.vv     OPIVV   RVV_ALU_SRL    any   none
-vsra.vv     OPIVV   RVV_ALU_SRA    any   none
-vmsltu.vv   OPIVV   RVV_ALU_SLTU   any   none
-vmslt.vv    OPIVV   RVV_ALU_SLT    any   none
-vror.vv     OPIVV   RVV_ALU_ROR    any   none
-vrol.vv     OPIVV   RVV_ALU_ROL    any   none
+# --- integer ALU: vector, scalar and immediate forms ------------------------
+# The form list states which operand forms the instruction has.  The assembler
+# is the oracle for that too: a form named here that does not exist fails to
+# assemble and the generator stops.  vsub has no .vi, vmin/max have no .vi,
+# vrsub exists only in scalar form, and vrol has no .vi (only vror does).
+vadd.vv     OPIVV+OPIVX+OPIVI  RVV_ALU_ADD    any   none
+vsub.vv     OPIVV+OPIVX        RVV_ALU_SUB    any   none
+vrsub.vx    OPIVX+OPIVI        RVV_ALU_RSUB   any   none
+vand.vv     OPIVV+OPIVX+OPIVI  RVV_ALU_AND    any   none
+vor.vv      OPIVV+OPIVX+OPIVI  RVV_ALU_OR     any   none
+vxor.vv     OPIVV+OPIVX+OPIVI  RVV_ALU_XOR    any   none
+vminu.vv    OPIVV+OPIVX        RVV_ALU_MINU   any   none
+vmin.vv     OPIVV+OPIVX        RVV_ALU_MIN    any   none
+vmaxu.vv    OPIVV+OPIVX        RVV_ALU_MAXU   any   none
+vmax.vv     OPIVV+OPIVX        RVV_ALU_MAX    any   none
+vsll.vv     OPIVV+OPIVX+OPIVI  RVV_ALU_SLL    any   none
+vsrl.vv     OPIVV+OPIVX+OPIVI  RVV_ALU_SRL    any   none
+vsra.vv     OPIVV+OPIVX+OPIVI  RVV_ALU_SRA    any   none
+vmsltu.vv   OPIVV+OPIVX        RVV_ALU_SLTU   any   none
+vmslt.vv    OPIVV+OPIVX        RVV_ALU_SLT    any   none
+vror.vv     OPIVV+OPIVX+OPIVI  RVV_ALU_ROR    any   none
+vrol.vv     OPIVV+OPIVX        RVV_ALU_ROL    any   none
 vmv.v.v     OPIVV   RVV_ALU_MV     1     vs2=0
 
 # --- OPMVV / OPMVX multiply --------------------------------------------------

@@ -57,9 +57,14 @@ def read_tbl():
         if len(f) != 5:
             raise Bad("%s:%d: expected 5 columns, got %d" % (TBL, n, len(f)))
         mn, form, uop, vm, guard = f
-        forms = (["OPMVV", "OPMVX"] if form == "OPMVV+OPMVX" else [form])
-        if form != "OPMVV+OPMVX" and form not in FORM_FUNCT3:
-            raise Bad("%s:%d: bad form %r" % (TBL, n, form))
+        # A row may name several forms with '+', e.g. OPIVV+OPIVX+OPIVI for
+        # vadd.  Which forms exist is the ISA's business, not this file's, so
+        # the assembler is the oracle: a form that has no encoding simply
+        # fails to assemble below.
+        forms = form.split("+")
+        for f in forms:
+            if f not in FORM_FUNCT3:
+                raise Bad("%s:%d: bad form %r" % (TBL, n, f))
         if vm not in ("any", "1"):
             raise Bad("%s:%d: bad vm %r" % (TBL, n, vm))
         if guard not in ("none", "vs2=0"):
@@ -110,16 +115,25 @@ def operand_candidates(form, row):
     """
     if row["guard"] == "vs2=0":
         return ["v8, v2"]                       # vmv.v.v vd, vs2
-    if form == "OPMVX":
+    if form in ("OPMVX", "OPIVX"):
         return ["v8, v2, a1", "v8, a1, v2"]
+    if form == "OPIVI":
+        return ["v8, v2, 5", "v8, 5, v2", "v8, v2, 33", "v8, 33, v2"]
     return ["v8, v2, v1"]
 
 
+SUFFIX = {"OPIVV": ".vv", "OPMVV": ".vv", "OPFVV": ".vv",
+          "OPIVX": ".vx", "OPMVX": ".vx", "OPFVF": ".vf", "OPIVI": ".vi"}
+
+
 def mnemonic_for_form(mn, form):
-    # the .vv spelling in the table is the base; scalar forms change the suffix
-    if form == "OPMVX" and mn.endswith(".vv"):
-        return mn[:-3] + ".vx"
-    return mn
+    # The table's spelling is only a base name; the form decides the suffix.
+    base = mn
+    for s in (".vv", ".vx", ".vi", ".vf"):
+        if base.endswith(s):
+            base = base[:-3]
+            break
+    return base + SUFFIX[form]
 
 
 def encode(rows):
@@ -127,30 +141,40 @@ def encode(rows):
     problems = []
     for row in rows:
         for form in row["forms"]:
-            mn = mnemonic_for_form(row["mnemonic"], form)
-            words = None
+            # A guard row names one exact instruction (vmv.v.v is not the
+            # .vv form of something called vmv.v), so it is not rewritten.
+            mn = (row["mnemonic"] if row["guard"] != "none"
+                  else mnemonic_for_form(row["mnemonic"], form))
+            # Every spelling that assembles is recorded, not just the first.
+            # An immediate form can carry the top immediate bit in the low bit
+            # of funct6 -- vror.vi's six-bit rotate amount puts imm[5] there, so
+            # 0x14 and 0x15 are the two halves of one instruction -- and asking
+            # for one spelling would leave half of it looking unimplemented.
+            got = {}
             err = None
             for ops in operand_candidates(form, row):
                 try:
                     words = assemble("%s %s" % (mn, ops))
-                    break
                 except Bad as e:
                     err = e
-            if words is None:
+                    continue
+                f3 = (words >> 12) & 7
+                if f3 != FORM_FUNCT3[form]:
+                    problems.append(
+                        "line %d: %s assembles with funct3=%s but the table says"
+                        " %s" % (row["line"], mn, format(f3, "03b"), form))
+                    continue
+                vm = (words >> 25) & 1
+                if row["vm"] == "1" and vm != 1:
+                    problems.append("line %d: %s is listed vm=1 but assembles"
+                                    " with vm=%d" % (row["line"], mn, vm))
+                    continue
+                got[(words >> 26) & 0x3F] = 1
+            if not got:
                 problems.append("line %d: %s" % (row["line"], err))
                 continue
-            f3 = (words >> 12) & 7
-            if f3 != FORM_FUNCT3[form]:
-                problems.append(
-                    "line %d: %s assembles with funct3=%s but the table says %s"
-                    % (row["line"], mn, format(f3, "03b"), form))
-                continue
-            vm = (words >> 25) & 1
-            if row["vm"] == "1" and vm != 1:
-                problems.append("line %d: %s is listed vm=1 but assembles with"
-                                " vm=%d" % (row["line"], mn, vm))
-                continue
-            out.append((row["mnemonic"], form, (words >> 26) & 0x3F))
+            for f6 in sorted(got):
+                out.append((row["mnemonic"], form, f6))
     if problems:
         raise Bad("table rejected\n" + "\n".join("  " + p for p in problems))
 
@@ -342,7 +366,10 @@ def emit(entries, mc_note):
     a("// that needs to know whether an encoding is executable asks this array")
     a("// rather than keeping another list.")
     a("module aq_rvv_isa_golden (")
-    a("    input  [5:0]  i,")
+    # The index must span the row count: a fixed 6-bit index silently
+    # aliases every row from 64 up, which is invisible until the table
+    # crosses 64 entries.
+    a("    input  [%d:0]  i," % (max(1, (n - 1).bit_length() - 1)))
     a("    output reg [20:0] g")
     a(");")
     a("    always @(*) begin")

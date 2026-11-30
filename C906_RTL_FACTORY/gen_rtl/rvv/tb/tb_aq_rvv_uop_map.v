@@ -84,9 +84,12 @@ initial begin
     chk("vdiv.vx",  6'h21,1,5'd2,5'd3,5'd1,3'b110,1,6'd41);
     chk("vremu.vv", 6'h22,1,5'd2,5'd3,5'd1,3'b010,1,6'd42);
     chk("vrem.vx",  6'h23,1,5'd2,5'd3,5'd1,3'b110,1,6'd43);
+    // scalar and immediate forms execute now: the ALU takes its second operand
+    // from outside the vector register file for these two forms
+    chk("vadd.vx",  6'h00,1,5'd2,5'd3,5'd1,3'b100,1,5'd0);
+    chk("vadd.vi",  6'h00,1,5'd2,5'd3,5'd1,3'b011,1,5'd0);
+    chk("vrsub.vx", 6'h03,1,5'd2,5'd3,5'd1,3'b100,1,5'd22);
     // non-engine forms / encodings
-    chk("vadd.vx",  6'h00,1,5'd2,5'd3,5'd1,3'b100,0,5'd0);
-    chk("vadd.vi",  6'h00,1,5'd2,5'd3,5'd1,3'b011,0,5'd0);
     chk("vandn.vv", 6'h01,1,5'd2,5'd3,5'd1,3'b000,0,5'd0);
     chk("vmerge",   6'h17,0,5'd2,5'd3,5'd1,3'b000,0,5'd0);
     chk("vmseq.vv", 6'h18,1,5'd2,5'd3,5'd1,3'b000,0,5'd0);
