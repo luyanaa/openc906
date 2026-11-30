@@ -390,8 +390,12 @@ always @(*) begin
             begin cls_r = C_BIN; eu_r = EU_VALU; op_legal_r = 1'b1;
                   f_dste_r = 1'b1; end
 
-        // Zvbb: rotate right / left (vror.vi also has a 6-bit immediate)
-        {F_OPIVV, 6'h14}, {F_OPIVX, 6'h14}, {F_OPIVI, 6'h14}:
+        // Zvbb: rotate right / left.  vror.vi takes a 6-bit immediate that
+        // does not fit in vs1, so its top bit is the low bit of funct6: 010100
+        // is the imm[5]=0 half and 010101 the imm[5]=1 half of one instruction.
+        // Rejecting 0x15 rejected half the immediate range.
+        {F_OPIVV, 6'h14}, {F_OPIVX, 6'h14}, {F_OPIVI, 6'h14},
+        {F_OPIVI, 6'h15}:
             begin cls_r = C_BIN; eu_r = EU_VSHIFT; op_legal_r = 1'b1; end  // vror
         {F_OPIVV, 6'h15}, {F_OPIVX, 6'h15}:
             begin cls_r = C_BIN; eu_r = EU_VSHIFT; op_legal_r = 1'b1; end  // vrol

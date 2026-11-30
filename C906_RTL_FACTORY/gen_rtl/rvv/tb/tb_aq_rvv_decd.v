@@ -117,7 +117,7 @@ localparam [9:0] EU_CP0   = 10'b0000010000,
 localparam [63:0] M_OPIVV = 64'h0023ffaf3fbf5ef7,
                   M_OPFVV = 64'hf15fff111b0d07ff,
                   M_OPMVV = 64'hbdffaaffff950fff,
-                  M_OPIVI = 64'h0020ffa3f393de09,
+                  M_OPIVI = 64'h0020ffa3f3b3de09,
                   M_OPIVX = 64'h0020ffafffbfdeff,
                   M_OPFVF = 64'hf155ff93bb81c755,
                   M_OPMVX = 64'hfdffaaff0001cf00;
@@ -696,8 +696,38 @@ initial begin
     chk_ef("Zvbb vs1=b reserved", 1, 0, 0);
     inst = opv(3'b010, 6'h12, 1'b1, 5'd2, 5'h0F, 5'd1);
     chk_ef("Zvbb vs1=f reserved", 1, 0, 0);
+    // vror.vi carries a 6-bit immediate whose top bit is the low bit of funct6,
+    // so OPIVI 0x15 is the imm[5]=1 half of the same instruction, not a reserved
+    // encoding.  tb_aq_rvv_legal holds this against the disassembler.
     inst = opv(3'b011, 6'h15, 1'b1, 5'd2, 5'd3, 5'd1);
-    chk_ef("vrol.vi reserved", 1, 0, 0);
+    chk_ef("vror.vi imm[5]=1", 0, EU_VSHIFT, {3'b011, 6'h15, 1'b1, 5'd3, 5'b0});
+
+    //--------------------------------------------------------------
+    // The vs2 field, pinned
+    //
+    // The four-dimensional legality sweep holds vs2 at zero, because several
+    // unary instructions require the bits they do not use to be zero and a
+    // non-zero vs2 makes them look unallocated.  That leaves the question of
+    // whether the decoder's own vs2 guards are right, so it is answered here
+    // against the disassembler: every one of these is a reserved encoding when
+    // vs2 is non-zero.  vfmv.f.s is the exception and is asserted legal --
+    // there vs2 is the real source vector.
+    //--------------------------------------------------------------
+    inst = opv(3'b000, 6'h17, 1'b1, 5'd1, 5'd3, 5'd8);
+    chk_ef("vmv.v.v with vs2 != 0", 1, 0, 0);
+    inst = opv(3'b011, 6'h17, 1'b1, 5'd1, 5'd3, 5'd8);
+    chk_ef("vmv.v.i with vs2 != 0", 1, 0, 0);
+    inst = opv(3'b100, 6'h17, 1'b1, 5'd1, 5'd3, 5'd8);
+    chk_ef("vmv.v.x with vs2 != 0", 1, 0, 0);
+    inst = opv(3'b101, 6'h17, 1'b1, 5'd1, 5'd3, 5'd8);
+    chk_ef("vfmv.v.f with vs2 != 0", 1, 0, 0);
+    inst = opv(3'b110, 6'h10, 1'b1, 5'd1, 5'd0, 5'd8);
+    chk_ef("vmv.s.x with vs2 != 0", 1, 0, 0);
+    inst = opv(3'b010, 6'h14, 1'b1, 5'd1, 5'h11, 5'd8);
+    chk_ef("vid.v with vs2 != 0", 1, 0, 0);
+    inst = opv(3'b001, 6'h10, 1'b1, 5'd1, 5'd0, 5'd8);
+    chk_ef("vfmv.f.s with vs2 != 0 is legal", 0, EU_VFSPU,
+           {3'b001, 6'h10, 1'b1, 5'd0, 5'b0});
 
     //--------------------------------------------------------------
     // E1: decode / execute agreement sweep

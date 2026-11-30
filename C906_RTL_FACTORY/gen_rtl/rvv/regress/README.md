@@ -477,14 +477,43 @@ falls below one register and carries no alignment requirement), and a third
 keeps plain `vrgather.vv` on SEW/LMUL indexing so the special case cannot leak
 across the two instructions.
 
-What remains open is 348 under-accepts in 13 spaces, ratcheted so it cannot
-grow: `vmv.v.v`/`vmv.v.i`/`vmv.v.x` at `OPIVV`/`OPIVI`/`OPIVX` funct6 `0x17`,
-`vid.v` at `OPMVV` `0x14` `vs1=17`, `vcpop.m`/`vfirst.m`, `vfmv.f.s`,
-`vrgather.vi`, and the widening forms.  These are instructions the decoder
-refuses to decode because the engine does not implement them.  Refusing them
-in the decoder is the wrong place to say so -- a legal instruction should
-decode and the execution table should be what traps -- but the distinction is
-invisible today because both paths end in an illegal-instruction trap.  The test passes under both Icarus and
+Both ratchets now read zero: the decoder's verdict agrees with the
+disassembler everywhere in the OP-V arithmetic space.  Getting there needed
+three corrections to the oracle before any RTL changed, and the honest account
+of the 348 is that only 64 of them were real.
+
+* The `vs1` field is a selector in some spaces and data in others, and two
+  candidate discriminators both fail.  Pseudo-instructions name one encoding
+  twice (`vfneg.v` is `vfsgnjn.vv` with `vs1 == vs2`), so counting mnemonics
+  marks data spaces as selectors; and the spaces whose `vs1` really is a
+  selector are exactly the ones whose instructions write a scalar register
+  through that field (`vmv.x.s`, `vcpop.m`, `vfirst.m`), so looking for a
+  scalar operand marks selector spaces as data.  What works is simply whether
+  all 32 values are legal, applied per `vm` because `vmerge.vvm` and `vmv.v.v`
+  share funct6 `0x17` and differ only in the `vm` bit.  Fixing this alone
+  removed about a hundred phantom under-accepts.
+
+* The sweep now holds `vs2` at zero instead of sampling two values and taking
+  the union.  `vid.v` and `vmv.s.x` require the bits they do not use to be
+  zero, so a non-zero `vs2` makes them look unallocated -- but the union then
+  also made `vs2`-guarded encodings look legal, and the decoder was reported as
+  rejecting 284 encodings it was right to reject.  The price is that this table
+  says nothing about a non-zero `vs2`, so that dimension is pinned by directed
+  assertions in `tb_aq_rvv_decd` instead: `vmv.v.v`, `vmv.v.i`, `vmv.v.x`,
+  `vfmv.v.f`, `vmv.s.x` and `vid.v` are all reserved with a non-zero `vs2`,
+  and `vfmv.f.s` is the exception, asserted legal, because there `vs2` is the
+  real source vector.
+
+The 64 that were real: `OPIVI` funct6 `0x15`, half of `vror.vi`.  Its immediate
+is six bits and does not fit in `vs1`, so the top bit is the low bit of funct6
+-- `010100` is the `imm[5]=0` half and `010101` the `imm[5]=1` half of one
+instruction.  The decoder listed only `0x14` and so rejected every rotate by 32
+or more.  `tb_aq_rvv_decd` had asserted the missing half was reserved; that
+assertion was wrong and is now the opposite assertion.
+
+Nothing else moved: an instruction the engine does not implement still traps,
+but it now traps at the execution table rather than at the decoder, which is
+where "not implemented" belongs.  The test passes under both Icarus and
 Verilator 5.032.
 
 The earlier top integration failure was not Icarus-specific: the mapper

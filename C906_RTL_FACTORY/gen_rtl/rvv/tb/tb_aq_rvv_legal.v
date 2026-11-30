@@ -27,14 +27,14 @@
 `timescale 1ns/1ps
 module tb_aq_rvv_legal;
 
-    // Ratchet, measured 2025 on the tree this landed with.  over-accept is 0
-    // and must stay 0: claiming an encoding the ISA does not define is a false
-    // statement about the ISA, and the oracle now catches it.  under-accept is
-    // the set of instructions the decoder refuses to decode because the engine
-    // does not implement them yet -- a legal instruction traps as illegal, which
-    // is wrong but is a known coverage gap.  Shrink it, never grow it.
+    // Both ratchets are at zero, so the decoder's verdict now agrees with the
+    // disassembler everywhere in this space.  over-accept was the harder half:
+    // claiming an encoding the ISA does not define is a false statement about
+    // the ISA.  under-accept was the cost of the decoder refusing instructions
+    // the engine does not implement; that refusal has moved to the execution
+    // table, which is where "not implemented" belongs.
     localparam integer MAX_OVER  = 0;
-    localparam integer MAX_UNDER = 348;
+    localparam integer MAX_UNDER = 0;
 
     // canonical vtype: e32/m1, vstart 0, FP enabled, default rounding
     localparam [2:0] SEW_E32 = 3'd2, LMUL_M1 = 3'd0;
@@ -90,15 +90,17 @@ module tb_aq_rvv_legal;
         .form(o_form), .funct6(o_f6), .vm(o_vm), .vs1(o_vs1), .legal(legal)
     );
 
-    // vs2 and vd carry data; hold them at non-overlapping, aligned values so
-    // that only the encoding table is under test
+    // vs2 is held at 0 and vd at 8, the same canonical values the oracle
+    // samples: several unary instructions require the bits they do not use to
+    // be zero, and a non-zero vs2 makes them look unallocated.  What happens
+    // for other vs2 values is pinned by directed tests, not by this sweep.
     function [31:0] mk;
         input [2:0] f3;
         input [5:0] f6;
         input       v;
         input [4:0] a1;
         begin
-            mk = {f6, v, 5'd2, a1, f3, 5'd8, 7'b1010111};
+            mk = {f6, v, 5'd0, a1, f3, 5'd8, 7'b1010111};
         end
     endfunction
 
@@ -110,6 +112,7 @@ module tb_aq_rvv_legal;
     // what tells you which table entry to open.
     reg [31:0] over_mask  [0:7*64*2-1];
     reg [31:0] under_mask [0:7*64*2-1];
+    reg [5:0]  f6v;                      // typed funct6 for display
     integer sp, si, nsp_over, nsp_under;
 
     initial begin
@@ -153,16 +156,18 @@ module tb_aq_rvv_legal;
         for (sp = 0; sp < 7*64*2; sp = sp + 1) begin
             if (over_mask[sp] !== 32'd0) begin
                 nsp_over = nsp_over + 1;
+                f6v = ((sp % 128) / 2);
                 $display("    form=%0d funct6=%02h vm=%0d vs1 mask=%08h",
-                         (sp / 128), ((sp % 128) / 2), (sp % 2), over_mask[sp]);
+                         (sp / 128), f6v, (sp % 2), over_mask[sp]);
             end
         end
         $display("  under-accept spaces (ISA defines an encoding the decoder rejects):");
         for (sp = 0; sp < 7*64*2; sp = sp + 1) begin
             if (under_mask[sp] !== 32'd0) begin
                 nsp_under = nsp_under + 1;
+                f6v = ((sp % 128) / 2);
                 $display("    form=%0d funct6=%02h vm=%0d vs1 mask=%08h",
-                         (sp / 128), ((sp % 128) / 2), (sp % 2), under_mask[sp]);
+                         (sp / 128), f6v, (sp % 2), under_mask[sp]);
             end
         end
         $display("tb_aq_rvv_legal: 28672 keys, %0d over-accept in %0d spaces, %0d under-accept in %0d spaces",

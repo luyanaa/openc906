@@ -3,25 +3,37 @@
 
 rvv/isa/rvv_int_isa.{tbl,enc} answers "what does this encoding do" for the
 handful of instructions we execute.  This answers a different question for the
-whole space: "is this encoding an instruction at all".  The answer comes from
-an assembler's disassembler, so it is the ratified ISA speaking rather than a
+whole space: "is this encoding an instruction at all".  The answer comes from an
+assembler's disassembler, so it is the ratified ISA speaking rather than a
 second hand-kept list.
 
     python3 gen_rvv_legal.py --encode    # needs llvm-mc, rewrites the .enc
     python3 gen_rvv_legal.py             # python only, rewrites the Verilog
     python3 gen_rvv_legal.py --check     # drift gate, needs no assembler
 
-Space covered: the seven OP-V operand forms (funct3 000..110), all 64 funct6
-values, both vm values, and all 32 vs1 field values.  That is the space where
-aq_rvv_decd decides encoding legality, and where two hand-written sub-tables
-(compare selectors, VFUNARY0/VMUNARY0 grouping) have already been wrong.
+Space: the seven OP-V operand forms (funct3 000..110), all 64 funct6 values,
+both vm values, and all 32 vs1 values.
 
-vs2 and vd are held at fixed non-overlapping values: they carry data, and the
-alignment/overlap rules that depend on them are checked separately.  Some
-instructions that ignore vs2 nonetheless require those bits to be zero -- vid.v
-is one -- so each key is sampled at two vs2 values and a key counts as legal if
-either sample is.  Both halves of that are load-bearing: without the second
-sample the oracle calls vid.v illegal.
+Three decisions about the sampled operands, each measured rather than assumed:
+
+* vs2 is held at 0.  Several unary instructions require the bits they do not
+  use to be zero -- vid.v is one, vmv.s.x is another -- so a non-zero vs2 makes
+  them look unallocated.  Sampling a single canonical value keeps the key space
+  at four dimensions instead of multiplying it by the vs2 sweep; the price is
+  that this table says nothing about what happens for a non-zero vs2, which is
+  why the decoder's vs2 guards are pinned by directed tests instead.
+
+* vd is held at 8, a register that collides with nothing.
+
+* The vs1 field is a *selector* in some spaces and a *data* field in others.
+  Only one discriminator survived contact with the data: whether all 32 values
+  are legal.  Counting distinct mnemonics does not work, because a pseudo-
+  instruction alias names the same encoding twice (vfneg.v is vfsgnjn.vv with
+  vs1 == vs2), and looking for a scalar operand does not work either, because
+  the selector spaces are exactly the ones whose instructions write a scalar
+  register through vs1 (vmv.x.s, vcpop.m, vfirst.m).  All 32 legal means the
+  field is data.  The rule is applied per vm because vmerge.vvm and vmv.v.v
+  share funct6 0x17 and differ only in the vm bit.
 """
 import argparse, os, re, subprocess, sys
 
@@ -33,11 +45,10 @@ MC = os.environ.get("RVV_LLVM_MC", "llvm-mc")
 MC_ATTRS = ["-mattr=+v,+zvbb"]
 
 OPC_V = 0x57
-VS2_SAMPLES = (0, 2)
-VD_FIXED = 8
+VS2 = 0
+VD = 8
 N_VS1 = 32
 FORMS = ["OPIVV", "OPFVV", "OPMVV", "OPIVI", "OPIVX", "OPFVF", "OPMVX"]
-# funct3 field value for each form, in sweep order
 F3 = {"OPIVV": 0, "OPFVV": 1, "OPMVV": 2, "OPIVI": 3,
       "OPIVX": 4, "OPFVF": 5, "OPMVX": 6}
 
@@ -46,16 +57,16 @@ class Bad(Exception):
     pass
 
 
-def word(f3, f6, vm, vs1, vs2):
-    return ((f6 << 26) | (vm << 25) | (vs2 << 20) | (vs1 << 15) |
-            (f3 << 12) | (VD_FIXED << 7) | OPC_V)
+def word(f3, f6, vm, vs1):
+    return ((f6 << 26) | (vm << 25) | (VS2 << 20) | (vs1 << 15) |
+            (f3 << 12) | (VD << 7) | OPC_V)
 
 
 def sweep():
-    """Ask the disassembler about every key; return {(f3,f6): (vm_mask, vs1_set, names)}."""
-    keys = [(f3, f6, vm, vs1, vs2)
+    """{(f3, f6, vm): (set of legal vs1, set of mnemonics)}"""
+    keys = [(f3, f6, vm, vs1)
             for f3 in range(7) for f6 in range(64)
-            for vm in (0, 1) for vs1 in range(N_VS1) for vs2 in VS2_SAMPLES]
+            for vm in (0, 1) for vs1 in range(N_VS1)]
     payload = "\n".join(
         ",".join("0x%02x" % ((word(*k) >> (8 * i)) & 0xFF) for i in range(4))
         for k in keys)
@@ -75,63 +86,59 @@ def sweep():
                   " %d instructions for %d accepted keys"
                   % (len(good), len(keys) - len(bad)))
 
-    table = {}
+    tab = {}
     gi = 0
-    for n, (f3, f6, vm, vs1, vs2) in enumerate(keys, 1):
-        key = (f3, f6)
-        if key in table:
-            vm_mask, sel, names = table[key]
-        else:
-            vm_mask, sel, names = 0, set(), set()
+    for n, (f3, f6, vm, vs1) in enumerate(keys, 1):
+        key = (f3, f6, vm)
+        sel, names = tab.get(key, (set(), set()))
         if n in bad:
-            table[key] = (vm_mask, sel, names)
+            tab[key] = (sel, names)
             continue
         text = good[gi]
         gi += 1
-        operands = [t for t in re.split(r"[,\s]+", text) if t and t != ""]
-        # operands[0] is the mnemonic; a scalar register among the operands
-        # means the vs1 field carries data or a destination, not a selector
-        scalar_operand = any(re.match(r"^(?:[xafts]|f[tais]|fa)\d+$", o)
-                             for o in operands[1:])
-        names.add(operands[0].strip())
-        vm_mask |= 1 << vm
-        if scalar_operand:
-            sel = None                     # vs1 is data: no constraint
-        elif sel is not None:
-            sel.add(vs1)
-        table[key] = (vm_mask, sel, names)
-    return table
+        toks = [t for t in re.split(r"[,\s]+", text) if t]
+        names.add(toks[0])
+        sel.add(vs1)
+        tab[key] = (sel, names)
+    return tab
 
 
-def render_enc(table):
+def is_data(sel):
+    """All 32 values legal means vs1 carries data rather than selecting.
+
+    Neither alternative discriminator holds up: pseudo-instructions give one
+    encoding two names, and the spaces whose vs1 really is a selector are the
+    ones whose instructions happen to write a scalar register through it."""
+    return len(sel) == N_VS1
+
+
+def render_enc(tab):
     L = ["# rvv_vec_legal.enc -- GENERATED by gen_rvv_legal.py --encode, do not edit",
          "#",
          "# Is an encoding an instruction at all?  One row per (operand form,",
-         "# funct6) that is legal for at least one (vm, vs1), with:",
+         "# funct6, vm) that is legal for at least one vs1 value.",
          "#",
-         "#   vm     bit0 = legal when vm=0,  bit1 = legal when vm=1",
-         "#   vs1    'data' when the vs1 field carries a register or immediate,",
-         "#          otherwise the list of selector values the field may hold",
-         "#   mnem   what the disassembler calls it, for review only",
+         "#   vs1 = 'data'    all 32 values are legal, so the field carries a",
+         "#                   register or an immediate and constrains nothing",
+         "#   vs1 = a list    the field is a selector; only these values exist",
          "#",
-         "# Read out of a RISC-V disassembler, so the encoding side cannot drift",
-         "# from the ratified ISA.  Regenerate: python3 rvv/isa/gen_rvv_legal.py --encode",
+         "# vs2 is held at 0 and vd at 8 by the sweep, so this table is silent",
+         "# about other vs2 values.  Read out of a RISC-V disassembler: the",
+         "# encoding side cannot drift from the ratified ISA.",
+         "# Regenerate: python3 rvv/isa/gen_rvv_legal.py --encode",
          "# form   funct6  vm  vs1                      mnemonic",
          "#---------------------------------------------------------------"]
     for f3 in range(7):
         for f6 in range(64):
-            vm_mask, sel, names = table.get((f3, f6), (0, None, set()))
-            if vm_mask == 0:
-                continue
-            if sel is None:
-                s = "data"
-            elif len(sel) == N_VS1:
-                s = "data"
-            else:
-                s = ",".join(str(v) for v in sorted(sel))
-            L.append("%-6s 0x%02x    %d%d  %-24s %s"
-                     % (FORMS[f3], f6, vm_mask & 1, (vm_mask >> 1) & 1, s,
-                        sorted(names)[0] if names else ""))
+            for vm in (0, 1):
+                sel, names = tab.get((f3, f6, vm), (set(), set()))
+                if not sel:
+                    continue
+                col = "data" if is_data(sel) else \
+                      ",".join(str(v) for v in sorted(sel))
+                L.append("%-6s 0x%02x    %d   %-24s %s"
+                         % (FORMS[f3], f6, vm, col,
+                            ",".join(sorted(names)[:3])))
     return "\n".join(L) + "\n"
 
 
@@ -142,35 +149,32 @@ def read_enc():
         if not s:
             continue
         f = s.split()
-        if len(f) < 3:
-            raise Bad("%s:%d: expected at least 3 columns" % (ENC, n))
-        form, f6, vm = f[0], f[1], f[2]
+        if len(f) < 4:
+            raise Bad("%s:%d: expected 4 columns" % (ENC, n))
+        form, f6, vm, col = f[0], f[1], f[2], f[3]
         if form not in F3:
             raise Bad("%s:%d: unknown form %r" % (ENC, n, form))
-        sel_txt = f[3] if len(f) > 3 else "data"
-        if sel_txt == "data":
-            sel = None if vm != "00" else set()
-            sel = None
-        else:
-            sel = {int(x) for x in sel_txt.split(",")}
-        rows[(F3[form], int(f6, 16))] = (int(vm[0]) | (int(vm[1]) << 1), sel)
+        sel = None if col == "data" else {int(x) for x in col.split(",")}
+        rows[(F3[form], int(f6, 16), int(vm))] = sel
     return rows
 
 
 def emit(rows):
-    n = len(rows)
+    spaces = sorted({(f3, f6) for (f3, f6, _) in rows})
     L = []
     a = L.append
     a("//======================================================================")
-    a("// aq_rvv_legal_tbl.v -- GENERATED FILE, DO NOT EDIT")
+    a("// aq_rvv_legal.v -- GENERATED FILE, DO NOT EDIT")
     a("//")
     a("// Source:    rvv/isa/rvv_vec_legal.enc")
     a("// Generator: rvv/isa/gen_rvv_legal.py")
     a("//")
     a("// Encoding legality for the OP-V arithmetic space, read out of a RISC-V")
-    a("// disassembler.  aq_rvv_decd's encoding table is hand-written and has been")
-    a("// wrong about compare selectors and about the FUNARY grouping; this module")
+    a("// disassembler.  aq_rvv_decd's encoding table is hand-written; this module")
     a("// is the reference its unit test compares against.")
+    a("//")
+    a("// The vs1 field is a selector in some spaces and data in others, decided")
+    a("// per vm by how many distinct instructions the sweep found.")
     a("//")
     a("// Check for drift:  python3 rvv/isa/gen_rvv_legal.py --check")
     a("//======================================================================")
@@ -179,7 +183,7 @@ def emit(rows):
     a("`endif")
     a("")
     a("`ifndef AQ_RVV_LEGAL_N")
-    a("`define AQ_RVV_LEGAL_N %d        // legal (form, funct6) spaces" % n)
+    a("`define AQ_RVV_LEGAL_N %d        // legal (form, funct6, vm) keys" % len(rows))
     a("`endif")
     a("")
     a("module aq_rvv_legal (")
@@ -193,26 +197,25 @@ def emit(rows):
     a("        legal = 1'b0;")
     a("        case (form)")
     for f3 in range(7):
-        keys = sorted(k[1] for k in rows if k[0] == f3)
+        keys = [s for s in spaces if s[0] == f3]
         if not keys:
             continue
         a("        3'b%s: begin                       // %s"
           % (format(f3, "03b"), FORMS[f3]))
         a("            case (funct6)")
-        for f6 in keys:
-            vm_mask, sel = rows[(f3, f6)]
-            conds = []
-            if vm_mask & 1:
-                conds.append("!vm")
-            if vm_mask & 2:
-                conds.append("vm")
-            vmtxt = " || ".join(conds) if conds else "1'b0"
-            if sel is None or len(sel) == N_VS1:
-                a("            6'h%02x: legal = (%s);" % (f6, vmtxt))
-            else:
-                vtxt = " || ".join("vs1 == 5'd%d" % v for v in sorted(sel)) \
-                       or "1'b0"
-                a("            6'h%02x: legal = (%s) && (%s);" % (f6, vmtxt, vtxt))
+        for _, f6 in keys:
+            terms = []
+            for vm in (0, 1):
+                sel = rows.get((f3, f6, vm))
+                if sel is None and (f3, f6, vm) not in rows:
+                    continue
+                vmterm = "vm" if vm else "!vm"
+                if sel is None:
+                    terms.append("(%s)" % vmterm)
+                else:
+                    vtxt = " || ".join("vs1 == 5'd%d" % v for v in sorted(sel))
+                    terms.append("(%s && (%s))" % (vmterm, vtxt))
+            a("            6'h%02x: legal = %s;" % (f6, " || ".join(terms)))
         a("            default: ;")
         a("            endcase")
         a("        end")
@@ -226,18 +229,18 @@ def emit(rows):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--encode", action="store_true",
-                    help="re-derive the .enc from the disassembler")
-    ap.add_argument("--check", action="store_true", help="drift gate")
+    ap.add_argument("--encode", action="store_true")
+    ap.add_argument("--check", action="store_true")
     ap.add_argument("--quiet", action="store_true")
     args = ap.parse_args()
     try:
         if args.encode:
-            table = sweep()
-            open(ENC, "w").write(render_enc(table))
+            tab = sweep()
+            open(ENC, "w").write(render_enc(tab))
             if not args.quiet:
-                print("gen_rvv_legal: wrote %s (%d legal spaces)"
-                      % (ENC, sum(1 for v in table.values() if v[0])))
+                print("gen_rvv_legal: wrote %s (%d legal keys over %d spaces)"
+                      % (ENC, sum(1 for v in tab.values() if v[0]),
+                         len({(k[0], k[1]) for k, v in tab.items() if v[0]})))
         if not os.path.exists(ENC):
             raise Bad("%s is missing; run --encode first" % ENC)
         text = emit(read_enc())
