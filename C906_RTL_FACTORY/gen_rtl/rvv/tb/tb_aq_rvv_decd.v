@@ -22,6 +22,7 @@ wire [2:0]  form;
 wire [9:0]  eu;
 wire [19:0] func;
 wire        vset, vsetvl, vset_imm, imm_zero;
+wire [1:0]  imm_kind;
 wire        vm;
 wire [4:0]  vd, vs1, vs2;
 wire [2:0]  width, nf;
@@ -42,6 +43,7 @@ aq_rvv_decd dut (
     .vec_vld(vld), .vec_illegal(ill), .vec_grp(grp), .vec_form(form),
     .vec_eu(eu), .vec_func(func), .vec_vset(vset), .vec_vsetvl(vsetvl),
     .vec_vset_imm(vset_imm), .vec_imm_zero(imm_zero),
+    .vec_imm_kind(imm_kind),
     .vec_vm(vm), .vec_vd(vd), .vec_vs1(vs1),
     .vec_vs2(vs2), .vec_width(width), .vec_nf(nf), .vec_mop(mop),
     .vec_mew(mew), .vec_ff(ff), .vec_lumop(lumop),
@@ -997,6 +999,77 @@ initial begin
     #1;
     if (ill) begin
         $display("FAIL vrgather: vs1 indexing must follow SEW/LMUL, not the 16-bit rule");
+        errors = errors + 1;
+    end
+
+    //------------------------------------------------------------------
+    // OPIVI immediate kind
+    //
+    // The rs1 field of a .vi instruction is an immediate, and only the
+    // arithmetic ones are signed.  Sign-extending all of them makes
+    // vsrl.vi ... 24 a shift by 8 at e32, and vror.vi ... 32 a rotate by 0,
+    // which is silent -- both encodings are legal, so an encoding oracle
+    // cannot see it.  The kind now leaves the decoder, so pin it here and
+    // pin the two shift/rotate cases that differ from the sign-extended
+    // reading in tb_aq_rvv_p2g_top.
+    //------------------------------------------------------------------
+    setv(3'd2, 3'd0, 7'd0);
+    inst = opv(3'b011, 6'h00, 1'b0, 5'd3, 5'd21, 5'd8);   // vadd.vi -5
+    #1;
+    if (imm_kind !== 2'd0) begin
+        $display("FAIL imm kind: vadd.vi must read a signed 5-bit immediate");
+        errors = errors + 1;
+    end
+
+    inst = opv(3'b011, 6'h25, 1'b0, 5'd3, 5'd21, 5'd8);   // vsll.vi 21
+    #1;
+    if (imm_kind !== 2'd1) begin
+        $display("FAIL imm kind: vsll.vi must read a zero-extended immediate");
+        errors = errors + 1;
+    end
+
+    inst = opv(3'b011, 6'h28, 1'b0, 5'd3, 5'd21, 5'd8);   // vsrl.vi 21
+    #1;
+    if (imm_kind !== 2'd1) begin
+        $display("FAIL imm kind: vsrl.vi must read a zero-extended immediate");
+        errors = errors + 1;
+    end
+
+    inst = opv(3'b011, 6'h2b, 1'b0, 5'd3, 5'd21, 5'd8);   // vssra.vi 21
+    #1;
+    if (imm_kind !== 2'd1) begin
+        $display("FAIL imm kind: vssra.vi must read a zero-extended immediate");
+        errors = errors + 1;
+    end
+
+    inst = opv(3'b011, 6'h0c, 1'b0, 5'd3, 5'd21, 5'd8);   // vrgather.vi 21
+    #1;
+    if (imm_kind !== 2'd1) begin
+        $display("FAIL imm kind: vrgather.vi index must be zero-extended");
+        errors = errors + 1;
+    end
+
+    // both halves of vror.vi are the same instruction with imm[5] folded into
+    // the low bit of funct6
+    inst = opv(3'b011, 6'h14, 1'b0, 5'd3, 5'd21, 5'd8);   // vror.vi imm[5]=0
+    #1;
+    if (imm_kind !== 2'd2) begin
+        $display("FAIL imm kind: funct6 010100 is the imm[5]=0 half of vror.vi");
+        errors = errors + 1;
+    end
+    inst = opv(3'b011, 6'h15, 1'b0, 5'd3, 5'd21, 5'd8);   // vror.vi imm[5]=1
+    #1;
+    if (imm_kind !== 2'd2) begin
+        $display("FAIL imm kind: funct6 010101 is the imm[5]=1 half of vror.vi");
+        errors = errors + 1;
+    end
+
+    // the .vx and .vv forms read a register, not an immediate; the kind must
+    // not leak out of the .vi encoding
+    inst = opv(3'b000, 6'h25, 1'b0, 5'd3, 5'd21, 5'd8);   // vsll.vv
+    #1;
+    if (imm_kind !== 2'd0) begin
+        $display("FAIL imm kind: a .vv form must not be classified as .vi");
         errors = errors + 1;
     end
 

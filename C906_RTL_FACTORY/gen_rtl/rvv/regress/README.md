@@ -1032,13 +1032,13 @@ codes are 48..53 and the shifter's own field is five bits, so passing
 `op[4:0]` would have handed it a rotate code), and a rounding decision that is
 on because of the opcode rather than because of an outside enable.
 
-The one genuinely new piece is the saturation report.  A rounding increment can
-carry out of the element, and the architecture does **not** clamp there: spike
-runs `vssra.vi v2, v1, 1` on 0xff with vxrm=RNU and reads back 0x00 with vxsat
-set.  So the wrap falls out of the incrementer, and the lane only has to notice
-it -- `inc_e[e] && the shifted element is all ones` -- and raise `sat_v`.  That
-is the first saturation source that is not an adding operation, and it goes
-through the same sticky path the previous round built.
+The one genuinely new piece looked like a saturation report.  A rounding
+increment can carry out of the element, so the first version noticed the carry
+out -- `inc_e[e] && the shifted element is all ones` -- and raised `sat_v`, and
+asserted that spike does the same.  That was wrong on both counts and is
+corrected in the next section: vssrl/vssra do not saturate at all, so they no
+longer touch the flag, and no fixed-point opcode may report a saturation for an
+element it does not commit.
 
 **The averaging group.**  `(a ± b) >> 1` needs one bit more than SEW for the
 exact value, and both halves of that bit were already available:
@@ -1070,6 +1070,85 @@ rest of the descriptor, so a vset between issue and execution cannot change it)
 → the lane.  Nothing else changed: vsrl/vsra still pass `round_en = 0`, so plain
 shifts never round.
 
+### vxsat records committed saturations only, and vssra does not saturate
+
+Two corrections, both of which only appear if the flag is cleared before each
+case and read back afterwards, rather than inferred from the result bytes.
+
+**Masked-off, tail and pre-vstart elements may not raise the flag.**  The lane
+merged the inactive bytes of `result` back to the architectural merge value --
+correct -- and then reduced `sat_v` across all eight elements, so an element
+that was never written could still set vxsat.  In the sequence below the sixth
+element is past `vl` at e8: it saturates, its flag reaches the engine's sticky
+accumulation, and a program that never touched it sees vxsat set.
+
+```
+vsaddu.vv v4, v8, v12       # vl=5, e8, tu/mu: v8[5]=0xff, v12[5]=0x01
+```
+
+The filter is per element and sits where the merge happens, because that is the
+only place that knows each element's first byte, and that byte's `byte_en` and
+`src*_vld` are what decide whether the element is active.  The engine needs no
+change: it still ORs whatever the lane reports on a beat that was not flushed.
+
+| case | vxsat |
+|---|---|
+| the saturating element is active | 1 |
+| it is masked off (v0 bit clear) | 0 |
+| it is past vl (tail) | 0 |
+| every element is masked off | unchanged |
+| vl = 0 | unchanged |
+
+Every row is a spike result, and each of the three zeros has a matching one in
+the same test file, so a filter that simply never reports a saturation fails
+just as loudly as one that always does.
+
+**vssrl/vssra wrap; they do not saturate.**  vxsat means a result had to be
+clipped to fit the destination format.  A scaling shift rounds and wraps: at
+e8, `0xff >> 1` under vxrm=RNU gives 0x00, which is the exact value -0.5
+rounded up to 0, and 0 fits in a signed byte, so nothing was clipped.  Spike
+agrees -- the result is 0x00 and the flag does not move -- and the paragraph
+this section replaces was written from the result byte alone, without ever
+clearing or reading the flag.  The opcode branch now produces the result and
+leaves `sat_v` untouched.
+
+That leaves the two clamping groups as the only fixed-point sources of vxsat,
+which is what the architecture says: vxsat is about **saturation**, and the
+rounded shift has none.
+
+### The OPIVI immediate is not always signed
+
+`aq_rvv_p2g_top` built the scalar operand of every `.vi` form the same way, by
+sign-extending the five-bit rs1 field.  For the arithmetic forms that is right
+-- the value is truncated back to SEW, so the sign bits cancel -- but three
+groups read the field differently:
+
+| group | immediate |
+|---|---|
+| vadd.vi, vand.vi, vmul.vi, ... | sign-extended five bits |
+| vsll/vsrl/vsra/vssrl/vssra.vi, vnsrl/vnsra.wi, vnclip/vnclipu.wi | zero-extended five bits |
+| vrgather.vi, vslideup.vi, vslidedown.vi | zero-extended five bits (element index) |
+| vror.vi | six bits: `imm[5]` is the low bit of funct6 |
+
+The decoder now classifies the immediate (`vec_imm_kind`: signed, unsigned,
+rotate-six) next to the rest of the decode, and p2g_top builds the value from
+the classification.  The failure mode this closes is silent: every one of those
+encodings is legal, so a legality oracle sees nothing.
+
+Two cases distinguish the readings, and both are now directed tests in
+tb_aq_rvv_p2g_top, at e64 because at e32 the sixth bit is not used:
+
+| instruction | correct | with the sign-extended reading |
+|---|---|---|
+| `vsrl.vi v4, v16, 24` at e64 | shift by 24 | shift by 56 |
+| `vror.vi v4, v16, 32` at e64 | rotate by 32 | rotate by 0 |
+
+Both were confirmed by a negative control: the old expression, rebuilt as
+`scalar_src = is_opivi ? {{59{imm[4]}}, imm[4:0]} : rs1_r`, makes exactly those
+four checks fail (`got=0x0000000000000010`, `got=0x0123456789abcdef`) and
+nothing else, which is the evidence that the tests measure the immediates and
+not something adjacent.
+
 **Test expectations came from spike, not from the RTL.**  Every directed number
 in tb_aq_rvv_lane and tb_aq_rvv_math_engine is a value spike produced for the
 same vtype, operands and vxrm:
@@ -1082,7 +1161,7 @@ same vtype, operands and vxrm:
 plus vaaddu `0x01+0x00` (1 / 0), vasubu `0x01-0x02` (0x00), vasub `0x7f-0xff`
 (0x40) and `0x80-0x01` (0xc0 / 0xbf), e16 vaaddu `0xffff+0xffff` (0xffff),
 e16 vssrl `0x8001 >> 1` RNE (0x4000), e32 vasub `0x8000_0000 - 1` (0xc000_0000),
-and vssra `0xff >> 1` RNU (0x00 with vxsat).
+and vssra `0xff >> 1` RNU (0x00, with vxsat unchanged -- see below).
 
 Getting the spike harness to answer took a detour worth recording, because it
 is the difference between an oracle and a plausible number.  This build of

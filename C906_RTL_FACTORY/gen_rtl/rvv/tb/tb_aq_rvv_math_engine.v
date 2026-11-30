@@ -72,6 +72,42 @@ endtask
 // The fixed-point ops are checked with one repeated operand, so each beat has
 // a single expected pattern and no reference model is needed: the numbers
 // below are what spike returned for the same vtype and vxrm.
+// Which elements may raise vxsat.  The contract is the same one the writeback
+// follows -- masked-off, tail and pre-vstart elements are not written, so they
+// are not committed and must not set the flag -- and the expectations are
+// spike's, measured with vxsat cleared before each run:
+//
+//   saturating element active          1
+//   saturating element in the tail     0
+//   saturating element masked off      0
+//   vl = 0                             0 (and the flag keeps its old value)
+task check_satcommit;
+  input [255:0] nm; input [2:0] sw; input [7:0] l; input m;
+  input [63:0] v0w, a0w, a1w, bw; input exp_sat;
+  begin
+    load_all();
+    ext_write(5'd12, 2'd0, a0w); ext_write(5'd12, 2'd1, a1w);
+    ext_write(5'd4,  2'd0, bw);  ext_write(5'd4,  2'd1, bw);
+    if (!m) begin
+      @(negedge clk); ext_v0_we=1; ext_v0_beat=2'd0; ext_v0_data=v0w;
+      @(posedge clk); #1; ext_v0_we=0;
+      @(negedge clk); ext_v0_we=1; ext_v0_beat=2'd1; ext_v0_data=v0w;
+      @(posedge clk); #1; ext_v0_we=0;
+    end
+    while (!start_ready) @(negedge clk);
+    @(negedge clk); start=1; op=`RVV_ALU_SADDU; sew=sw; vl=l; vstart=7'd0;
+    vlmul=3'd0; vm=m; vd=5'd8; vs2=5'd12; vs1=5'd4;
+    @(posedge clk); #1; start=0;
+    cyc=0;
+    while (!done && cyc<400) begin @(posedge clk); #1; cyc=cyc+1; end
+    if (!done) begin $display("FAIL satcommit timeout %0s", nm); errors=errors+1; end
+    if (vxsat_set !== exp_sat) begin
+      $display("FAIL %0s vxsat=%b exp=%b", nm, vxsat_set, exp_sat); errors=errors+1;
+    end
+    while (busy) @(posedge clk);
+  end
+endtask
+
 task check_fp;
   input [255:0] nm; input [5:0] o; input [2:0] sw; input [1:0] vx;
   input [63:0] av, bv, exp; input exp_sat;
@@ -313,9 +349,11 @@ initial begin
   check_fp("vssrl e8 0x83 rdn", `RVV_ALU_SSRL, 3'd0, 2'd2,
            64'h8383_8383_8383_8383, 64'h0101_0101_0101_0101,
            64'h4141_4141_4141_4141, 1'b0);
+  // a rounding carry-out wraps and leaves vxsat alone: spike reads 0x00 and
+  // vxsat = 0 here, with the flag cleared first
   check_fp("vssra e8 0xff rnu wraps", `RVV_ALU_SSRA, 3'd0, 2'd0,
            64'hffff_ffff_ffff_ffff, 64'h0101_0101_0101_0101,
-           64'h0000_0000_0000_0000, 1'b1);
+           64'h0000_0000_0000_0000, 1'b0);
   check_fp("vaaddu e8 1+0 rnu", `RVV_ALU_VAADDU, 3'd0, 2'd0,
            64'h0101_0101_0101_0101, 64'h0000_0000_0000_0000,
            64'h0101_0101_0101_0101, 1'b0);
@@ -328,6 +366,25 @@ initial begin
   check_fp("vssrl e16 0x8001 rne", `RVV_ALU_SSRL, 3'd1, 2'd1,
            64'h8001_8001_8001_8001, 64'h0001_0001_0001_0001,
            64'h4000_4000_4000_4000, 1'b0);
+
+  //------------------------------------------------------------------
+  // only committed elements raise vxsat
+  //------------------------------------------------------------------
+  check_satcommit("sat active",     3'd0, 8'd8,  1'b1, 64'b0,
+                  64'hffff_ffff_ffff_ffff, 64'hffff_ffff_ffff_ffff,
+                  64'h0101_0101_0101_0101, 1'b1);
+  check_satcommit("sat in the tail", 3'd0, 8'd8, 1'b1, 64'b0,
+                  64'h0101_0101_0101_0101, 64'hffff_ffff_ffff_ffff,
+                  64'h0101_0101_0101_0101, 1'b0);
+  check_satcommit("sat masked off",  3'd0, 8'd16, 1'b0, 64'b0,
+                  64'hffff_ffff_ffff_ffff, 64'hffff_ffff_ffff_ffff,
+                  64'h0101_0101_0101_0101, 1'b0);
+  check_satcommit("sat masked on",   3'd0, 8'd16, 1'b0, 64'hffff_ffff_ffff_ffff,
+                  64'hffff_ffff_ffff_ffff, 64'hffff_ffff_ffff_ffff,
+                  64'h0101_0101_0101_0101, 1'b1);
+  check_satcommit("sat with vl=0",   3'd0, 8'd0,  1'b1, 64'b0,
+                  64'hffff_ffff_ffff_ffff, 64'hffff_ffff_ffff_ffff,
+                  64'h0101_0101_0101_0101, 1'b0);
 
   // a flushed instruction must not raise it
   load_all();

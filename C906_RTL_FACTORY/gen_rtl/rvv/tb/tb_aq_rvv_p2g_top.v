@@ -171,6 +171,37 @@ initial begin
  if(!inst_done||inst_exc) begin $display("FAIL p2g vrsub done=%b exc=%b",inst_done,inst_exc); errors=errors+1; end
  for(i=0;i<2;i=i+1) begin ext_read(5'd4,i[1:0],got);
    if(got!==64'h0303030303030303) begin $display("FAIL p2g vrsub beat=%0d got=%h",i,got); errors=errors+1; end end
+ //------------------------------------------------------------------
+ // The immediate of a .vi form is not always signed
+ //
+ // Sign-extending all of them was harmless for vadd.vi (the value is
+ // truncated back to SEW, so the sign bits cancel) but not for the
+ // shifts, because the shifter uses bit log2(SEW)-1 of the amount.  At
+ // e64 that is bit 5, which sign extension sets, so vsrl.vi ... 24 would
+ // shift by 56 instead of 24.  At e32 it is bit 4, which cancels, so the
+ // case has to be run at e64 to distinguish the readings.
+ //------------------------------------------------------------------
+ // v16 is used as the source because the external-state case further down
+ // needs v8 and v12 to still hold 0x01 and 0x02
+ for(i=0;i<2;i=i+1) ext_write(5'd16,i[1:0],64'h1000_0000_0000_0000);
+ send(vsetvli(11'h018,5'd2,5'd0),64'h8000_0010,64'd2,1'b0,5'd0);  // e64, m1, vl=2
+ if(!inst_done||inst_exc) begin $display("FAIL vsetvli e64 done=%b exc=%b",inst_done,inst_exc); errors=errors+1; end
+ // vsrl.vi v4, v16, 24
+ send({6'h28,1'b1,5'd16,5'd24,3'b011,5'd4,7'b1010111},64'h8000_0011,64'd0,1'b0,5'd0);
+ if(!inst_done||inst_exc) begin $display("FAIL p2g vsrl.vi done=%b exc=%b",inst_done,inst_exc); errors=errors+1; end
+ for(i=0;i<2;i=i+1) begin ext_read(5'd4,i[1:0],got);
+   if(got!==64'h0000_0010_0000_0000) begin
+     $display("FAIL p2g vsrl.vi beat=%0d got=%h want=0000001000000000 (shift of 24, not 56)",i,got);
+     errors=errors+1; end end
+ // vror.vi v4, v16, 32 as well: the amount does not fit in the field, so the
+ // sixth bit is the low bit of funct6 and the encoding is 010101, not 010100
+ for(i=0;i<2;i=i+1) ext_write(5'd16,i[1:0],64'h0123_4567_89AB_CDEF);
+ send({6'h15,1'b1,5'd16,5'd0,3'b011,5'd4,7'b1010111},64'h8000_0012,64'd0,1'b0,5'd0);
+ if(!inst_done||inst_exc) begin $display("FAIL p2g vror.vi done=%b exc=%b",inst_done,inst_exc); errors=errors+1; end
+ for(i=0;i<2;i=i+1) begin ext_read(5'd4,i[1:0],got);
+   if(got!==64'h89AB_CDEF_0123_4567) begin
+     $display("FAIL p2g vror.vi beat=%0d got=%h want=89ABCDEF01234567 (rotate by 32, not 0)",i,got);
+     errors=errors+1; end end
  // an OPIVX form that is still unimplemented must trap, so the scalar path
  // cannot quietly widen what the engine claims to support.  This used to be
  // vmseq.vx, and then vsaddu.vx; both have uops now, so the guard moved to

@@ -65,6 +65,7 @@ aq_rvv_decd dut (
     .vec_vld(vld), .vec_illegal(ill), .vec_grp(grp), .vec_form(form),
     .vec_eu(eu), .vec_func(func), .vec_vset(vset), .vec_vsetvl(vsetvl),
     .vec_vset_imm(vset_imm), .vec_imm_zero(imm_zero),
+    .vec_imm_kind(),
     .vec_vm(vm), .vec_vd(vd), .vec_vs1(vs1),
     .vec_vs2(vs2), .vec_width(width), .vec_nf(nf), .vec_mop(mop),
     .vec_mew(mew), .vec_ff(ff), .vec_lumop(lumop),

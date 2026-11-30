@@ -104,11 +104,21 @@ module aq_rvv_p2g_top #(
     wire [5:0]  uop_op;
     wire        uop_scalar_en;
     wire        is_opivi = (vec_form == 3'b011);
-    // The .vi forms carry a 5-bit signed immediate in the rs1 field, so there is
-    // no register to read.  Sign-extending to 64 bits here means the engine's
-    // per-SEW truncation produces the SEW-wide sign extension for free.
-    wire [63:0] scalar_src = is_opivi ? {{59{inst_r[19]}}, inst_r[19:15]}
-                                      : rs1_r;
+    // The .vi forms carry the immediate in the rs1 field, so there is no
+    // register to read -- but that field is not always signed.  The shifts and
+    // the element indices are zero-extended, and vror.vi needs six bits, so the
+    // decoder classifies the immediate and the value is built here.  All three
+    // readings are widened to 64 bits; the engine then truncates to SEW, which
+    // is what makes a shift amount the low log2(SEW) bits of the immediate.
+    wire [1:0]  imm_kind;
+    wire [4:0]  imm_field     = inst_r[19:15];
+    wire [63:0] imm_signed5   = {{59{imm_field[4]}}, imm_field};
+    wire [63:0] imm_unsigned5 = {59'b0, imm_field};
+    wire [63:0] imm_rotate6   = {58'b0, inst_r[26], imm_field};
+    wire [63:0] scalar_src = !is_opivi            ? rs1_r        :
+                             (imm_kind == 2'd1)   ? imm_unsigned5 :
+                             (imm_kind == 2'd2)   ? imm_rotate6   :
+                                                    imm_signed5;
     wire [2:0]  uop_sew, uop_vlmul;
     wire [7:0]  uop_vl;
     wire [6:0]  uop_vstart;
@@ -122,7 +132,8 @@ module aq_rvv_p2g_top #(
         .cp0_frm(3'd0), .cp0_fs(2'd2), .vec_vld(vec_vld),
         .vec_illegal(vec_illegal), .vec_grp(), .vec_form(vec_form),
         .vec_eu(), .vec_func(), .vec_vset(vec_vset), .vec_vsetvl(vec_vsetvl),
-        .vec_vset_imm(vec_vset_imm), .vec_imm_zero(), .vec_vm(vec_vm),
+        .vec_vset_imm(vec_vset_imm), .vec_imm_zero(),
+        .vec_imm_kind(imm_kind), .vec_vm(vec_vm),
         .vec_vd(vec_vd), .vec_vs1(vec_vs1), .vec_vs2(vec_vs2),
         .vec_width(), .vec_nf(), .vec_mop(), .vec_mew(), .vec_ff(),
         .vec_lumop(), .vec_dstv_vld(), .vec_dstv_late_vld(),

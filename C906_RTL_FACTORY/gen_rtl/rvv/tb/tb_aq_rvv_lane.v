@@ -283,8 +283,12 @@ initial begin
   vxrm=0; op=`RVV_ALU_SSRA;
   a=64'hffff_ffff_ffff_ffff; b=64'h0101_0101_0101_0101;
   check("e8 vssra 0xff rnu wraps",64'h0000_0000_0000_0000,8'h0);
-  if (sv!==8'hff || sat!==1'b1) begin
-    $display("FAIL e8 vssra wrap sv=%h sat=%b",sv,sat); errors=errors+1; end
+  // ... and it is a wrap, not a saturation: spike leaves vxsat alone here
+  // (measured with vxsat cleared first; the vsaddu control on the same operands
+  // sets it).  vxsat means "the result had to be clamped to fit its format".
+  if (sv!==8'h00 || sat!==1'b0) begin
+    $display("FAIL e8 vssra wrap must not saturate sv=%h sat=%b",sv,sat);
+    errors=errors+1; end
 
   op=`RVV_ALU_VAADDU; vxrm=0;
   a=64'h0101_0101_0101_0101; b=64'h0000_0000_0000_0000;
@@ -307,6 +311,19 @@ initial begin
   a=64'h8080_8080_8080_8080; b=64'h0101_0101_0101_0101;
   check("e8 vasub 80-1 rnu",64'hc0c0_c0c0_c0c0_c0c0,8'h0);
   vxrm=2; check("e8 vasub 80-1 rdn",64'hbfbf_bfbf_bfbf_bfbf,8'h0);
+
+  ben=8'h0f;
+  // only committed elements may saturate: bytes 4..7 are disabled, so their
+  // 0xff + 1 must not raise the flag even though elements 0..3 do not saturate
+  sew=0; vxrm=0; op=`RVV_ALU_SADDU; c=0;
+  a=64'hffff_ffff_0101_0101; b=64'h0101_0101_0101_0101;
+  check("e8 saddu partly disabled",64'h0000_0000_0202_0202,8'h0);
+  if (sat!==1'b0) begin
+    $display("FAIL disabled elements raised vxsat"); errors=errors+1; end
+  ben=8'hff;
+  check("e8 saddu all enabled saturates",64'hffff_ffff_0202_0202,8'h0);
+  if (sat!==1'b1) begin
+    $display("FAIL enabled saturating elements did not raise vxsat"); errors=errors+1; end
 
   // e16: the same arithmetic one element wider
   sew=1; vxrm=0;

@@ -54,6 +54,7 @@ module aq_rvv_decd (
     output        vec_vsetvl,
     output        vec_vset_imm,
     output        vec_imm_zero,
+    output [1:0]  vec_imm_kind,
     output        vec_vm,
     output [4:0]  vec_vd,
     output [4:0]  vec_vs1,
@@ -1405,6 +1406,53 @@ assign vec_vset    = vset_r;
 assign vec_vsetvl  = vsetvl_r;
 assign vec_vset_imm= vset_imm_r;
 assign vec_imm_zero= imm_zero_r;
+
+//----------------------------------------------------------------------
+// The OPIVI immediate is not always signed
+//
+// Most .vi forms carry a sign-extended 5-bit immediate, but the shift, rotate
+// and index forms do not:
+//
+//   vsll/vsrl/vsra/vssrl/vssra.vi, vnsrl/vnsra.wi, vnclip/vnclipu.wi
+//       zero-extended 5-bit shift amount
+//   vrgather.vi, vslideup.vi, vslidedown.vi
+//       zero-extended 5-bit element index
+//   vror.vi
+//       six bits: the amount does not fit in the field, so imm[5] is the low
+//       bit of funct6 -- 010100 is the imm[5]=0 half and 010101 the imm[5]=1
+//       half of the same instruction
+//
+// Sign-extending all of them turns vsrl.vi ... 24 at e32 into a shift by 8 and
+// vror.vi ... 32 into a rotate by 0, so the kind travels with the decode.
+//----------------------------------------------------------------------
+localparam [1:0] IMM_SIGNED5   = 2'd0,
+                 IMM_UNSIGNED5 = 2'd1,
+                 IMM_ROTATE6   = 2'd2;
+
+reg  [1:0] imm_kind_r;   // in the decode always block
+
+always @(*) begin
+    imm_kind_r = IMM_SIGNED5;
+    if (form == 3'b011) begin            // OPIVI
+        if ((funct6 == 6'h14) || (funct6 == 6'h15))
+            imm_kind_r = IMM_ROTATE6;    // vror.vi, both halves
+        else if (funct6 == 6'h0c ||    // vrgather.vi
+                 funct6 == 6'h0e ||    // vslideup.vi
+                 funct6 == 6'h0f ||    // vslidedown.vi
+                 funct6 == 6'h25 ||    // vsll.vi
+                 funct6 == 6'h28 ||    // vsrl.vi
+                 funct6 == 6'h29 ||    // vsra.vi
+                 funct6 == 6'h2a ||    // vssrl.vi
+                 funct6 == 6'h2b ||    // vssra.vi
+                 funct6 == 6'h2c ||    // vnsrl.wi
+                 funct6 == 6'h2d ||    // vnsra.wi
+                 funct6 == 6'h2e ||    // vnclipu.wi
+                 funct6 == 6'h2f)      // vnclip.wi
+            imm_kind_r = IMM_UNSIGNED5;
+    end
+end
+
+assign vec_imm_kind = imm_kind_r;
 
 assign vec_dstv_vld      = dstv_r;
 assign vec_dstv_late_vld = dstv_late_r;

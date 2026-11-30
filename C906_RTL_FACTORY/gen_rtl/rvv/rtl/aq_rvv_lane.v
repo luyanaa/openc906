@@ -173,7 +173,7 @@ module aq_rvv_lane(
     // bit 1 -- the same three quantities the shift rounding above uses.
     //------------------------------------------------------------------
     reg  [63:0] avg_q;
-    reg  [7:0]  avg_g, avg_q0, avg_inc, ssr_ovf;
+    reg  [7:0]  avg_g, avg_q0, avg_inc;
     reg         xm;
     wire [63:0] avg_result;
 
@@ -240,22 +240,14 @@ module aq_rvv_lane(
     aq_rvv_inc_seg u_avg_inc (
         .sew(sew), .a(avg_q), .inc(avg_inc), .sum(avg_result));
 
-    // A rounding increment that carries out of the element wraps and is
-    // reported, it does not clamp: spike runs vssra.vi v2, v1, 1 on 0xff with
-    // vxrm=RNU and reads back 0x00 with vxsat set.
-    always @(*) begin
-        ssr_ovf = 8'b0;
-        case (sew)
-        3'd0: for (e = 0; e < 8; e = e + 1)
-            ssr_ovf[e] = inc_e[e] && (shift_result[e*8 +: 8] == 8'hff);
-        3'd1: for (e = 0; e < 4; e = e + 1)
-            ssr_ovf[e] = inc_e[e] && (shift_result[e*16 +: 16] == 16'hffff);
-        3'd2: for (e = 0; e < 2; e = e + 1)
-            ssr_ovf[e] = inc_e[e] && (shift_result[e*32 +: 32] == 32'hffff_ffff);
-        default:
-            ssr_ovf[0] = inc_e[0] && (shift_result == 64'hffff_ffff_ffff_ffff);
-        endcase
-    end
+    // vssrl/vssra are scaling shifts, not saturating operations: a rounding
+    // increment that carries out of the element simply wraps.  vxsat records a
+    // result that had to be clamped to fit its format, and 0xff + 1 wrapping to
+    // 0x00 is ordinary two's complement, not saturation, so the flag is left
+    // alone.  Measured on spike with vxsat cleared first: vssra.vi v2, v1, 1 on
+    // 0xff at vxrm=RNU gives 0x00 and vxsat stays 0; the vsaddu control on the
+    // same operands gives 1.  An earlier round of this work claimed the flag was
+    // set here, from a run that only read the result byte back.
 
     always @(*) begin
         result   = 64'b0;
@@ -480,11 +472,12 @@ module aq_rvv_lane(
             endcase
         end
         //--------------------------------------------------------------
-        // fixed-point scaling shifts: round, wrap, report
+        // fixed-point scaling shifts: round and wrap, never clamp
         //--------------------------------------------------------------
         `RVV_ALU_SSRL, `RVV_ALU_SSRA: begin
+            // rounded, and wrapped if the increment carried out; no clamp, so
+            // no vxsat
             result = round_result;
-            sat_v  = ssr_ovf;
         end
         //--------------------------------------------------------------
         // fixed-point averaging: (a +/- b) >> 1, rounded, no clamp
@@ -605,6 +598,24 @@ module aq_rvv_lane(
         for (b = 0; b < 8; b = b + 1) begin
             if (!(byte_en[b] && src0_vld[b] && src1_vld[b] && src2_vld[b]))
                 result[b*8 +: 8] = src2[b*8 +: 8];
+        end
+        //------------------------------------------------------------------
+        // Saturation is a *committed* fact, so it follows the same element
+        // validity as the writeback: an element that is masked off, in the
+        // tail, or below vstart is not written and must not raise vxsat
+        // either.  Measured on spike, vxsat cleared before each run:
+        //
+        //   vsaddu, saturating element active        vxsat = 1
+        //   same element masked off (v0.t, v0 = 0)   vxsat = 0
+        //   same element in the tail (vl = 8, e8)    vxsat = 0
+        //
+        // The element's first byte carries its validity; the byte merge above
+        // is per byte, this is per element.
+        //------------------------------------------------------------------
+        for (e = 0; e < 8; e = e + 1) begin
+            b = (sew == 3'd0) ? e : (sew == 3'd1) ? 2*e : (sew == 3'd2) ? 4*e : 0;
+            if (!(byte_en[b] && src0_vld[b] && src1_vld[b] && src2_vld[b]))
+                sat_v[e] = 1'b0;
         end
         sat = |sat_v;
     end
