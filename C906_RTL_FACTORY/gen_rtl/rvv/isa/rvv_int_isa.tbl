@@ -36,6 +36,16 @@ vsrl.vv     OPIVV+OPIVX+OPIVI  RVV_ALU_SRL    any   none
 vsra.vv     OPIVV+OPIVX+OPIVI  RVV_ALU_SRA    any   none
 vmsltu.vv   OPIVV+OPIVX        RVV_ALU_SLTU   any   none
 vmslt.vv    OPIVV+OPIVX        RVV_ALU_SLT    any   none
+# The rest of the mask compares.  vmseq, vmsne, vmsle and vmsleu have all three
+# operand forms.  vmsgt and vmsgtu exist only in scalar and immediate form --
+# the ISA defines no vmsgt.vv -- and the assembler is the oracle for that, so
+# naming OPIVV here would stop the generator rather than silently do nothing.
+vmseq.vv    OPIVV+OPIVX+OPIVI  RVV_ALU_SEQ    any   none
+vmsne.vv    OPIVV+OPIVX+OPIVI  RVV_ALU_SNE    any   none
+vmsleu.vv   OPIVV+OPIVX+OPIVI  RVV_ALU_SLEU   any   none
+vmsle.vv    OPIVV+OPIVX+OPIVI  RVV_ALU_SLE    any   none
+vmsgtu.vx   OPIVX+OPIVI        RVV_ALU_SGTU   any   none
+vmsgt.vx    OPIVX+OPIVI        RVV_ALU_SGT    any   none
 vror.vv     OPIVV+OPIVX+OPIVI  RVV_ALU_ROR    any   none
 vrol.vv     OPIVV+OPIVX        RVV_ALU_ROL    any   none
 vmv.v.v     OPIVV   RVV_ALU_MV     1     vs2=0
@@ -57,9 +67,8 @@ vremu.vv    OPMVV+OPMVX  RVV_MDU_REMU     any  none
 vrem.vv     OPMVV+OPMVX  RVV_MDU_REM      any  none
 
 # --- deliberately absent -----------------------------------------------------
-# vmseq.vv (OPIVV 0x18) and vmsne.vv (0x19) are legal RVV 1.0 instructions with
-# no implementation yet, so they must trap instead of running as some other
-# compare.  The same holds for vsadd/vwadd/vredsum/vrgather and the rest of the
-# 897 legal-but-unexecutable encodings the decode harness reports.  Leaving them
-# out of this table is what makes them trap; there is no second table to fall
-# out of sync with.
+# vsadd/vwadd/vredsum/vrgather and the rest of the legal-but-unexecutable
+# encodings the decode harness counts are legal RVV 1.0 instructions with no
+# implementation yet, so they must trap instead of running as some other
+# operation.  Leaving them out of this table is what makes them trap; there is
+# no second table to fall of sync with.

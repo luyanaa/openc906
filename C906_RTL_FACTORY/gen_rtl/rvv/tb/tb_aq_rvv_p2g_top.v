@@ -172,10 +172,12 @@ initial begin
  for(i=0;i<2;i=i+1) begin ext_read(5'd4,i[1:0],got);
    if(got!==64'h0303030303030303) begin $display("FAIL p2g vrsub beat=%0d got=%h",i,got); errors=errors+1; end end
  // an OPIVX form that is still unimplemented must trap, so the scalar path
- // cannot quietly widen what the engine claims to support
- send({6'h18,1'b1,5'd12,5'd8,3'b100,5'd4,7'b1010111},64'h8000_000a,64'd5,1'b0,5'd0);
- if(!inst_exc || exc_cause!==4'd2 || exc_tval!=={32'b0,{6'h18,1'b1,5'd12,5'd8,3'b100,5'd4,7'b1010111}} || exc_pc!==64'h8000_000a) begin
-   $display("FAIL p2g vmseq.vx exc=%b cause=%0d tval=%h pc=%h",inst_exc,exc_cause,exc_tval,exc_pc); errors=errors+1; end
+ // cannot quietly widen what the engine claims to support.  This used to be
+ // vmseq.vx; that is implemented now, so the guard moved to vsaddu.vx -- the
+ // property under test is "a scalar form with no uop traps", not the encoding.
+ send({6'h20,1'b1,5'd12,5'd8,3'b100,5'd4,7'b1010111},64'h8000_000a,64'd5,1'b0,5'd0);
+ if(!inst_exc || exc_cause!==4'd2 || exc_tval!=={32'b0,{6'h20,1'b1,5'd12,5'd8,3'b100,5'd4,7'b1010111}} || exc_pc!==64'h8000_000a) begin
+   $display("FAIL p2g vsaddu.vx exc=%b cause=%0d tval=%h pc=%h",inst_exc,exc_cause,exc_tval,exc_pc); errors=errors+1; end
  // external CP0 state: use vl=8 without a new vsetvli, so only beat 0 executes
  for(i=0;i<2;i=i+1) ext_write(5'd4,i[1:0],0);
  use_cp0_state=1; cp0_vill=0; cp0_vsew=3'd0; cp0_vlmul=3'd0; cp0_vstart=7'd0; cp0_vl=8'd8;

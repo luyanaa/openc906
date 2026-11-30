@@ -77,6 +77,20 @@
  * swap flag, because the swap is a property of the operation, not of wiring. */
 `define RVV_ALU_RSUB   5'd22
 
+/* The rest of the mask-writing compares.  vmslt/vmsltu were the only two, so
+ * vmseq, vmsne, vmsle, vmsleu and the greater-than pair had no encoding here
+ * and trapped as unsupported.  They are separate opcodes rather than a
+ * predicate field on one compare because the lane already has the two
+ * primitives they are built from -- the adder's element sum (equality) and its
+ * signed/unsigned less-than -- and which of the two a code uses is the whole
+ * difference between them. */
+`define RVV_ALU_SEQ    5'd23
+`define RVV_ALU_SNE    5'd24
+`define RVV_ALU_SLE    5'd25
+`define RVV_ALU_SLEU   5'd26
+`define RVV_ALU_SGT    5'd27
+`define RVV_ALU_SGTU   5'd28
+
 /* Integer MDU uops; low four bits match aq_rvv_int_mdu operations. */
 `define RVV_MDU_MUL     6'd32
 `define RVV_MDU_MULHU   6'd33

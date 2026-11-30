@@ -52,9 +52,14 @@ module aq_rvv_lane(
                            (sew == 3'd1) ? 8'h0f :
                            (sew == 3'd2) ? 8'h03 : 8'h01;
     wire        is_sub  = (op == `RVV_ALU_SUB);
+    // Every op that reads the adder as a *subtractor*: the min/max select, the
+    // two less-than compares, and the six mask compares added on top of them.
+    // Missing one of these silently makes that op compare src0 + src1 instead
+    // of src0 - src1, which is why the directed cases below exist.
     wire        is_cmp  = (op == `RVV_ALU_SLT)  || (op == `RVV_ALU_SLTU) ||
                           (op == `RVV_ALU_MIN)  || (op == `RVV_ALU_MAX)  ||
-                          (op == `RVV_ALU_MINU) || (op == `RVV_ALU_MAXU);
+                          (op == `RVV_ALU_MINU) || (op == `RVV_ALU_MAXU) ||
+                          (op >= `RVV_ALU_SEQ && op <= `RVV_ALU_SGTU);
     // vrsub.vx/vi is x[rs1] - vs2, so the arithmetic operands swap.  The swap
     // lives on the adder inputs so the carry/overflow logic below stays one
     // statement per case instead of a second copy with the operands exchanged.
@@ -191,6 +196,83 @@ module aq_rvv_lane(
             3'd1: for (e = 0; e < 4; e = e + 1) cmp_mask[e] = ~add_cout[e];
             3'd2: for (e = 0; e < 2; e = e + 1) cmp_mask[e] = ~add_cout[e];
             default: cmp_mask[0] = ~add_cout[0];
+            endcase
+        end
+        //--------------------------------------------------------------
+        // the remaining mask compares
+        //
+        // Two primitives cover all six: the element sum is zero exactly when
+        // the operands are equal, and the signed/unsigned less-than is what
+        // the SLT/SLTU cases above already compute.  less-or-equal is
+        // lt | eq, greater-than its complement.
+        //--------------------------------------------------------------
+        `RVV_ALU_SEQ: begin
+            case (sew)
+            3'd0: for (e = 0; e < 8; e = e + 1)
+                cmp_mask[e] = (add_sum[e*8 +: 8] == 8'b0);
+            3'd1: for (e = 0; e < 4; e = e + 1)
+                cmp_mask[e] = (add_sum[e*16 +: 16] == 16'b0);
+            3'd2: for (e = 0; e < 2; e = e + 1)
+                cmp_mask[e] = (add_sum[e*32 +: 32] == 32'b0);
+            default:
+                cmp_mask[0] = (add_sum == 64'b0);
+            endcase
+        end
+        `RVV_ALU_SNE: begin
+            case (sew)
+            3'd0: for (e = 0; e < 8; e = e + 1)
+                cmp_mask[e] = (add_sum[e*8 +: 8] != 8'b0);
+            3'd1: for (e = 0; e < 4; e = e + 1)
+                cmp_mask[e] = (add_sum[e*16 +: 16] != 16'b0);
+            3'd2: for (e = 0; e < 2; e = e + 1)
+                cmp_mask[e] = (add_sum[e*32 +: 32] != 32'b0);
+            default:
+                cmp_mask[0] = (add_sum != 64'b0);
+            endcase
+        end
+        `RVV_ALU_SLE, `RVV_ALU_SLEU, `RVV_ALU_SGT, `RVV_ALU_SGTU: begin
+            // le = lt | eq, gt = !le; the signed/unsigned choice is the same
+            // one SLT and SLTU make.
+            case (sew)
+            3'd0: for (e = 0; e < 8; e = e + 1) begin
+                if ((op == `RVV_ALU_SLE) || (op == `RVV_ALU_SGT))
+                    lt_e = (src0[e*8+7] ^ src1[e*8+7]) ? src0[e*8+7]
+                                                       : add_sum[e*8+7];
+                else
+                    lt_e = ~add_cout[e];
+                cmp_mask[e] = ((op == `RVV_ALU_SGT) || (op == `RVV_ALU_SGTU))
+                              ? ~(lt_e | (add_sum[e*8 +: 8] == 8'b0))
+                              :  (lt_e | (add_sum[e*8 +: 8] == 8'b0));
+            end
+            3'd1: for (e = 0; e < 4; e = e + 1) begin
+                if ((op == `RVV_ALU_SLE) || (op == `RVV_ALU_SGT))
+                    lt_e = (src0[e*16+15] ^ src1[e*16+15]) ? src0[e*16+15]
+                                                           : add_sum[e*16+15];
+                else
+                    lt_e = ~add_cout[e];
+                cmp_mask[e] = ((op == `RVV_ALU_SGT) || (op == `RVV_ALU_SGTU))
+                              ? ~(lt_e | (add_sum[e*16 +: 16] == 16'b0))
+                              :  (lt_e | (add_sum[e*16 +: 16] == 16'b0));
+            end
+            3'd2: for (e = 0; e < 2; e = e + 1) begin
+                if ((op == `RVV_ALU_SLE) || (op == `RVV_ALU_SGT))
+                    lt_e = (src0[e*32+31] ^ src1[e*32+31]) ? src0[e*32+31]
+                                                           : add_sum[e*32+31];
+                else
+                    lt_e = ~add_cout[e];
+                cmp_mask[e] = ((op == `RVV_ALU_SGT) || (op == `RVV_ALU_SGTU))
+                              ? ~(lt_e | (add_sum[e*32 +: 32] == 32'b0))
+                              :  (lt_e | (add_sum[e*32 +: 32] == 32'b0));
+            end
+            default: begin
+                if ((op == `RVV_ALU_SLE) || (op == `RVV_ALU_SGT))
+                    lt_e = (src0[63] ^ src1[63]) ? src0[63] : add_sum[63];
+                else
+                    lt_e = ~add_cout[0];
+                cmp_mask[0] = ((op == `RVV_ALU_SGT) || (op == `RVV_ALU_SGTU))
+                              ? ~(lt_e | (add_sum == 64'b0))
+                              :  (lt_e | (add_sum == 64'b0));
+            end
             endcase
         end
         //--------------------------------------------------------------

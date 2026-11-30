@@ -114,11 +114,13 @@ module tb_aq_rvv_isa_tbl;
                 errors = errors + 1;
             end
 
-            // an operation outside these ranges cannot be executed by the
-            // engine -- RVV_ALU_SLIDE1UP/DOWN sit in 20/21 and must stay
-            // unreachable until the element sequencer crosses beat boundaries,
-            // while 22 is vrsub and is executable
-            if (!((g_op < 6'd20) || (g_op == 6'd22) ||
+            // The same statement aq_rvv_math_engine makes about which codes it
+            // can run, in the same words: ALU codes up to BSRL, vrsub on its
+            // own (22 shares no range with anything), the mask compares, and
+            // the MDU block.  RVV_ALU_SLIDE1UP/DOWN sit in 20/21 and stay out
+            // until the element sequencer crosses beat boundaries.
+            if (!((g_op < 6'd20) || (g_op == `RVV_ALU_RSUB) ||
+                  (g_op >= `RVV_ALU_SEQ && g_op <= `RVV_ALU_SGTU) ||
                   (g_op >= `RVV_MDU_MUL && g_op <= `RVV_MDU_REM))) begin
                 $display("FAIL entry %0d: funct6=%02h yields op %0d, outside the ALU and MDU ranges",
                          i, gr[i][17:12], g_op);

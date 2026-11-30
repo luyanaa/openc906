@@ -51,10 +51,11 @@ initial begin
  if(!inst_done || trap_valid) begin $display("FAIL core_if vadd.vx done=%b trap=%b",inst_done,trap_valid); errors=errors+1; end
  for(i=0;i<2;i=i+1) begin ext_read(5'd4,i[1:0],got); if(got!==64'h0707070707070707) begin $display("FAIL core_if vadd.vx beat=%0d got=%h",i,got); errors=errors+1; end end
 // an OPIVX form the engine still does not implement must still trap, so the
-// scalar path cannot have widened what is claimed as supported
- send({6'h18,1'b1,5'd12,5'd8,3'b100,5'd4,7'b1010111},64'h8000_0009,64'd5,1'b0,5'd0);
+// scalar path cannot have widened what is claimed as supported.  vmseq.vx was
+// the example until it was implemented; vsaddu.vx is one now.
+ send({6'h20,1'b1,5'd12,5'd8,3'b100,5'd4,7'b1010111},64'h8000_0009,64'd5,1'b0,5'd0);
  if(!trap_valid || mcause!==64'd2 || mepc!==64'h8000_0009 ||
-    mtval!=={32'b0,{6'h18,1'b1,5'd12,5'd8,3'b100,5'd4,7'b1010111}}) begin
+    mtval!=={32'b0,{6'h20,1'b1,5'd12,5'd8,3'b100,5'd4,7'b1010111}}) begin
   $display("FAIL core_if trap=%b cause=%h epc=%h tval=%h",trap_valid,mcause,mepc,mtval); errors=errors+1;
  end
  if(errors==0) $display("PASS: aq_rvv_p2g_core_if (P2g-3d-2a)");

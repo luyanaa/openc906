@@ -843,6 +843,63 @@ Also unmodeled, because they are execution rather than decode properties:
 fault-only-first partial completion, per-element trap and restart, and segment
 field ordering.
 
+### The mask compares, and the execution work list
+
+Six mask compares had no implementation: vmseq, vmsne, vmsle, vmsleu, vmsgt and
+vmsgtu.  They decoded as C_CMP already, so they trapped as *unsupported* rather
+than illegal, which is the failure mode that costs a debugging round: the
+encoding was right, the operation was simply absent.
+
+They need no new arithmetic.  Two primitives cover all six -- the adder's
+element sum is zero exactly when the operands are equal, and the signed or
+unsigned less-than the existing vmslt/vmsltu cases compute -- and
+less-or-equal is `lt | eq`, greater-than its complement.  So the change is six
+opcodes, one `case` in aq_rvv_lane, the range statement in aq_rvv_math_engine
+(whose `op_in_range` and `is_cmp` both name the codes explicitly, and a missing
+entry there silently makes the lane compare `src0 + src1` instead of
+`src0 - src1`), and six rows in rvv_int_isa.tbl.  The assembler decides the form
+availability: vmseq and vmsne have all three operand forms, vmsle and vmsleu
+have all three, and vmsgt/vmsgtu exist only in scalar and immediate form.
+
+Three things came out of doing it rather than describing it.
+
+* The trap guard in tb_aq_rvv_p2g_top and tb_aq_rvv_p2g_core_if used vmseq.vx as
+  its example of "an OPIVX form with no uop must trap".  Implementing vmseq made
+  that assertion fail, which is the guard working: the property under test is
+  that an unimplemented scalar form traps, not that this particular encoding
+  does.  Both moved to vsaddu.vx, which is still unimplemented.
+* A masked compare **may** name v0 as its destination.  Assumed illegal and
+  written as an assertion; spike runs `vmseq.vv v0, v8, v9, v0.t` without
+  complaint, because masked-off elements of a mask destination are undisturbed
+  and nothing is lost by aliasing the mask source.  The assertion now pins the
+  measured verdict.
+* tb_aq_rvv_isa_tbl restates the engine's executable range so a new code cannot
+  be added to one and not the other.  It now names the macros instead of the
+  literals, so the two statements are literally the same expression.
+
+The decode harness's "legal but not executable" note also became a work list.
+It used to print one number; it now prints one line per (form, funct6) with a
+count, which is enough to read the remaining coverage off the log:
+
+| family | legal-but-unexecuted (form, funct6) rows |
+|---|---|
+| OPIVV (form 0) | 22 |
+| OPFVV (form 1) | 37 |
+| OPMVV (form 2) | 36 |
+| OPIVI (form 3) | 15 |
+| OPIVX (form 4) | 21 |
+| OPFVF (form 5) | 38 |
+| OPMVX (form 6) | 22 |
+
+191 rows, 725 encodings -- the rows differ in weight because a data-field space
+counts 4 encodes and a selector space fewer.
+
+The note itself went from 789 encodings to 725, and the six compares are the
+whole of that difference: 16 (form, funct6) rows x 4 encodes-per-row.  Folded
+fixed-point (vsadd/vsaddu/vssub/vssubu/vsmul/vssrl/vssra/vnclip/vnclipu), the
+carry family (vadc/vmadc/vsbc/vmsbc), reductions, permutes and all of FP are
+still in the list, and each of them needs arithmetic the lane does not have yet.
+
 ### The same model, checked against qemu
 
 Every oracle above compares the decoder against a reference model written in

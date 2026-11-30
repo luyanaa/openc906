@@ -100,9 +100,13 @@ module aq_rvv_math_engine #(
     // slide_src to zero and the element sequencer never crosses a beat
     // boundary, so slide1 must trap until it does.
     wire op_in_range = (op <= `RVV_ALU_BSRL) || (op == `RVV_ALU_RSUB) ||
+                       (op >= `RVV_ALU_SEQ && op <= `RVV_ALU_SGTU) ||
                        (op >= `RVV_MDU_MUL && op <= `RVV_MDU_REM);
     wire op_unsupported = !op_in_range;
-    wire is_cmp = (op == 5'd8) || (op == 5'd9);
+    // every mask-destination compare writes only vd's LSBs, so each of them
+    // selects the mask write port instead of the full-width one
+    wire is_cmp = (op == `RVV_ALU_SLT) || (op == `RVV_ALU_SLTU) ||
+                  (op >= `RVV_ALU_SEQ && op <= `RVV_ALU_SGTU);
 
     // ---------------------------------------------------------------
     // beat sequencer and masks

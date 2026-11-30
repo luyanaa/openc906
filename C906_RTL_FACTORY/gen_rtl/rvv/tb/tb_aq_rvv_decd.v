@@ -86,6 +86,9 @@ wire [6:0]  um_vstart_o;
 wire        um_vm_o, um_scalar;
 wire [4:0]  um_vd_o, um_vs2_o, um_vs1_o;
 integer     xf, xf6, xvmi, xv2, x_lns;
+// legal-but-not-executable encodings, per (form, funct6): the list the
+// NOTE below summarises as a single number
+integer     x_miss[0:6][0:63];
 reg  [2:0]  x_frm3;
 reg  [4:0]  x_v2sel;
 
@@ -788,6 +791,43 @@ initial begin
     chk_ef("vror.vi imm[5]=1", 0, EU_VSHIFT, {3'b011, 6'h15, 1'b1, 5'd3, 5'b0});
 
     //--------------------------------------------------------------
+    // The rest of the mask compares
+    //
+    // These decoded as C_CMP already but had no uop, so the engine rejected
+    // them as unsupported and every one of them trapped.  Pinned here at the
+    // decode boundary: the destination is a mask register, the unit is VALU,
+    // and the micro-op carries the form, funct6 and vm unchanged.
+    //--------------------------------------------------------------
+    inst = opv(3'b000, 6'h18, 1'b1, 5'd2, 5'd3, 5'd8);
+    chk_ef("vmseq.vv", 0, EU_VALU, {3'b000, 6'h18, 1'b1, 5'd3, 5'b0});
+    inst = opv(3'b000, 6'h19, 1'b1, 5'd2, 5'd3, 5'd8);
+    chk_ef("vmsne.vv", 0, EU_VALU, {3'b000, 6'h19, 1'b1, 5'd3, 5'b0});
+    inst = opv(3'b000, 6'h1c, 1'b1, 5'd2, 5'd3, 5'd8);
+    chk_ef("vmsleu.vv", 0, EU_VALU, {3'b000, 6'h1c, 1'b1, 5'd3, 5'b0});
+    inst = opv(3'b000, 6'h1d, 1'b1, 5'd2, 5'd3, 5'd8);
+    chk_ef("vmsle.vv", 0, EU_VALU, {3'b000, 6'h1d, 1'b1, 5'd3, 5'b0});
+    // masked forms take the same uop with vm clear
+    inst = opv(3'b000, 6'h18, 1'b0, 5'd2, 5'd3, 5'd8);
+    chk_ef("vmseq.vvm", 0, EU_VALU, {3'b000, 6'h18, 1'b0, 5'd3, 5'b0});
+    // the greater-than pair exists only in scalar and immediate form
+    inst = opv(3'b100, 6'h1f, 1'b1, 5'd2, 5'd3, 5'd8);
+    chk_ef("vmsgt.vx", 0, EU_VALU, {3'b100, 6'h1f, 1'b1, 5'd3, 5'b0});
+    inst = opv(3'b100, 6'h1e, 1'b1, 5'd2, 5'd3, 5'd8);
+    chk_ef("vmsgtu.vx", 0, EU_VALU, {3'b100, 6'h1e, 1'b1, 5'd3, 5'b0});
+    inst = opv(3'b011, 6'h1e, 1'b1, 5'd2, 5'd3, 5'd8);
+    chk_ef("vmsgtu.vi", 0, EU_VALU, {3'b011, 6'h1e, 1'b1, 5'd3, 5'b0});
+    // ... and there is no vmsgt.vv: OPIVV 0x1f is a reserved encoding
+    inst = opv(3'b000, 6'h1f, 1'b1, 5'd2, 5'd3, 5'd8);
+    chk_ef("OPIVV 0x1f reserved", 1, 0, 0);
+    // A masked compare may name v0 as its destination: masked-off elements of a
+    // mask destination are undisturbed, so nothing is lost by aliasing the mask
+    // source.  Assumed illegal first, then measured -- spike runs all three of
+    // a masked compare writing v0, a masked compare writing v1 and an unmasked
+    // compare writing v0 -- so the decoder's acceptance is the correct verdict.
+    inst = opv(3'b000, 6'h18, 1'b0, 5'd2, 5'd3, 5'd0);
+    chk_ef("vmseq.vvm writing v0", 0, EU_VALU, {3'b000, 6'h18, 1'b0, 5'd3, 5'b0});
+
+    //--------------------------------------------------------------
     // The vs2 field, pinned
     //
     // The four-dimensional legality sweep holds vs2 at zero, because several
@@ -818,6 +858,8 @@ initial begin
     // E1: decode / execute agreement sweep
     //--------------------------------------------------------------
     x_lns = 0;
+    for (xf = 0; xf < 7; xf = xf + 1)
+        for (xf6 = 0; xf6 < 64; xf6 = xf6 + 1) x_miss[xf][xf6] = 0;
     for (xf = 0; xf < 7; xf = xf + 1) begin
         case (xf)
         0: x_frm3 = 3'b000;   // OPIVV
@@ -847,11 +889,22 @@ initial begin
                                  x_frm3, xf6[5:0], xvmi[0], x_v2sel, vld, ill);
                         errors = errors + 1;
                     end
-                    if (vld && !ill && !um_sup) x_lns = x_lns + 1;
+                    if (vld && !ill && !um_sup) begin
+                        x_lns = x_lns + 1;
+                        x_miss[xf][xf6] = x_miss[xf][xf6] + 1;
+                    end
                 end
             end
         end
     end
+    // The number alone is a ratchet; the per-(form, funct6) list is the work
+    // list, so that closing it is a matter of implementing named encodings
+    // rather than of guessing where the coverage ends.
+    $display("MISS: legal vector encodings are decoded but not executable:");
+    for (xf = 0; xf < 7; xf = xf + 1)
+        for (xf6 = 0; xf6 < 64; xf6 = xf6 + 1)
+            if (x_miss[xf][xf6] != 0)
+                $display("MISS form=%0d f6=%02h n=%0d", xf, xf6[5:0], x_miss[xf][xf6]);
     $display("NOTE: %0d legal vector encodings are decoded but not executable",
              x_lns);
 

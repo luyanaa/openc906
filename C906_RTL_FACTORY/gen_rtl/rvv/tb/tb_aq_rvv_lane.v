@@ -106,6 +106,86 @@ initial begin
   check("source valid",64'h0202_0202_0202_02aa,8'h0);
   s1v=8'hff;
 
+  //------------------------------------------------------------------
+  // the six mask compares
+  //
+  // Two primitives: the element sum is zero exactly when the operands are
+  // equal, and the signed/unsigned less-than the SLT/SLTU cases already use.
+  // Each case below is chosen so that a plausible wrong implementation fails
+  // it -- signed vs unsigned swapped, less-or-equal written as less-than,
+  // greater-than as another less-than, or equality taken from the whole 64-bit
+  // sum instead of the element.
+  //------------------------------------------------------------------
+  // e8 equality, all bytes equal
+  sew=0; op=`RVV_ALU_SEQ;
+  a=64'h0102_0304_0506_0708; b=64'h0102_0304_0506_0708;
+  check("e8 seq equal",64'h0,8'hff);
+  op=`RVV_ALU_SNE;
+  check("e8 sne equal",64'h0,8'h00);
+  // one byte differs: equality must be per element, not over the sum.  Element
+  // 0 is the least significant byte, so the differing byte is mask bit 0.
+  b=64'h0102_0304_0506_0709;
+  check("e8 sne one byte",64'h0,8'h01);
+  op=`RVV_ALU_SEQ;
+  check("e8 seq one byte",64'h0,8'hfe);
+  // ... and a difference in the most significant byte is mask bit 7
+  b=64'h0102_0304_0506_0708; a=64'h0002_0304_0506_0708;
+  check("e8 seq top byte",64'h0,8'h7f);
+
+  // signed vs unsigned: 0x80 is 128 unsigned and -128 signed, 0x01 is 1
+  a=64'h8080_8080_8080_8080; b=64'h0101_0101_0101_0101;
+  op=`RVV_ALU_SLE;
+  check("e8 sle -128<=1",64'h0,8'hff);
+  op=`RVV_ALU_SLEU;
+  check("e8 sleu 128<=1",64'h0,8'h00);
+  op=`RVV_ALU_SGT;
+  check("e8 sgt 1>-128 is false",64'h0,8'h00);
+  op=`RVV_ALU_SGT;
+  check("e8 sgt -128>1 is false",64'h0,8'h00);
+  a=64'h0101_0101_0101_0101; b=64'h8080_8080_8080_8080;
+  op=`RVV_ALU_SGT;
+  check("e8 sgt 1>-128",64'h0,8'hff);
+  op=`RVV_ALU_SGTU;
+  check("e8 sgtu 1>128",64'h0,8'h00);
+
+  // less-or-equal must include equality, greater-than must exclude it
+  a=64'h0505_0505_0505_0505; b=64'h0505_0505_0505_0505;
+  op=`RVV_ALU_SLE;
+  check("e8 sle equal",64'h0,8'hff);
+  op=`RVV_ALU_SLEU;
+  check("e8 sleu equal",64'h0,8'hff);
+  op=`RVV_ALU_SGT;
+  check("e8 sgt equal",64'h0,8'h00);
+
+  // e16 with negative operands: four elements, all true
+  sew=1; op=`RVV_ALU_SLE;
+  a=64'hffff_ffff_ffff_ffff; b=64'h0000_0000_0000_0000;
+  check("e16 sle -1<=0",64'h0,8'h0f);
+
+  // e32: element 0 equal and element 1 less, so the two bits differ
+  sew=2; op=`RVV_ALU_SEQ;
+  a=64'h0000_0001_0000_0002; b=64'h0000_0001_0000_0003;
+  check("e32 seq mixed",64'h0,8'h02);
+  op=`RVV_ALU_SNE;
+  check("e32 sne mixed",64'h0,8'h01);
+  op=`RVV_ALU_SLEU;
+  a=64'h0000_0005_0000_0005; b=64'h0000_0006_0000_0004;
+  check("e32 sleu mixed",64'h0,8'h02);
+
+  // e64 boundaries: signed minimum against zero, then unsigned maximum
+  sew=3; op=`RVV_ALU_SLE;
+  a=64'h8000_0000_0000_0000; b=64'h0000_0000_0000_0000;
+  check("e64 sle min<=0",64'h0,8'h01);
+  op=`RVV_ALU_SLEU;
+  a=64'hffff_ffff_ffff_ffff; b=64'h0000_0000_0000_0001;
+  check("e64 sleu max<=1",64'h0,8'h00);
+  op=`RVV_ALU_SGTU;
+  a=64'hffff_ffff_ffff_ffff; b=64'h0000_0000_0000_0001;
+  check("e64 sgtu max>1",64'h0,8'h01);
+  op=`RVV_ALU_SEQ;
+  a=64'hdead_beef_0000_0000; b=64'hdead_beef_0000_0000;
+  check("e64 seq",64'h0,8'h01);
+
   if (errors==0) $display("PASS: aq_rvv_lane R1 adder/flags/round/valid/byte-enable");
   else $display("FAIL: aq_rvv_lane %0d errors",errors);
   $finish;
