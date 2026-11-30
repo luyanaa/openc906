@@ -516,6 +516,72 @@ but it now traps at the execution table rather than at the decoder, which is
 where "not implemented" belongs.  The test passes under both Icarus and
 Verilator 5.032.
 
+### Operand widths: vector extension and store data groups
+
+Two operand-width bugs reported in review were real and are fixed; a third
+report was real but has no oracle, so it is not implemented.
+
+**`vzext`/`vsext` had the widening direction backwards.**  The decoder computed
+the destination as `LMUL * 2^f` and the source as `LMUL`, and its size check
+required `SEW * 2^f <= 64`.  Extension instructions are the other way round:
+SEW and LMUL describe the *destination*, and the source is read at `SEW/2^f`
+with `EMUL = LMUL/2^f`.  The old code is self-refuting, because it accepted
+only nonsense: `vsext.vf8` passed the size check only at SEW=8, where its
+source element width would be one bit, and it rejected every real use (at
+SEW=64 the check computes `3 + 3 > 3`).  The direction is now
+`d_log2 = LMUL`, `s0_log2 = LMUL - f`.
+
+The source-width rule is confirmed by the test generator's own configs rather
+than by recollection: `deps/riscv-vector-tests/configs/v/vzext.vf2.toml` has an
+**empty** `sew8` list while `sew16` and `sew32` carry values, which is exactly
+"the source is SEW/2, so SEW=8 has no legal encoding".
+
+**The extension selector to factor map was wrong for four of six selectors.**
+Disassembly of `OPMVV` funct6 `0x12` gives `vs1` 2 `vzext.vf8`, 3 `vsext.vf8`,
+4 `vzext.vf4`, 5 `vsext.vf4`, 6 `vzext.vf2`, 7 `vsext.vf2`.  The decoder sliced
+`vs1[2:1]`, which yields `2->2, 3->2, 4->3, 5->1, 6->1, 7->1`: 6 and 7 right,
+the first four wrong.  It is now an explicit `case` over the selector pairs.
+No encoding oracle can see this, because every selector is a legal encoding, so
+`tb_aq_rvv_decd` pins each selector pair with a case whose width requirement
+separates it from its neighbours.
+
+**Store data groups were checked against SEW/LMUL instead of the memory EEW.**
+For a unit-stride or strided store the data sits in the `vs3` field and spans
+`LMUL * EEW / SEW` registers, but only the load path consumed the memory-EMUL
+descriptor (`d_chk_log` is gated on `dstv_r`, which a store does not set).
+Store data was therefore sized by `s1_log2 = LMUL`.  `vse8.v` at e64/m8, whose
+data group is one register, was rejected for not being eight-register aligned,
+while `vse64.v v1` at e8/m1, whose data group is eight registers, was accepted.
+Indexed stores were already right by accident, because their data EMUL really
+is LMUL.  Both directions now have a directed case, and the load side gets the
+same pair so a future edit cannot fix one and break the other.
+
+**`vrgatherei16`/indexed-segment overlap is not implemented.**  The claim was
+that an indexed segmented load must not overlap its destination segment group
+with the index group, and there is no local oracle for it: no specification text
+is present, and `deps/riscv-vector-tests/generator/insn_vdvs2vm.go` allocates
+`vs2 = vd * 2`, so the generator never emits an overlapping case and therefore
+says nothing about whether overlap is legal.  Adding a rejection rule on
+recollection would risk trapping valid programs, so the decoder is unchanged
+here and the gap is recorded instead of guessed at.
+
+For the same reason the extension overlap rule is left as it was: it permits the
+source only at the top of the destination group, which under the corrected
+operand model means a fractional source EMUL can never overlap.  That matches
+the widening rationale (a source in the low part would be overwritten by the
+earlier destination elements) and it keeps `vzext.vf2 v0, v0` legal at e32/m1
+while rejecting it at e16/m8, which is the pair the testbench now asserts.
+
+One Verilog trap surfaced while fixing the size check: `(lmul_l2 - f_ext_r) >= -3`
+never holds, because `f_ext_r` is a bare `reg` and mixing it with a signed
+`integer` makes the whole expression unsigned, so `-3` becomes `32'hFFFFFFFD`.
+The bound is now applied to `s0_log2`, which is already an integer, through
+`emul_ok`.
+
+`aq_rvv_vpu_rtu_arb`'s structural checks printed `ERROR: ...` and continued,
+and `run_unit.sh` only scans for the testbench `PASS` line, so those assertions
+could never fail a run.  They are `$fatal` now.
+
 The earlier top integration failure was not Icarus-specific: the mapper
 input operand fields and its `uop_*` outputs were tied to the same
 wires, creating a combinational loop.  Separating the mapper inputs

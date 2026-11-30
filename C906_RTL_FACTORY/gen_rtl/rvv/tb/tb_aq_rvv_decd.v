@@ -322,14 +322,65 @@ initial begin
     setv(3'd3, 3'd0, 7'd0);
     inst = opv(3'b011, 6'h2c, 1'b1, 5'd0, 5'd1, 5'd0);
     chk_ef("vnsrl SEW=64 illegal", 1, EU_VSHIFT, {3'b011,6'h2c,1'b1,5'd1,5'b0});
-    setv(3'd2, 3'd0, 7'd0);
-    inst = opv(3'b010, 6'h12, 1'b1, 5'd0, 5'd6, 5'd2); // vzext.vf2
+    // vzext/vsext narrow the *source*; SEW and LMUL describe the destination.
+    // Selector pairs 2/3, 4/5, 6/7 give the factor 3, 2, 1 and the source group
+    // is LMUL/2^f.  Neither the selector mapping nor the direction is visible
+    // to an encoding oracle, every selector is a legal encoding, so both are
+    // pinned here.  The cases this replaces asserted the reversed rule
+    // (destination widened), which is what let the bug through.
+    //
+    // Overlap follows the widening rule: the source may only occupy the top of
+    // the destination group, which means a fractional source EMUL can never
+    // overlap, while a source sitting above the destination is fine.
+    setv(3'd2, 3'd0, 7'd0);                                 // e32, m1
+    inst = opv(3'b010, 6'h12, 1'b1, 5'd0, 5'd2, 5'd0);      // vzext.vf8 v0, v0
+    chk_ef("vzext.vf8 e32 illegal", 1, EU_VPERMU, {3'b010,6'h12,1'b1,5'd2,5'b0});
+    inst = opv(3'b010, 6'h12, 1'b1, 5'd0, 5'd3, 5'd0);      // vsext.vf8
+    chk_ef("vsext.vf8 e32 illegal", 1, EU_VPERMU, {3'b010,6'h12,1'b1,5'd3,5'b0});
+    inst = opv(3'b010, 6'h12, 1'b1, 5'd1, 5'd4, 5'd0);      // vzext.vf4, source e8
+    chk_ef("vzext.vf4 e32 legal", 0, EU_VPERMU, {3'b010,6'h12,1'b1,5'd4,5'b0});
+    inst = opv(3'b010, 6'h12, 1'b1, 5'd3, 5'd5, 5'd0);      // vsext.vf4, odd source
+    chk_ef("vsext.vf4 e32 legal", 0, EU_VPERMU, {3'b010,6'h12,1'b1,5'd5,5'b0});
+    inst = opv(3'b010, 6'h12, 1'b1, 5'd2, 5'd6, 5'd0);      // vzext.vf2
     chk_ef("vzext.vf2", 0, EU_VPERMU, {3'b010,6'h12,1'b1,5'd6,5'b0});
-    inst = opv(3'b010, 6'h12, 1'b1, 5'd0, 5'd6, 5'd1); // dest EMUL=2 misaligned
-    chk_ef("vzext.vf2 vd odd illegal", 1, EU_VPERMU, {3'b010,6'h12,1'b1,5'd6,5'b0});
-    setv(3'd1, 3'd0, 7'd0);
-    inst = opv(3'b010, 6'h12, 1'b1, 5'd0, 5'd2, 5'd0); // vzext.vf8 SEW=16 -> 128b
+    inst = opv(3'b010, 6'h12, 1'b1, 5'd1, 5'd7, 5'd4);      // vsext.vf2, odd dest
+    chk_ef("vsext.vf2 odd vd legal", 0, EU_VPERMU, {3'b010,6'h12,1'b1,5'd7,5'b0});
+    inst = opv(3'b010, 6'h12, 1'b1, 5'd0, 5'd6, 5'd0);      // source under dest
+    chk_ef("vzext.vf2 fractional overlap illegal", 1, EU_VPERMU, {3'b010,6'h12,1'b1,5'd6,5'b0});
+    inst = opv(3'b010, 6'h12, 1'b1, 5'd0, 5'd1, 5'd0);      // selector 1
+    chk_ef("vzext selector 1 illegal", 1, EU_VPERMU, {3'b010,6'h12,1'b1,5'd1,5'b0});
+    inst = opv(3'b010, 6'h12, 1'b1, 5'd0, 5'd0, 5'd0);      // selector 0
+    chk_ef("vzext selector 0 illegal", 1, EU_VPERMU, {3'b010,6'h12,1'b1,5'd0,5'b0});
+
+    setv(3'd0, 3'd0, 7'd0);                                 // e8, m1
+    inst = opv(3'b010, 6'h12, 1'b1, 5'd0, 5'd6, 5'd0);      // source EEW 4 bit
+    chk_ef("vzext.vf2 e8 illegal", 1, EU_VPERMU, {3'b010,6'h12,1'b1,5'd6,5'b0});
+    inst = opv(3'b010, 6'h12, 1'b1, 5'd0, 5'd4, 5'd0);      // source EEW 2 bit
+    chk_ef("vzext.vf4 e8 illegal", 1, EU_VPERMU, {3'b010,6'h12,1'b1,5'd4,5'b0});
+
+    setv(3'd1, 3'd0, 7'd0);                                 // e16, m1
+    inst = opv(3'b010, 6'h12, 1'b1, 5'd0, 5'd2, 5'd0);      // vf8 needs SEW=64
     chk_ef("vzext.vf8 SEW16 illegal", 1, EU_VPERMU, {3'b010,6'h12,1'b1,5'd2,5'b0});
+    inst = opv(3'b010, 6'h12, 1'b1, 5'd0, 5'd4, 5'd0);      // vf4 needs SEW>=32
+    chk_ef("vzext.vf4 SEW16 illegal", 1, EU_VPERMU, {3'b010,6'h12,1'b1,5'd4,5'b0});
+    inst = opv(3'b010, 6'h12, 1'b1, 5'd1, 5'd6, 5'd0);      // vf2 source e8
+    chk_ef("vzext.vf2 SEW16 legal", 0, EU_VPERMU, {3'b010,6'h12,1'b1,5'd6,5'b0});
+
+    setv(3'd1, 3'd3, 7'd0);                                 // e16, m8
+    inst = opv(3'b010, 6'h12, 1'b1, 5'd4, 5'd6, 5'd0);      // source EMUL m4, top
+    chk_ef("vzext.vf2 src aligned legal", 0, EU_VPERMU, {3'b010,6'h12,1'b1,5'd6,5'b0});
+    inst = opv(3'b010, 6'h12, 1'b1, 5'd5, 5'd6, 5'd0);      // m4 group misaligned
+    chk_ef("vzext.vf2 src misaligned illegal", 1, EU_VPERMU, {3'b010,6'h12,1'b1,5'd6,5'b0});
+    inst = opv(3'b010, 6'h12, 1'b1, 5'd0, 5'd6, 5'd0);      // source under dest
+    chk_ef("vzext.vf2 low overlap illegal", 1, EU_VPERMU, {3'b010,6'h12,1'b1,5'd6,5'b0});
+
+    setv(3'd3, 3'd3, 7'd0);                                 // e64, m8
+    inst = opv(3'b010, 6'h12, 1'b1, 5'd7, 5'd2, 5'd0);      // vf8 source EMUL m1, top
+    chk_ef("vsext.vf8 e64 m8 legal", 0, EU_VPERMU, {3'b010,6'h12,1'b1,5'd2,5'b0});
+
+    setv(3'd3, 3'd5, 7'd0);                                 // e64, mf8
+    inst = opv(3'b010, 6'h12, 1'b1, 5'd0, 5'd6, 5'd0);      // source EMUL mf16
+    chk_ef("vzext.vf2 mf8 illegal", 1, EU_VPERMU, {3'b010,6'h12,1'b1,5'd6,5'b0});
 
     //--------------------------------------------------------------
     // gather / slide / compress / mask unary / iota / vid
@@ -523,6 +574,40 @@ initial begin
     chk_ef("vse8ff illegal", 1, EU_VLSU, 20'h0);
     inst = memop(1, 3'd0, 1'b0, 2'b00, 1'b0, 5'd0, 5'd5, 3'b000, 5'd1);
     chk_val("vse8.v v0.t", 0,0,0,0,0, 0,1,0,1, 0,1,0,0, 0,1);
+
+    //--------------------------------------------------------------
+    // store data operand: its group is sized by the memory EEW
+    //--------------------------------------------------------------
+    // A unit-stride/strided store carries its data in the vs3 field and spans
+    // LMUL*EEW/SEW registers.  Sizing that group by SEW/LMUL instead rejected
+    // legal stores and accepted stores whose group is too wide; both
+    // directions are pinned here, plus the load side, which was already right.
+    setv(3'd0, 3'd0, 7'd0);                                  // e8, m1
+    inst = memop(1, 3'd0, 1'b0, 2'b00, 1'b1, 5'd0, 5'd5, 3'b111, 5'd1);
+    chk_ef("vse64.v e8m1 vs3=1 illegal", 1, EU_VLSU, 20'h0);
+    inst = memop(1, 3'd0, 1'b0, 2'b00, 1'b1, 5'd0, 5'd5, 3'b111, 5'd8);
+    chk_ef("vse64.v e8m1 vs3=8 legal", 0, EU_VLSU,
+           {1'b1,3'd0,1'b0,1'b0,2'b00,3'b111,1'b0,7'b0,1'b1});
+    inst = memop(1, 3'd0, 1'b0, 2'b00, 1'b1, 5'd0, 5'd5, 3'b110, 5'd1);
+    chk_ef("vse32.v e8m1 vs3=1 illegal", 1, EU_VLSU, 20'h0);
+    inst = memop(1, 3'd0, 1'b0, 2'b00, 1'b1, 5'd0, 5'd5, 3'b110, 5'd4);
+    chk_ef("vse32.v e8m1 vs3=4 legal", 0, EU_VLSU,
+           {1'b1,3'd0,1'b0,1'b0,2'b00,3'b110,1'b0,7'b0,1'b1});
+    inst = memop(0, 3'd0, 1'b0, 2'b00, 1'b1, 5'd0, 5'd5, 3'b111, 5'd1);
+    chk_ef("vle64.v e8m1 vd=1 illegal", 1, EU_VLSU, 20'h0);
+    inst = memop(0, 3'd0, 1'b0, 2'b00, 1'b1, 5'd0, 5'd5, 3'b111, 5'd8);
+    chk_ef("vle64.v e8m1 vd=8 legal", 0, EU_VLSU,
+           {1'b1,3'd0,1'b0,1'b0,2'b00,3'b111,1'b0,7'b0,1'b0});
+
+    setv(3'd3, 3'd3, 7'd0);                                  // e64, m8
+    inst = memop(1, 3'd0, 1'b0, 2'b00, 1'b1, 5'd0, 5'd5, 3'b000, 5'd1);
+    chk_ef("vse8.v e64m8 vs3=1 legal", 0, EU_VLSU,
+           {1'b1,3'd0,1'b0,1'b0,2'b00,3'b000,1'b0,7'b0,1'b1});
+    inst = memop(1, 3'd0, 1'b0, 2'b00, 1'b1, 5'd0, 5'd5, 3'b110, 5'd8);
+    chk_ef("vse32.v e64m8 vs3=8 legal", 0, EU_VLSU,
+           {1'b1,3'd0,1'b0,1'b0,2'b00,3'b110,1'b0,7'b0,1'b1});
+    inst = memop(1, 3'd0, 1'b0, 2'b00, 1'b1, 5'd0, 5'd5, 3'b110, 5'd1);
+    chk_ef("vse32.v e64m8 vs3=1 illegal", 1, EU_VLSU, 20'h0);
 
     // mask load/store
     inst = memop(0, 3'd0, 1'b0, 2'b00, 1'b1, 5'b01011, 5'd5, 3'b000, 5'd1);

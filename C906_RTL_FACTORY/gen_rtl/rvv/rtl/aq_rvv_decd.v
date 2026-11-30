@@ -487,9 +487,19 @@ always @(*) begin
             begin
                 if ((vs1 >= 5'd2) && (vs1 <= 5'd7)) begin
                     cls_r = C_EXT; eu_r = EU_VPERMU; op_legal_r = 1'b1;
-                    f_ext_r = (vs1[2:1] == 2'b00) ? 3'd3 :      // vf8
-                              (vs1[2:1] == 2'b01) ? 3'd2 :      // vf4
-                                                    3'd1;       // vf2
+                    // Selector pairs: 2/3 = vf8, 4/5 = vf4, 6/7 = vf2, and
+                    // the low bit only picks zext from sext.  The factor is
+                    // therefore (vs1-2)>>1, not a function of vs1[2:1]: that
+                    // slices the raw field and mislabels 4 of the 6 selectors.
+                    // No encoding oracle can see this, every selector is a
+                    // legal encoding, so the factor is pinned by the directed
+                    // cases in the decoder testbench.
+                    case (vs1)
+                        5'd2, 5'd3: f_ext_r = 3'd3;   // source EEW = SEW/8
+                        5'd4, 5'd5: f_ext_r = 3'd2;   // source EEW = SEW/4
+                        5'd6, 5'd7: f_ext_r = 3'd1;   // source EEW = SEW/2
+                        default:    f_ext_r = 3'd0;
+                    endcase
                 end
                 else if (vs1 == 5'h08 || vs1 == 5'h09 || vs1 == 5'h0A ||
                          vs1 == 5'h0C || vs1 == 5'h0D || vs1 == 5'h0E) begin
@@ -1155,7 +1165,9 @@ always @(*) begin
     if (f_widen_r)    d_log2  = lmul_l2 + 1;
     if (f_widen_w_r)  s0_log2 = lmul_l2 + 1;
     if (f_narrow_r)   s0_log2 = lmul_l2 + 1;
-    if (f_ext_r != 0) d_log2  = lmul_l2 + f_ext_r;
+    // vzext/vsext narrow the source, they do not widen the destination: SEW
+    // and LMUL describe the destination, while the source is read at SEW/2^f.
+    if (f_ext_r != 0) s0_log2 = lmul_l2 - f_ext_r;
     if (f_fp_widen_r)   d_log2  = lmul_l2 + 1;
     if (f_fp_widen_w_r) s0_log2 = lmul_l2 + 1;
     if (f_fp_narrow_r)  s0_log2 = lmul_l2 + 1;
@@ -1213,6 +1225,14 @@ always @(*) begin
         else if (f_maskmem_r) begin
             d_chk_log = 0; d_chk_nf = 4'd1;
             s1_chk_log = 0; s1_chk_nf = 4'd1;
+        end
+        else if (cls_r == C_STORE) begin
+            // A unit-stride or strided store carries its data in the vs3 field
+            // and that group is sized by the memory EEW, which d_log2 already
+            // holds; checking it against SEW/LMUL instead accepted groups that
+            // are too wide and rejected groups that are legal.  Indexed stores
+            // keep SEW/LMUL for the data, which is also what d_log2 holds.
+            s1_chk_log = (f_single_s1_r) ? 0 : d_log2;
         end
     end
     if (f_vmvnr_r) begin
@@ -1272,8 +1292,11 @@ always @(*) begin
     if (f_widen_w_r) size_chk_r = size_chk_r && ((lmul_l2 + 1) <= 3);
     if (f_narrow_r) size_chk_r = size_chk_r &&
         ((lmul_l2 + 1) <= 3) && (rvv_vsew <= 3'd2);
+    // vsext/vzext legality is about the narrowed source: SEW must be wide
+    // enough for the factor (source EEW = SEW/2^f >= 8 bit) and the source
+    // EMUL = LMUL/2^f must still be at least mf8.
     if (f_ext_r != 0) size_chk_r = size_chk_r &&
-        ((lmul_l2 + f_ext_r) <= 3) && ((rvv_vsew + f_ext_r) <= 3);
+        (rvv_vsew >= f_ext_r) && emul_ok(s0_log2);
     if (f_fp_cvt_w_r || f_fp_widen_r) size_chk_r = size_chk_r &&
         ((lmul_l2 + 1) <= 3) && (rvv_vsew <= 3'd2) && (rvv_vsew >= 3'd1);
     if (f_fp_narrow_r) size_chk_r = size_chk_r &&

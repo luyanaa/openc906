@@ -120,13 +120,13 @@ module aq_rvv_vpu_rtu_arb (
     always @(posedge rvv_clk) begin
         if (cpurst_b && !flush) begin
             if (issue_fp && issue_vec)
-                $display("ERROR: aq_rvv_vpu_rtu_arb: FP and vector issued together");
+                $fatal(1, "ERROR: aq_rvv_vpu_rtu_arb: FP and vector issued together");
             if (legacy_fp_cmplt && rvv_cmplt)
-                $display("ERROR: aq_rvv_vpu_rtu_arb: two completion sources in one cycle");
+                $fatal(1, "ERROR: aq_rvv_vpu_rtu_arb: two completion sources in one cycle");
             if (legacy_fp_fflag_vld && rvv_fflag_vld)
-                $display("ERROR: aq_rvv_vpu_rtu_arb: two fflags sources in one cycle");
+                $fatal(1, "ERROR: aq_rvv_vpu_rtu_arb: two fflags sources in one cycle");
             if (legacy_fp_gpr_wb_req && rvv_gpr_wb_req)
-                $display("ERROR: aq_rvv_vpu_rtu_arb: two gpr writeback sources in one cycle");
+                $fatal(1, "ERROR: aq_rvv_vpu_rtu_arb: two gpr writeback sources in one cycle");
         end
     end
 `endif
