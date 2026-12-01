@@ -1,8 +1,8 @@
 # R2b: putting the RVV 1.0 memory unit on the real LSU
 
-Status: design note, no RTL changed yet.  Everything below is a fact read out of
-this tree, with the file and line it came from, because the first step is to stop
-guessing about the integration surface.
+Status: step 1 is in.  The AG's vector side is now driven by the core's
+sequencer, with `seq_start` tied low, so the path exists and is inert.  Nothing
+below is inferred: each claim names the file and line it was read out of.
 
 ## What the two memory paths are today
 
@@ -94,20 +94,32 @@ store buffer" -- and it is the option this note recommends.
   absent.
 * `aq_rvv_lsu_seq` -- the core-side sequencer for one access: vl/vstart, element
   progress, the RF-side element indices, and `vl_upval` on a fault.  Tested
-  against a behavioural model of the AG; not instantiated anywhere yet, and not
-  in the core filelist, so the core build is unchanged by construction.
+  against a behavioural model of the AG, instantiated in `aq_core` next to
+  `aq_rvv_mem_unit`, and in `C906_asic_rtl.fl`.
+* `aq_lsu_top` exposes `vlsu_vl` / `vlsu_vs_start` / `vlsu_vs_ack` /
+  `vlsu_vstart` as ports; the four `8'd0` / `1'b0` / `1'b0` / `7'd0` ties that
+  used to sit on the AG instance are gone and `aq_core` drives them.
+  `assign rvv_lsu_seq_start = 1'b0` is the whole of the "inert" part.
 
-Still missing, in order: connecting `aq_rvv_lsu_seq` through `aq_lsu_top` to the
-AG (the four ties become real wires), issuing a vector access into the LSU EX1
-slot, and the beat replay protocol on top of the AG's existing split update.
-`aq_rvv_mem_unit` keeps its private port until that is done, so the R2/R3 smoke
-programs are unaffected either way.
+Still missing, in order: making `rvv_lsu_seq_start` a real issue -- a vector
+memory instruction has to take the LSU EX1 slot instead of `rvv_mem_issue`, which
+also means `idu_lsu_ex1_vsew`/`vlmul` must be populated from the RVV decoder and
+not from the 0.7.1 `cp0_idu_vsew[1:0]` view -- and the beat replay protocol on top
+of the AG's existing split update.  `aq_rvv_mem_unit` keeps its private port until
+that is done, so the R2/R3 smoke programs are unaffected either way.
+
+Gates for the wiring step: `run_core_lint.sh` (0 errors, 589 warnings, none above
+baseline), `run_core_smoke.sh` (`RVV_R2_PASS`, `RVV_R3_PASS`) and `run_unit.sh`
+(67 passed).  Negative controls: the previous `aq_lsu_top.v` gives four
+`%Error-PINNOTFOUND` at `aq_core.v:1870-1873`, and renaming `seq_ack` moves
+`PINMISSING` from 8 to 9.
 
 ## First slice (R2b-1 / R2b-2)
 
 1. `aq_rvv_lsu_if.v`: one outstanding element, unit-stride, naturally aligned,
    LMUL=1 scalar `SEW` in {8,16,32,64}, unmasked.  Present a request, receive one
-   64-bit beat plus `expt_vld`, return `done`/`trap`.
+   64-bit beat plus `expt_vld`, return `done`/`trap`.  This is where the sequencer
+   already is; what is missing is the request side, not the beat side.
 2. `aq_rvv_mem_unit` drives it instead of `mem_*`; the VRF read/merge logic it
    already has stays.
 3. The smoke program asserts both directions, at real addresses:

@@ -231,6 +231,10 @@ module aq_lsu_top(
   vlsu_lsu_src2_depd,
   vlsu_lsu_src2_reg,
   vlsu_lsu_wdata,
+  vlsu_vl,
+  vlsu_vs_ack,
+  vlsu_vs_start,
+  vlsu_vstart,
   vlsu_xx_no_op
 );
 
@@ -324,6 +328,10 @@ input            vlsu_lsu_fwd_vld;
 input            vlsu_lsu_src2_depd;          
 input   [4  :0]  vlsu_lsu_src2_reg;           
 input   [63 :0]  vlsu_lsu_wdata;              
+input   [7  :0]  vlsu_vl;                     
+input            vlsu_vs_ack;                 
+input            vlsu_vs_start;               
+input   [6  :0]  vlsu_vstart;                 
 input            vlsu_xx_no_op;               
 output  [63 :0]  da_xx_fwd_data;              
 output  [5  :0]  da_xx_fwd_dst_reg;           
@@ -1098,6 +1106,10 @@ wire             vlsu_lsu_fwd_vld;
 wire             vlsu_lsu_src2_depd;          
 wire    [4  :0]  vlsu_lsu_src2_reg;           
 wire    [63 :0]  vlsu_lsu_wdata;              
+wire    [7  :0]  vlsu_vl;                     
+wire             vlsu_vs_ack;                 
+wire             vlsu_vs_start;               
+wire    [6  :0]  vlsu_vstart;                 
 wire             vlsu_xx_no_op;               
 
 
@@ -1197,15 +1209,13 @@ aq_lsu_ag  x_aq_lsu_ag (
   .idu_lsu_ex1_src2_reg        (idu_lsu_ex1_src2_reg       ),
   .idu_lsu_ex1_vlmul           (idu_lsu_ex1_vlmul          ),
   .idu_lsu_ex1_vsew            (idu_lsu_ex1_vsew           ),
-  // Vector element sequencer side port.  Nothing in the core drives it yet: the
-  // vector memory unit still owns its own port, and until it becomes a client of
-  // this LSU (R2b) these four ties are what keeps the vector path unreachable.
-  // ag_pipe_vls in the AG is exactly the sequencer's busy, so tying start low
-  // leaves every scalar timing path unchanged.
-  .vlsu_vl                     (8'd0                       ),
-  .vlsu_vs_ack                 (1'b0                       ),
-  .vlsu_vs_start               (1'b0                       ),
-  .vlsu_vstart                 (7'd0                       ),
+  // Vector element sequencer side port, driven by the core's aq_rvv_lsu_seq.
+  // With vlsu_vs_start low every cycle the AG's vector side stays idle and the
+  // scalar paths are bit-identical to before this port existed.
+  .vlsu_vl                     (vlsu_vl                    ),
+  .vlsu_vs_ack                 (vlsu_vs_ack                ),
+  .vlsu_vs_start               (vlsu_vs_start              ),
+  .vlsu_vstart                 (vlsu_vstart                ),
   .ifu_lsu_warm_up             (ifu_lsu_warm_up            ),
   .iu_lsu_ex1_cur_pc           (iu_lsu_ex1_cur_pc          ),
   .lsu_idu_full                (lsu_idu_full               ),

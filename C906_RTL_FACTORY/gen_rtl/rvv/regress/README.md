@@ -1250,6 +1250,49 @@ RF side sees, the empty-vector case, and that a trapped beat leaves `vl_upval` a
 the in-flight element.  Negative control: advancing by `per_beat` instead of the
 beat's own element count fails 222 checks.
 
+### It is wired into the core, and idle
+
+The four ties in `aq_lsu_top` are gone: `vlsu_vl[7:0]`, `vlsu_vs_start`,
+`vlsu_vs_ack` and `vlsu_vstart[6:0]` are top-level inputs of the LSU now, and
+`aq_core` drives them from one `aq_rvv_lsu_seq`.  `seq_start` is
+`assign rvv_lsu_seq_start = 1'b0`, so the AG's vector side stays in the state
+`ag_pipe_vls = vsplit_busy` puts it in when no access is in flight, and no scalar
+path changes.  `aq_rvv_lsu_seq.v` is in `C906_asic_rtl.fl`.
+
+What this step buys is not behaviour, it is that the whole path is compiled,
+elaborated and measurable before anything is allowed to issue onto it.  Three
+gates hold it:
+
+| gate | result |
+|---|---|
+| `run_core_lint.sh` | 0 errors, 589 warnings, none above `lint_baseline.txt` |
+| `run_core_smoke.sh` | `RVV_R2_PASS`, `RVV_R3_PASS` |
+| `run_unit.sh` | 67 passed |
+
+Two negative controls, because "it compiles" is not the claim:
+
+* restoring the previous `aq_lsu_top.v` (the revision with the four ties) and
+  re-running the same lint gives `%Error-PINNOTFOUND` four times, at
+  `aq_core.v:1870-1873` -- the ports are the connection, not a decoration;
+* renaming `seq_ack` inside the sequencer gives `PINMISSING 8 -> 9`, i.e. the
+  baseline histogram notices a port left dangling.
+
+### A lint gate that is not the smoke
+
+`run_core_smoke.sh` has to pass `-Wno-fatal`, so a new `MULTIDRIVEN` or
+`WIDTHTRUNC` scrolls past as a notice.  `run_core_lint.sh` elaborates the same
+file set with `--lint-only --timing` and keeps three things separate:
+
+* `%Error-*` lines are failures, whatever `-Wno-fatal` says;
+* the per-code warning histogram is compared with `lint_baseline.txt`, so any
+  code that grows by one is a failure and any code that shrinks is reported as
+  an improvement;
+* `--update` rewrites the baseline, and the resulting diff is the review.
+
+The legacy tree enters at 589 warnings; that number is a floor to defend, not a
+target.  The gate takes about 25 s, so it belongs in front of the smoke rather
+than after it.
+
 ### vxsat records committed saturations only, and vssra does not saturate
 
 Two corrections, both of which only appear if the flag is cleared before each
@@ -1937,8 +1980,12 @@ Layout:
 ```
 rvv/regress/
   run_unit.sh        # unit-level regression (iverilog), exit != 0 on failure
+  run_core_lint.sh   # strict whole-core lint, warning histogram vs baseline
+  run_core_smoke.sh  # real-core R2/R3 programs under Verilator
+  run_area.sh        # Gowin LUT/yosys area for one lane configuration
   gen_vectors.sh     # riscv-vector-tests generator wrapper with --check
   run_all.sh         # unit tests, plus vectors when WITH_VECTORS=1
+  lint_baseline.txt  # per-code warning counts the lint gate defends
   out/               # logs and vvp binaries (git-ignored)
 ```
 

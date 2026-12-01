@@ -1867,6 +1867,10 @@ aq_lsu_top  x_aq_lsu_top (
   .idu_lsu_ex1_src2_reg         (idu_lsu_ex1_src2_reg        ),
   .idu_lsu_ex1_vlmul            (idu_lsu_ex1_vlmul           ),
   .idu_lsu_ex1_vsew             (idu_lsu_ex1_vsew            ),
+  .vlsu_vl                      (rvv_lsu_seq_vl              ),
+  .vlsu_vs_ack                  (rvv_lsu_seq_ack             ),
+  .vlsu_vs_start                (rvv_lsu_seq_start           ),
+  .vlsu_vstart                  (rvv_lsu_seq_vstart          ),
   .ifu_lsu_warm_up              (ifu_lsu_warm_up             ),
   .iu_lsu_ex1_cur_pc            (iu_lsu_ex1_cur_pc           ),
   .lsu_biu_araddr               (lsu_biu_araddr              ),
@@ -2503,6 +2507,25 @@ wire [1:0]           rvv_mem_v0_beat;
 wire [63:0]          rvv_mem_v0_data;
 wire                 rvv_unit_inst_done;
 wire                 rvv_unit_vxsat_set;   // sticky saturation from the engine
+// R2b step 1: the vector access sequencer that will own the AG's vector side.
+// Only wired up here; seq_start is held low so the AG stays idle.
+wire                 rvv_lsu_seq_start;
+wire                 rvv_lsu_seq_store;
+wire                 rvv_lsu_seq_beat_start;
+wire [7:0]           rvv_lsu_seq_vl;
+wire [6:0]           rvv_lsu_seq_vstart;
+wire                 rvv_lsu_seq_ack;
+wire                 rvv_lsu_seq_grant;
+wire                 rvv_lsu_seq_st_req;
+wire [7:0]           rvv_lsu_seq_st_ele;
+wire                 rvv_lsu_seq_ld_we;
+wire [7:0]           rvv_lsu_seq_ld_ele;
+wire [63:0]          rvv_lsu_seq_ld_data;
+wire [7:0]           rvv_lsu_seq_ld_bytes;
+wire                 rvv_lsu_seq_busy;
+wire                 rvv_lsu_seq_done;
+wire                 rvv_lsu_seq_trap;
+wire [7:0]           rvv_lsu_seq_vl_upval;
 wire                 rvv_unit_trap_valid;
 wire [63:0]          rvv_unit_mcause;
 wire [63:0]          rvv_unit_mepc;
@@ -2625,6 +2648,50 @@ aq_rvv_mem_unit x_aq_rvv_mem_unit (
     .mem_ready            (rvv_mem_ready       ),
     .mem_rdata            (rvv_mem_rdata       ),
     .mem_rvalid           (rvv_mem_rvalid      )
+);
+
+//==============================================================================
+// R2b step 1 -- vector element sequencer wiring.
+//
+// The AG no longer has a vector peer inside the LSU, so the block that used to
+// drive its vector side (vlsu_vl / vs_start / vs_ack / vstart) is gone.  This
+// sequencer takes that place.  Right now seq_start is tied low, i.e. the AG's
+// vector side is a no-op and the operator sees exactly the pre-R2b behaviour;
+// what this step buys is that the whole path is compiled, elaborated and lint
+// clean before any vector instruction is allowed onto it.
+//==============================================================================
+assign rvv_lsu_seq_start = 1'b0;
+assign rvv_lsu_seq_store = (rvv_idu_ex1_inst[6:0] == 7'b0100111);
+
+aq_rvv_lsu_seq x_aq_rvv_lsu_seq (
+    .rvv_clk              (forever_cpuclk      ),
+    .cpurst_b             (cpurst_b            ),
+    .flush                (rtu_yy_xx_flush     ),
+    .start                (rvv_lsu_seq_start   ),
+    .store                (rvv_lsu_seq_store   ),
+    .sew                  (cp0_idu_vsew[1:0]   ),
+    .vl                   (cp0_idu_vl          ),
+    .vstart               (cp0_idu_vstart      ),
+    .seq_start            (rvv_lsu_seq_beat_start),
+    .seq_vl               (rvv_lsu_seq_vl      ),
+    .seq_vstart           (rvv_lsu_seq_vstart  ),
+    .seq_ack              (rvv_lsu_seq_ack     ),
+    .lsu_data             (lsu_vlsu_data       ),
+    .lsu_bytes_vld        (lsu_vlsu_bytes_vld  ),
+    .lsu_data_vld         (lsu_vlsu_data_vld   ),
+    .lsu_data_grant       (rvv_lsu_seq_grant   ),
+    .lsu_expt_vld         (lsu_vlsu_expt_vld   ),
+    .st_req               (rvv_lsu_seq_st_req  ),
+    .st_ele               (rvv_lsu_seq_st_ele  ),
+    .st_data              (64'b0               ),
+    .ld_we                (rvv_lsu_seq_ld_we   ),
+    .ld_ele               (rvv_lsu_seq_ld_ele  ),
+    .ld_data              (rvv_lsu_seq_ld_data ),
+    .ld_bytes             (rvv_lsu_seq_ld_bytes),
+    .busy                 (rvv_lsu_seq_busy    ),
+    .done                 (rvv_lsu_seq_done    ),
+    .trap                 (rvv_lsu_seq_trap    ),
+    .vl_upval             (rvv_lsu_seq_vl_upval)
 );
 
 aq_rvv_vpu_rtu_bridge x_aq_rvv_vpu_rtu_bridge (
