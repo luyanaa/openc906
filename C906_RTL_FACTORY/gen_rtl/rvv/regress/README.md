@@ -1324,6 +1324,13 @@ so one expression covers e8..e64 and a partially valid beat from a fault or a
 misaligned base.  `tb_aq_rvv_lsu_merge` pins it over (sew x ele 0..127 x vd);
 see `r2b_shared_lsu.md`.
 
+`aq_rvv_lsu_rw` and `aq_rvv_lsu_seq` close the loop from the other end: the
+sequencer starts when the LSU takes the EX1 op (`idu_lsu_ex1_sel` with
+`func[FVLS]`), and the RF block serves one element per access, one read and at
+most one write, with the element cut out of its doubleword for a store and the
+byte-mask merge for a load.  Both are unit-tested and neither is instantiated
+while `rvv_mem_via_lsu` is low; see `r2b_shared_lsu.md`.
+
 `aq_rvv_lsu_func` is the gate the other two cannot work without: the LSU treats
 an EX1 op as a vector access only when `func[FVLS]` is set (`aq_lsu_dc.v:1436`,
 `:1475`), and that bit selects the per-element byte enables, the store-data port

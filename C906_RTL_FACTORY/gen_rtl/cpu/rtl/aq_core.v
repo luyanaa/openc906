@@ -2665,8 +2665,16 @@ aq_rvv_mem_unit x_aq_rvv_mem_unit (
 // what this step buys is that the whole path is compiled, elaborated and lint
 // clean before any vector instruction is allowed onto it.
 //==============================================================================
-assign rvv_lsu_seq_start = 1'b0;
-assign rvv_lsu_seq_store = (rvv_idu_ex1_inst[6:0] == 7'b0100111);
+// The EX1 op is a vector access exactly when the LSU's own func says so:
+// func[11] is FVLS and func[0] the store bit (aq_lsu_dc.v:1436), and
+// idu_lsu_ex1_sel is the cycle the LSU takes that op.  Taking the sequencer's
+// idea of what it is executing from the LSU instead of from the opcode of an
+// instruction that may already have moved on means the two cannot disagree.
+// A second start while the sequencer is busy would restart a half-done access,
+// so the pulse is edge-qualified here rather than inside it.
+wire rvv_lsu_ex1_vec  = idu_lsu_ex1_sel && idu_lsu_ex1_func[11];
+assign rvv_lsu_seq_start = rvv_lsu_ex1_vec && !rvv_lsu_seq_busy;
+assign rvv_lsu_seq_store = idu_lsu_ex1_func[0];
 
 aq_rvv_lsu_seq x_aq_rvv_lsu_seq (
     .rvv_clk              (forever_cpuclk      ),

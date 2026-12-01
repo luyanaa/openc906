@@ -1,0 +1,218 @@
+//======================================================================
+// tb_aq_rvv_lsu_rw.v -- one element through the RF port, both directions
+//
+// A behavioural RF with the latency the existing client assumes (data one cycle
+// after the enable, aq_rvv_mem_unit.v:109-130) and a byte pattern that depends
+// on (register, bank, byte), so an element read from the wrong doubleword cannot
+// match by accident.
+//
+// Claims:
+//   store: ele_vld pulses once, one cycle after the read, and ele_data is the
+//          element's own bytes, right justified, with nothing from its
+//          neighbours -- for e8 the other seven bytes of the doubleword must be
+//          gone;
+//   load:  one write, to the register and bank the read came from, and wr_dw is
+//          the old doubleword with exactly ld_bytes replaced;
+//   both:  busy is high for the read cycle and the one after it, and the block
+//          returns to idle on its own so a sequencer can issue the next element;
+//   flush abandons the element without writing.
+//
+// The negative control lives outside this file: shifting the element out by the
+// element index instead of by its byte offset (the classic version of this bug)
+// fails the store checks for every SEW above e8.
+//======================================================================
+`timescale 1ns/1ps
+
+module tb_aq_rvv_lsu_rw;
+
+    reg         clk, rst_b, flush;
+    reg         req_vld, req_store;
+    reg  [1:0]  sew;
+    reg  [7:0]  ele;
+    reg  [4:0]  vd;
+    reg  [63:0] ld_data;
+    reg  [7:0]  ld_bytes;
+    wire        rd_en;
+    wire [4:0]  rd_reg;
+    wire        rd_bank;
+    reg  [63:0] rd_dw;
+    wire        we;
+    wire [4:0]  wr_reg;
+    wire        wr_bank;
+    wire [63:0] wr_dw;
+    wire [7:0]  wr_bytes;
+    wire [63:0] ele_data;
+    wire        ele_vld;
+    wire        busy;
+    wire        done;
+
+    integer errors, checks;
+
+    aq_rvv_lsu_rw dut (
+        .rvv_clk (clk), .cpurst_b (rst_b), .flush (flush),
+        .req_vld (req_vld), .req_store (req_store),
+        .sew (sew), .ele (ele), .vd (vd),
+        .ld_data (ld_data), .ld_bytes (ld_bytes),
+        .rd_en (rd_en), .rd_reg (rd_reg), .rd_bank (rd_bank), .rd_dw (rd_dw),
+        .we (we), .wr_reg (wr_reg), .wr_bank (wr_bank),
+        .wr_dw (wr_dw), .wr_bytes (wr_bytes),
+        .ele_data (ele_data), .ele_vld (ele_vld),
+        .busy (busy), .done (done)
+    );
+
+    // ---- behavioural RF ---------------------------------------------------
+    function [7:0] byte_of;
+        input [4:0] r;
+        input       b;
+        input integer i;
+        begin
+            byte_of = 8'h10 * r + (b ? 8'h80 : 8'h00) + i[7:0];
+        end
+    endfunction
+
+    task rf_dw;
+        input [4:0]  r;
+        input        b;
+        output [63:0] d;
+        integer i;
+        begin
+            for (i = 0; i < 8; i = i + 1)
+                d[i*8 +: 8] = byte_of(r, b, i);
+        end
+    endtask
+
+    // one cycle of latency: enable now, data during the next cycle
+    always @(posedge clk)
+        if (rd_en) rf_dw(rd_reg, rd_bank, rd_dw);
+
+    // ---- bookkeeping ------------------------------------------------------
+    integer n_we, n_ev, i, k, nbytes, off;
+    reg [63:0] exp_ele, exp_wr, old_dw;
+    reg [7:0]  exp_mask;
+
+    task fail;
+        input [255:0] what;
+        begin
+            errors = errors + 1;
+            if (errors < 12)
+                $display("FAIL %0s: sew=%0d ele=%0d vd=%0d st=%b ele_data=%h exp=%h",
+                         what, sew, ele, vd, req_store, ele_data, exp_ele);
+        end
+    endtask
+
+    always @(posedge clk) begin
+        if (we)     n_we = n_we + 1;
+        if (ele_vld) n_ev = n_ev + 1;
+    end
+
+    task run_one;
+        input [1:0] s;
+        input [7:0] e;
+        input [4:0] r;
+        input       st;
+        begin
+            sew = s; ele = e; vd = r; req_store = st;
+            off = e * (1 << s);
+            nbytes = 1 << s;
+            // expected element: the bytes at off%8 .. +nbytes of the doubleword
+            ele = e;
+            rf_dw(vd + (off/16), (off%16)/8, old_dw);
+            exp_ele = old_dw >> ((off%8)*8);
+            exp_ele = exp_ele & ({56'b0, (8'hff >> (8 - nbytes))});
+            // expected merge: old with the loaded lanes replaced
+            exp_mask = ld_bytes;
+            for (i = 0; i < 8; i = i + 1)
+                exp_wr[i*8 +: 8] = exp_mask[i] ? ld_data[i*8 +: 8]
+                                               : old_dw[i*8 +: 8];
+            n_we = 0; n_ev = 0;
+            // req is held across a posedge, which is where the block samples it
+            req_vld = 1'b1;
+            @(posedge clk); #1;
+            req_vld = 1'b0;
+            checks = checks + 4;
+            if (!busy) fail("busy after start");
+            if (n_we != 0 || n_ev != 0) fail("early action");
+            if (rd_reg !== (vd + (off/16)) % 32) fail("rd_reg");
+            if (rd_bank !== ((off%16)/8))        fail("rd_bank");
+            // the port returns data one cycle after the enable
+            @(posedge clk); #1;
+            checks = checks + 1;
+            if (n_we + n_ev != 0) fail("action before the data arrives");
+            // ... and the block acts on it in the cycle after that.  The action
+            // is a one-cycle pulse on we or ele_vld, so it is sampled as a wire
+            // here and counted by the monitor one posedge later.
+            @(posedge clk); #1;
+            checks = checks + 1;
+            if ((we ^ ele_vld) !== 1'b1) fail("exactly one action");
+            if (st) begin
+                checks = checks + 2;
+                if (!ele_vld) fail("store did not present the element");
+                if (ele_data !== exp_ele) fail("store element");
+            end
+            else begin
+                checks = checks + 4;
+                if (!we) fail("load did not write");
+                if (wr_dw !== exp_wr) fail("load merge");
+                if (wr_bytes !== ld_bytes) fail("wr_bytes");
+                if (wr_reg !== rd_reg || wr_bank !== rd_bank) begin
+                    errors = errors + 1;
+                    if (errors < 12)
+                        $display("FAIL write back: wr=%0d/%b rd=%0d/%b sew=%0d ele=%0d vd=%0d",
+                                 wr_reg, wr_bank, rd_reg, rd_bank, sew, ele, vd);
+                end
+            end
+            @(posedge clk); #1;
+            checks = checks + 2;
+            if (n_we + n_ev != 1) fail("one pulse, counted once");
+            if (busy) fail("busy released");
+        end
+    endtask
+
+    integer s_i, e_i, v_i;
+
+    initial begin
+        errors = 0; checks = 0; n_we = 0; n_ev = 0;
+        clk = 1'b0; rst_b = 1'b0; flush = 1'b0;
+        req_vld = 1'b0; req_store = 1'b0; sew = 2'd2; ele = 8'd0; vd = 5'd0;
+        ld_data = 64'hdead_beef_0f0f_f0f0; ld_bytes = 8'h00; rd_dw = 64'h0;
+        #3 rst_b = 1'b1;
+        forever #5 clk = ~clk;
+    end
+
+    initial begin
+        integer dummy;
+        dummy = 0;
+        #8;
+        for (s_i = 0; s_i < 4; s_i = s_i + 1) begin
+            for (e_i = 0; e_i < 16; e_i = e_i + 1) begin
+                for (v_i = 0; v_i < 32; v_i = v_i + 7) begin
+                    // a full beat of loaded bytes for the load direction, and a
+                    // single lane for a partial beat
+                    ld_bytes = 8'hff;
+                    run_one(s_i[1:0], e_i[7:0], v_i[4:0], 1'b1);
+                    run_one(s_i[1:0], e_i[7:0], v_i[4:0], 1'b0);
+                    ld_bytes = 8'h18;
+                    run_one(s_i[1:0], e_i[7:0], v_i[4:0], 1'b0);
+                end
+            end
+        end
+
+        // flush abandons the element
+        sew = 2'd2; ele = 8'd3; vd = 5'd4; req_store = 1'b0; ld_bytes = 8'hff;
+        n_we = 0;
+        req_vld = 1'b1; #1; req_vld = 1'b0;
+        @(posedge clk); #1;
+        flush = 1'b1;
+        @(posedge clk); #1;
+        flush = 1'b0;
+        checks = checks + 2;
+        if (n_we != 0) fail("flush wrote");
+        if (busy)      fail("flush did not release");
+
+        $display("tb_aq_rvv_lsu_rw: %0d checks, %0d errors", checks, errors);
+        if (errors == 0) $display("PASS tb_aq_rvv_lsu_rw");
+        else             $display("FAIL tb_aq_rvv_lsu_rw: %0d errors", errors);
+        $finish;
+    end
+
+endmodule

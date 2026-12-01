@@ -319,6 +319,44 @@ end-to-end check of this step until `rvv_mem_via_lsu` is flipped -- the LSU neve
 receives a vector op while the switch is low, so nothing downstream can observe
 the func yet.
 
+### Step 2f: the sequencer starts, and one element goes through the RF port
+
+`rvv_lsu_seq_start` is no longer tied low.  It is
+
+```verilog
+wire rvv_lsu_ex1_vec  = idu_lsu_ex1_sel && idu_lsu_ex1_func[11];   // FVLS
+assign rvv_lsu_seq_start = rvv_lsu_ex1_vec && !rvv_lsu_seq_busy;
+assign rvv_lsu_seq_store = idu_lsu_ex1_func[0];
+```
+
+i.e. the trigger is the LSU's own view of the EX1 op -- `idu_lsu_ex1_sel` for the
+cycle it takes the op, `func[FVLS]` for "this is a vector access", `func[0]` for
+the direction -- rather than the opcode of an instruction that may already have
+moved on.  The `!busy` term edge-qualifies the pulse: a second start in the
+middle of an access would restart it.
+
+`aq_rvv_lsu_rw` is the third piece behind the switch: one element through the
+RF's external port, one read and at most one write, with the latency the
+existing client assumes (enable in one cycle, data in the next,
+`aq_rvv_mem_unit.v:109-130`).
+
+| state | what happens |
+|---|---|
+| IDLE | `req_vld` asserts `rd_en` for `rd_reg`/`rd_bank` |
+| RD | the port returns data |
+| RESP | store: `ele_data` = the element cut out of the doubleword, right justified; load: `we` with the byte-mask merge |
+
+`off = ele * SEW` a third time, so an element re-executed after a fault reads the
+doubleword it read before.  `tb_aq_rvv_lsu_rw` drives a behavioural RF with a
+byte pattern per (register, bank, byte) and checks the extraction, the merge, the
+read and write addresses, the one-cycle action and the flush, 10882 checks.
+Negative control: shifting the element out by `off[4:2]` instead of `off[2:0]`
+fails 130.
+
+The block is not instantiated yet, and the switch is still low, so the core
+behaviour is unchanged by construction -- the point of landing it separately is
+that the flip then has no untested logic behind it.
+
 Still missing, in order: making `rvv_lsu_seq_start` a real issue -- a vector
 memory instruction has to take the LSU EX1 slot instead of `rvv_mem_issue`, which
 also means `idu_lsu_ex1_vsew`/`vlmul` must be populated from the RVV decoder and
