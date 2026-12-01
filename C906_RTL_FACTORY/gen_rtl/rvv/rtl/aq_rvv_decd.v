@@ -1053,6 +1053,7 @@ always @(*) begin
     C_LOAD: begin
         dstv_r  = 1'b1;
         src1_r  = 1'b1;            // rs1 base address
+        src0_r  = 1'b1;            // ... and it is the src0 operand, see below
         if (mop == 2'b01 || mop == 2'b11) srcv0_r = 1'b1;  // vs2 offset
         if (mop == 2'b10)                 src0_r  = 1'b1;  // rs2 stride
         srcvm_r = (!vm) && !f_whole_r && !f_maskmem_r;
@@ -1061,6 +1062,7 @@ always @(*) begin
         srcv1_r     = 1'b1;
         srcv1_reg_r = inst[11:7];  // vs3 store data
         src1_r      = 1'b1;
+        src0_r      = 1'b1;        // rs1 base address, as for C_LOAD
         if (mop == 2'b01 || mop == 2'b11) srcv0_r = 1'b1;
         if (mop == 2'b10)                 src0_r  = 1'b1;
         srcvm_r = (!vm) && !f_whole_r && !f_maskmem_r;

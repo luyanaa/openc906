@@ -618,7 +618,15 @@ assign decd_src0_reg[4:0] =
          | {5{decd_inst_src0_reg_16bit_3}} & {2'd1, x_inst[9:7]}
          | {5{decd_inst_src0_reg_r2}}      & 5'd2;
 //output
-assign x_decd_src0_reg[5:0] = decd_inst_vec ? {1'b0,x_inst[24:20]} : {1'b0,decd_src0_reg[4:0]};
+// A vector access is an address, not an ALU operand: rs1 is its base, exactly as
+// for a scalar load, and that is the operand the AG adds the beat offset to
+// (aq_lsu_ag.v:1301, ag_addr = ag_pipe_src0_data + ag_pipe_addr_offset).  Only a
+// vector *arithmetic* op puts something else here -- vs2, which aq_rvv_decd.v:1055
+// also uses as the stride register for the strided form.
+assign x_decd_src0_reg[5:0] = decd_inst_vec
+                              ? (vec_lsu_sel ? {1'b0,x_inst[19:15]}
+                                             : {1'b0,x_inst[24:20]})
+                              : {1'b0,decd_src0_reg[4:0]};
 
 //----------------------------------------------------------
 //                  Source 1 Register Index

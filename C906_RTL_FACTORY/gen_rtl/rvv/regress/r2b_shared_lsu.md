@@ -782,11 +782,28 @@ decoder knows that the field it calls the offset is rs1.  `ag_create_offset`
 mop[0], i.e. strided/indexed -- but for unit-stride it takes the masked, shifted
 scalar immediate, which is meaningless for a vector op.
 
-That is the next fix, and it belongs on the IDU side, not in the AG: a vector
-access has to present rs1 as its base operand the way a scalar load does, so that
-`ag_src0_data` is the address and the immediate behind it is zero.  Fixing it in
-the AG instead (taking src1 as the base when `ag_pipe_vls`) would give a store the
-wrong operand on the next step.
+That fix belongs on the IDU side, not in the AG: a vector access has to present
+rs1 as its base operand the way a scalar load does, so that `ag_src0_data` is the
+address and the scalar offset behind it is zero.  In the RVV decoder's own model
+the base *is* on src1 (`aq_rvv_decd.v:1055`, `C_LOAD: src1_r = 1'b1 // rs1 base
+address`), but `aq_idu_id_decd.v:621` hands a vector op `inst[24:20]` -- vs2, or
+the stride register for `mop=10` -- as src0 and ignores the base entirely.  Two
+lines close it: `src0_r = 1'b1` for `C_LOAD`/`C_STORE` in `aq_rvv_decd.v`, and
+`x_decd_src0_reg = inst[19:15]` when the vector op is a load or store.
+
+With that in, `ag_src0_data` is 0x1000 and `ag_addr` is 0x1000, the AG accepts the
+access (`ag_stall` 0 on the dispatch cycle, request buffer created, `vsplit_busy`
+next cycle) and the walk enters `S_ELEM` -- which is where it now stops: the DC
+takes the request and never gives the beat back, `dc_ag_stall` held from then on.
+Two candidates to look at next, both visible in this tree:
+
+* `vsplit_up_offset` (`aq_lsu_ag.v:1591`) is still `64'b0`, so even if beat 0 came
+  back, beat 1 would be issued at the same address.  It has to be
+  `(ele_next - first_ele) * sew` as the comment above it says.
+* `ag_pipe_access_size` for a vector access is `vsplit_access_size` (2 elements x
+  4 bytes = 8 for this access) while `bytes_vld_vmask` is one element
+  (`vsew_elem_mask` = 0x0f).  The two disagree about how much of the doubleword
+  this request covers; the DC's split accounting reads both.
 
 Gates after 1 and 2, switch still 0: lint 0 errors / 238 warnings none above
 baseline, unit 71 passed, smoke RVV_R2_PASS + RVV_R3_PASS, sequencer tb 5784

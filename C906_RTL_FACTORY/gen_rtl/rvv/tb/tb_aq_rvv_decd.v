@@ -561,24 +561,24 @@ initial begin
     setv(3'd2, 3'd0, 7'd0);
     inst = memop(0, 3'd0, 1'b0, 2'b00, 1'b1, 5'd0, 5'd5, 3'b110, 5'd1);
     chk_ef("vle32.v", 0, EU_VLSU, {1'b1,3'd0,1'b0,1'b0,2'b00,3'b110,1'b0,7'b0,1'b0});
-    chk_val("vle32.v", 1,0,0,0,0, 0,0,0,0, 0,1,0,0, 1,0);
+    chk_val("vle32.v", 1,0,0,0,0, 0,0,0,0, 1,1,0,0, 1,0);
     inst = memop(0, 3'd0, 1'b1, 2'b00, 1'b1, 5'd0, 5'd5, 3'b110, 5'd1);
     chk_ef("vle32 mew=1 illegal", 1, EU_VLSU, 20'h0);
     inst = memop(0, 3'd0, 1'b0, 2'b00, 1'b0, 5'd0, 5'd5, 3'b110, 5'd1);
-    chk_val("vle32.v v0.t", 1,0,0,0,0, 0,0,0,1, 0,1,0,0, 1,0);
+    chk_val("vle32.v v0.t", 1,0,0,0,0, 0,0,0,1, 1,1,0,0, 1,0);
     inst = memop(0, 3'd0, 1'b0, 2'b10, 1'b1, 5'd7, 5'd5, 3'b110, 5'd1);
     chk_val("vlse32.v stride", 1,0,0,0,0, 0,0,0,0, 1,1,0,0, 1,0);
     inst = memop(0, 3'd0, 1'b0, 2'b01, 1'b1, 5'd7, 5'd5, 3'b110, 5'd1);
-    chk_val("vluxei32.v index", 1,0,0,0,0, 1,0,0,0, 0,1,0,0, 1,0);
+    chk_val("vluxei32.v index", 1,0,0,0,0, 1,0,0,0, 1,1,0,0, 1,0);
     inst = memop(0, 3'd0, 1'b0, 2'b00, 1'b1, 5'b10000, 5'd5, 3'b110, 5'd1);
     chk_ef("vle32ff.v", 0, EU_VLSU, {1'b1,3'd0,1'b0,1'b1,2'b00,3'b110,1'b0,7'b0,1'b0});
     if (ff !== 1'b1) begin $display("FAIL vle32ff ff"); errors=errors+1; end
     inst = memop(1, 3'd0, 1'b0, 2'b00, 1'b1, 5'd0, 5'd5, 3'b000, 5'd1);
-    chk_val("vse8.v", 0,0,0,0,0, 0,1,0,0, 0,1,0,0, 0,1);
+    chk_val("vse8.v", 0,0,0,0,0, 0,1,0,0, 1,1,0,0, 0,1);
     inst = memop(1, 3'd0, 1'b0, 2'b00, 1'b1, 5'b10000, 5'd5, 3'b000, 5'd1);
     chk_ef("vse8ff illegal", 1, EU_VLSU, 20'h0);
     inst = memop(1, 3'd0, 1'b0, 2'b00, 1'b0, 5'd0, 5'd5, 3'b000, 5'd1);
-    chk_val("vse8.v v0.t", 0,0,0,0,0, 0,1,0,1, 0,1,0,0, 0,1);
+    chk_val("vse8.v v0.t", 0,0,0,0,0, 0,1,0,1, 1,1,0,0, 0,1);
 
     //--------------------------------------------------------------
     // store data operand: its group is sized by the memory EEW
@@ -669,7 +669,7 @@ initial begin
     inst = memop(0, 3'd0, 1'b0, 2'b00, 1'b1, 5'b01011, 5'd5, 3'b000, 5'd1);
     chk_ef("vlm.v legal", 0, EU_VLSU,
           {1'b1,3'd0,1'b0,1'b0,2'b00,3'b000,1'b0,7'b0,1'b0});
-    chk_val("vlm.v legal", 1,0,0,0,0, 0,0,0,0, 0,1,0,0, 1,0);
+    chk_val("vlm.v legal", 1,0,0,0,0, 0,0,0,0, 1,1,0,0, 1,0);
 
     // EMUL below 1/8 is a reserved memory encoding (SEW=64, LMUL=1/2)
     setv(3'd3, 3'd7, 7'd0);
