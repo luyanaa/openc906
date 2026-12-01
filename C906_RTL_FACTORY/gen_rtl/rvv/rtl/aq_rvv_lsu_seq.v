@@ -127,8 +127,15 @@ module aq_rvv_lsu_seq(
         .lsu_src2_depd (), .elem_mask (st_bytes)
     );
 
-    // a store's beat may not be issued before its data exists
-    assign lsu_stall = busy && store_r && !pres_vld;
+    // Two things keep the AG from presenting a beat early.
+    //
+    // A store's beat may not be issued before its data exists (pres_vld).  And
+    // no beat of either kind may be issued in the cycle the acknowledgement
+    // pulse is high: the sequencer's ack is what installs the next beat's
+    // offset (aq_lsu_vsplit's offset_up), and an AG create in that same cycle
+    // samples the offset before it lands -- the next element is then addressed
+    // at the previous element's address, and the walk skips every other one.
+    assign lsu_stall = busy && ((store_r && !pres_vld) || seq_ack);
 
     always @(posedge rvv_clk or negedge cpurst_b) begin
         if (!cpurst_b) begin

@@ -952,13 +952,32 @@ With that, the load's whole return path works:
 and the sequencer acks eight elements (four for `vle32.v`, four for `vse32.v`),
 ending with `vsplit_last` at 18.86us.
 
-What is left is the vector *store*'s data handshake: after the last ack the DC
-sits in the same DCS -> REPLY loop with `dc_vls` 1 while the sequencer is idle,
-and `R2B dst 2000` is still all zero -- the store's beats are acked by the
-sequencer but the DC replies before the data arrives (`dc_st_reply`'s
-`!dc_wdata_vld_final` / `!dc_st_wdata_ready` terms), so nothing reaches the store
-buffer.  That is the next thing to chase, and it is the store side of the same
-"data comes later" contract the scalar path has.
+### Step 2p: the acknowledgement cycle cannot also present the next beat
+
+Tracing the walk element by element (`+RVV_DBG7`, which prints `dc_pa` and the
+AG's `vsplit_up_offset`/`ag_pipe_sew`/`vsew_elem_bytes`) showed the offsets were
+computed correctly -- `sew` 2, `vsew_elem_bytes` 4, `vsplit_up_offset` 4 then 8 --
+but the DC's accesses were 0x1000, 0x1008: the next beat was presented in the
+same cycle the acknowledgement that installs its offset was high, so the AG
+sampled `ag_pipe_addr_offset` before it landed and every other element was
+addressed at the previous element's address.  The sequencer now holds the AG off
+for that one cycle:
+
+    assign lsu_stall = busy && ((store_r && !pres_vld) || seq_ack);
+
+With that, the load walks 0x1000, 0x1004, 0x1008, 0x100c -- all four elements,
+each at its own address, each with its own LFB access.
+
+Still open, measured in the same run:
+
+* the vector store's walk reaches 0x2000 and 0x2008 but not 0x2004/0x200c, so
+  two of its four beats are still mis-addressed and `R2B dst 2000` stays zero.
+  The store's beats are taken (`vlsu_create_wdata_en`, `dc_st_wdata_ready`) but
+  the walk does not advance by one element between them.
+* the load is walked a second time afterwards (0x1000/0x1008, nine accesses
+  each), which is the DC/AG replay loop of step 2n coming back once the
+  sequencer has finished -- the instruction is not retired after the last
+  element.
 
 Two more facts from the flip attempt, both measured:
 
