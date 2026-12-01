@@ -260,21 +260,64 @@ func[1]     = signed = 0
 func[0]     = store
 ```
 
-Three decisions worth naming.  `signed` is held at 0 because RVV loads place the
-element as it is in memory; the 0.7.1 signed forms exist because that VLSU
-produced extended data for the VPU.  Fault-only-first is a property of the load,
-not a fifth access pattern -- RVV keeps `mop` unit-stride and sets `nf`/`vm`
-instead -- so `ff` decides that code before `mop` is looked at; the first version
-looked at `mop` first and the four FOF cases failed, which is the one bug this
-step produced.  Whole-register and mask forms have no 0.7.1 code, so they take
-the unit-stride one instead of inventing a code the dc cannot decode.
+Four decisions worth naming.
 
-`tb_aq_rvv_lsu_func` does not restate the encoding: it includes
-`aq_idu_cfig.h` and compares the DUT against the `FUNC_VL*`/`FUNC_VS*` macros the
-0.7.1 IDU used, for (sew x {unit, strided, indexed} x {load, store}) plus the FOF
-loads -- 155 checks on top of the FVLS/FFLS/direction/width invariants.  Two
-negative controls: holding `signed` at 1 fails 31 checks, swapping the strided
-and indexed codes fails 16.
+`signed` is held at 0 because RVV loads place the element as it is in memory; the
+0.7.1 signed forms exist because that VLSU produced extended data for the VPU.
+
+Fault-only-first, whole-register and mask forms are **not** access patterns: RVV
+keeps `mop` at unit-stride for all three and puts the distinction in `lumop`
+(10000, 01000, 01011), which is what `rvv/isa/gen_rvv_mem_sem.py:23-28` says
+outright.  So the block takes `lumop` as an input and decides those three codes
+before it looks at `mop`.
+
+The two middle `mop` codes are the other way round from the LSU's, and that is
+the bug this step produced.  RVV is 00 unit, **10 strided**, **01/11 indexed**;
+the LSU's func is 000 unit, 001 strided, 010 indexed.  The first version assumed
+RVV 01 meant strided, and `tb_aq_rvv_lsu_func` -- which did compare against the
+`FUNC_VL*` macros -- picked its case labels from the same assumption, so module
+and bench agreed and both were wrong.  The fix came from wiring it up and
+reading the family table in the oracle instead of trusting the argument names.
+
+The width comes from the vtype SEW, not from the mnemonic.  For a legal
+unit-stride access the two are the same by definition, and the pair is a reserved
+encoding otherwise, which is why `tb_aq_idu_id_decd` has to set the vtype to e8
+for its `vse8.v` case rather than leaving it at the default e32.
+
+`tb_aq_rvv_lsu_func` now has two independent ties: the 20-bit func against the
+`aq_idu_cfig.h` macros, and the family against the oracle's mop/lumop table --
+175 checks on top of the FVLS/FFLS/direction/width invariants.  Negative
+controls: `signed` held at 1 fails 35, exchanging the strided and indexed codes
+fails 18 while unit-stride keeps passing.
+
+### Step 2e: the IDU actually produces that func
+
+`aq_idu_id_decd` instantiates the mapping block next to the RVV decoder and uses
+it for the `func` field of the vector dispatch payload:
+
+```
+x_decd_func = vec_lsu_sel ? vec_lsu_func
+                          : (vec_is_vset ? vset func : vec_func);
+```
+
+`vec_lsu_sel` is `vec_lsu_load | vec_lsu_store`, both already produced by
+`aq_rvv_decd` and until now unused.  The field reaches the LSU through
+`dp_dis_int_inst_data[DIS_INT_FUNC]` -> `ex1_int_inst_data` ->
+`idu_lsu_ex1_func` -> `ag_ptw_func[FVLS]`, which is the whole chain the dc looks
+at.
+
+Narrowing the change to that field was deliberate: `DIS_VEC_FUNC` also feeds
+`aq_vidu_vid_dp_fp`, but only for the legacy FP-vector path, and that path
+already computes its store marker as `EU_VLSU && func[FUNC_STORE_SEL]`
+(`aq_vidu_vid_dp_fp.v:280`) -- which is exactly what the new encoding supplies.
+So the vector unit keeps seeing what it saw before only for FP; for a memory op
+it now sees a `func` whose store bit means the same thing.
+
+`tb_aq_idu_id_decd` asserted the old micro-op word for `vle32.v` and `vse8.v`;
+those two expectations are now `FUNC_VLWU` and `FUNC_VSB`, and they are the only
+end-to-end check of this step until `rvv_mem_via_lsu` is flipped -- the LSU never
+receives a vector op while the switch is low, so nothing downstream can observe
+the func yet.
 
 Still missing, in order: making `rvv_lsu_seq_start` a real issue -- a vector
 memory instruction has to take the LSU EX1 slot instead of `rvv_mem_issue`, which

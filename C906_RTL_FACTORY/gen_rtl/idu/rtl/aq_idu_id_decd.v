@@ -1109,9 +1109,11 @@ begin
     end
     6'h20: begin
       x_decd_eu[`EU_WIDTH-1:0]     = vec_eu[`EU_WIDTH-1:0];
-      x_decd_func[`FUNC_WIDTH-1:0] = vec_is_vset
-                                   ? (vec_vsetvl ? `FUNC_VSETVL : `FUNC_VSETVLI)
-                                   : vec_func[`FUNC_WIDTH-1:0];
+      x_decd_func[`FUNC_WIDTH-1:0] = vec_lsu_sel
+                                   ? vec_lsu_func[`FUNC_WIDTH-1:0]
+                                   : (vec_is_vset
+                                      ? (vec_vsetvl ? `FUNC_VSETVL : `FUNC_VSETVLI)
+                                      : vec_func[`FUNC_WIDTH-1:0]);
       x_decd_dst0_vld              = vec_dst0_vld;
       x_decd_dst1_vld              = 1'b0;
       x_decd_dstf_vld              = vec_dstf_vld;
@@ -3660,6 +3662,26 @@ end
 // vtype and stay legal when vill=1.  While misa.V is hardwired 0 the
 // IDU still traps every vector opcode (RVV_MISA_V_EN is the cut-over).
 // mstatus.VS=Off traps all vector instructions, including vset*.
+// The LSU does not take our micro-op word: it decides that an EX1 op is a
+// vector access from two bits of the 0.7.1 func encoding
+// (aq_lsu_dc.v:1436-1475, FVLS=11, FFLS=10), and that decision is what turns on
+// per-element byte enables, the store-data port and the absence of a GPR
+// writeback.  aq_rvv_lsu_func maps (sew, mop, store, ff) onto that encoding; it
+// is used below for the func field of a vector load/store and for nothing else.
+wire [19:0] vec_lsu_func;
+wire        vec_lsu_sel;
+
+aq_rvv_lsu_func u_aq_rvv_lsu_func (
+    .sew   (x_vsew[1:0]),
+    .mop   (vec_mop[1:0]),
+    .lumop (vec_lumop[4:0]),
+    .store (vec_lsu_store),
+    .ff    (vec_ff),
+    .func  (vec_lsu_func)
+);
+
+assign vec_lsu_sel = vec_lsu_load | vec_lsu_store;
+
 aq_rvv_decd u_aq_rvv_decd (
     .inst         (x_inst[31:0]),
     .rvv_vill     (cp0_idu_vill),

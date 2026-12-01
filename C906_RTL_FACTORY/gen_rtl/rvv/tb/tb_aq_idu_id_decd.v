@@ -124,8 +124,10 @@ initial begin
 
     // vle32.v: vector load, base in src1, destination in dstv
     inst = 32'h02056087;
-    check("vle32.v trap", 1, `EU_VLSU,
-          {1'b1,3'd0,1'b0,1'b0,2'b00,3'b110,1'b0,7'b0,1'b0});
+    // The func field for a vector access is the LSU's 0.7.1 encoding with FVLS
+    // set (aq_lsu_dc.v:1436 reads that bit to decide it is a vector access at
+    // all), not our micro-op word.  e32 unit-stride load is FUNC_VLWU.
+    check("vle32.v trap", 1, `EU_VLSU, `FUNC_VLWU);
     #1;
     if ({`F_DSTV,`F_SRC1,`F_SRCV0} !== 3'b110 || `F_DSTVR !== 5'd1 ||
         `F_SRC1R !== 6'd10) begin
@@ -134,10 +136,12 @@ initial begin
         errors = errors + 1;
     end
 
-    // vse8.v: store data is vs3 at inst[11:7]
+    // vse8.v: store data is vs3 at inst[11:7].  The func width is the vtype
+    // SEW -- for a legal unit-stride access that is the instruction's own EEW,
+    // so the vtype has to be e8 here or the pair is a reserved encoding.
     inst = 32'h020500a7;
-    check("vse8.v trap", 1, `EU_VLSU,
-          {1'b1,3'd0,1'b0,1'b0,2'b00,3'b000,1'b0,7'b0,1'b1});
+    vsew = 3'd0;
+    check("vse8.v trap", 1, `EU_VLSU, `FUNC_VSB);
     #1;
     if (`F_DSTV !== 1'b0 || `F_SRCV1 !== 1'b1 || `F_SRCV1R !== 5'd1) begin
         $display("FAIL vse8 fields: dv=%b s1=%b s1r=%0d", `F_DSTV,`F_SRCV1,`F_SRCV1R);
