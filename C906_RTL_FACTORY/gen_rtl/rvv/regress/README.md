@@ -1324,6 +1324,13 @@ so one expression covers e8..e64 and a partially valid beat from a fault or a
 misaligned base.  `tb_aq_rvv_lsu_merge` pins it over (sew x ele 0..127 x vd);
 see `r2b_shared_lsu.md`.
 
+`aq_rvv_lsu_func` is the gate the other two cannot work without: the LSU treats
+an EX1 op as a vector access only when `func[FVLS]` is set (`aq_lsu_dc.v:1436`,
+`:1475`), and that bit selects the per-element byte enables, the store-data port
+and the absence of a GPR writeback.  The block maps RVV 1.0 onto the 0.7.1
+`FUNC_VL*`/`FUNC_VS*` encoding that is still in `aq_idu_cfig.h`, and its
+testbench checks it against those macros rather than against a restatement.
+
 ### vxsat records committed saturations only, and vssra does not saturate
 
 Two corrections, both of which only appear if the flag is cleared before each

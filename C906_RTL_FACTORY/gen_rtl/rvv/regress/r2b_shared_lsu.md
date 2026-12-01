@@ -229,6 +229,53 @@ Negative control: taking the bank from `ele[1]` instead of from the byte offset
 (the natural mistake, and the one that only shows up for e32 and wider) fails
 4224 checks.
 
+### Step 2d: the LSU's own word for "this is a vector access"
+
+Handing the instruction to the LSU is not enough, and this is where forcing
+`rvv_mem_via_lsu` on without more failed: everything the LSU does differently for
+a vector access is gated on two bits of the EX1 `func` payload.
+
+```
+parameter FFLS = 10;  parameter FVLS = 11;      (aq_lsu_dc.v:1436)
+dc_vls      <= ag_ptw_func[FVLS];                (:1457)
+dc_fls      <= ag_ptw_func[FFLS];
+dc_vfls      = dc_vls | dc_fls;                  (:1475)
+```
+
+`dc_vfls` is what selects the per-element byte enables, the store-data port, the
+absence of a GPR writeback (`dc_data_vld` excludes `dc_vfls`, `:2220`) and the
+`lsu_vlsu_*` outputs.  A vector instruction whose func lacks FVLS is serviced as
+one wide scalar access, which is exactly the `out0=0 out1=0` RVV_R2 reported.
+
+The 0.7.1 encoder for those funcs is still in the tree, per width, per access
+pattern and per direction (`aq_idu_cfig.h:534-575`), so `aq_rvv_lsu_func` maps
+RVV 1.0 onto it rather than inventing a second convention:
+
+```
+func[14:12] = mop  000 unit, 001 strided, 010 indexed, 100 fault-only-first
+func[11]    = FVLS = 1
+func[10]    = FFLS = 0
+func[3:2]   = width = sew (B H W E)
+func[1]     = signed = 0
+func[0]     = store
+```
+
+Three decisions worth naming.  `signed` is held at 0 because RVV loads place the
+element as it is in memory; the 0.7.1 signed forms exist because that VLSU
+produced extended data for the VPU.  Fault-only-first is a property of the load,
+not a fifth access pattern -- RVV keeps `mop` unit-stride and sets `nf`/`vm`
+instead -- so `ff` decides that code before `mop` is looked at; the first version
+looked at `mop` first and the four FOF cases failed, which is the one bug this
+step produced.  Whole-register and mask forms have no 0.7.1 code, so they take
+the unit-stride one instead of inventing a code the dc cannot decode.
+
+`tb_aq_rvv_lsu_func` does not restate the encoding: it includes
+`aq_idu_cfig.h` and compares the DUT against the `FUNC_VL*`/`FUNC_VS*` macros the
+0.7.1 IDU used, for (sew x {unit, strided, indexed} x {load, store}) plus the FOF
+loads -- 155 checks on top of the FVLS/FFLS/direction/width invariants.  Two
+negative controls: holding `signed` at 1 fails 31 checks, swapping the strided
+and indexed codes fails 16.
+
 Still missing, in order: making `rvv_lsu_seq_start` a real issue -- a vector
 memory instruction has to take the LSU EX1 slot instead of `rvv_mem_issue`, which
 also means `idu_lsu_ex1_vsew`/`vlmul` must be populated from the RVV decoder and
