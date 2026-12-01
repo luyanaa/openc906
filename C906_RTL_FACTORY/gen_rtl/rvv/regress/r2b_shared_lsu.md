@@ -862,14 +862,83 @@ as stores do (`ag_dc_bytes_vld` used to have an `ag_pipe_inst_st` qualifier), an
 `vsplit_up_offset` no longer has a second constant driver overriding the
 sequencer's next-beat offset.
 
+### Step 2n: the store buffer leaked the last store, and that was the blocker
+
+The "store after a scalar load never lands" symptom of step 2m was not a load
+problem and not a vector problem.  It is the store buffer's write-combining
+state:
+
+    aq_lsu_stb_entry  STB_IDLE -> (create, ca & !lock) -> STB_MERGE -> STB_WBUS
+
+A cacheable store parks in `STB_MERGE` and leaves it only on
+`stb_merge_finish_x | bytes_vld_allone`, that is, when a partner store to the
+other half of the same 128-bit line arrives, or when the buffer is drained from
+outside (a `fence`/`sync`, an `icc` sync, a load that hits the buffer, or the
+buffer becoming full).  `stb_pop_merge_finish = stb_one_entry_left | stb_full`,
+and `stb_one_entry_left` was written as
+
+    assign stb_one_entry_left = stb_create_ptr[1:0] == stb_pop_ptr[1:0];
+
+which is true when the buffer is *empty* or *full*, not when one entry is left.
+A store that is alone in the buffer therefore never sees a finish signal, never
+sets `stb_entry_biu_req`, and is never presented on the bus.  Nothing downstream
+can notice: the entry is valid, `lsu_rtu_no_op` is 1, the instruction has long
+since retired.
+
+Measured, before the fix, with the opt-in traces (`+RVV_DBG4`, `+RVV_DBG5`), on a
+program with no vector access at all:
+
+    11475000  entry0 = STB_WBUS, AW 0x1000 out            # first store
+    11995000  dc_stb_req=1, entry1 created                # second store
+    12005000  entry1 = STB_MERGE, e1pa=3000, e1bv=f, and then nothing, forever
+              cptr=2 pptr=1 one=0 full=0 popfin=0 mfin=0  # <- the missing finish
+
+`RTL_MEM` at 0x1000 held 0x77, at 0x3000 held 0.  A second program with two
+back-to-back stores and no load lost *both* stores; a third with a `fence` after
+the last store also lost it, because the fence completes on
+`lfb_xx_idle & icc_xx_idle & stb_xx_idle & vb_xx_idle` (aq_lsu_top.v:2339), which
+does not include the AG -- the fence is acknowledged one cycle *before* the store
+reaches the DC, so it drains a buffer that does not contain the store yet.  That
+ordering hole (`lsu_cp0_fence_ack` ignoring `ag_xx_no_op`/`dc_xx_no_op`) is still
+open and is recorded here rather than fixed: with the drain fixed below, the
+acceptance program no longer depends on it.
+
+The fix releases the oldest entry as soon as no other valid entry can be its
+128-bit partner, which is the condition the wait was for:
+
+    wire [DEPTH-1:0] stb_merge_partner = stb_entry_vld & ~stb_pop_sel &
+        {entry3_pa[39:4] == pop_pa[39:4], ... entry0_pa[39:4] == pop_pa[39:4]};
+    assign stb_one_entry_left = stb_entry_vld[stb_pop_ptr] & ~(|stb_merge_partner);
+
+All three probe programs then write both addresses (`0x77` at 0x1000, `0x5a5a` at
+0x3000), including the two-store and fence variants that previously lost
+everything, and the R2b acceptance program's four scalar stores land
+(`src 1000: 11 22 33 44`).
+
 #### Still missing before the switch can go on
 
 The element/address agreement (2h), the replay entry and throttle (2i), the
 read/merge split (2j), the store handshake (2k), the launch cycle (2l-1), the
-grant direction (2l-2), the IDU's operand slots (2l-3) and the per-request
-granularity (2m) are closed.  What is left is not in the vector path at all: a
-store that follows a scalar load never reaches the store buffer in the smart_run
-SoC testbench, so no acceptance program can run until that is fixed.  Then `idu_lsu_ex1_vsew`/`vlmul`, which still come from the 0.7.1
+grant direction (2l-2), the IDU's operand slots (2l-3), the per-request
+granularity (2m) and the store-buffer drain (2n) are closed.
+
+With the switch on, the vector load now reaches the DC and the DC accepts it
+(`dc_cur_state` DCS, `dc_vls` 1, `ag_pipe_vls` 1, `vsplit_busy` 1), then the DC
+oscillates DCS -> REPLY -> DCS while `lsu_vlsu_data_vld` never rises and
+`vsplit_last` never rises, so the sequencer sits in `S_ELEM` and the element
+never comes back.  That is the next thing to chase: the load's return path from
+the LFB to the AG's vector-side data valid, not the request path.
+
+Two more facts from the flip attempt, both measured:
+
+* R2 and R3 fail with the switch on (`RVV_R2_FAIL out0=0`, `RVV_R3_FAIL beat=0
+  got=0`).  Their operands are preloaded into the private `RVV_MEM` by the
+  testbench, and a vector load with the switch on reads system memory instead.
+  They have to be ported to seed their data with scalar stores into `RTL_MEM`
+  before the switch can stay on; the switch is back at 0 so the tree is green.
+* `idu_lsu_ex1_vsew`/`vlmul` still come from the 0.7.1 `cp0_idu_vsew[1:0]` view
+  instead of from the RVV decoder, so the walker's element size and the AG's are
+  fed from two different places.  Then `idu_lsu_ex1_vsew`/`vlmul`, which still come from the 0.7.1
 `cp0_idu_vsew[1:0]` view instead of from the RVV decoder -- the walker's element
 size and the AG's are then fed from two different places.  After the flip: mask
 and tail, `vstart` on a restart, and the acceptance program.

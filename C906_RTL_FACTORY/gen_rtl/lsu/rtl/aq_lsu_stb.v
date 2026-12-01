@@ -575,7 +575,25 @@ assign stb_pop_merge_finish = stb_one_entry_left | stb_full;
 assign stb_merge_finish[DEPTH-1:0] = {DEPTH{stb_all_merge_finish}} |
                                      {DEPTH{stb_pop_merge_finish}} & stb_pop_sel[DEPTH-1:0];
 
-assign stb_one_entry_left = stb_create_ptr[1:0] == stb_pop_ptr[1:0];
+// A cacheable store parks in STB_MERGE and waits for the store to the other
+// half of its 128-bit line, so that the pair leaves as one bus write.  When no
+// entry in the buffer can be that partner -- the common case at the end of a
+// program, where the last store has nothing behind it -- the wait never ends
+// and the store never reaches memory.  The oldest entry is released as soon as
+// it has no partner left.
+wire [PADDR-1:0] stb_pop_pa = ({PADDR{stb_pop_sel[0]}} & stb_entry0_pa[PADDR-1:0]) |
+                              ({PADDR{stb_pop_sel[1]}} & stb_entry1_pa[PADDR-1:0]) |
+                              ({PADDR{stb_pop_sel[2]}} & stb_entry2_pa[PADDR-1:0]) |
+                              ({PADDR{stb_pop_sel[3]}} & stb_entry3_pa[PADDR-1:0]);
+
+wire [DEPTH-1:0] stb_merge_partner =
+    stb_entry_vld[DEPTH-1:0] & ~stb_pop_sel[DEPTH-1:0] &
+    {(stb_entry3_pa[PADDR-1:4] == stb_pop_pa[PADDR-1:4]),
+     (stb_entry2_pa[PADDR-1:4] == stb_pop_pa[PADDR-1:4]),
+     (stb_entry1_pa[PADDR-1:4] == stb_pop_pa[PADDR-1:4]),
+     (stb_entry0_pa[PADDR-1:4] == stb_pop_pa[PADDR-1:4])};
+
+assign stb_one_entry_left = stb_entry_vld[stb_pop_ptr[1:0]] & ~(|stb_merge_partner);
 assign stb_full           = stb_entry_vld[stb_create_ptr[1:0]]; 
 
 assign stb_xx_idle = ~(|stb_entry_vld[DEPTH-1:0]) & merge_cur_idle & burst_cur_idle;
