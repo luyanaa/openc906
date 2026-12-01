@@ -55,6 +55,10 @@ module aq_rvv_lsu_beat(
     input      [63:0] ld_data,
     input      [7:0]  ld_bytes,
     input             ld_vld,
+    // the AG took the store data off the port (aq_lsu_dc.v:1521 vlsu_create_wdata_en
+    // is the same condition).  A store is not finished until this comes back: the
+    // data is presented and then taken, not presented and hoped for.
+    input             st_ack,
     // one element is through the RF port: the AG handshake acknowledges with it
     output            ele_ack,
     // hold the AG's next beat off: the walker is between beats and cannot take
@@ -78,6 +82,16 @@ module aq_rvv_lsu_beat(
     wire        rw_busy;
     wire [63:0] rw_ele_data;
     wire        rw_ele_vld;
+    wire        rw_done;
+
+    // ---- store data presentation ------------------------------------------
+    // rw's ele_vld is one cycle wide, which is the wrong shape for a port the AG
+    // reads when it feels like it: the element is latched here and held until the
+    // AG takes it, so the handshake is "presented, then taken" rather than
+    // "presented for one cycle and lost if the AG was not looking".
+    reg  [63:0] pres_data;
+    reg         pres_vld;
+    wire [63:0] wd_data = pres_vld ? pres_data : rw_ele_data;
 
     aq_rvv_lsu_rw u_rw (
         .rvv_clk (rvv_clk), .cpurst_b (cpurst_b), .flush (flush),
@@ -88,19 +102,42 @@ module aq_rvv_lsu_beat(
         .we (we), .wr_reg (wr_reg), .wr_bank (wr_bank),
         .wr_dw (wr_dw), .wr_bytes (wr_bytes),
         .ele_data (rw_ele_data), .ele_vld (rw_ele_vld),
-        .busy (rw_busy), .done (ele_ack)
+        .busy (rw_busy), .done (rw_done)
     );
 
     // ---- store-data port --------------------------------------------------
     aq_rvv_lsu_wdata u_wdata (
-        .sew (sew_r), .ele (ele), .ele_data (rw_ele_data),
-        .ele_vld (rw_ele_vld), .src2_reg (vd_r), .src2_depd (1'b0),
+        .sew (sew_r), .ele (ele), .ele_data (wd_data),
+        .ele_vld (pres_vld), .src2_reg (vd_r), .src2_depd (1'b0),
         .lsu_data_vld (st_vld), .lsu_wdata (st_wdata),
         .lsu_data_shift (st_shift), .lsu_src2_reg (st_reg),
         .lsu_src2_depd (), .elem_mask (st_bytes)
     );
 
     assign busy = (state != S_IDLE);
+
+    // The element is finished when its data has been taken (store) or merged
+    // (load).  Acking a store on rw_done would advance the AG's element offset
+    // before the store had happened at all.
+    assign ele_ack = store_r ? st_ack : rw_done;
+
+    always @(posedge rvv_clk or negedge cpurst_b)
+    begin
+        if (!cpurst_b) begin
+            pres_vld  <= 1'b0;
+            pres_data <= 64'b0;
+        end
+        else if (flush) begin
+            pres_vld  <= 1'b0;
+        end
+        else if (rw_ele_vld) begin
+            pres_vld  <= 1'b1;
+            pres_data <= rw_ele_data;
+        end
+        else if (st_ack) begin
+            pres_vld  <= 1'b0;
+        end
+    end
 
     // The AG runs one beat per cycle out of its request-buffer entry
     // (aq_lsu_ag.v:997 for the valid, :1074 for the offset), and this is the
@@ -113,7 +150,7 @@ module aq_rvv_lsu_beat(
     // -- the read and the beat are independent, and holding the AG off until the
     // read finished would wait for data that the read is not allowed to block.
     // An earlier version throttled both and deadlocked every load here.
-    assign lsu_stall = busy && store_r && (state != S_PUSH);
+    assign lsu_stall = busy && store_r && !pres_vld;
 
     always @(posedge rvv_clk or negedge cpurst_b)
     begin
@@ -145,7 +182,12 @@ module aq_rvv_lsu_beat(
             S_REQ:  state <= S_WAIT;
             S_WAIT: if (!rw_busy) state <= S_PUSH;
             S_PUSH: begin
-                if (ele + 8'd1 >= vl_r) begin
+                // A store is not done until the AG took the data; a load is done
+                // when its merge landed, which is what ended rw.
+                if (store_r && !st_ack) begin
+                    state <= S_PUSH;
+                end
+                else if (ele + 8'd1 >= vl_r) begin
                     done  <= 1'b1;
                     state <= S_IDLE;
                 end

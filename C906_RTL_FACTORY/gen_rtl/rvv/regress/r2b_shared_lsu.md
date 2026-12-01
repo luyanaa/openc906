@@ -646,15 +646,47 @@ read and its beat are independent.  `tb_aq_rvv_lsu_beat` checks both directions
 (129 checks); the negative control that throttles loads fails with `load throttled
 the AG for 16 cycles`.
 
+### Step 2k: a store is presented, then taken
+
+Step 2j left the store presenting its element for one cycle out of `S_PUSH` with
+nothing coming back.  One cycle is the wrong shape for a port the AG reads when it
+gets to it, and the acknowledgement was in the wrong place too: `ele_ack` was
+`rw_done`, which for a store fires when the element has been *cut out of the
+register*, before any store has happened -- so the AG's element offset advanced
+while the store had not.  Two separate bugs that look like one.
+
+Both are closed:
+
+```
+pres_vld/pres_data   rw's one-cycle element is latched and held
+st_vld               = pres_vld            (held until taken)
+lsu_stall            = busy && store_r && !pres_vld
+ele_ack              = store_r ? st_ack : rw_done
+S_PUSH               waits for st_ack when storing
+```
+
+`st_ack` is `lsu_vlsu_dc_create_vld` from the dc, which is the same condition as
+`vlsu_create_wdata_en` (`aq_lsu_dc.v:1521`) -- the cycle the LSU actually built the
+store data from the vector side.  So the throttle now releases exactly when the
+data exists, and the element is acknowledged exactly when it was taken.
+
+`tb_aq_rvv_lsu_beat` drives `st_ack` the way the AG does -- one cycle after the
+data appears -- and checks three things it could not check before: the data is
+presented for two cycles per element (presented, then taken), never for one, and
+never at all on a load; and a store element is never acknowledged in a cycle where
+it was not presented.  145 checks, up from 129.  Negative controls: presenting from
+`rw_ele_vld` (a one-cycle pulse, the old shape) fails with `store data presented
+for 4 cycles over 4 elements (want 8)`; never releasing the presentation fails the
+throttle, the presentation count and the pulse count.
+
 #### Still missing before the switch can go on
 
-The element/address agreement (2h), the replay entry and throttle (2i) and the
-read/merge split (2j) are closed.  What is left: a store still presents its
-element for a single cycle from `S_PUSH` with nothing coming back that says the AG
-took it -- `lsu_vlsu_dc_create_vld` is the signal, and it is not wired into the
-walker yet -- and `idu_lsu_ex1_vsew`/`vlmul` still come from the 0.7.1
-`cp0_idu_vsew[1:0]` view instead of from the RVV decoder.  Then mask/tail/vstart,
-and the acceptance program with the switch on.
+The element/address agreement (2h), the replay entry and throttle (2i), the
+read/merge split (2j) and the store handshake (2k) are closed.  What is left
+before the flip is `idu_lsu_ex1_vsew`/`vlmul`, which still come from the 0.7.1
+`cp0_idu_vsew[1:0]` view instead of from the RVV decoder -- the walker's element
+size and the AG's are then fed from two different places.  After the flip: mask
+and tail, `vstart` on a restart, and the acceptance program.
 
 ## First slice (R2b-1 / R2b-2)
 

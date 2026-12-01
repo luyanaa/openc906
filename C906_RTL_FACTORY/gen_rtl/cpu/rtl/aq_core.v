@@ -2779,6 +2779,7 @@ aq_rvv_lsu_beat x_aq_rvv_lsu_beat (
     .ld_bytes             (lsu_vlsu_bytes_vld     ),
     .ld_vld               (lsu_vlsu_data_vld      ),
     .ele_ack              (rvv_beat_ele_ack       ),
+    .st_ack               (lsu_vlsu_dc_create_vld ),
     .lsu_stall            (rvv_beat_stall         ),
     .busy                 (rvv_beat_busy          ),
     .done                 (rvv_beat_done          )
