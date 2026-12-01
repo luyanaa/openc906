@@ -679,6 +679,55 @@ it was not presented.  145 checks, up from 129.  Negative controls: presenting f
 for 4 cycles over 4 elements (want 8)`; never releasing the presentation fails the
 throttle, the presentation count and the pulse count.
 
+### Decision: one element walker, in the sequencer
+
+Three attempts to close the loop all failed in the same place, and the place is
+the same every time: `aq_rvv_lsu_seq` and `aq_rvv_lsu_beat` each implement a walk
+over the elements of one vector access.  Whichever one is authoritative, the
+other still counts, so the two disagree about
+
+* who owns the element index (the AG's offset advances on an ack the walker
+  produces, the walker advances on data the AG produces);
+* how many acks one beat deserves (the AG re-issues a beat until it is
+  acknowledged, so a second counter works that beat twice);
+* when an instruction is finished (the walker's `done` is per element, the
+  instruction's is per access).
+
+The evidence, from the switch-on trace at `2a9b11f` and after:
+
+```
+[W4]  vl=4 upval=0 vstart=0 beat_busy=1 stall=1 ack=0 ld_vld=0   the sequencer's
+[W19] vl=4 upval=0 vstart=0 beat_busy=1 stall=1 ack=1 ld_vld=0   index never moves
+```
+
+`vl_upval` is `vstart + ele`, so `ele` never advanced for the whole access while
+the walker's own acks were pulsing.
+
+**The sequencer is the one that stays.**  It already has the interface a single
+walker needs -- `st_ele`, `ld_ele`, `st_req`, `ld_we`, `ld_data`, `ld_bytes`,
+`vl_upval` -- and it is the block that has to know `vstart`, `vl` and the fault
+resume point anyway.  `aq_rvv_lsu_beat.v` goes away, and with it the second
+counter, the second ack source and the `ele_abs` export that existed only to keep
+them in step.
+
+What moves into `aq_rvv_lsu_seq`:
+
+| piece | where it goes |
+|---|---|
+| the element pipeline (RF read, cut out for a store, merge for a load) | inline, the `aq_rvv_lsu_rw` instance it already describes by contract |
+| the store-data presentation and its one-taken-per-element handshake | inline, driving `aq_rvv_lsu_wdata` and `lsu_vlsu_dc_create_vld` |
+| the element index | stays, it is already there |
+| the AG handshake (`vlsu_vs_start` / `vs_ack` / `vs_stall`, beat boundaries) | stays |
+
+The one property to assert in the merged block, and it is the one both attempts
+failed: for `(sew, vl, vstart)`, the elements it works are exactly
+`vstart .. vl-1`, each once, and the number of AG acks equals the number of
+beats, not the number of elements.
+
+`aq_rvv_lsu_rw` and `aq_rvv_lsu_wdata` stay as they are: they are per element by
+construction and each is separately tested (`tb_aq_rvv_lsu_rw` 11536 checks,
+`tb_aq_rvv_lsu_wdata` 950).
+
 #### Still missing before the switch can go on
 
 The element/address agreement (2h), the replay entry and throttle (2i), the
