@@ -728,11 +728,78 @@ beats, not the number of elements.
 construction and each is separately tested (`tb_aq_rvv_lsu_rw` 11536 checks,
 `tb_aq_rvv_lsu_wdata` 950).
 
+### Step 2l: the first flip attempt, and three things it found
+
+The switch went to 1 for the first time and the acceptance program
+(`smart_run/tests/cases/ISA/ISA_VECTOR/RVV_R2b`) was run.  It does not pass yet,
+but it is no longer a guess about what is wrong: the trace pins three separate
+defects, two of which are now fixed.
+
+The case is worth describing first, because it is also the negative control.  The
+program stores 0x11/0x22/0x33/0x44 with four scalar `sw`, reads them with
+`vle32.v`, does `vadd.vi 1`, writes with `vse32.v`, and then *checks with four
+scalar `lw`*, only storing a signature word if every compare passed.  With the
+switch at 0 the vector side still writes its private RAM, so the `lw`s read zero
+and the program deliberately fails.  With the switch at 1 it must pass.  Nothing
+in the test can be satisfied by the vector unit agreeing with itself.
+
+**1. The launch pulse was one cycle late (fixed).**  The AG captures an
+instruction into its replay buffer on the cycle `vlsu_vs_start` is high and
+addresses every later beat out of that buffer
+(`aq_lsu_ag.v:830`, `:919`, `:1073`, `:1077`).  `aq_rvv_lsu_seq` was registering
+`seq_start` inside `S_IDLE`, so the capture happened one cycle after the IDU had
+moved on and `ag_src0_data`/`ag_create_offset` came back as zero -- every beat
+addressed at 0, the DTLB never resolved, and the AG stalled forever with
+`ag_req_buffer_vld` held, which in turn held `lsu_idu_full` at 1.  `seq_start` is
+now combinational in the cycle `start` is high.  `tb_aq_rvv_lsu_seq` checks it on
+every launch, and the negative control (tying `seq_start` low) gives 416 errors
+of 5784 checks.
+
+**2. The store-data acknowledgement was the wrong signal (fixed).**  The
+sequencer waited for `lsu_vlsu_dc_create_vld`, which is
+`dc_inst_vld & dc_vls & dc_ld_inst` (`aq_lsu_dc.v:1611`) -- it says a vector
+*load* is in the DC and never asserts for a store.  The 0.7.1 contract is:
+
+| signal | direction | meaning |
+|---|---|---|
+| `vlsu_lsu_data_vld`/`wdata`/`src2_reg` | VLSU -> LSU | store data is presented |
+| `lsu_vlsu_data_grant` | LSU -> VLSU | that data has been taken (`dc_data_grant`, `:1605`) |
+| `lsu_vlsu_data_vld`/`data`/`bytes_vld` | LSU -> VLSU | load data comes back |
+| `lsu_vlsu_dc_create_vld` | LSU -> VLSU | a vector load is in DC, with its sew/nf/split info |
+
+So `st_ack` is `lsu_vlsu_data_grant`.  The sequencer also had an output named
+`lsu_data_grant` driving a net that went nowhere; it is deleted -- the grant is
+the LSU's to give, not ours to invent.
+
+**3. The base address never reaches the LSU (open).**  With 1 and 2 in, the trace
+shows the AG receiving `ag_src0_data = 0` and `ag_src1_data = 0x1000` for
+`vle32.v v8,(a0)` -- the base register's *value* arrives in the **src1** slot and
+src0 is zero, so `ag_addr = src0 + offset` is still 0.  The opcode of a vector
+load/store is `0000111`/`0100111`, which is LOAD-FP/STORE-FP in the base ISA, so
+the IDU decodes it as an FP load with `EU_VEC_SEL` also set, and only the RVV
+decoder knows that the field it calls the offset is rs1.  `ag_create_offset`
+(`aq_lsu_ag.v:1298`) takes src1 raw for `func[11] && func[12]` -- FVLS and
+mop[0], i.e. strided/indexed -- but for unit-stride it takes the masked, shifted
+scalar immediate, which is meaningless for a vector op.
+
+That is the next fix, and it belongs on the IDU side, not in the AG: a vector
+access has to present rs1 as its base operand the way a scalar load does, so that
+`ag_src0_data` is the address and the immediate behind it is zero.  Fixing it in
+the AG instead (taking src1 as the base when `ag_pipe_vls`) would give a store the
+wrong operand on the next step.
+
+Gates after 1 and 2, switch still 0: lint 0 errors / 238 warnings none above
+baseline, unit 71 passed, smoke RVV_R2_PASS + RVV_R3_PASS, sequencer tb 5784
+checks.  `run_core_smoke.sh` runs R2 and R3 by default; the R2b case is opt-in
+with `RVV_CASES=RVV_R2b` until the switch can stay at 1.
+
 #### Still missing before the switch can go on
 
 The element/address agreement (2h), the replay entry and throttle (2i), the
-read/merge split (2j) and the store handshake (2k) are closed.  What is left
-before the flip is `idu_lsu_ex1_vsew`/`vlmul`, which still come from the 0.7.1
+read/merge split (2j), the store handshake (2k), the launch cycle (2l-1) and the
+grant direction (2l-2) are closed.  What is left is the IDU's operand slots for a
+vector access (2l-3): until the base arrives on src0 every beat is addressed at
+zero.  Then `idu_lsu_ex1_vsew`/`vlmul`, which still come from the 0.7.1
 `cp0_idu_vsew[1:0]` view instead of from the RVV decoder -- the walker's element
 size and the AG's are then fed from two different places.  After the flip: mask
 and tail, `vstart` on a restart, and the acceptance program.

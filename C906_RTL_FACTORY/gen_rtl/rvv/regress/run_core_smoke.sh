@@ -27,10 +27,15 @@ if ! verilator --binary --timing -j "${JOBS:-8}" \
     exit 1
 fi
 cd "$WORK"
-for case_name in RVV_R2 RVV_R3; do
+# RVV_CASES lets one case be run alone while a case is being brought up;
+# the default is the whole gate.
+for case_name in ${RVV_CASES:-RVV_R2 RVV_R3}; do
     cp "$CASES/$case_name/inst.pat" "$WORK/inst.pat"
     args=()
-    if [ "$case_name" = RVV_R3 ]; then args=(+RVV_R3_SMOKE); fi
+    case "$case_name" in
+        RVV_R3)  args=(+RVV_R3_SMOKE)  ;;
+        RVV_R2b) args=(+RVV_R2B_SMOKE) ;;
+    esac
     log="$OUT/$case_name.log"
     if ! timeout 30 "$VWORK/obj_dir/Vtb" "${args[@]}" >"$log" 2>&1; then
         tail -40 "$log"

@@ -2523,7 +2523,6 @@ wire                 rvv_lsu_seq_store;
 wire [7:0]           rvv_lsu_seq_vl;
 wire [6:0]           rvv_lsu_seq_vstart;
 wire                 rvv_lsu_seq_ack;
-wire                 rvv_lsu_seq_grant;
 wire                 rvv_lsu_seq_busy;
 wire                 rvv_lsu_seq_done;
 wire                 rvv_lsu_seq_trap;
@@ -2826,7 +2825,6 @@ aq_rvv_lsu_seq x_aq_rvv_lsu_seq (
     .lsu_data             (lsu_vlsu_data       ),
     .lsu_bytes_vld        (lsu_vlsu_bytes_vld  ),
     .lsu_data_vld         (lsu_vlsu_data_vld   ),
-    .lsu_data_grant       (rvv_lsu_seq_grant   ),
     .lsu_expt_vld         (lsu_vlsu_expt_vld   ),
     .lsu_stall            (rvv_seq_stall       ),
     .rd_en                (rvv_seq_rd_en       ),
@@ -2843,7 +2841,7 @@ aq_rvv_lsu_seq x_aq_rvv_lsu_seq (
     .st_shift             (rvv_seq_st_shift    ),
     .st_reg               (rvv_seq_st_reg      ),
     .st_bytes             (rvv_seq_st_bytes    ),
-    .st_ack               (lsu_vlsu_dc_create_vld),
+    .st_ack               (lsu_vlsu_data_grant),
     .busy                 (rvv_lsu_seq_busy    ),
     .done                 (rvv_lsu_seq_done    ),
     .trap                 (rvv_lsu_seq_trap    ),

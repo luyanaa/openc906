@@ -37,14 +37,13 @@ module aq_rvv_lsu_seq(
     input      [6:0]  vstart,
     input      [4:0]  vd,
     // AG side
-    output reg        seq_start,
+    output            seq_start,
     output     [7:0]  seq_vl,
     output     [6:0]  seq_vstart,
     output reg        seq_ack,
     input      [63:0] lsu_data,
     input      [7:0]  lsu_bytes_vld,
     input             lsu_data_vld,
-    output            lsu_data_grant,
     input             lsu_expt_vld,
     output            lsu_stall,
     // RF external port
@@ -99,6 +98,13 @@ module aq_rvv_lsu_seq(
     wire       beat_end = (((rel + 8'd1) & {4'd0, (per_beat - 4'd1)}) == 8'd0)
                           || (ele + 8'd1 >= vl_r);
 
+    // The AG captures the instruction's own fields into its request buffer on the
+    // cycle this pulse is high, and plays the buffer back for every later beat.
+    // So the pulse has to be in the cycle the access is dispatched -- the cycle
+    // `start` is high -- and not one cycle later: a cycle later the IDU has moved
+    // on, the AG reads src0/offset as zero, and every beat is addressed at 0.
+    assign seq_start  = start && (state == S_IDLE) && (vl > {1'b0, vstart});
+
     assign seq_vl     = vl;
     assign seq_vstart = vstart;
     assign vl_upval   = ele;
@@ -122,10 +128,6 @@ module aq_rvv_lsu_seq(
         .busy     (rw_busy), .done (rw_done)
     );
 
-    // The AG granted the beat by presenting its data; saying so is what lets it
-    // retire the access rather than re-issue the beat.
-    assign lsu_data_grant = (state == S_ELEM) && !store_r && lsu_data_vld;
-
     // A store's element is held until the AG takes it; a load never presents.
     aq_rvv_lsu_wdata u_wdata (
         .sew (sew_r), .ele (ele),
@@ -141,19 +143,18 @@ module aq_rvv_lsu_seq(
 
     always @(posedge rvv_clk or negedge cpurst_b) begin
         if (!cpurst_b) begin
-            state <= S_IDLE; seq_start <= 1'b0; seq_ack <= 1'b0;
+            state <= S_IDLE; seq_ack <= 1'b0;
             busy <= 1'b0; done <= 1'b0; trap <= 1'b0;
             ele <= 8'd0; vl_r <= 8'd0; vs_r <= 7'd0;
             sew_r <= 2'd0; store_r <= 1'b0; vd_r <= 5'd0;
             pres_vld <= 1'b0; pres_data <= 64'b0;
         end
         else if (flush) begin
-            state <= S_IDLE; seq_start <= 1'b0; seq_ack <= 1'b0;
+            state <= S_IDLE; seq_ack <= 1'b0;
             busy <= 1'b0; done <= 1'b0; trap <= 1'b0; pres_vld <= 1'b0;
         end
         else begin
-            seq_start <= 1'b0;
-            seq_ack   <= 1'b0;
+            seq_ack <= 1'b0;
             if (lsu_expt_vld && (state != S_IDLE)) begin
                 // fault: stop where we are.  `ele` is the first element that was
                 // not completed, which is exactly the resume point, so no extra
@@ -179,7 +180,6 @@ module aq_rvv_lsu_seq(
                         // retires without a beat and never touches memory
                         if (vl > {1'b0, vstart}) begin
                             busy      <= 1'b1;
-                            seq_start <= 1'b1;
                             state     <= S_REQ;
                         end
                         else begin

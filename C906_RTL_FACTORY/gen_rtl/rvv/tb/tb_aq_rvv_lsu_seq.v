@@ -25,7 +25,6 @@ module tb_aq_rvv_lsu_seq;
     reg [63:0] lsu_data;
     reg [7:0] lsu_bytes_vld;
     reg lsu_data_vld;
-    wire lsu_data_grant;
     reg lsu_expt_vld;
     wire lsu_stall;
     wire rd_en, rd_bank, we, wr_bank;
@@ -55,7 +54,7 @@ module tb_aq_rvv_lsu_seq;
         .seq_start (seq_start), .seq_vl (seq_vl), .seq_vstart (seq_vstart),
         .seq_ack (seq_ack), .lsu_data (lsu_data),
         .lsu_bytes_vld (lsu_bytes_vld), .lsu_data_vld (lsu_data_vld),
-        .lsu_data_grant (lsu_data_grant), .lsu_expt_vld (lsu_expt_vld),
+        .lsu_expt_vld (lsu_expt_vld),
         .lsu_stall (lsu_stall),
         .rd_en (rd_en), .rd_reg (rd_reg), .rd_bank (rd_bank), .rd_dw (rd_dw),
         .we (we), .wr_reg (wr_reg), .wr_bank (wr_bank), .wr_dw (wr_dw),
@@ -106,7 +105,25 @@ module tb_aq_rvv_lsu_seq;
             lsu_data_vld = 1'b1; st_ack = 1'b0; lsu_expt_vld = 1'b0;
             ack_r = 1'b0; st_vld_d = 1'b0; rd_en_d = 1'b0;
             @(negedge clk); start = 1'b1;
+            // The AG captures the instruction into its replay buffer on the cycle
+            // seq_start is high, and every later beat is addressed out of that
+            // buffer.  A start one cycle later captures an IDU slot that has moved
+            // on -- base and offset come back as zero -- so the pulse has to be in
+            // this cycle, not the next one.
+            #1;
+            checks = checks + 1;
+            if (seq_start !== (nele != 0)) begin
+                $display("FAIL seq_start=%b on the launch cycle with %0d elements (sew=%0d vl=%0d vs=%0d store=%0d)",
+                         seq_start, nele, sew, vl, vstart, store);
+                errors = errors + 1;
+            end
             @(negedge clk); start = 1'b0;
+            #1;
+            checks = checks + 1;
+            if (seq_start !== 1'b0) begin
+                $display("FAIL seq_start still high the cycle after launch");
+                errors = errors + 1;
+            end
             guard = 0;
             while (!done && guard < 400) begin
                 if (!busy && lsu_stall) fail("lsu_stall while idle");

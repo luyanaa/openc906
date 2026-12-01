@@ -372,6 +372,62 @@ always @(posedge clk) begin
   end
 end
 
+// Opt-in with +RVV_DBG.
+wire [546:0] dbg_v = {
+  `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_ag.ag_func,
+  `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_ag.ag_src0_data,
+  `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_ag.ag_src1_data,
+  `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_ag.ag_create_offset,
+  `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_ag.ag_pipe_src0_data,
+  `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_ag.ag_pipe_addr_offset,
+  `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_ag.ag_addr,
+  `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_ag.ag_pipe_sel,
+  `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_ag.ag_pipe_base_sel,
+  `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_ag.ag_req_buffer_vld,
+  `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_ag.ag_req_buffer_vld_rep1,
+  `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_ag.ag_req_buffer_vld_rep2,
+  `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_ag.ag_req_buffer_create_vld,
+  `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_ag.ag_req_buffer_src0_data,
+  `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_ag.ag_req_buffer_src1_data,
+  `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_ag.vsplit_busy,
+  `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_ag.ag_pipe_vls,
+  `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_ag.ag_pipe_inst_vld,
+  `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_ag.ag_stall,
+  `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_ag.ag_pipe_dp_sel,
+  `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_rvv_lsu_seq.state,
+  `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_rvv_lsu_seq.seq_start
+};
+reg [546:0] dbg_q;
+always @(posedge clk) begin
+  if ($test$plusargs("RVV_DBG") && dbg_v !== dbg_q) begin
+    dbg_q <= dbg_v;
+    $display("%0t func=%0h src0=%0h src1=%0h coff=%0h psrc0=%0h poff=%0h addr=%0h sel=%0h bsel=%0h rbv=%0h rb1=%0h rb2=%0h rbcrt=%0h rbbase=%0h rboff=%0h vbusy=%0h pvls=%0h ivld=%0h stall=%0h dpsel=%0h st=%0h seqstart=%0h",
+      $time,
+      dbg_v[546:527],
+      dbg_v[526:463],
+      dbg_v[462:399],
+      dbg_v[398:335],
+      dbg_v[334:271],
+      dbg_v[270:207],
+      dbg_v[206:143],
+      dbg_v[142],
+      dbg_v[141],
+      dbg_v[140],
+      dbg_v[139],
+      dbg_v[138],
+      dbg_v[137],
+      dbg_v[136:73],
+      dbg_v[72:9],
+      dbg_v[8],
+      dbg_v[7],
+      dbg_v[6],
+      dbg_v[5],
+      dbg_v[4],
+      dbg_v[3:1],
+      dbg_v[0]);
+  end
+end
+
 function [63:0] r3_expected;
   input integer beat;
   begin
@@ -424,7 +480,37 @@ initial begin
   else #200000;
   if (!vset_dirty_seen)
     $fatal(1, "RVV smoke missed immediate vset Dirty retirement");
-  if ($test$plusargs("RVV_R3_SMOKE")) begin
+  if ($test$plusargs("RVV_R2B_SMOKE")) begin
+  // R2b: one address space.  The program wrote the source with scalar stores
+  // and read it back with scalar loads, so both halves of the exchange is
+  // checked here against the *system* memory, not the vector side's own array.
+    $display("R2B src 1000: %h %h %h %h",
+             `RTL_MEM.ram0.mem[19'h00100],  `RTL_MEM.ram4.mem[19'h00100],
+             `RTL_MEM.ram8.mem[19'h00100],  `RTL_MEM.ram12.mem[19'h00100]);
+    $display("R2B dst 2000: %h %h %h %h",
+             `RTL_MEM.ram0.mem[19'h00200],  `RTL_MEM.ram4.mem[19'h00200],
+             `RTL_MEM.ram8.mem[19'h00200],  `RTL_MEM.ram12.mem[19'h00200]);
+    $display("R2B sig 3000: %h%h vs=%b",
+             `RTL_MEM.ram1.mem[19'h00300], `RTL_MEM.ram0.mem[19'h00300],
+             `CPU_TOP.x_aq_top_0.x_aq_core.cp0_idu_vs);
+    if (`RTL_MEM.ram0.mem[19'h00200]  !== 8'h12 ||
+        `RTL_MEM.ram1.mem[19'h00200]  !== 8'h00 ||
+        `RTL_MEM.ram4.mem[19'h00200]  !== 8'h23 ||
+        `RTL_MEM.ram8.mem[19'h00200]  !== 8'h34 ||
+        `RTL_MEM.ram12.mem[19'h00200] !== 8'h45)
+      $fatal(1, "RVV_R2B_FAIL dest=%h %h %h %h %h",
+             `RTL_MEM.ram0.mem[19'h00200],  `RTL_MEM.ram1.mem[19'h00200],
+             `RTL_MEM.ram4.mem[19'h00200],  `RTL_MEM.ram8.mem[19'h00200],
+             `RTL_MEM.ram12.mem[19'h00200]);
+    if (`RTL_MEM.ram0.mem[19'h00300] !== 8'h5a ||
+        `RTL_MEM.ram1.mem[19'h00300] !== 8'h5a)
+      $fatal(1, "RVV_R2B_FAIL scalar loads did not see the vector stores (sig=%h%h)",
+             `RTL_MEM.ram1.mem[19'h00300], `RTL_MEM.ram0.mem[19'h00300]);
+    if (`CPU_TOP.x_aq_top_0.x_aq_core.cp0_idu_vs !== 2'b11)
+      $fatal(1, "RVV_R2B_FAIL VS is not Dirty");
+    $display("RVV_R2b_PASS");
+  end
+  else if ($test$plusargs("RVV_R3_SMOKE")) begin
     for (r3_beat = 0; r3_beat < 20; r3_beat = r3_beat + 1)
       if (`RVV_MEM.mem[16'h0400 + r3_beat] !== r3_expected(r3_beat))
         $fatal(1, "RVV_R3_FAIL beat=%0d got=%h expected=%h", r3_beat,
