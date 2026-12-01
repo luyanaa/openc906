@@ -1164,6 +1164,7 @@ wire             vidu_vpu_vid_fp_inst_srcf2_rdy;
 wire             vidu_vpu_vid_fp_inst_srcf2_vld;  
 wire             vidu_vpu_vid_fp_inst_vld;        
 wire             vlsu_buf_stall;                  
+wire             vlsu_buf_stall_vpu;              
 wire    [63 :0]  vlsu_dtu_data;                   
 wire             vlsu_dtu_data_vld;               
 wire             vlsu_dtu_data_vld_gate;          
@@ -1774,7 +1775,7 @@ aq_vpu_top  x_aq_vpu_top (
   .vidu_vpu_vid_fp_inst_srcf2_rdy   (vidu_vpu_vid_fp_inst_srcf2_rdy  ),
   .vidu_vpu_vid_fp_inst_srcf2_vld   (vidu_vpu_vid_fp_inst_srcf2_vld  ),
   .vidu_vpu_vid_fp_inst_vld         (vidu_vpu_vid_fp_inst_vld        ),
-  .vlsu_buf_stall                   (vlsu_buf_stall                  ),
+  .vlsu_buf_stall                   (vlsu_buf_stall_vpu              ),
   .vlsu_dtu_data                    (vlsu_dtu_data                   ),
   .vlsu_dtu_data_vld                (vlsu_dtu_data_vld               ),
   .vlsu_dtu_data_vld_gate           (vlsu_dtu_data_vld_gate          ),
@@ -2682,6 +2683,14 @@ aq_rvv_mem_unit x_aq_rvv_mem_unit (
 // issue gate, the RF port, the store-data port) and they have to agree.
 wire                 rvv_mem_via_lsu;
 assign rvv_mem_via_lsu = 1'b0;
+
+// The 0.7.1 VPU still owns the vector-access handshake nets, and it reports
+// vlsu_buf_stall whenever its own VLSU buffer has something outstanding.  With
+// the switch on it is no longer the one that services the access, so its buffer
+// never drains and it holds the DC in reply (`dc_ld_reply`'s last term is
+// dc_vfls & vlsu_buf_stall) -- one element is accepted, replied, re-presented,
+// forever.  At 1 the stall is the sequencer's business, not the VPU's.
+assign vlsu_buf_stall = rvv_mem_via_lsu ? 1'b0 : vlsu_buf_stall_vpu;
 
 // the 0.7.1 memory unit's own RF port
 wire [3:0]           rvv_memu_ext_we;

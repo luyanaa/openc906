@@ -922,12 +922,43 @@ read/merge split (2j), the store handshake (2k), the launch cycle (2l-1), the
 grant direction (2l-2), the IDU's operand slots (2l-3), the per-request
 granularity (2m) and the store-buffer drain (2n) are closed.
 
-With the switch on, the vector load now reaches the DC and the DC accepts it
-(`dc_cur_state` DCS, `dc_vls` 1, `ag_pipe_vls` 1, `vsplit_busy` 1), then the DC
-oscillates DCS -> REPLY -> DCS while `lsu_vlsu_data_vld` never rises and
-`vsplit_last` never rises, so the sequencer sits in `S_ELEM` and the element
-never comes back.  That is the next thing to chase: the load's return path from
-the LFB to the AG's vector-side data valid, not the request path.
+### Step 2o: the 0.7.1 VPU was holding the DC in reply
+
+With the switch on, the vector load reached the DC and the DC accepted it
+(`dc_cur_state` DCS, `dc_vls` 1, `ag_pipe_vls` 1, `vsplit_busy` 1), and then the
+DC oscillated DCS -> REPLY -> DCS forever with no LFB entry ever created, no bus
+read for 0x1000 ever issued (`x_axi_slave128.araddr_s0` only ever showed fetch
+lines) and `lsu_vlsu_data_vld` never rising.
+
+The reply came from `dc_ld_reply`'s last term, `dc_vfls & vlsu_buf_stall`.  The
+0.7.1 VPU still owns that net and reports a stall whenever *its* VLSU buffer has
+something outstanding; with the switch on it is no longer the block that
+services the access, so its buffer never drains and the stall sticks.  One
+element is accepted, replied, re-presented, and the walk never moves.  The switch
+now selects the stall the same way it selects the rest:
+
+    assign vlsu_buf_stall = rvv_mem_via_lsu ? 1'b0 : vlsu_buf_stall_vpu;
+
+With that, the load's whole return path works:
+
+    12065000  dc DCS, dc_vls 1
+    12075000  LFB entry 0 created (e0=1)
+    12095000  lsu_biu_arvalid, AXI read of 0x1000 issued
+    12105000  LFB entry filled (e0=4)
+    12155000  lfb_dc_data_vld
+    12165000  lsu_vlsu_data_vld + da_inst_vld     <- the beat reaches the vector side
+    12205000  seq ack, next element
+
+and the sequencer acks eight elements (four for `vle32.v`, four for `vse32.v`),
+ending with `vsplit_last` at 18.86us.
+
+What is left is the vector *store*'s data handshake: after the last ack the DC
+sits in the same DCS -> REPLY loop with `dc_vls` 1 while the sequencer is idle,
+and `R2B dst 2000` is still all zero -- the store's beats are acked by the
+sequencer but the DC replies before the data arrives (`dc_st_reply`'s
+`!dc_wdata_vld_final` / `!dc_st_wdata_ready` terms), so nothing reaches the store
+buffer.  That is the next thing to chase, and it is the store side of the same
+"data comes later" contract the scalar path has.
 
 Two more facts from the flip attempt, both measured:
 
