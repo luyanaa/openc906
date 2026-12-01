@@ -790,7 +790,8 @@ wire    [19 :0]  idu_lsu_ex1_func;
 wire             idu_lsu_ex1_gateclk_sel;         
 wire    [21 :0]  idu_lsu_ex1_halt_info;           
 wire             idu_lsu_ex1_length;              
-wire             idu_lsu_ex1_sel;                 
+wire             idu_lsu_ex1_sel;
+wire             idu_rvv_lsu_owns_ex1;                 
 wire             idu_lsu_ex1_split;               
 wire    [63 :0]  idu_lsu_ex1_src0_data;           
 wire    [63 :0]  idu_lsu_ex1_src1_data;           
@@ -1495,6 +1496,7 @@ aq_idu_top  x_aq_idu_top (
   // op exactly as before; with it high the LSU takes the EX1 slot instead
   // (address, DTLB, PMP, cache, store buffer) and the vector unit is not issued.
   .rvv_mem_via_lsu              (rvv_mem_via_lsu             ),
+  .idu_rvv_lsu_owns_ex1         (idu_rvv_lsu_owns_ex1        ),
   .lsu_idu_full                 (lsu_idu_full                ),
   .lsu_idu_global_full          (lsu_idu_global_full         ),
   .pad_yy_icg_scan_en           (pad_yy_icg_scan_en          ),
@@ -2843,7 +2845,14 @@ assign vlsu_lsu_fwd_dest_reg = rvv_mem_via_lsu ? 5'b0              : vpu_vlsu_fw
 // instruction that may already have moved on means the two cannot disagree.
 // A second start while the sequencer is busy would restart a half-done access,
 // so the pulse is edge-qualified here rather than inside it.
-wire rvv_lsu_ex1_vec  = idu_lsu_ex1_sel && idu_lsu_ex1_func[11];
+// func[11] alone is not enough.  It is FVLS in the func the RVV decoder builds
+// for a vector access, and it is some other field of a scalar micro-op, so
+// qualifying on it started this sequencer on a plain `sw`: the AG's vector flag
+// went up, ag_req_buffer_vld never popped, lsu_idu_full stuck at 1, and the
+// vector access itself was therefore never accepted.  idu_rvv_lsu_owns_ex1 is the
+// IDU's own answer to "is this EX1 op a vector access".
+wire rvv_lsu_ex1_vec  = idu_lsu_ex1_sel && idu_lsu_ex1_func[11]
+                        && idu_rvv_lsu_owns_ex1;
 assign rvv_lsu_seq_start = rvv_lsu_ex1_vec && !rvv_lsu_seq_busy;
 assign rvv_lsu_seq_store = idu_lsu_ex1_func[0];
 
@@ -2877,6 +2886,7 @@ aq_rvv_lsu_seq x_aq_rvv_lsu_seq (
     .trap                 (rvv_lsu_seq_trap    ),
     .vl_upval             (rvv_lsu_seq_vl_upval)
 );
+
 
 aq_rvv_vpu_rtu_bridge x_aq_rvv_vpu_rtu_bridge (
     .inst_done            (rvv_unit_inst_done || rvv_mem_done),

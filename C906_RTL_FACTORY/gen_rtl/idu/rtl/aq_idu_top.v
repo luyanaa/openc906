@@ -132,6 +132,7 @@ module aq_idu_top(
   lsu_idu_global_full,
   pad_yy_icg_scan_en,
   rvv_mem_via_lsu,
+  idu_rvv_lsu_owns_ex1,
   rtu_idu_commit,
   rtu_idu_commit_for_bju,
   rtu_idu_flush_fe,
@@ -199,6 +200,7 @@ input            lsu_idu_full;
 input            lsu_idu_global_full;             
 input            pad_yy_icg_scan_en;              
 input            rvv_mem_via_lsu;                
+output           idu_rvv_lsu_owns_ex1;           
 input            rtu_idu_commit;                  
 input            rtu_idu_commit_for_bju;          
 input            rtu_idu_flush_fe;                
@@ -471,6 +473,7 @@ wire             lsu_idu_full;
 wire             lsu_idu_global_full;             
 wire             pad_yy_icg_scan_en;              
 wire             rvv_mem_via_lsu;                
+wire             idu_rvv_lsu_owns_ex1;           
 wire             rtu_idu_commit;                  
 wire             rtu_idu_commit_for_bju;          
 wire             rtu_idu_flush_fe;                
@@ -803,6 +806,7 @@ aq_idu_id_ctrl  x_aq_idu_id_ctrl (
   .lsu_idu_full                     (lsu_idu_full                    ),
   .lsu_idu_global_full              (lsu_idu_global_full             ),
   .rvv_mem_via_lsu                  (rvv_mem_via_lsu                 ),
+  .idu_rvv_lsu_owns_ex1             (idu_rvv_lsu_owns_ex1            ),
   .pad_yy_icg_scan_en               (pad_yy_icg_scan_en              ),
   .rtu_idu_commit                   (rtu_idu_commit                  ),
   .rtu_idu_commit_for_bju           (rtu_idu_commit_for_bju          ),

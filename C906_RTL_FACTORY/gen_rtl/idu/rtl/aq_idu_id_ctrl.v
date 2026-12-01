@@ -75,6 +75,7 @@ module aq_idu_id_ctrl(
   idu_lsu_ex1_dp_sel,
   idu_lsu_ex1_gateclk_sel,
   idu_lsu_ex1_sel,
+  idu_rvv_lsu_owns_ex1,
   idu_vidu_ex1_fp_dp_sel,
   idu_vidu_ex1_fp_gateclk_sel,
   idu_vidu_ex1_fp_sel,
@@ -199,6 +200,7 @@ output          idu_iu_ex1_pipedown_vld;
 output          idu_lsu_ex1_dp_sel;              
 output          idu_lsu_ex1_gateclk_sel;         
 output          idu_lsu_ex1_sel;                 
+output          idu_rvv_lsu_owns_ex1;            
 output          idu_vidu_ex1_fp_dp_sel;          
 output          idu_vidu_ex1_fp_gateclk_sel;     
 output          idu_vidu_ex1_fp_sel;             
@@ -302,6 +304,7 @@ wire            idu_iu_ex1_pipedown_vld;
 wire            idu_lsu_ex1_dp_sel;              
 wire            idu_lsu_ex1_gateclk_sel;         
 wire            idu_lsu_ex1_sel;                 
+wire            idu_rvv_lsu_owns_ex1;            
 wire            idu_vidu_ex1_fp_dp_sel;          
 wire            idu_vidu_ex1_fp_gateclk_sel;     
 wire            idu_vidu_ex1_fp_sel;             
@@ -636,6 +639,12 @@ assign idu_cp0_ex1_sel       = ex1_eu_sel[`EU_CP0_SEL]  && !ctrl_ex1_internal_st
 // vector-side data and completion paths exist, so the deasserted expression is
 // the historical one term for term.
 wire rvv_lsu_owns_ex1 = rvv_mem_via_lsu && ex1_eu_sel[`EU_VEC_SEL] && ex1_eu_sel[`EU_LSU_SEL];
+
+// Exported because it is the only thing outside this module that can tell a
+// vector access from a scalar one at the LSU's EX1 slot: the LSU's func word has
+// FVLS at bit 11, but so do several scalar micro-ops, so a consumer that looks at
+// func alone starts on a plain `sw`.
+assign idu_rvv_lsu_owns_ex1 = rvv_lsu_owns_ex1;
 
 //flsu and vlsu sel should be 0 when lsu or flsu/vlsu full
 assign idu_lsu_ex1_sel       = ex1_eu_sel[`EU_LSU_SEL]  && !ctrl_ex1_internal_stall && rtu_idu_commit && !lsu_idu_full && (!ex1_eu_sel[`EU_VEC_SEL] || rvv_lsu_owns_ex1)
