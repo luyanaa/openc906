@@ -474,20 +474,77 @@ went 173 -> 171 and the baseline records it.
 #### Gates
 
 `run_unit.sh` 72 passed; `run_core_lint.sh` 0 errors, 238 gated warnings, none
-above baseline; `run_core_smoke.sh` `RVV_R2_PASS` and `RVV_R3_PASS`.
+above baseline; `run_core_smoke.sh` `RVV_R2_PASS` and `RVV_R3_PASS` (re-run after
+step 2h, same result).
 Negative control: flip the switch to `1'b1`, rebuild, and `RVV_R2_FAIL
 out0=0000000000000000 out1=0000000000000000`.  A mux tree that reached nothing
 would pass in both positions; it does not.
 
+### Step 2h: the sequencer names the next beat's address
+
+Step 2g left the walk in two pieces that only agreed by luck: the walker counted
+elements from `vstart`, the AG had its own sequence, and nothing tied "this
+element" to "this address".  A vector access could put one element's data at
+another element's address, which is not partly working, it is silently wrong.
+
+What the AG actually has is one request-buffer entry that it re-runs, with the
+address decomposed as `ag_addr = ag_pipe_src0_data + ag_pipe_addr_offset`
+(`aq_lsu_ag.v:1298`) and both halves written back through
+`split_update_base`/`split_update_offset` (`:913-922`, `:1321-1326`).  In the
+original tree the deleted 0.7.1 split block fed exactly those: `vsplit_base_up`,
+`vsplit_offset_up`, `vsplit_up_offset`.  They were tied to `1'b0` in this fork,
+so the AG's vector address never moved.
+
+`aq_lsu_vsplit` drives them now:
+
+```
+step      = (ele_next - first_ele) * sew        bytes this beat consumed
+up_offset = cons + step                         measured from the base
+base_up   = beat_ack && cons == 0               install the base once
+offset_up = beat_ack && step != 0 && !last
+```
+
+Four things about that are worth stating, because each is a way to be wrong.
+
+`step` is the elements the beat **covered**, not `acc_cnt`, which is the slot it
+started in.  `acc_cnt` says what a misaligned base wasted; using it as the stride
+makes the walk land one element early, which reads like an off-by-one in the
+address and is not one.  Negative control: substituting `acc_cnt` fails 8395
+checks.
+
+The base is installed once, on the first beat, and `up_offset` is always measured
+from it.  Writing the base every beat also works arithmetically and turns every
+beat into a dependence on the base request-buffer entry.  Negative control:
+`base_up = 1'b0` fails 1536.
+
+`offset_up` is suppressed on the last beat, so the buffer entry is not advanced
+past work that does not exist.
+
+`up_offset` is measured in bytes from the access's first element, so a re-executed
+access after a fault produces the same sequence from a different `vstart`: the
+fault case is a restart, not a new mechanism.
+
+`tb_aq_lsu_vsplit` models the AG's `ag_base`/`ag_off` pair and the writeback, and
+checks the property that closes the gap -- **after every beat the address the AG
+would use is the address of the element the sequencer says comes next** -- over
+(sew x vl 0..17 x vstart x base offset 0..7), on top of the element coverage,
+`last`, `acc_cnt` and beat count it already checked.  It also pins `base_up` to
+exactly the first beat and forbids `offset_up` on the last.
+
+That the AG now follows the sequencer instead of itself is the precondition for
+the switch, not the switch: the addresses agree, but nothing yet presents an
+element on `vlsu_lsu_*` at the cycle the AG's DC stage wants it, and the beat
+replay is still the AG's own `unalign` path rather than a protocol the walker
+drives.  `rvv_mem_via_lsu` stays at 0 until that is closed.
+
 #### Still missing before the switch can go on
 
-The walker drives the store-data port but nothing yet starts it from a real
-issue: `aq_rvv_lsu_seq`'s `beat_start` is the pulse it gets, and the element
-address the AG accesses is still the AG's own sequence, not an address the walker
-names.  Until those agree, an element's data and its address can belong to
-different elements -- which is why the switch stays low rather than "mostly
-working".  Then: `idu_lsu_ex1_vsew`/`vlmul` from the RVV decoder instead of the
-0.7.1 `cp0_idu_vsew[1:0]` view, mask/tail/vstart, and the beat replay protocol.
+The element/address agreement that used to head this list is closed by step 2h.
+What is left: the walker drives the store-data port but nothing starts it from a
+real issue yet (`aq_rvv_lsu_seq`'s `beat_start` is the pulse it gets), the beat
+replay is the AG's `unalign` path rather than a protocol the walker drives, and
+`idu_lsu_ex1_vsew`/`vlmul` still come from the 0.7.1 `cp0_idu_vsew[1:0]` view
+instead of from the RVV decoder.  Then mask/tail/vstart.
 
 ## First slice (R2b-1 / R2b-2)
 

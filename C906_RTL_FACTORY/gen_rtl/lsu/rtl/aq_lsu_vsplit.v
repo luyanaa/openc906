@@ -38,10 +38,17 @@ module aq_lsu_vsplit(
     output reg [7:0]  ele_next,       // element index after this beat
     output reg [3:0]  acc_cnt,        // slots of this beat already spent
     output reg [3:0]  per_beat,       // elements in one doubleword
-    output reg [6:0]  vl_upval        // first element NOT completed
+    output reg [6:0]  vl_upval,       // first element NOT completed
+    // the AG's side: where the next beat starts.  The AG addresses a beat as
+    // base + offset and re-runs the same request buffer entry for the next one
+    // (aq_lsu_ag.v:913-922, :1298), so these three are the whole handshake.
+    output     [63:0] up_offset,      // offset to install, measured from the base
+    output            base_up,        // install the current address as the base
+    output            offset_up       // install up_offset
 );
     reg [7:0] ele_idx;
     reg [3:0] slot0;                  // element slots the base wastes
+    reg [63:0] cons;                  // bytes consumed since the base was written
     integer   cap, room_ele, n;
 
     function [3:0] per_beat_of;
@@ -70,6 +77,23 @@ module aq_lsu_vsplit(
     wire [7:0] rem    = (vl > {1'b0, vstart}) ? (vl - {1'b0, vstart}) : 8'd0;
     wire [3:0] slot_i = (slot0_b + ele_idx[3:0]) % per_b;
 
+    // Bytes one beat consumes: the elements it fully covers, at the element
+    // size.  Not acc_cnt*sew -- acc_cnt is the *slot* the beat starts in, so it
+    // says what the misaligned base wasted, not what moved.  Getting those two
+    // the same is the mistake that makes a vector walk land on the next beat's
+    // first element one element early, which reads like an off-by-one in the
+    // address and is not.
+    wire [3:0]  n_ele = ele_next[3:0] - first_ele[3:0];
+    wire [63:0] step  = {{60{1'b0}}, n_ele} << l2_b;
+
+    // The base is written once, on the first beat, and is the address this
+    // access starts at; up_offset is then always measured from it.  Writing it
+    // every beat would also work arithmetically and would turn every beat into
+    // a dependency on the base request buffer entry.
+    assign up_offset = cons + step;
+    assign base_up   = busy && beat_ack && (cons == 64'd0);
+    assign offset_up = busy && beat_ack && (n_ele != 4'd0) && !last;
+
     always @(*) begin
         per_beat = per_b;
         acc_cnt  = slot_i;
@@ -88,14 +112,17 @@ module aq_lsu_vsplit(
             done   <= 1'b0;
             ele_idx <= 8'd0;
             slot0  <= 4'd0;
+            cons   <= 64'd0;
         end else if (flush) begin
             busy   <= 1'b0;
             done   <= 1'b0;
             ele_idx <= 8'd0;
+            cons   <= 64'd0;
         end else begin
             if (start && !busy) begin
                 ele_idx <= 8'd0;
                 slot0   <= slot0_b;
+                cons    <= 64'd0;
                 // vl <= vstart: nothing to do.  The instruction still retires,
                 // it just has no beat -- which is the case that has to be
                 // explicit, because the alternative (one empty beat) would
@@ -112,6 +139,7 @@ module aq_lsu_vsplit(
                 // vl -- "no element outstanding" -- rather than at the first
                 // element the last beat carried.
                 ele_idx <= ele_next;
+                cons    <= cons + step;
                 if (ele_next >= rem) begin
                     busy <= 1'b0;
                     done <= 1'b1;

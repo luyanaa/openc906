@@ -24,6 +24,17 @@ wire busy, done, last;
 wire [7:0] first_ele, ele_next;
 wire [6:0] vl_upval;
 wire [3:0] acc_cnt, per_beat;
+wire [63:0] up_offset;
+wire base_up, offset_up;
+
+// The AG's address model: ag_addr = ag_base + ag_off, and the replay of the
+// request buffer entry is what walks the vector (aq_lsu_ag.v:1298).  The
+// property is the whole point of this block's new outputs: after each beat the
+// address the AG would use next is the address of the element the sequencer
+// says comes next -- not one element early, not one beat's worth of slots off.
+reg [63:0] ag_base, ag_off, ag_addr, nxt_base, nxt_off;
+parameter VBASE = 64'h0000_0000_0000_1000;
+integer sew_bytes, rem_ele, bad_addr;
 
 integer errors, s_v, v_v, st_v, o_v;
 integer expect_ele, beats, exp_beats, n, cap, slot0, per_b;
@@ -34,7 +45,8 @@ aq_lsu_vsplit dut(
     .beat_ack(beat_ack), .sew(sew), .vl(vl), .vstart(vstart),
     .base_off(base_off), .busy(busy), .done(done), .last(last),
     .first_ele(first_ele), .ele_next(ele_next), .acc_cnt(acc_cnt),
-    .per_beat(per_beat), .vl_upval(vl_upval));
+    .per_beat(per_beat), .vl_upval(vl_upval),
+    .up_offset(up_offset), .base_up(base_up), .offset_up(offset_up));
 
 always #5 rvv_clk = ~rvv_clk;
 
@@ -47,6 +59,12 @@ task run_one;
         @(negedge rvv_clk); start = 1'b1;
         @(negedge rvv_clk); start = 1'b0;
 
+        sew_bytes = 1 << sew;
+        rem_ele = (vl > vstart) ? (vl - vstart) : 0;
+        // The initiator hands the AG the address of the first element it has to
+        // do; the vector base's low bits are what base_off carries.
+        ag_base = VBASE + base_off;
+        ag_off  = 64'd0;
         expect_ele = 0;   // element index is relative to vstart
         beats = 0; guard = 0;
         per_b = per_of(sew);
@@ -88,11 +106,46 @@ task run_one;
                              sew, vl, vstart, last, expect_ele, n);
                     errors = errors + 1;
                 end
+                ag_addr = ag_base + ag_off;
+                if (ag_addr !== (VBASE + base_off + expect_ele*sew_bytes)) begin
+                    $display("FAIL sew=%0d vl=%0d vst=%0d off=%0d beat %0d ag_addr=%0h want %0h",
+                             sew, vl, vstart, base_off, beats, ag_addr,
+                             VBASE + base_off + expect_ele*sew_bytes);
+                    errors = errors + 1;
+                end
                 if (last) last_count = last_count + 1;
                 expect_ele = expect_ele + n;
                 beats = beats + 1;
             end
             @(negedge rvv_clk); beat_ack = 1'b1;
+            #1;
+            // the update the AG would apply on this ack
+            nxt_base = base_up   ? (ag_base + ag_off) : ag_base;
+            nxt_off  = offset_up ? up_offset          : ag_off;
+            // expect_ele has already moved past this beat, so it names the
+            // element the next beat must start at.
+            if (busy && (expect_ele < rem_ele)) begin
+                if ((nxt_base + nxt_off) !==
+                    (VBASE + base_off + expect_ele*sew_bytes)) begin
+                    $display("FAIL sew=%0d vl=%0d vst=%0d off=%0d after beat %0d addr=%0h want %0h (base_up=%b offset_up=%b)",
+                             sew, vl, vstart, base_off, beats, nxt_base + nxt_off,
+                             VBASE + base_off + expect_ele*sew_bytes,
+                             base_up, offset_up);
+                    errors = errors + 1;
+                end
+            end
+            if (base_up   !== (busy && (beats == 1 && n > 0))) begin
+                $display("FAIL sew=%0d beat %0d base_up=%b want %b",
+                         sew, beats - 1, base_up, (busy && beats == 1 && n > 0));
+                errors = errors + 1;
+            end
+            if (last && offset_up) begin
+                $display("FAIL sew=%0d vl=%0d vst=%0d offset_up on the last beat",
+                         sew, vl, vstart);
+                errors = errors + 1;
+            end
+            ag_base = nxt_base;
+            ag_off  = nxt_off;
             @(negedge rvv_clk); beat_ack = 1'b0;
             guard = guard + 1;
         end
@@ -150,7 +203,7 @@ initial begin
               run_one;
           end
 
-    if (errors == 0) $display("PASS: aq_lsu_vsplit (element coverage, last, acc_cnt, beat count)");
+    if (errors == 0) $display("PASS: aq_lsu_vsplit (element coverage, last, acc_cnt, beat count, next-beat address)");
     else             $display("FAIL: aq_lsu_vsplit %0d errors", errors);
     $finish;
 end

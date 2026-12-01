@@ -1531,7 +1531,10 @@ aq_lsu_vsplit  x_aq_lsu_vsplit (
   .ele_next   (vsplit_ele_next_align[7:0]),
   .acc_cnt    (vsplit_acc_cnt[3:0]),
   .per_beat   (),
-  .vl_upval   (vsplit_vl_upval )
+  .vl_upval   (vsplit_vl_upval ),
+  .up_offset  (vsplit_up_offset),
+  .base_up    (vsplit_base_up  ),
+  .offset_up  (vsplit_offset_up)
 );
 assign vsplit_no_op   = !vsplit_busy;
 assign vsplit_on      = vsplit_busy;
@@ -1551,9 +1554,10 @@ assign bytes_vld_vmask[`LSU_BYTEW-1:0] = ag_pipe_vls
 assign first_element_active   = 1'b1;
 assign first_no_mask_cnt[6:0] = 7'b0;
 
-assign vsplit_base_up   = 1'b0;
-assign vsplit_offset_up = 1'b0;
-// vsplit_ele_next_align and vsplit_last come from the sequencer above.
+// vsplit_ele_next_align and vsplit_last come from the sequencer above, and so
+// does the address of the next beat: the element this access starts at is not
+// known to the AG, only to the sequencer, so the walk advances by what the
+// sequencer consumed (vsplit_up_offset) rather than by a fixed beat stride.
 // The 10-bit split count is {round_bit[1:0], ele_next[7:0]}; VLEN 128 needs at
 // most 16 elements, so the two extra bits stay zero until a wider VLEN arrives.
 assign vsplit_round_bit[1:0] = 2'b0;
