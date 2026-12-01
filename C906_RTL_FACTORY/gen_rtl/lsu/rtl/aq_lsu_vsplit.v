@@ -8,9 +8,18 @@
 // PMP, cache, store data, writeback) stays where it already is.
 //
 //   slot(i)   = (offset_in_beat + i) mod per_beat
-//   n(i)      = min(per_beat - slot(i), vl - i)          elements this beat
 //   acc_cnt   = slot(i)                                  slots already spent
+//   n(i)      = 1                                        elements this beat
 //   last      = (i + n(i)) >= vl
+//
+// One element per beat, not one doubleword.  Everything the spelling above
+// cannot say is decided by what the AG actually issues: ag_pipe_access_size is
+// vsew_elem_bytes (aq_lsu_ag.v:1514), the byte-valid mask is one element's lanes
+// (bytes_vld_vmask = vsew_elem_mask), the store data is one element already
+// shifted (aq_rvv_lsu_wdata), and the load merge is one element's bytes
+// (aq_rvv_lsu_rw).  A beat that carried per_beat elements would skip
+// per_beat - 1 of them, because the address advances by n * sew and the access
+// only ever covers one element.
 //
 // `offset_in_beat` is the base address's byte offset inside the doubleword,
 // divided by the element size, so a base that is not doubleword aligned
@@ -83,7 +92,7 @@ module aq_lsu_vsplit(
     // the same is the mistake that makes a vector walk land on the next beat's
     // first element one element early, which reads like an off-by-one in the
     // address and is not.
-    wire [3:0]  n_ele = ele_next[3:0] - first_ele[3:0];
+    wire [3:0]  n_ele = ele_next[3:0] - first_ele[3:0];   // always 1
     wire [63:0] step  = {{60{1'b0}}, n_ele} << l2_b;
 
     // The base is written once, on the first beat, and is the address this
@@ -97,9 +106,9 @@ module aq_lsu_vsplit(
     always @(*) begin
         per_beat = per_b;
         acc_cnt  = slot_i;
-        cap      = per_b - slot_i;
+        cap      = per_b - slot_i;          // slots left in this doubleword
         room_ele = (ele_idx < rem) ? (rem - ele_idx) : 0;
-        n        = (cap < room_ele) ? cap : room_ele;
+        n        = (room_ele != 0) ? 1 : 0;  // one element per request
         first_ele = ele_idx;
         ele_next  = ele_idx + n[7:0];
         last      = busy && (n > 0) && ((ele_idx + n[7:0]) >= rem);

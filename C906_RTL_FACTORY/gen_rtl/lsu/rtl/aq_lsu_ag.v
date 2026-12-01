@@ -1579,7 +1579,6 @@ assign first_no_mask_cnt[6:0] = 7'b0;
 // most 16 elements, so the two extra bits stay zero until a wider VLEN arrives.
 assign vsplit_round_bit[1:0] = 2'b0;
 assign vsplit_sseg_first= 1'b0;
-assign vsplit_up_offset[63:0] = 64'b0;
 assign vsplit_finish_once = 1'b0;
 assign vsplit_pf_mask     = 1'b0;
 assign vsplit_amr_hint_size[4:0] = 5'b0;
@@ -1703,7 +1702,13 @@ assign ag_dc_addr[`PA_WIDTH-1:4] = ag_pipe_mmu_req
 assign ag_dc_addr[3:0]           = ag_pipe_unit_stride
                                    ? hint_addr_low[3:0]
                                    : ag_pipe_addr[3:0];
-assign ag_dc_bytes_vld[`LSU_BYTEW-1:0] = ag_pipe_vls && ag_pipe_inst_st && !ag_pipe_amo
+// A vector request covers one element, and its lanes are that element's lanes
+// inside the doubleword (vsew_elem_mask is built at ag_addr[2:0],
+// aq_lsu_vsew_dec.v:44-49).  ag_pipe_bytes_vld is the same width of mask but
+// built from the low end of the doubleword, which is right for a scalar access
+// and wrong for every element but the first -- so the vector arm has to override
+// it for loads as well as stores, not just for stores.
+assign ag_dc_bytes_vld[`LSU_BYTEW-1:0] = ag_pipe_vls
                                          ? ag_pipe_bytes_vld[`LSU_BYTEW-1:0] & bytes_vld_vmask[`LSU_BYTEW-1:0]
                                          : ag_pipe_bytes_vld[`LSU_BYTEW-1:0];
 assign ag_dc_hint_size[4:0]      = ag_pipe_unalign & !ag_pipe_unalign_last

@@ -80,23 +80,12 @@ module aq_rvv_lsu_seq(
     reg        store_r;
     reg [4:0]  vd_r;
 
-    function [3:0] per_beat_of;
-        input [1:0] s;
-        begin
-            case (s)
-            2'd0:    per_beat_of = 4'd8;
-            2'd1:    per_beat_of = 4'd4;
-            2'd2:    per_beat_of = 4'd2;
-            default: per_beat_of = 4'd1;
-            endcase
-        end
-    endfunction
-
-    wire [3:0] per_beat = per_beat_of(sew_r);
-    wire [7:0] rel      = ele - {1'b0, vs_r};
-    // one ack per doubleword: the element that ends the beat, or the last one
-    wire       beat_end = (((rel + 8'd1) & {4'd0, (per_beat - 4'd1)}) == 8'd0)
-                          || (ele + 8'd1 >= vl_r);
+    // One element per AG request.  The AG issues an element-sized access
+    // (ag_pipe_access_size = vsew_elem_bytes, aq_lsu_ag.v:1514) carrying that
+    // element's byte lanes, and addresses the next one by n * sew with n = 1
+    // (aq_lsu_vsplit.v).  So one acknowledgement is one element, and the walk
+    // advances one element at a time; a doubleword at a time would acknowledge
+    // beats the AG never issues.
 
     // The AG captures the instruction's own fields into its request buffer on the
     // cycle this pulse is high, and plays the buffer back for every later beat.
@@ -214,7 +203,7 @@ module aq_rvv_lsu_seq(
                     end
                 end
                 S_NEXT: begin
-                    if (beat_end) seq_ack <= 1'b1;
+                    seq_ack <= 1'b1;
                     if (ele + 8'd1 >= vl_r) begin
                         busy  <= 1'b0;
                         done  <= 1'b1;

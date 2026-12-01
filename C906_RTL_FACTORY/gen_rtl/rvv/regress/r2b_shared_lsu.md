@@ -810,13 +810,66 @@ baseline, unit 71 passed, smoke RVV_R2_PASS + RVV_R3_PASS, sequencer tb 5784
 checks.  `run_core_smoke.sh` runs R2 and R3 by default; the R2b case is opt-in
 with `RVV_CASES=RVV_R2b` until the switch can stay at 1.
 
+### Step 2m: the blocker is the testbench's memory path, not the vector path
+
+With the base fixed the access is accepted and the walk reaches `S_ELEM`, and the
+DC then never returns the beat.  Before changing anything else, the same thing was
+tried with **no vector access at all**:
+
+```
+sw  t0, 0(a0)      # 0x1000 <- 0x77
+lw  t1, 0(a0)      # read it back
+bne t1, t2, fail
+sw  t3, 0(a2)      # 0x3000 <- signature
+```
+
+That program reproduces it.  Only the `vsetvli` in it is a vector instruction, and
+nothing else about it is R2b's.  Measured, with `+RVV_DBG`:
+
+| observation | value |
+|---|---|
+| `RTL_MEM` at 0x1000 after the run | `77 00 00 00` -- the first store landed |
+| `RTL_MEM` at 0x3000 after the run | all zero -- the store *after the load* did not |
+| AXI write bursts in the whole run | exactly one, at ~11.49us, before the load |
+| AXI read bursts | 2106, continuing to the end of the run |
+| the core | reached the code after the load (the 0x3000 store is issued and the DC goes idle) |
+
+So `sw; lw; sw` loses the second store in the smart_run SoC testbench, with no
+vector instruction involved.  Neither R2 nor R3 ever had a scalar load in it --
+they only ever store and branch -- which is why nothing caught this earlier.  It
+also means the freeze at `vle32.v` was never the vector path's: the first vector
+load is the first *read of data* this testbench has ever been asked to do, and it
+lands in the same hole.
+
+This is the blocker for any end-to-end acceptance program, and it is in the
+environment, not in the RTL under test.  Two ways forward, in order:
+
+1. Fix the smart_run path: find why a store that follows a load never reaches the
+   store buffer / AXI (`biu_lsu_no_op` stays 1, `axvalid` never rises again),
+   and add a scalar `sw; lw; sw` case to the smoke so it stays fixed.
+2. Only then re-run `RVV_CASES=RVV_R2b` with the switch on.
+
+The vector-side change that was made while chasing this is in the tree and is
+independent of it: the AG issues **one element per request** -- `access_size` is
+`vsew_elem_bytes`, the byte mask is one element's lanes at `ag_addr[2:0]`, the
+store data is one element already shifted and the load merge is one element's
+bytes -- so `aq_lsu_vsplit` advances one element per acknowledgement and
+`aq_rvv_lsu_seq` acknowledges once per element, not once per doubleword.  Before
+that, `vsplit` skipped `per_beat - 1` elements per beat: the address advanced by
+`n * sew` with `n = per_beat - slot` while the access only ever covered one
+element.  The vector byte mask also now applies to loads, which need it as much
+as stores do (`ag_dc_bytes_vld` used to have an `ag_pipe_inst_st` qualifier), and
+`vsplit_up_offset` no longer has a second constant driver overriding the
+sequencer's next-beat offset.
+
 #### Still missing before the switch can go on
 
 The element/address agreement (2h), the replay entry and throttle (2i), the
-read/merge split (2j), the store handshake (2k), the launch cycle (2l-1) and the
-grant direction (2l-2) are closed.  What is left is the IDU's operand slots for a
-vector access (2l-3): until the base arrives on src0 every beat is addressed at
-zero.  Then `idu_lsu_ex1_vsew`/`vlmul`, which still come from the 0.7.1
+read/merge split (2j), the store handshake (2k), the launch cycle (2l-1), the
+grant direction (2l-2), the IDU's operand slots (2l-3) and the per-request
+granularity (2m) are closed.  What is left is not in the vector path at all: a
+store that follows a scalar load never reaches the store buffer in the smart_run
+SoC testbench, so no acceptance program can run until that is fixed.  Then `idu_lsu_ex1_vsew`/`vlmul`, which still come from the 0.7.1
 `cp0_idu_vsew[1:0]` view instead of from the RVV decoder -- the walker's element
 size and the AG's are then fed from two different places.  After the flip: mask
 and tail, `vstart` on a restart, and the acceptance program.

@@ -66,8 +66,11 @@ module tb_aq_rvv_lsu_seq;
 
     always #5 clk = ~clk;
 
+    // One element per AG request, so one acknowledgement per element: the AG
+    // issues an element-sized access with that element's byte lanes
+    // (aq_lsu_ag.v:1514, :1706) and advances the address by one element.
     function integer per_of; input [1:0] s;
-        begin per_of = (s == 2'd0) ? 8 : (s == 2'd1) ? 4 : (s == 2'd2) ? 2 : 1; end
+        begin per_of = 1; end
     endfunction
 
     // behavioural RF: one doubleword, one cycle after the enable

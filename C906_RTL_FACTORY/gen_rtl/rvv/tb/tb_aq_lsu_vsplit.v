@@ -70,9 +70,11 @@ task run_one;
         per_b = per_of(sew);
         slot0 = base_off >> sew;
         exp_beats = 0;
+        // One element per beat: the AG issues an element-sized access with that
+        // element's byte lanes, so every element is its own beat.
         if (vl > vstart) begin
             n = vl - vstart;
-            exp_beats = (n + slot0 + per_b - 1) / per_b;
+            exp_beats = n;
         end
 
         while (!done && guard < 200) begin
@@ -94,8 +96,7 @@ task run_one;
                     errors = errors + 1;
                 end
                 cap = per_b - ((slot0 + expect_ele) % per_b);
-                n = (vl - vstart) - expect_ele;
-                if (n > cap) n = cap;
+                n = 1;
                 if (ele_next !== expect_ele + n) begin
                     $display("FAIL sew=%0d vl=%0d vst=%0d next=%0d want %0d",
                              sew, vl, vstart, ele_next, expect_ele + n);
