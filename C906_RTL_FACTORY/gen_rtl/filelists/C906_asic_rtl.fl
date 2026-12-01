@@ -73,7 +73,6 @@ ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_lsu_wdata.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_lsu_merge.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_lsu_func.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_lsu_rw.v
-${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_lsu_beat.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_res_profile.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_lzc.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_sig_align.v

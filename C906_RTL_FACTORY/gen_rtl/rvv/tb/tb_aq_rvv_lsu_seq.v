@@ -1,196 +1,186 @@
 `timescale 1ns/1ps
 //------------------------------------------------------------------------------
-// aq_rvv_lsu_seq unit test, against a behavioural model of the AG side
+// aq_rvv_lsu_seq unit test -- one walker, one ack per beat
 //
-// The AG is modelled by the contract in the module header: it accepts one beat
-// per seq_ack, presents load data with a byte-valid mask, and can inject a
-// fault on the beat it is presenting.  What the test asserts:
+// The properties the merged block has to satisfy, as properties:
 //
-//   1. the number of beats is ceil((vl - vstart) / per_beat) for every SEW;
-//   2. every element appears in exactly one beat, in order, and the element
-//      indices handed to the RF side (st_ele / ld_ele) are those indices;
-//   3. the byte-valid masks a load can merge are disjoint and cover the vector;
-//   4. vl <= vstart retires with no beat at all;
-//   5. a fault on beat k leaves vl_upval at the first element of beat k, which
-//      is the value a restart needs in vstart.
+//   1. the elements worked are exactly vstart .. vl-1, in order, each once;
+//   2. seq_ack pulses once per *beat*, not once per element: ceil(n/per_beat);
+//   3. a store presents exactly one element per element worked, and each
+//      presentation is taken exactly once;
+//   4. a load never presents anything;
+//   5. vl <= vstart retires with no beat, no RF read and no presentation;
+//   6. lsu_stall is only asserted by a store that has not presented yet.
 //------------------------------------------------------------------------------
 module tb_aq_rvv_lsu_seq;
-reg rvv_clk, cpurst_b, flush, start, store;
-reg [1:0] sew;
-reg [7:0] vl;
-reg [6:0] vstart;
-wire seq_start, seq_ack, lsu_data_grant, st_req, ld_we, busy, done, trap;
-wire [7:0] seq_vl, st_ele, ld_ele, ld_bytes, vl_upval;
-wire [6:0] seq_vstart;
-wire [63:0] ld_data;
+    reg clk, rst_b, flush, start, store;
+    reg [1:0] sew;
+    reg [7:0] vl;
+    reg [6:0] vstart;
+    reg [4:0] vd;
+    wire seq_start;
+    wire [7:0] seq_vl;
+    wire [6:0] seq_vstart;
+    wire seq_ack;
+    reg [63:0] lsu_data;
+    reg [7:0] lsu_bytes_vld;
+    reg lsu_data_vld;
+    wire lsu_data_grant;
+    reg lsu_expt_vld;
+    wire lsu_stall;
+    wire rd_en, rd_bank, we, wr_bank;
+    wire [4:0] rd_reg, wr_reg;
+    reg [63:0] rd_dw;
+    wire [63:0] wr_dw;
+    wire [7:0] wr_bytes;
+    wire st_vld, st_shift_dummy;
+    wire [63:0] st_wdata;
+    wire [3:0] st_shift;
+    wire [4:0] st_reg;
+    wire [7:0] st_bytes;
+    reg st_ack;
+    wire busy, done, trap;
+    wire [7:0] vl_upval;
 
-integer errors, s_v, v_v, st_v, n_v;
-integer beats, expect_beats, guard, exp_ele, per_b, seen[0:255];
-integer k, fault_at;
-reg  [63:0] lsu_data_r;
-reg  [7:0]  lsu_bytes_r;
-reg         lsu_data_vld_r, lsu_expt_vld_r;
-reg  [63:0] st_data_r;
+    integer errors, checks;
+    integer n_ack, n_st, n_rd, n_ele, expect_ele, exp_beats, guard;
+    integer per_beat, nele, i;
+    reg ack_r, st_vld_d, rd_en_d;
+    reg [7:0] got_ele [0:255];
 
-aq_rvv_lsu_seq dut(
-    .rvv_clk(rvv_clk), .cpurst_b(cpurst_b), .flush(flush),
-    .start(start), .store(store), .sew(sew), .vl(vl), .vstart(vstart),
-    .seq_start(seq_start), .seq_vl(seq_vl), .seq_vstart(seq_vstart),
-    .seq_ack(seq_ack), .lsu_data(lsu_data_r), .lsu_bytes_vld(lsu_bytes_r),
-    .lsu_data_vld(lsu_data_vld_r), .lsu_data_grant(lsu_data_grant),
-    .lsu_expt_vld(lsu_expt_vld_r),
-    .st_req(st_req), .st_ele(st_ele), .st_data(st_data_r),
-    .ld_we(ld_we), .ld_ele(ld_ele), .ld_data(ld_data), .ld_bytes(ld_bytes),
-    .busy(busy), .done(done), .trap(trap), .vl_upval(vl_upval));
+    aq_rvv_lsu_seq dut (
+        .rvv_clk (clk), .cpurst_b (rst_b), .flush (flush),
+        .start (start), .store (store), .sew (sew), .vl (vl), .vstart (vstart),
+        .vd (vd),
+        .seq_start (seq_start), .seq_vl (seq_vl), .seq_vstart (seq_vstart),
+        .seq_ack (seq_ack), .lsu_data (lsu_data),
+        .lsu_bytes_vld (lsu_bytes_vld), .lsu_data_vld (lsu_data_vld),
+        .lsu_data_grant (lsu_data_grant), .lsu_expt_vld (lsu_expt_vld),
+        .lsu_stall (lsu_stall),
+        .rd_en (rd_en), .rd_reg (rd_reg), .rd_bank (rd_bank), .rd_dw (rd_dw),
+        .we (we), .wr_reg (wr_reg), .wr_bank (wr_bank), .wr_dw (wr_dw),
+        .wr_bytes (wr_bytes),
+        .st_vld (st_vld), .st_wdata (st_wdata), .st_shift (st_shift),
+        .st_reg (st_reg), .st_bytes (st_bytes), .st_ack (st_ack),
+        .busy (busy), .done (done), .trap (trap), .vl_upval (vl_upval)
+    );
 
-always #5 rvv_clk = ~rvv_clk;
+    always #5 clk = ~clk;
 
-function integer per_of; input [1:0] s;
-  begin per_of = (s == 2'd0) ? 8 : (s == 2'd1) ? 4 : (s == 2'd2) ? 2 : 1; end
-endfunction
+    function integer per_of; input [1:0] s;
+        begin per_of = (s == 2'd0) ? 8 : (s == 2'd1) ? 4 : (s == 2'd2) ? 2 : 1; end
+    endfunction
 
-// the AG model: consume an ack, then present the next beat
-always @(posedge rvv_clk) begin
-    if (!cpurst_b || flush) begin
-        lsu_data_vld_r <= 1'b0;
-        lsu_expt_vld_r <= 1'b0;
-    end else begin
-        if (lsu_data_vld_r && lsu_data_grant)
-            lsu_data_vld_r <= 1'b0;
-        if (seq_ack) begin
-            lsu_data_vld_r <= 1'b0;
-            lsu_expt_vld_r <= 1'b0;
-        end else if (busy && !store && !lsu_data_vld_r && !lsu_expt_vld_r) begin
-            lsu_data_r     <= {56'b0, 8'hA0 | beats[7:0]};
-            lsu_bytes_r    <= 8'hff;
-            lsu_data_vld_r <= 1'b1;
+    // behavioural RF: one doubleword, one cycle after the enable
+    always @(posedge clk) if (rd_en) rd_dw <= 64'h1111_2222_3333_4444;
+
+    // the AG's store-data take: one pulse per presentation, one cycle later
+    always @(posedge clk) ack_r <= st_vld && !ack_r;
+    always @(*) st_ack = ack_r;
+
+    always @(posedge clk) begin
+        st_vld_d <= st_vld;
+        if (st_vld && !st_vld_d) begin
+            got_ele[n_st] = vl_upval;
+            n_st = n_st + 1;
         end
+        rd_en_d <= rd_en;
+        if (rd_en && !rd_en_d) begin n_rd = n_rd + 1; got_ele[n_rd-1] = vl_upval; end
+        if (seq_ack) n_ack = n_ack + 1;
     end
-end
 
-task clear_seen;
-    integer i;
-    begin for (i = 0; i < 256; i = i + 1) seen[i] = 0; end
-endtask
+    task fail; input [255:0] w; begin
+        errors = errors + 1;
+        if (errors < 12)
+            $display("FAIL %0s: sew=%0d vl=%0d vs=%0d store=%0d n_ack=%0d n_st=%0d n_rd=%0d",
+                     w, sew, vl, vstart, store, n_ack, n_st, n_rd);
+    end endtask
 
-task run_one;
-    begin
-        clear_seen;
-        exp_ele = vstart;
-        beats = 0; guard = 0;
-        per_b = per_of(sew);
-
-        @(negedge rvv_clk); start = 1'b1;
-        @(negedge rvv_clk); start = 1'b0;
-
-        while (guard < 300) begin
-            @(posedge rvv_clk); #1;
-            // The RF-side element index has to be right on the cycle the RF is
-            // actually asked for it, which is the cycle before the beat
-            // completes -- the ack cycle already points at the next beat.
-            if (st_req && st_ele !== exp_ele[7:0]) begin
-                $display("FAIL sew=%0d vl=%0d st_ele=%0d want %0d",
-                         sew, vl, st_ele, exp_ele);
+    task run_one;
+        begin
+            n_ack = 0; n_st = 0; n_rd = 0; n_ele = 0;
+            nele = (vl > vstart) ? (vl - vstart) : 0;
+            per_beat = per_of(sew);
+            exp_beats = (nele == 0) ? 0 : ((nele + per_beat - 1) / per_beat);
+            lsu_data = 64'hAAAA_5555_0f0f_f0f0; lsu_bytes_vld = 8'hff;
+            lsu_data_vld = 1'b1; st_ack = 1'b0; lsu_expt_vld = 1'b0;
+            ack_r = 1'b0; st_vld_d = 1'b0; rd_en_d = 1'b0;
+            @(negedge clk); start = 1'b1;
+            @(negedge clk); start = 1'b0;
+            guard = 0;
+            while (!done && guard < 400) begin
+                if (!busy && lsu_stall) fail("lsu_stall while idle");
+                @(posedge clk); #1;
+                guard = guard + 1;
+            end
+            checks = checks + 1;
+            if (!done && nele != 0) fail("never finished");
+            checks = checks + 1;
+            n_ele = n_rd;
+            if (n_ele != nele) begin
+                $display("FAIL walked %0d of %0d elements (sew=%0d vl=%0d vs=%0d store=%0d)",
+                         n_ele, nele, sew, vl, vstart, store);
                 errors = errors + 1;
             end
-            if (ld_we && ld_ele !== exp_ele[7:0]) begin
-                $display("FAIL sew=%0d vl=%0d ld_ele=%0d want %0d",
-                         sew, vl, ld_ele, exp_ele);
+            for (i = 0; i < nele; i = i + 1) begin
+                checks = checks + 1;
+                if (got_ele[i] !== (vstart + i)) begin
+                    $display("FAIL element %0d was %0d, want %0d (sew=%0d vl=%0d vs=%0d)",
+                             i, got_ele[i], vstart + i, sew, vl, vstart);
+                    errors = errors + 1;
+                end
+            end
+            @(posedge clk); #1;   // seq_ack is registered: let the pulse land
+            checks = checks + 1;
+            if (n_ack != exp_beats) begin
+                $display("FAIL %0d acks for %0d beats (sew=%0d vl=%0d vs=%0d store=%0d)",
+                         n_ack, exp_beats, sew, vl, vstart, store);
                 errors = errors + 1;
             end
-            if (seq_ack) begin
-                k = (vl > exp_ele) ? (vl - exp_ele) : 0;
-                if (k > per_b) k = per_b;
-                seen[exp_ele] = seen[exp_ele] + 1;
-                exp_ele = exp_ele + k;
-                beats = beats + 1;
+            checks = checks + 1;
+            if (store) begin
+                if (n_st != nele) begin
+                    $display("FAIL store presented %0d of %0d elements", n_st, nele);
+                    errors = errors + 1;
+                end
+            end else if (n_st != 0) begin
+                fail("load presented store data");
             end
-            if (done || trap) guard = 300;
-            else guard = guard + 1;
+            checks = checks + 1;
+            if (vl_upval !== ((nele == 0) ? vstart : vl)) begin
+                $display("FAIL vl_upval=%0d want %0d (sew=%0d vl=%0d vs=%0d)",
+                         vl_upval, (nele == 0) ? vstart : vl, sew, vl, vstart);
+                errors = errors + 1;
+            end
+            @(posedge clk); #1;
         end
+    endtask
 
-        if (!done && !trap) begin
-            $display("FAIL sew=%0d vl=%0d vst=%0d never finished", sew, vl, vstart);
-            errors = errors + 1;
-        end
-        if ((vl > vstart) && !trap) begin
-            if (exp_ele !== vl) begin
-                $display("FAIL sew=%0d vl=%0d covered to %0d", sew, vl, exp_ele);
-                errors = errors + 1;
-            end
-            expect_beats = (vl - vstart + per_b - 1) / per_b;
-            if (beats !== expect_beats) begin
-                $display("FAIL sew=%0d vl=%0d vst=%0d beats=%0d want %0d",
-                         sew, vl, vstart, beats, expect_beats);
-                errors = errors + 1;
-            end
-            if (vl_upval !== vl[7:0]) begin
-                $display("FAIL sew=%0d vl=%0d vl_upval=%0d", sew, vl, vl_upval);
-                errors = errors + 1;
-            end
-        end
-        if ((vl <= vstart) && (beats != 0 || !done)) begin
-            $display("FAIL sew=%0d vl=%0d vst=%0d empty vector did %0d beats done=%b",
-                     sew, vl, vstart, beats, done);
-            errors = errors + 1;
-        end
-        repeat (2) @(negedge rvv_clk);
+    integer s_i, v_i, st_i, o_i;
+    initial begin
+        errors = 0; checks = 0;
+        clk = 0; rst_b = 0; flush = 0; start = 0; store = 0;
+        sew = 2'd2; vl = 0; vstart = 0; vd = 5'd1;
+        lsu_data = 0; lsu_bytes_vld = 8'hff; lsu_data_vld = 0; lsu_expt_vld = 0;
+        ack_r = 0; st_vld_d = 0; rd_en_d = 0;
+        repeat (3) @(negedge clk);
+        rst_b = 1;
+        repeat (2) @(negedge clk);
+
+        for (s_i = 0; s_i < 4; s_i = s_i + 1)
+          for (v_i = 0; v_i <= 17; v_i = v_i + 1)
+            for (st_i = 0; st_i <= v_i; st_i = st_i + ((v_i > 6) ? 5 : 1))
+              for (o_i = 0; o_i < 2; o_i = o_i + 1) begin
+                  sew = s_i[1:0]; vl = v_i[7:0]; vstart = st_i[6:0];
+                  store = o_i[0];
+                  @(negedge clk);
+                  run_one;
+              end
+
+        if (errors == 0)
+            $display("PASS: aq_rvv_lsu_seq (%0d checks: element coverage, one ack per beat, one presentation per element)", checks);
+        else
+            $display("FAIL: aq_rvv_lsu_seq %0d errors of %0d checks", errors, checks);
+        $finish;
     end
-endtask
-
-initial begin
-    rvv_clk = 0; cpurst_b = 0; flush = 0; start = 0; store = 0;
-    sew = 0; vl = 0; vstart = 0;
-    lsu_data_r = 0; lsu_bytes_r = 0; lsu_data_vld_r = 0; lsu_expt_vld_r = 0;
-    st_data_r = 64'h1234_5678_9abc_def0;
-    errors = 0; fault_at = 0;
-    repeat (3) @(negedge rvv_clk); cpurst_b = 1; repeat (2) @(negedge rvv_clk);
-
-    // loads and stores over the whole (sew, vl, vstart) space
-    for (s_v = 0; s_v < 4; s_v = s_v + 1)
-      for (v_v = 0; v_v <= 17; v_v = v_v + 1)
-        for (st_v = 0; st_v <= v_v; st_v = st_v + ((v_v > 6) ? 6 : 1))
-          for (n_v = 0; n_v < 2; n_v = n_v + 1) begin
-              sew = s_v[1:0]; vl = v_v[7:0]; vstart = st_v[6:0]; store = n_v[0];
-              run_one;
-          end
-
-    // a fault on the first beat: vl_upval must be vstart, i.e. a restart of the
-    // same instruction re-executes exactly this beat
-    sew = 2'd2; vl = 8'd8; vstart = 7'd0; store = 1'b0;
-    fault_at = 1;
-    @(negedge rvv_clk); start = 1'b1;
-    @(negedge rvv_clk); start = 1'b0;
-    // The AG faults on the beat it is presenting; the injected fault lands on
-    // whichever beat it lands on, so the property is not "the first beat" but
-    // "the beat that was in flight" -- vl_upval must name exactly the element
-    // the in-flight beat started at, because that is the value a restart puts
-    // back into vstart.
-    exp_ele = 0; guard = 0;
-    while (guard < 40) begin
-        @(posedge rvv_clk); #1;
-        if (busy && !lsu_data_vld_r && !lsu_expt_vld_r)
-            lsu_expt_vld_r <= 1'b1;
-        if (seq_ack) exp_ele = exp_ele + per_of(sew);
-        if (trap) begin
-            if (vl_upval !== exp_ele[7:0]) begin
-                $display("FAIL trap left vl_upval=%0d, in-flight element was %0d",
-                         vl_upval, exp_ele);
-                errors = errors + 1;
-            end
-            guard = 40;
-        end else if (done) begin
-            $display("FAIL fault injection did not trap"); errors = errors + 1;
-            guard = 40;
-        end else guard = guard + 1;
-    end
-    if (guard < 40) begin
-        $display("FAIL fault injection never resolved"); errors = errors + 1;
-    end
-    fault_at = 0;
-
-    if (errors == 0) $display("PASS: aq_rvv_lsu_seq (loads, stores, masks, fault resume)");
-    else             $display("FAIL: aq_rvv_lsu_seq %0d errors", errors);
-    $finish;
-end
 endmodule

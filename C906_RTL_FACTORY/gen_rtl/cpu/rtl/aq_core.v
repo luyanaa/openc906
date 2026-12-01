@@ -1877,7 +1877,7 @@ aq_lsu_top  x_aq_lsu_top (
   .vlsu_vl                      (rvv_lsu_seq_vl              ),
   .vlsu_vs_ack                  (rvv_lsu_seq_ack             ),
   .vlsu_vs_start                (rvv_lsu_seq_start           ),
-  .vlsu_vs_stall                (rvv_beat_stall              ),
+  .vlsu_vs_stall                (rvv_seq_stall               ),
   .vlsu_vstart                  (rvv_lsu_seq_vstart          ),
   .ifu_lsu_warm_up              (ifu_lsu_warm_up             ),
   .iu_lsu_ex1_cur_pc            (iu_lsu_ex1_cur_pc           ),
@@ -2517,19 +2517,13 @@ wire                 rvv_unit_inst_done;
 wire                 rvv_unit_vxsat_set;   // sticky saturation from the engine
 // R2b step 1: the vector access sequencer that will own the AG's vector side.
 // Only wired up here; seq_start is held low so the AG stays idle.
-wire                 rvv_lsu_seq_start;
+wire                 rvv_lsu_seq_req;        // one pulse: take this access
+wire                 rvv_lsu_seq_start;      // the sequencer's own AG start
 wire                 rvv_lsu_seq_store;
-wire                 rvv_lsu_seq_beat_start;
 wire [7:0]           rvv_lsu_seq_vl;
 wire [6:0]           rvv_lsu_seq_vstart;
 wire                 rvv_lsu_seq_ack;
 wire                 rvv_lsu_seq_grant;
-wire                 rvv_lsu_seq_st_req;
-wire [7:0]           rvv_lsu_seq_st_ele;
-wire                 rvv_lsu_seq_ld_we;
-wire [7:0]           rvv_lsu_seq_ld_ele;
-wire [63:0]          rvv_lsu_seq_ld_data;
-wire [7:0]           rvv_lsu_seq_ld_bytes;
 wire                 rvv_lsu_seq_busy;
 wire                 rvv_lsu_seq_done;
 wire                 rvv_lsu_seq_trap;
@@ -2661,37 +2655,36 @@ aq_rvv_mem_unit x_aq_rvv_mem_unit (
 );
 
 //==============================================================================
-// R2b step 2/3 -- the element walker, on the physical RF port and the LSU's
-// vector store-data port.
+//==============================================================================
+// R2b -- the sequencer owns the RF port, its store data and the AG handshake.
 //
-// aq_rvv_lsu_beat speaks about one element: (register, beat, 64-bit
-// doubleword).  The RF port speaks about one bank word: (en[3:0], row[23:0],
-// 256-bit).  The translation is the RF's own address map, aq_rvv_math_rf_map --
-// the same instance aq_rvv_mem_unit uses (aq_rvv_mem_unit.v:75, :109-110):
+// There used to be two walkers (aq_rvv_lsu_seq and aq_rvv_lsu_beat) and they
+// could not be kept in step: whichever one an ack advanced, the other still
+// counted.  The sequencer is the only one now.  It speaks the RF port in
+// (register, beat) terms and the port wants one bank word:
 //
-//   bank = vreg[1:0] ^ vreg[3:2] ^ {1'b0,vreg[4]} ^ beat
+//   bank = vreg[1:0] ^ vreg[3:2] ^ {1'b0,vreg[4]} ^ beat   (aq_rvv_math_rf_map.v:16-17)
 //   row  = 8 + vreg[4:2]*NBEATS + beat
+//   rf_rd_en  = 4'b0001 << bank                            (aq_rvv_mem_unit.v:109-110)
+//   rf_rd_row = {18'b0, row} << (bank*6)
 //
-// so handing down a raw register number and a beat, and getting back the word
-// some other client would have read, is not a convention this file invents: it
-// is the only way to reach the same storage.  Read and write get their own map
-// because a store reads and writes through different banks.
+// aq_rvv_math_rf_map is the very instance aq_rvv_mem_unit uses, so handing down a
+// raw register number and a beat and getting back the word some other client
+// would have read is not a convention this file invents -- it is the only way to
+// reach the same storage.  Read and write get their own map because a store reads
+// and writes through different banks.
 //
-// Ownership of the element walk: the sequencer above (aq_rvv_lsu_seq) counts
-// acknowledgements, the walker below counts elements, and both start at vstart
-// and stop at vl, so one acknowledges the other and they cannot drift
-// (rvv_lsu_seq_ack was left undriven by R2b step 1; it is driven here).
-//
-// With rvv_mem_via_lsu at 0 the walker is never started, so every mux below
+// With rvv_mem_via_lsu at 0 the sequencer is never started, so every mux below
 // takes the 0.7.1 mem_unit side and the core is what it was.
 //==============================================================================
 // The R2b switch.  At 0 a vector access is the 0.7.1 memory unit's and the
-// legacy VPU drives the LSU's vector side; at 1 both belong to the walker.
+// legacy VPU drives the LSU's vector side; at 1 both belong to the sequencer.
 // Worth a net and not a literal because three separate decisions read it (the
 // issue gate, the RF port, the store-data port) and they have to agree.
 wire                 rvv_mem_via_lsu;
 assign rvv_mem_via_lsu = 1'b0;
 
+// the 0.7.1 memory unit's own RF port
 wire [3:0]           rvv_memu_ext_we;
 wire [23:0]          rvv_memu_ext_wr_row;
 wire [255:0]         rvv_memu_ext_wr_data;
@@ -2700,34 +2693,30 @@ wire [23:0]          rvv_memu_ext_rd_row;
 wire                 rvv_memu_busy;
 wire                 rvv_memu_done;
 
-// the walker's element port
-wire                 rvv_beat_rd_en;
-wire [4:0]           rvv_beat_rd_reg;
-wire                 rvv_beat_rd_beat;
-wire [63:0]          rvv_beat_rd_dw;
-wire                 rvv_beat_we;
-wire [4:0]           rvv_beat_wr_reg;
-wire                 rvv_beat_wr_beat;
-wire [63:0]          rvv_beat_wr_dw;
-wire [7:0]           rvv_beat_wr_bytes;
-wire [1:0]           rvv_beat_rd_bank;
-wire [5:0]           rvv_beat_rd_row;
-wire [1:0]           rvv_beat_wr_bank;
-wire [5:0]           rvv_beat_wr_row;
+// the sequencer's element port
+wire                 rvv_seq_rd_en;
+wire [4:0]           rvv_seq_rd_reg;
+wire                 rvv_seq_rd_beat;
+wire [63:0]          rvv_seq_rd_dw;
+wire                 rvv_seq_we;
+wire [4:0]           rvv_seq_wr_reg;
+wire                 rvv_seq_wr_beat;
+wire [63:0]          rvv_seq_wr_dw;
+wire [7:0]           rvv_seq_wr_bytes;
+wire [1:0]           rvv_seq_rd_bank;
+wire [5:0]           rvv_seq_rd_row;
+wire [1:0]           rvv_seq_wr_bank;
+wire [5:0]           rvv_seq_wr_row;
 
-// the walker's store-data port
-wire                 rvv_beat_st_vld;
-wire [63:0]          rvv_beat_st_wdata;
-wire [3:0]           rvv_beat_st_shift;
-wire [4:0]           rvv_beat_st_reg;
-wire [7:0]           rvv_beat_st_bytes;
+// the sequencer's store-data port and its stall back to the AG
+wire                 rvv_seq_st_vld;
+wire [63:0]          rvv_seq_st_wdata;
+wire [3:0]           rvv_seq_st_shift;
+wire [4:0]           rvv_seq_st_reg;
+wire [7:0]           rvv_seq_st_bytes;
+wire                 rvv_seq_stall;
 
-wire                 rvv_beat_ele_ack;
-wire                 rvv_beat_stall;
-wire                 rvv_beat_busy;
-wire                 rvv_beat_done;
-
-// what the legacy VPU drives when the walker does not own the port
+// what the legacy VPU drives when the sequencer does not own the port
 wire                 vpu_vlsu_data_vld;
 wire [63:0]          vpu_vlsu_wdata;
 wire [3:0]           vpu_vlsu_data_shift;
@@ -2737,96 +2726,60 @@ wire                 vpu_vlsu_fwd_vld;
 wire [63:0]          vpu_vlsu_fwd_data;
 wire [4:0]           vpu_vlsu_fwd_dest_reg;
 
-aq_rvv_math_rf_map #(.VLEN(128), .NBEATS(2), .ROW_W(6)) x_rvv_beat_rd_map (
-    .is_fp                (1'b0                ),
-    .reg_id               (rvv_beat_rd_reg     ),
-    .beat                 ({1'b0, rvv_beat_rd_beat}),
-    .bank                 (rvv_beat_rd_bank    ),
-    .row                  (rvv_beat_rd_row     )
+aq_rvv_math_rf_map #(.VLEN(128), .NBEATS(2), .ROW_W(6)) x_rvv_seq_rd_map (
+    .is_fp                (1'b0                  ),
+    .reg_id               (rvv_seq_rd_reg        ),
+    .beat                 ({1'b0, rvv_seq_rd_beat}),
+    .bank                 (rvv_seq_rd_bank       ),
+    .row                  (rvv_seq_rd_row        )
 );
 
-aq_rvv_math_rf_map #(.VLEN(128), .NBEATS(2), .ROW_W(6)) x_rvv_beat_wr_map (
-    .is_fp                (1'b0                ),
-    .reg_id               (rvv_beat_wr_reg     ),
-    .beat                 ({1'b0, rvv_beat_wr_beat}),
-    .bank                 (rvv_beat_wr_bank    ),
-    .row                  (rvv_beat_wr_row     )
+aq_rvv_math_rf_map #(.VLEN(128), .NBEATS(2), .ROW_W(6)) x_rvv_seq_wr_map (
+    .is_fp                (1'b0                  ),
+    .reg_id               (rvv_seq_wr_reg        ),
+    .beat                 ({1'b0, rvv_seq_wr_beat}),
+    .bank                 (rvv_seq_wr_bank       ),
+    .row                  (rvv_seq_wr_row        )
 );
 
-aq_rvv_lsu_beat x_aq_rvv_lsu_beat (
-    .rvv_clk              (forever_cpuclk         ),
-    .cpurst_b             (cpurst_b               ),
-    .flush                (rtu_yy_xx_flush        ),
-    .start                (rvv_lsu_seq_beat_start ),
-    .store                (rvv_lsu_seq_store      ),
-    .sew                  (cp0_idu_vsew[1:0]      ),
-    .vl                   (rvv_lsu_seq_vl         ),
-    .vstart               (rvv_lsu_seq_vstart     ),
-    .vd                   (rvv_idu_ex1_inst[11:7] ),
-    .rd_en                (rvv_beat_rd_en         ),
-    .rd_reg               (rvv_beat_rd_reg        ),
-    .rd_bank              (rvv_beat_rd_beat       ),
-    .rd_dw                (rvv_beat_rd_dw         ),
-    .we                   (rvv_beat_we            ),
-    .wr_reg               (rvv_beat_wr_reg        ),
-    .wr_bank              (rvv_beat_wr_beat       ),
-    .wr_dw                (rvv_beat_wr_dw         ),
-    .wr_bytes             (rvv_beat_wr_bytes      ),
-    .st_vld               (rvv_beat_st_vld        ),
-    .st_wdata             (rvv_beat_st_wdata      ),
-    .st_shift             (rvv_beat_st_shift      ),
-    .st_reg               (rvv_beat_st_reg        ),
-    .st_bytes             (rvv_beat_st_bytes      ),
-    .ld_data              (lsu_vlsu_data          ),
-    .ld_bytes             (lsu_vlsu_bytes_vld     ),
-    .ld_vld               (lsu_vlsu_data_vld      ),
-    .ele_ack              (rvv_beat_ele_ack       ),
-    .st_ack               (lsu_vlsu_dc_create_vld ),
-    .lsu_stall            (rvv_beat_stall         ),
-    .busy                 (rvv_beat_busy          ),
-    .done                 (rvv_beat_done          )
-);
-
-// The port is one bank word wide, so the doubleword the walker asked for is the
-// quarter of it the map selected.
-assign rvv_beat_rd_dw = rvv_unit_ext_rd_data[rvv_beat_rd_bank*64 +: 64];
+// The port is one bank word wide, so the doubleword the sequencer asked for is
+// the quarter of it the map selected.
+assign rvv_seq_rd_dw = rvv_unit_ext_rd_data[rvv_seq_rd_bank*64 +: 64];
 
 assign rvv_ext_rd_en   = rvv_mem_via_lsu
-                       ? (rvv_beat_rd_en ? (4'b0001 << rvv_beat_rd_bank) : 4'b0)
+                       ? (rvv_seq_rd_en ? (4'b0001 << rvv_seq_rd_bank) : 4'b0)
                        : rvv_memu_ext_rd_en;
 assign rvv_ext_rd_row  = rvv_mem_via_lsu
-                       ? ({{18{1'b0}}, rvv_beat_rd_row} << (rvv_beat_rd_bank*6))
+                       ? ({{18{1'b0}}, rvv_seq_rd_row} << (rvv_seq_rd_bank*6))
                        : rvv_memu_ext_rd_row;
 assign rvv_ext_we      = rvv_mem_via_lsu
-                       ? (rvv_beat_we ? (4'b0001 << rvv_beat_wr_bank) : 4'b0)
+                       ? (rvv_seq_we ? (4'b0001 << rvv_seq_wr_bank) : 4'b0)
                        : rvv_memu_ext_we;
 assign rvv_ext_wr_row  = rvv_mem_via_lsu
-                       ? ({{18{1'b0}}, rvv_beat_wr_row} << (rvv_beat_wr_bank*6))
+                       ? ({{18{1'b0}}, rvv_seq_wr_row} << (rvv_seq_wr_bank*6))
                        : rvv_memu_ext_wr_row;
 assign rvv_ext_wr_data = rvv_mem_via_lsu
-                       ? ({{192{1'b0}}, rvv_beat_wr_dw} << (rvv_beat_wr_bank*64))
+                       ? ({{192{1'b0}}, rvv_seq_wr_dw} << (rvv_seq_wr_bank*64))
                        : rvv_memu_ext_wr_data;
 
-assign rvv_mem_busy    = rvv_mem_via_lsu ? rvv_beat_busy : rvv_memu_busy;
-assign rvv_mem_done    = rvv_mem_via_lsu ? rvv_beat_done : rvv_memu_done;
+// The sequencer owns the instruction: one element finishing is not a vector
+// access finishing.
+assign rvv_mem_busy    = rvv_mem_via_lsu ? rvv_lsu_seq_busy : rvv_memu_busy;
+assign rvv_mem_done    = rvv_mem_via_lsu ? rvv_lsu_seq_done : rvv_memu_done;
 
-// One element done, one acknowledgement.  aq_rvv_lsu_seq's element walk and the
-// walker's are the same walk.
-assign rvv_lsu_seq_ack = rvv_beat_ele_ack;
-
-// The LSU's vector store-data side.  A walker element is presented on wdata
-// whole and already shifted (aq_rvv_lsu_wdata owns both), so the FPU-side
-// source read, the dependency flag and the FPU-side forwarding all go away
-// while the walker owns the port: there is no VPU register file to read from and
-// no later VPU instruction to forward from.
-assign vlsu_lsu_data_vld     = rvv_mem_via_lsu ? rvv_beat_st_vld   : vpu_vlsu_data_vld;
-assign vlsu_lsu_wdata        = rvv_mem_via_lsu ? rvv_beat_st_wdata : vpu_vlsu_wdata;
-assign vlsu_lsu_data_shift   = rvv_mem_via_lsu ? rvv_beat_st_shift : vpu_vlsu_data_shift;
-assign vlsu_lsu_src2_reg     = rvv_mem_via_lsu ? rvv_beat_st_reg   : vpu_vlsu_src2_reg;
-assign vlsu_lsu_src2_depd    = rvv_mem_via_lsu ? 1'b0              : vpu_vlsu_src2_depd;
-assign vlsu_lsu_fwd_vld      = rvv_mem_via_lsu ? 1'b0              : vpu_vlsu_fwd_vld;
-assign vlsu_lsu_fwd_data     = rvv_mem_via_lsu ? 64'b0             : vpu_vlsu_fwd_data;
-assign vlsu_lsu_fwd_dest_reg = rvv_mem_via_lsu ? 5'b0              : vpu_vlsu_fwd_dest_reg;
+// The LSU's vector store-data side.  A sequencer element is presented on wdata
+// whole and already shifted (aq_rvv_lsu_wdata owns both), so the VPU-side source
+// read, the dependency flag and the VPU-side forwarding all go away while the
+// sequencer owns the port: there is no VPU register file to read from here and no
+// later VPU instruction to forward from.
+assign vlsu_lsu_data_vld     = rvv_mem_via_lsu ? rvv_seq_st_vld   : vpu_vlsu_data_vld;
+assign vlsu_lsu_wdata        = rvv_mem_via_lsu ? rvv_seq_st_wdata : vpu_vlsu_wdata;
+assign vlsu_lsu_data_shift   = rvv_mem_via_lsu ? rvv_seq_st_shift : vpu_vlsu_data_shift;
+assign vlsu_lsu_src2_reg     = rvv_mem_via_lsu ? rvv_seq_st_reg   : vpu_vlsu_src2_reg;
+assign vlsu_lsu_src2_depd    = rvv_mem_via_lsu ? 1'b0             : vpu_vlsu_src2_depd;
+assign vlsu_lsu_fwd_vld      = rvv_mem_via_lsu ? 1'b0             : vpu_vlsu_fwd_vld;
+assign vlsu_lsu_fwd_data     = rvv_mem_via_lsu ? 64'b0            : vpu_vlsu_fwd_data;
+assign vlsu_lsu_fwd_dest_reg = rvv_mem_via_lsu ? 5'b0             : vpu_vlsu_fwd_dest_reg;
 
 //==============================================================================
 // R2b step 1 -- vector element sequencer wiring.
@@ -2853,19 +2806,20 @@ assign vlsu_lsu_fwd_dest_reg = rvv_mem_via_lsu ? 5'b0              : vpu_vlsu_fw
 // IDU's own answer to "is this EX1 op a vector access".
 wire rvv_lsu_ex1_vec  = idu_lsu_ex1_sel && idu_lsu_ex1_func[11]
                         && idu_rvv_lsu_owns_ex1;
-assign rvv_lsu_seq_start = rvv_lsu_ex1_vec && !rvv_lsu_seq_busy;
+assign rvv_lsu_seq_req = rvv_lsu_ex1_vec && !rvv_lsu_seq_busy;
 assign rvv_lsu_seq_store = idu_lsu_ex1_func[0];
 
 aq_rvv_lsu_seq x_aq_rvv_lsu_seq (
     .rvv_clk              (forever_cpuclk      ),
     .cpurst_b             (cpurst_b            ),
     .flush                (rtu_yy_xx_flush     ),
-    .start                (rvv_lsu_seq_start   ),
+    .start                (rvv_lsu_seq_req     ),
     .store                (rvv_lsu_seq_store   ),
     .sew                  (cp0_idu_vsew[1:0]   ),
     .vl                   (cp0_idu_vl          ),
     .vstart               (cp0_idu_vstart      ),
-    .seq_start            (rvv_lsu_seq_beat_start),
+    .vd                   (rvv_idu_ex1_inst[11:7]),
+    .seq_start            (rvv_lsu_seq_start   ),
     .seq_vl               (rvv_lsu_seq_vl      ),
     .seq_vstart           (rvv_lsu_seq_vstart  ),
     .seq_ack              (rvv_lsu_seq_ack     ),
@@ -2874,13 +2828,22 @@ aq_rvv_lsu_seq x_aq_rvv_lsu_seq (
     .lsu_data_vld         (lsu_vlsu_data_vld   ),
     .lsu_data_grant       (rvv_lsu_seq_grant   ),
     .lsu_expt_vld         (lsu_vlsu_expt_vld   ),
-    .st_req               (rvv_lsu_seq_st_req  ),
-    .st_ele               (rvv_lsu_seq_st_ele  ),
-    .st_data              (64'b0               ),
-    .ld_we                (rvv_lsu_seq_ld_we   ),
-    .ld_ele               (rvv_lsu_seq_ld_ele  ),
-    .ld_data              (rvv_lsu_seq_ld_data ),
-    .ld_bytes             (rvv_lsu_seq_ld_bytes),
+    .lsu_stall            (rvv_seq_stall       ),
+    .rd_en                (rvv_seq_rd_en       ),
+    .rd_reg               (rvv_seq_rd_reg      ),
+    .rd_bank              (rvv_seq_rd_beat     ),
+    .rd_dw                (rvv_seq_rd_dw       ),
+    .we                   (rvv_seq_we          ),
+    .wr_reg               (rvv_seq_wr_reg      ),
+    .wr_bank              (rvv_seq_wr_beat     ),
+    .wr_dw                (rvv_seq_wr_dw       ),
+    .wr_bytes             (rvv_seq_wr_bytes    ),
+    .st_vld               (rvv_seq_st_vld      ),
+    .st_wdata             (rvv_seq_st_wdata    ),
+    .st_shift             (rvv_seq_st_shift    ),
+    .st_reg               (rvv_seq_st_reg      ),
+    .st_bytes             (rvv_seq_st_bytes    ),
+    .st_ack               (lsu_vlsu_dc_create_vld),
     .busy                 (rvv_lsu_seq_busy    ),
     .done                 (rvv_lsu_seq_done    ),
     .trap                 (rvv_lsu_seq_trap    ),

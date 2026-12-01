@@ -1,28 +1,30 @@
 //======================================================================
-// aq_rvv_lsu_seq.v -- core-side sequencer for one RVV vector access
+// aq_rvv_lsu_seq.v -- one vector access, walked element by element
 //
-// This is the RVV 1.0 counterpart of the 0.7.1 VLSU's place in the LSU
-// handshake: it holds the vector length and the element progress, and it is the
-// only block that talks to the AG's vector side.  The AG owns everything below
-// that -- address generation, DTLB, PMP, cache, store buffer, and per-beat
-// element splitting (aq_lsu_vsplit).
+// This block is the only place the elements of a vector access are counted.  It
+// used to share that job with aq_rvv_lsu_beat, and the two could never agree:
+// whichever one an ack advanced, the other still counted, so a beat the AG
+// re-issues was worked twice and the element index went nowhere (vl_upval sat at
+// vstart for a whole access while acks were pulsing).
 //
-// Contract with the AG, defined here because the 0.7.1 peer that used to sit on
-// the other end is gone from this tree:
+//   S_IDLE  a vector access starts; the AG is asked to create its buffer entry
+//   S_ELEM  read the RF doubleword the element lives in (aq_rvv_lsu_rw)
+//   S_HOLD  store: present the element until the AG takes it (st_ack)
+//   S_NEXT  the element is done; ack the AG if it ended a beat; next element
 //
-//   seq_start     one cycle, a vector access enters the AG
-//   seq_vl        elements this instruction still has to do
-//   seq_vstart    where it starts, i.e. the resume point after a fault
-//   seq_ack       one cycle per beat, the beat has been consumed
-//   lsu_data*     load data back from the AG, one beat at a time, with the
-//                 byte-valid mask of that beat
-//   lsu_expt_vld  the AG faulted on the beat it is presenting
+// The AG hands back one doubleword per beat and re-issues that beat until it is
+// acknowledged, so `seq_ack` is asserted once per *beat*, on the element that
+// ends it -- not once per element.  That is the difference the two walkers could
+// not have agreed on.
 //
-// The sequencer never invents an address: it counts beats, tells the RF side
-// which element to fetch for a store or to merge for a load, and on a fault it
-// reports vl_upval = the first element that was not completed, so restart is
-// "run the same instruction with vstart = vl_upval".
+//   per_beat = 8/4/2/1 for e8/e16/e32/e64   (elements in a doubleword)
+//   a beat ends at ((ele - vstart + 1) mod per_beat) == 0, or at ele == vl-1
+//
+// Everything is in architectural element numbers (vstart..vl-1), so a store
+// re-executed after a fault fetches the element it fetched the first time, and
+// vl_upval is the first element that was NOT completed.
 //======================================================================
+`timescale 1ns/1ps
 module aq_rvv_lsu_seq(
     input             rvv_clk,
     input             cpurst_b,
@@ -33,6 +35,7 @@ module aq_rvv_lsu_seq(
     input      [1:0]  sew,
     input      [7:0]  vl,
     input      [6:0]  vstart,
+    input      [4:0]  vd,
     // AG side
     output reg        seq_start,
     output     [7:0]  seq_vl,
@@ -43,24 +46,40 @@ module aq_rvv_lsu_seq(
     input             lsu_data_vld,
     output            lsu_data_grant,
     input             lsu_expt_vld,
-    // RF side, one element at a time
-    output reg        st_req,
-    output     [7:0]  st_ele,
-    input      [63:0] st_data,
-    output reg        ld_we,
-    output     [7:0]  ld_ele,
-    output     [63:0] ld_data,
-    output     [7:0]  ld_bytes,
+    output            lsu_stall,
+    // RF external port
+    output            rd_en,
+    output     [4:0]  rd_reg,
+    output            rd_bank,
+    input      [63:0] rd_dw,
+    output            we,
+    output     [4:0]  wr_reg,
+    output            wr_bank,
+    output     [63:0] wr_dw,
+    output     [7:0]  wr_bytes,
+    // LSU store-data side
+    output            st_vld,
+    output     [63:0] st_wdata,
+    output     [3:0]  st_shift,
+    output     [4:0]  st_reg,
+    output     [7:0]  st_bytes,
+    input             st_ack,
     // status
     output reg        busy,
     output reg        done,
     output reg        trap,
     output     [7:0]  vl_upval
 );
-    localparam [1:0] S_IDLE = 2'd0, S_STWAIT = 2'd1, S_BEAT = 2'd2, S_ACK = 2'd3;
+    localparam [2:0] S_IDLE = 3'd0, S_REQ = 3'd1, S_ELEM = 3'd2,
+                     S_HOLD = 3'd3, S_NEXT = 3'd4;
 
-    reg [1:0] state;
-    reg [7:0] ele;          // element index of the beat in flight
+    reg [2:0]  state;
+    reg [7:0]  ele;          // architectural element index, vstart..vl-1
+    reg [7:0]  vl_r;
+    reg [6:0]  vs_r;
+    reg [1:0]  sew_r;
+    reg        store_r;
+    reg [4:0]  vd_r;
 
     function [3:0] per_beat_of;
         input [1:0] s;
@@ -74,100 +93,146 @@ module aq_rvv_lsu_seq(
         end
     endfunction
 
-    wire [3:0] per_beat = per_beat_of(sew);
-    wire [7:0] rem      = (vl > {1'b0, vstart}) ? (vl - {1'b0, vstart}) : 8'd0;
-    // A beat carries a whole doubleword of elements except for the last one,
-    // which carries what is left.  Advancing by per_beat unconditionally would
-    // leave vl_upval past vl -- 8 for a one-element e8 vector -- and that value
-    // is the resume point, so it has to be exact.
-    wire [7:0] room     = rem - ele;
-    wire [7:0] beat_ele = (room < {4'd0, per_beat}) ? room : {4'd0, per_beat};
-    wire       last_beat = (ele + beat_ele) >= rem;
+    wire [3:0] per_beat = per_beat_of(sew_r);
+    wire [7:0] rel      = ele - {1'b0, vs_r};
+    // one ack per doubleword: the element that ends the beat, or the last one
+    wire       beat_end = (((rel + 8'd1) & {4'd0, (per_beat - 4'd1)}) == 8'd0)
+                          || (ele + 8'd1 >= vl_r);
 
-    assign seq_vl        = rem;
-    assign seq_vstart    = vstart;
-    // The RF side is addressed with the architectural element index, not with
-    // the offset inside the remaining work: a store re-executed after a fault
-    // must fetch the same element it fetched the first time.
-    wire [7:0] abs_ele   = {1'b0, vstart} + ele;
-    assign st_ele        = abs_ele;
-    assign ld_ele        = abs_ele;
-    assign ld_data       = lsu_data;
-    assign ld_bytes      = lsu_bytes_vld;
-    assign lsu_data_grant = (state == S_BEAT) && lsu_data_vld;
-    // vl_upval is the first element this instruction did NOT complete; on the
-    // last beat that is vl itself, which is what makes a resume a no-op.
-    assign vl_upval      = abs_ele;
+    assign seq_vl     = vl;
+    assign seq_vstart = vstart;
+    assign vl_upval   = ele;
+
+    // ---- one element through the RF port ----------------------------------
+    wire        rw_busy, rw_done, rw_ele_vld;
+    wire [63:0] rw_ele_data;
+    reg         pres_vld;
+    reg  [63:0] pres_data;
+
+    aq_rvv_lsu_rw u_rw (
+        .rvv_clk  (rvv_clk), .cpurst_b (cpurst_b), .flush (flush),
+        .ld_vld   (lsu_data_vld),
+        .req_vld  (state == S_REQ), .req_store (store_r),
+        .sew      (sew_r), .ele (ele), .vd (vd_r),
+        .ld_data  (lsu_data), .ld_bytes (lsu_bytes_vld),
+        .rd_en    (rd_en), .rd_reg (rd_reg), .rd_bank (rd_bank), .rd_dw (rd_dw),
+        .we       (we), .wr_reg (wr_reg), .wr_bank (wr_bank),
+        .wr_dw    (wr_dw), .wr_bytes (wr_bytes),
+        .ele_data (rw_ele_data), .ele_vld (rw_ele_vld),
+        .busy     (rw_busy), .done (rw_done)
+    );
+
+    // The AG granted the beat by presenting its data; saying so is what lets it
+    // retire the access rather than re-issue the beat.
+    assign lsu_data_grant = (state == S_ELEM) && !store_r && lsu_data_vld;
+
+    // A store's element is held until the AG takes it; a load never presents.
+    aq_rvv_lsu_wdata u_wdata (
+        .sew (sew_r), .ele (ele),
+        .ele_data (pres_vld ? pres_data : rw_ele_data),
+        .ele_vld (pres_vld), .src2_reg (vd_r), .src2_depd (1'b0),
+        .lsu_data_vld (st_vld), .lsu_wdata (st_wdata),
+        .lsu_data_shift (st_shift), .lsu_src2_reg (st_reg),
+        .lsu_src2_depd (), .elem_mask (st_bytes)
+    );
+
+    // a store's beat may not be issued before its data exists
+    assign lsu_stall = busy && store_r && !pres_vld;
 
     always @(posedge rvv_clk or negedge cpurst_b) begin
         if (!cpurst_b) begin
             state <= S_IDLE; seq_start <= 1'b0; seq_ack <= 1'b0;
-            st_req <= 1'b0; ld_we <= 1'b0;
-            busy <= 1'b0; done <= 1'b0; trap <= 1'b0; ele <= 8'd0;
-        end else if (flush) begin
-            state <= S_IDLE; seq_start <= 1'b0; seq_ack <= 1'b0;
-            st_req <= 1'b0; ld_we <= 1'b0;
             busy <= 1'b0; done <= 1'b0; trap <= 1'b0;
-        end else begin
+            ele <= 8'd0; vl_r <= 8'd0; vs_r <= 7'd0;
+            sew_r <= 2'd0; store_r <= 1'b0; vd_r <= 5'd0;
+            pres_vld <= 1'b0; pres_data <= 64'b0;
+        end
+        else if (flush) begin
+            state <= S_IDLE; seq_start <= 1'b0; seq_ack <= 1'b0;
+            busy <= 1'b0; done <= 1'b0; trap <= 1'b0; pres_vld <= 1'b0;
+        end
+        else begin
             seq_start <= 1'b0;
             seq_ack   <= 1'b0;
-            ld_we     <= 1'b0;
-
-            case (state)
-            S_IDLE: begin
-                ele <= 8'd0;
-                if (start) begin
+            if (lsu_expt_vld && (state != S_IDLE)) begin
+                // fault: stop where we are.  `ele` is the first element that was
+                // not completed, which is exactly the resume point, so no extra
+                // bookkeeping is needed for a restart.
+                trap     <= 1'b1;
+                busy     <= 1'b0;
+                pres_vld <= 1'b0;
+                state    <= S_IDLE;
+            end
+            else begin
+                case (state)
+                S_IDLE: begin
                     done <= 1'b0; trap <= 1'b0;
-                    if (rem == 8'd0) begin
-                        // vl <= vstart: retire without touching memory
-                        busy <= 1'b0;
-                        done <= 1'b1;
-                    end else begin
-                        busy <= 1'b1;
-                        seq_start <= 1'b1;
-                        state <= store ? S_STWAIT : S_BEAT;
+                    if (start) begin
+                        sew_r    <= sew;
+                        store_r  <= store;
+                        vd_r     <= vd;
+                        vl_r     <= vl;
+                        vs_r     <= vstart;
+                        ele      <= {1'b0, vstart};
+                        pres_vld <= 1'b0;
+                        // vl <= vstart is a vector access with nothing to do: it
+                        // retires without a beat and never touches memory
+                        if (vl > {1'b0, vstart}) begin
+                            busy      <= 1'b1;
+                            seq_start <= 1'b1;
+                            state     <= S_REQ;
+                        end
+                        else begin
+                            busy  <= 1'b0;
+                            done  <= 1'b1;
+                            state <= S_IDLE;
+                        end
                     end
                 end
-            end
-
-            S_STWAIT: begin
-                // ask the RF side for the beat's store data
-                if (!st_req) begin
-                    st_req <= 1'b1;
-                end else begin
-                    st_req <= 1'b0;
-                    state  <= S_ACK;      // the AG cannot fault before it has data
+                S_REQ: begin
+                    // one cycle wide: req_vld is a request, not a level.  Held
+                    // high, rw starts the same element again the cycle it
+                    // finishes, which reads the RF repeatedly and never advances.
+                    state <= S_ELEM;
                 end
-            end
-
-            S_BEAT: begin
-                if (lsu_expt_vld) begin
-                    // the AG reports a fault on the element it did not finish;
-                    // ele already points at it, so vl_upval is the resume point
-                    busy  <= 1'b0;
-                    trap  <= 1'b1;
-                    state <= S_IDLE;
-                end else if (lsu_data_vld) begin
-                    ld_we <= 1'b1;
-                    state <= S_ACK;
+                S_ELEM: begin
+                    if (rw_done) begin
+                        if (store_r) begin
+                            pres_data <= rw_ele_data;
+                            pres_vld  <= 1'b1;
+                            state     <= S_HOLD;
+                        end
+                        else begin
+                            state <= S_NEXT;
+                        end
+                    end
                 end
-            end
-
-            S_ACK: begin
-                seq_ack <= 1'b1;
-                // Advance unconditionally, so that after the last beat vl_upval
-                // reads vl -- "nothing outstanding" -- which is what makes the
-                // restart path reuse this instruction instead of a new one.
-                ele <= ele + beat_ele;
-                if (last_beat) begin
-                    busy  <= 1'b0;
-                    done  <= 1'b1;
-                    state <= S_IDLE;
-                end else begin
-                    state <= store ? S_STWAIT : S_BEAT;
+                S_HOLD: begin
+                    if (st_ack) begin
+                        pres_vld <= 1'b0;
+                        state    <= S_NEXT;
+                    end
                 end
+                S_NEXT: begin
+                    if (beat_end) seq_ack <= 1'b1;
+                    if (ele + 8'd1 >= vl_r) begin
+                        busy  <= 1'b0;
+                        done  <= 1'b1;
+                        // vl_upval is the first element NOT completed.  While the
+                        // walk runs that is the element in flight; once every
+                        // element is done it is vl itself, which makes a resume a
+                        // no-op.
+                        ele   <= vl_r;
+                        state <= S_IDLE;
+                    end
+                    else begin
+                        ele   <= ele + 8'd1;
+                        state <= S_REQ;
+                    end
+                end
+                default: state <= S_IDLE;
+                endcase
             end
-            endcase
         end
     end
 endmodule
