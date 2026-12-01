@@ -1145,6 +1145,47 @@ rest of the descriptor, so a vset between issue and execution cannot change it)
 → the lane.  Nothing else changed: vsrl/vsra still pass `round_en = 0`, so plain
 shifts never round.
 
+### The LSU vector path gets a SEW decoder
+
+R2b puts the RVV 1.0 memory unit on the real LSU, and the AG is where SEW has to
+become an element size.  In this fork the AG's vector side is not thin, it is
+*absent*: `aq_lsu_ag` hardwires `vsplit_on = 1'b0`, `vsplit_access_size = 4'b0`,
+`vsplit_acc_cnt = 4'b0`, `vsplit_last = 1'b0` and `ag_pipe_vls = 1'b0`, and the
+two places that still look at `ag_pipe_sew` spell out `BYTE/HALF/WORD` by hand.
+So an e64 access had no size, no aligned address and a zero store-data shift.
+
+`aq_lsu_vsew_dec` is that decode, as a module with no state:
+
+| sew | element bytes | per 64-bit beat | align mask | store shift for one consumed element |
+|---|---|---|---|---|
+| 00 (e8) | 1 | 8 | 0 | 1 |
+| 01 (e16) | 2 | 4 | 1 | 2 |
+| 10 (e32) | 4 | 2 | 3 | 4 |
+| 11 (e64) | 8 | 1 | 7 | 8 |
+
+It also produces the byte-valid mask of a single element placed at the access
+offset, which is the piece an e8 store needs and the old constant (`bytes_vld_vmask
+= all ones`) could not give.
+
+The AG now takes its element size, address alignment mask, byte-valid mask and
+store-data shift from this decode, instead of from the scalar size field
+(`ag_pipe_func[3:2]`, which for a vector instruction carries the operation, not
+a size) and instead of a hand-written case.  Everything is behind `ag_pipe_vls`,
+which is still `1'b0` -- the vector path is not reachable until the LSU is made
+to see vector instructions -- so no scalar timing path changes, and the change is
+verified the only way that currently means anything: the decoder's own exhaustive
+test, then the whole-core smoke unchanged.
+
+`tb_aq_lsu_vsew_dec` is a sweep, not directed cases: 4 SEWs x 8 access offsets x
+16 consumed-element counts, every output checked against `1 << sew`, plus the
+byte-valid mask bit by bit.  It also pins the two e64 statements that the old
+hand-spelled case got wrong (mask `0xff`, shift 8) so a regression to
+`BYTE/HALF/WORD` fails rather than silently passing.
+
+Not done here: the AG's element *sequencer* (`vsplit_*`) is still constant, and
+`ag_pipe_vls` is still zero.  Those are next, together with the sequencer that
+drives them.
+
 ### vxsat records committed saturations only, and vssra does not saturate
 
 Two corrections, both of which only appear if the flag is cleared before each

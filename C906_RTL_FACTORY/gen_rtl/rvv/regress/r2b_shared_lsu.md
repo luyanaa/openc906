@@ -44,10 +44,20 @@ still in the tree:
 
 Two cautions, both verified rather than assumed:
 
-* the interface is 0.7.1-shaped.  `lsu_vlsu_dc_sew` and `lsu_vlsu_st_sew` are two
-  bits, which cannot express SEW=64, and `vlsu_lsu_st_sew` does not appear
-  anywhere inside `lsu/rtl` except the port list -- it is a dangling input, so
-  parts of the vector path are not (or no longer) driven end to end.
+* the interface is 0.7.1-shaped, and its size side was **removed** rather than
+  left thin.  `aq_lsu_ag` hardwires the whole vector split block to constants
+  (`vsplit_on = 1'b0`, `vsplit_access_size = 4'b0`, `vsplit_acc_cnt = 4'b0`,
+  `vsplit_last = 1'b0`, `ag_pipe_vls = 1'b0`), so the AG has no element size, no
+  element sequencer and no vector instruction at all.  `vlsu_lsu_st_sew` does
+  not appear anywhere inside `lsu/rtl` except the port list -- it is a dangling
+  input.
+* correction to an earlier version of this note: the two-bit `sew` field is not
+  the problem.  The dispatch payload has always carried `DIS_INT_VSEW` as two
+  bits filled from `cp0_idu_vsew[1:0]`, and over the four legal widths that
+  encoding is injective (00/01/10/11 = 8/16/32/64 bits).  What was missing was a
+  **decoder**: the only two places that looked at `ag_pipe_sew` spelled out
+  BYTE/HALF/WORD by hand, so e64 fell into a default arm.  That is now
+  `aq_lsu_vsew_dec` (see README), and it is exhaustive-tested.
 * nothing in the RVV 1.0 path touches any of it: `aq_rvv_mem_unit` talks only to
   `mem_*`.
 

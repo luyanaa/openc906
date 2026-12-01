@@ -626,6 +626,29 @@ wire    [63:0]  unalign_up_offset;
 wire            vector_nop;                    
 wire    [3 :0]  vsplit_acc_cnt;                
 wire    [3 :0]  vsplit_access_size;            
+// Element size decode for the vector path.  The two-bit SEW field the
+// dispatch payload carries is injective over the legal widths (00/01/10/11 =
+// 8/16/32/64 bits), so e64 needs no wider field -- it needed a decoder, which
+// this block did not have: the size side was hardwired to zero and the two
+// hand-spelled cases below knew BYTE/HALF/WORD only.
+wire    [3 :0]  vsew_elem_bytes;
+wire    [2 :0]  vsew_elem_l2;
+wire    [3 :0]  vsew_per_beat;
+wire    [3 :0]  vsew_align_mask;
+wire    [7 :0]  vsew_elem_mask;
+wire    [3 :0]  vsew_byte_shift;
+
+aq_lsu_vsew_dec  x_aq_lsu_vsew_dec (
+  .sew        (ag_pipe_sew[1:0]  ),
+  .offset     (ag_addr[2:0]      ),
+  .acc_cnt    (vsplit_acc_cnt[3:0]),
+  .elem_bytes (vsew_elem_bytes   ),
+  .elem_l2    (vsew_elem_l2      ),
+  .per_beat   (vsew_per_beat     ),
+  .align_mask (vsew_align_mask   ),
+  .elem_mask  (vsew_elem_mask    ),
+  .byte_shift (vsew_byte_shift   )
+);
 wire    [4 :0]  vsplit_amr_hint_size;          
 wire            vsplit_base_up;                
 wire    [7 :0]  vsplit_ele_next_align;         
@@ -1258,13 +1281,14 @@ assign ag_pipe_addr[63:0] = unalign_cur_state
 // &CombBeg; @608
 always @( ag_pipe_vls
        or ag_addr[3:0]
-       or ag_pipe_size[1:0])
+       or vsew_align_mask[3:0])
 begin
-  case({ag_pipe_vls,ag_pipe_size[1:0]})
-  {1'b1,HALF}: ag_addr_align[3:0] = {ag_addr[3:1],1'b0}; 
-  {1'b1,WORD}: ag_addr_align[3:0] = {ag_addr[3:2],2'b0};
-  default:  ag_addr_align[3:0] = ag_addr[3:0];
-  endcase
+  // A vector element is naturally aligned by its SEW, not by the scalar size
+  // field: func[3:2] carries the vector operation here, so the old
+  // {vls,ag_pipe_size} case could not say e64 either.  The decoder gives the
+  // element's alignment mask for every legal SEW, including 3'b111.
+  ag_addr_align[3:0] = ag_pipe_vls ? (ag_addr[3:0] & ~vsew_align_mask[3:0])
+                                   : ag_addr[3:0];
 // &CombEnd; @617
 end
 //-----------------------------------------------
@@ -1458,7 +1482,9 @@ assign ag_pipe_pa[`PA_WIDTH-1:0] = {mmu_pa[`PA_WIDTH-13:0],ag_pipe_addr[11:0]};
 // &Instance("aq_lsu_vsplit", "x_aq_lsu_vsplit"); @860
 // &Instance("aq_lsu_vmask_extract", "x_aq_lsu_vmask_extract"); @862
 // &Force("nonport", "ag_pipe_lmul"); @864
-assign vsplit_access_size[3:0] = 4'b0;
+// The element's own size, in bytes.  Consumed only when ag_pipe_vls is set
+// (ag_pipe_access_size below), so the scalar path is untouched.
+assign vsplit_access_size[3:0] = vsew_elem_bytes[3:0];
 assign vsplit_no_op   = 1'b1;
 assign vsplit_on      = 1'b0;
 assign vsplit_stall   = 1'b0;
@@ -1469,7 +1495,12 @@ assign vsplit_acc_cnt[3:0] = 4'b0;
 assign vector_nop = 1'b0;
 
 assign ag_vsplit_start       = 1'b0;
-assign bytes_vld_vmask[`LSU_BYTEW-1:0] = {`LSU_BYTEW{1'b1}};
+// Byte-valid mask of one element.  A scalar access already has its mask in
+// ag_pipe_bytes_vld; a vector element does not, and taking the whole
+// doubleword (the old constant) would make an e8 store write eight bytes.
+assign bytes_vld_vmask[`LSU_BYTEW-1:0] = ag_pipe_vls
+                                        ? {{(`LSU_BYTEW-8){1'b0}}, vsew_elem_mask[7:0]}
+                                        : {`LSU_BYTEW{1'b1}};
 assign first_element_active   = 1'b1;
 assign first_no_mask_cnt[6:0] = 7'b0;
 
@@ -1492,12 +1523,13 @@ always @( ag_pipe_vls
        or vsplit_part_fwd
        or vsplit_acc_cnt[3:0])
 begin
-  case({ag_pipe_vls && vsplit_part_fwd,ag_pipe_sew[1:0]})
-  {1'b1,BYTE}: wdata_shift_for_vlsu[3:0] = vsplit_acc_cnt[3:0]; 
-  {1'b1,HALF}: wdata_shift_for_vlsu[3:0] = {vsplit_acc_cnt[2:0],1'b0};
-  {1'b1,WORD}: wdata_shift_for_vlsu[3:0] = {vsplit_acc_cnt[1:0],2'b0};
-  default:     wdata_shift_for_vlsu[3:0] = 4'b0;
-  endcase
+  // The element index already consumed in this beat, scaled by the element
+  // size.  The old case spelled out BYTE/HALF/WORD and sent e64 to the default
+  // arm, i.e. a zero shift for the only width where the whole beat is one
+  // element.
+  wdata_shift_for_vlsu[3:0] = (ag_pipe_vls && vsplit_part_fwd)
+                              ? vsew_byte_shift[3:0]
+                              : 4'b0;
 // &CombEnd;  @904
 end
 
