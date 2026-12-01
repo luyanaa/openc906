@@ -114,6 +114,7 @@ module aq_lsu_ag(
   idu_lsu_ex1_vlmul,
   idu_lsu_ex1_vsew,
   ifu_lsu_warm_up,
+  vlsu_lsu_vsew,
   vlsu_vl,
   vlsu_vs_ack,
   vlsu_vs_stall,
@@ -204,6 +205,7 @@ input           ifu_lsu_warm_up;
 // a beat has been accepted; everything else it needs is the SEW it already
 // has from the instruction.  These four are tied low in aq_lsu_top until the
 // vector sequencer in the core drives them.
+input   [1 :0]  vlsu_lsu_vsew;                 
 input   [7 :0]  vlsu_vl;                       
 input           vlsu_vs_ack;                   
 input           vlsu_vs_stall;                 
@@ -574,6 +576,7 @@ wire    [5 :0]  idu_lsu_ex1_src2_reg;
 wire    [1 :0]  idu_lsu_ex1_vlmul;             
 wire    [1 :0]  idu_lsu_ex1_vsew;              
 wire            ifu_lsu_warm_up;               
+wire    [1 :0]  vlsu_lsu_vsew;                 
 wire    [7 :0]  vlsu_vl;                       
 wire            vlsu_vs_ack;                   
 wire            vlsu_vs_stall;                 
@@ -718,7 +721,18 @@ assign ag_src2_depd     =  !idu_lsu_ex1_src2_ready;
 
 assign ag_func[`FUNC_WIDTH-1:0] = idu_lsu_ex1_func[`FUNC_WIDTH-1:0];
 
-assign ag_sew[1:0]  = idu_lsu_ex1_vsew[1:0];
+// The EX1 slot this block also serves carries a *scalar* access, and its
+// DIS_INT_VSEW field is whatever the last scalar instruction left there -- for a
+// vector access issued from the RVV side that field is stale.  Two bits cannot
+// express "e8/e16/e32/e64" twice over: reading it here made an e32 walk advance
+// eight bytes per element and split each element's data across a doubleword, so
+// vse32.v v8,(a1) wrote 0x2000 twice and never 0x2004.  A vector access
+// therefore takes its SEW from the sequencer that owns it, and the EX1 field is
+// used only when the sequencer has nothing in flight.
+wire    ag_vec_inflight;
+assign  ag_vec_inflight  = vlsu_vs_start | vsplit_busy;
+assign  ag_sew[1:0]      = ag_vec_inflight ? vlsu_lsu_vsew[1:0]
+                                           : idu_lsu_ex1_vsew[1:0];
 assign ag_lmul[1:0] = idu_lsu_ex1_vlmul[1:0];
 
 assign ag_priv_mode[1:0] = cp0_lsu_mprv 

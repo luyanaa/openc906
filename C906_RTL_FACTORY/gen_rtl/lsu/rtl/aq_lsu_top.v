@@ -230,6 +230,7 @@ module aq_lsu_top(
   vlsu_lsu_fwd_vld,
   vlsu_lsu_src2_depd,
   vlsu_lsu_src2_reg,
+  vlsu_lsu_vsew,
   vlsu_lsu_wdata,
   vlsu_vl,
   vlsu_vs_ack,
@@ -328,6 +329,7 @@ input   [4  :0]  vlsu_lsu_fwd_dest_reg;
 input            vlsu_lsu_fwd_vld;            
 input            vlsu_lsu_src2_depd;          
 input   [4  :0]  vlsu_lsu_src2_reg;           
+input   [1  :0]  vlsu_lsu_vsew;               
 input   [63 :0]  vlsu_lsu_wdata;              
 input   [7  :0]  vlsu_vl;                     
 input            vlsu_vs_ack;                 
@@ -1107,6 +1109,7 @@ wire    [4  :0]  vlsu_lsu_fwd_dest_reg;
 wire             vlsu_lsu_fwd_vld;            
 wire             vlsu_lsu_src2_depd;          
 wire    [4  :0]  vlsu_lsu_src2_reg;           
+wire    [1  :0]  vlsu_lsu_vsew;               
 wire    [63 :0]  vlsu_lsu_wdata;              
 wire    [7  :0]  vlsu_vl;                     
 wire             vlsu_vs_ack;                 
@@ -1215,6 +1218,7 @@ aq_lsu_ag  x_aq_lsu_ag (
   // Vector element sequencer side port, driven by the core's aq_rvv_lsu_seq.
   // With vlsu_vs_start low every cycle the AG's vector side stays idle and the
   // scalar paths are bit-identical to before this port existed.
+  .vlsu_lsu_vsew               (vlsu_lsu_vsew              ),
   .vlsu_vl                     (vlsu_vl                    ),
   .vlsu_vs_ack                 (vlsu_vs_ack                ),
   .vlsu_vs_start               (vlsu_vs_start              ),

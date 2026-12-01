@@ -1016,3 +1016,94 @@ The vector instruction still retires as one architectural instruction: splitting
 it into element accesses must not create extra RTU retire events.  That is the
 property to assert in the smoke (`rtu` retire count for the program), not to
 assume.
+
+## Step 2q -- the AG was walking in the wrong element size, and the beat handshake that is still missing
+
+Two blockers were root-caused with `+RVV_DBG8/10/11` traces on `RVV_R2b`.  The
+first is fixed; the second is written down here with the measurements that prove
+it, because the first cut of the fix changes the load walk and needs another
+pass.
+
+### Fixed: a vector access must not take its SEW from the EX1 slot
+
+`aq_lsu_ag.v` had
+
+    assign ag_sew[1:0] = idu_lsu_ex1_vsew[1:0];
+
+`idu_lsu_ex1_vsew` is `DIS_INT_VSEW`, filled from `cp0_idu_vsew[1:0]` for the
+*scalar* issue slot (`aq_idu_id_dp.v:476`, "legacy VPU view").  A vector access
+issued from the RVV side does not own that slot, so it read whatever the last
+scalar instruction left there.  Measured, before the fix, on the `vse32.v`:
+`pipe=3 buf=3 ag=3` (e64) while the sequencer used `sew_r=2` (e32), so
+
+* the walk advanced 8 bytes per element instead of 4 -- accesses at 0x2000 and
+  0x2008 only, 0x2004 and 0x200c never issued;
+* the sequencer still shifted each element's data by its position inside the
+  doubleword, so element 1's beat was presented against 0x2000 (`shift=4
+  bytes=f0`) while its own access did not exist yet.
+
+That combination is why `dst` stayed zero: the first element's data went out,
+element 1's data was taken by the *previous* element's access, and element 2 and
+3 followed the same pattern.
+
+Fix: `aq_lsu_top`/`aq_lsu_ag` take a new input `vlsu_lsu_vsew`, driven in
+`aq_core.v` from `cp0_idu_vsew[1:0]` (the RVV vtype, which the decoder and the
+beat sequencer already use), and
+
+    assign ag_sew[1:0] = (vlsu_vs_start | vsplit_busy) ? vlsu_lsu_vsew[1:0]
+                                                      : idu_lsu_ex1_vsew[1:0];
+
+so the EX1 field still serves scalar accesses and only vector accesses switch.
+After the fix the same trace reads `pipe=2 buf=2 ag=2` and the walk visits
+`off=0, 4, 8, c` (store) and 0x1000/0x1004/0x1008/0x100c (load).
+
+Negative control: the same program before the change is the failing trace above
+(`RVV_R2B_FAIL dest=00 00 00 00 00`), i.e. the test discriminates this fix.
+
+### Still missing: one dispatched beat per element, and data only after the access exists
+
+Even with the SEW correct the store walk does not retire, and the trace says why:
+
+    cycle      event  dc_pa  ele  shift  bytes
+    18645000   CREA   1008   0    0      f      <- the store's first create
+    18655000   TAKE+CREA 2000 0   0      f      <- element 0: create and data together
+    18715000   TAKE   2000   1    4      f0     <- element 1's data, create=0
+    18725000   CREA   2000   1    4      f0     <- element 1's access, no data left
+    ...
+    18865000   CREA   1008   4    0      f      <- an access for element 4, which does not exist
+
+and then the machine stops issuing anything at all: `dc_cur_state=2` forever,
+`dc_stage_pipedown=0`, `dc_stb_req=0`, while `ag_pipe_inst_vld=1` and
+`ag_self_stall=0`.  The DC is holding one store access that will never be given
+data, and the LSU -- scalar loads included -- is blocked behind it.
+
+Three facts from the traces that the next pass has to build on:
+
+* `ag_dc_inst_vld_dp` is a *level* while the request-buffer entry is replayed,
+  so it cannot be used as "this element's beat was dispatched".  The event that
+  says an access exists is the DC's own `ag_dc_create_vld`
+  (`= dc_stage_pipedown & ag_ptw_vld_dp`).  The saved patch exports it from
+  `aq_lsu_dc` as `dc_ag_create_vld`; that export is the right signal and should
+  be kept, the tree does not carry it yet.
+* `dc_stb_req` cannot stand in for it: it is gated by `dc_st_inst`, and a vector
+  store is marked by `ag_vfls`, not by the scalar store bit (`dc_st_inst=0`,
+  `dc_vfls=1` on a genuine `vse32.v`).
+* the sequencer must not present an element's data before the access that
+  consumes it exists.  A grant alone (`lsu_vlsu_data_grant`) is not a transfer:
+  it is high while the DC merely waits, so `pres_vld && grant` is the take.
+
+The work-in-progress patch is `/grid/yanlu_tmp/r2b_wip_beat_handshake.patch`:
+`beat_req`/`beat_disp` on `aq_rvv_lsu_seq`, `S_WAIT` between the RF read and the
+store-data presentation, `lsu_stall = busy && (seq_ack || disp_seen)`, and in the
+AG `vsplit_no_inst = (vsplit_busy || vec_rb) && !vlsu_beat_req` with `vec_rb` a
+register set by `vlsu_vs_start` and cleared by `ag_req_buffer_pop_vld`.  With it
+the store stops being dispatched early, but the *load* walk then dispatches
+element 1 at offset 0 again (a duplicate of element 0's address), so the offset
+install in `aq_lsu_vsplit` and the new `disp_seen` phase interact and that is
+where the next pass starts.
+
+### Probe lesson
+
+`$time` in `smart_run/logical/tb/tb.v` is in the module's timescale unit (ns)
+while `%0t` prints at the precision (ps).  A time window written from a `%0t`
+reading (`$time >= 18835000`) therefore never fires; divide by 1000.

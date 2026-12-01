@@ -1175,6 +1175,7 @@ wire    [4  :0]  vlsu_lsu_fwd_dest_reg;
 wire             vlsu_lsu_fwd_vld;                
 wire             vlsu_lsu_src2_depd;              
 wire    [4  :0]  vlsu_lsu_src2_reg;               
+wire    [1  :0]  vlsu_lsu_vsew;                   
 wire    [63 :0]  vlsu_lsu_wdata;                  
 wire    [7  :0]  vlsu_rtu_vl_updt_data;           
 wire             vlsu_rtu_vl_updt_vld;            
@@ -2033,6 +2034,7 @@ aq_lsu_top  x_aq_lsu_top (
   .vlsu_lsu_fwd_vld             (vlsu_lsu_fwd_vld            ),
   .vlsu_lsu_src2_depd           (vlsu_lsu_src2_depd          ),
   .vlsu_lsu_src2_reg            (vlsu_lsu_src2_reg           ),
+  .vlsu_lsu_vsew                (vlsu_lsu_vsew               ),
   .vlsu_lsu_wdata               (vlsu_lsu_wdata              ),
   .vlsu_xx_no_op                (vlsu_xx_no_op               )
 );
@@ -2782,6 +2784,11 @@ assign rvv_mem_done    = rvv_mem_via_lsu ? rvv_lsu_seq_done : rvv_memu_done;
 // later VPU instruction to forward from.
 assign vlsu_lsu_data_vld     = rvv_mem_via_lsu ? rvv_seq_st_vld   : vpu_vlsu_data_vld;
 assign vlsu_lsu_wdata        = rvv_mem_via_lsu ? rvv_seq_st_wdata : vpu_vlsu_wdata;
+// The vector element size the AG must lay its walk out in.  cp0_idu_vsew is the
+// RVV vtype.vsew (0=e8 .. 3=e64) and is what the decoder/beat sequencer already
+// use; the LSU's own EX1 slot carries only the legacy VPU 2-bit view and is stale
+// when the access comes from the RVV side, which is exactly the case here.
+assign vlsu_lsu_vsew         = cp0_idu_vsew[1:0];
 assign vlsu_lsu_data_shift   = rvv_mem_via_lsu ? rvv_seq_st_shift : vpu_vlsu_data_shift;
 assign vlsu_lsu_src2_reg     = rvv_mem_via_lsu ? rvv_seq_st_reg   : vpu_vlsu_src2_reg;
 assign vlsu_lsu_src2_depd    = rvv_mem_via_lsu ? 1'b0             : vpu_vlsu_src2_depd;
