@@ -1,9 +1,12 @@
 # R2b: putting the RVV 1.0 memory unit on the real LSU
 
-Status: step 1 is in -- the AG's vector side is driven by the core's sequencer
-with `seq_start` tied low -- and step 2a, the IDU handing the EX1 slot to the LSU
-for a vector access, is in behind `rvv_mem_via_lsu` (also tied low).  Nothing
-below is inferred: each claim names the file and line it was read out of.
+Status: the whole path is built and behind one switch.  `rvv_mem_via_lsu = 1'b0`
+in `aq_core` today, so a vector access is still the 0.7.1 memory unit's and every
+expression reduces to the historical one term for term; turning the switch on
+hands the same instruction to the LSU, whose vector side is then driven by
+`aq_rvv_lsu_seq` (instruction-level) and `aq_rvv_lsu_beat` (element-level).
+Nothing below is inferred: each claim names the file and line it was read out
+of.
 
 ## What the two memory paths are today
 
@@ -132,9 +135,9 @@ that the switch moves ownership rather than decorating a signal.
 
 | gate | with `rvv_mem_via_lsu = 0` | with `1` |
 |---|---|---|
-| `run_core_lint.sh` | 0 errors, 589 warnings, none above baseline | not run |
+| `run_core_lint.sh` | 0 errors, 238 gated warnings, none above baseline | not run |
 | `run_core_smoke.sh` | `RVV_R2_PASS`, `RVV_R3_PASS` | `RVV_R2_FAIL` (expected) |
-| `run_unit.sh` | 67 passed | not run |
+| `run_unit.sh` | 72 passed | not run |
 
 ### Step 2b: one element on the LSU's store-data port
 
@@ -353,9 +356,9 @@ read and write addresses, the one-cycle action and the flush, 10882 checks.
 Negative control: shifting the element out by `off[4:2]` instead of `off[2:0]`
 fails 130.
 
-The block is not instantiated yet, and the switch is still low, so the core
-behaviour is unchanged by construction -- the point of landing it separately is
-that the flip then has no untested logic behind it.
+The block is instantiated in `aq_core` and the switch is still low, so the core
+behaviour is unchanged by construction (see step 2g for the wiring); the point of
+landing it separately is that the flip then has no untested logic behind it.
 
 Still missing, in order: making `rvv_lsu_seq_start` a real issue -- a vector
 memory instruction has to take the LSU EX1 slot instead of `rvv_mem_issue`, which
@@ -364,8 +367,8 @@ not from the 0.7.1 `cp0_idu_vsew[1:0]` view -- and the beat replay protocol on t
 of the AG's existing split update.  `aq_rvv_mem_unit` keeps its private port until
 that is done, so the R2/R3 smoke programs are unaffected either way.
 
-Gates for the wiring step: `run_core_lint.sh` (0 errors, 589 warnings, none above
-baseline), `run_core_smoke.sh` (`RVV_R2_PASS`, `RVV_R3_PASS`) and `run_unit.sh`
+Gates for the wiring step: `run_core_lint.sh` (0 errors, 238 gated warnings, none
+above baseline), `run_core_smoke.sh` (`RVV_R2_PASS`, `RVV_R3_PASS`) and `run_unit.sh`
 (67 passed).  Negative controls: the previous `aq_lsu_top.v` gives four
 `%Error-PINNOTFOUND` at `aq_core.v:1870-1873`, and renaming `seq_ack` moves
 `PINMISSING` from 8 to 9.
@@ -380,8 +383,111 @@ testbench does", so every new RTL file adds one for a reason that has nothing to
 do with its design -- it moved 589 -> 590 -> 591 with two harmless files before
 this was fixed.  Drift like that would hide a real regression, so the code is
 excluded from the histogram and its count is printed instead.  The gated set is
-240 warnings: CASEINCOMPLETE 2, CMPCONST 3, IMPLICIT 15, MULTIDRIVEN 13,
-PINMISSING 8, UNSIGNED 5, WIDTHEXPAND 173, WIDTHTRUNC 21.
+238 warnings: CASEINCOMPLETE 2, CMPCONST 3, IMPLICIT 15, MULTIDRIVEN 13,
+PINMISSING 8, UNSIGNED 5, WIDTHEXPAND 171, WIDTHTRUNC 21.
+
+### Step 2g: the walker's two ports, wired
+
+`aq_rvv_lsu_beat` is instantiated in `aq_core` and reaches the RF and the LSU's
+store-data side.  Both connections needed a translation, and both translations
+are the kind that compiles either way.
+
+**The element port is not the RF port, and `bank` means two different things.**
+`aq_rvv_lsu_merge` computes, for element `ele`:
+
+```
+off    = ele * SEW
+reg    = vd + off / 16
+in_reg = off mod 16
+bank   = in_reg / 8          which 64-bit half of that register
+```
+
+That `bank` is a *beat*, not a bank.  The RF's bank is the folded-XOR of the
+register's own address bits (`rvv/rtl/aq_rvv_math_rf_map.v:16-17`):
+
+```
+bank = vreg[1:0] ^ vreg[3:2] ^ {1'b0,vreg[4]} ^ beat
+row  = 8 + vreg[4:2]*NBEATS + beat
+```
+
+and the port wants one word, not one doubleword
+(`aq_rvv_mem_unit.v:109-110`):
+
+```
+rf_rd_en  = 4'b0001 << bank
+rf_rd_row = {18'b0, row} << (bank*6)
+```
+
+So the walker hands down `(reg, beat)` and two `aq_rvv_math_rf_map` instances --
+one for the read, one for the write -- produce the bank and row, and the 64-bit
+doubleword it wanted is `rvv_unit_ext_rd_data[bank*64 +: 64]`.  An adapter
+written from the names alone, wiring `merge.bank` straight to `rf_rd_en`, lands
+in a register that has nothing to do with the access; nothing in a unit test of
+`merge` or of `rw` would notice, because both are self-consistent.
+
+**The store-data port is four signals, and three of them go away.**  While the
+walker owns the port there is no VPU register file to read a source from and no
+later VPU instruction to forward from, so
+
+| LSU input | walker | why |
+|---|---|---|
+| `vlsu_lsu_data_vld`, `_wdata`, `_data_shift`, `_src2_reg` | driven per element | `aq_rvv_lsu_wdata` owns the replication and the shift |
+| `vlsu_lsu_src2_depd` | `1'b0` | the data is here already, `dc_st_wdata_ready` should not wait |
+| `vlsu_lsu_fwd_vld`, `_fwd_data`, `_fwd_dest_reg` | `0` | nothing on the VPU side can forward into this path |
+
+The legacy VPU keeps the port when the switch is low: its eight connections were
+renamed to `vpu_vlsu_*` nets and the port is a mux of the two.  Renaming the
+*port* names instead of the nets is the mistake to avoid here and it is not a
+subtle one -- `%Error-PINNOTFOUND` at all eight lines.
+
+**The sequencer's `seq_ack` was undriven.**  Step 1 declared it and tied it to
+the sequencer, and nothing drove it, so the wire was floating and lint said
+nothing.  It is now the walker's per-element acknowledgement: the sequencer
+counts acknowledgements, the walker counts elements, both start at `vstart` and
+stop at `vl`, so they cannot drift apart.
+
+**The switch is a net, not a literal.**  `assign rvv_mem_via_lsu = 1'b0;` Three
+separate decisions read it -- the issue gate (`rvv_mem_issue && !rvv_mem_via_lsu`,
+so a vector access is issued to exactly one of the two engines), the RF port mux,
+and the store-data mux -- and a literal in one place and a name in another is how
+they stop agreeing.
+
+#### One item of the plan turned out to be wrong
+
+Gating the RTU bridge's `.inst_done` with `!rvv_mem_via_lsu` was on the list and
+is **not** in the change.  With `rvv_mem_issue` gated, a vector memory op never
+enters `aq_rvv_math_engine`, so `rvv_unit_inst_done` cannot fire for one and there
+is nothing to suppress.  Gating it there would instead stop *arithmetic* vector
+instructions from retiring, because that OR is what retires them.  The double
+count the item was guarding against does not exist; the OR of the two `done`
+signals is the whole of the completion ownership.
+
+#### Widths that only became visible when the modules went live
+
+Three sloppy widths inside the new blocks had been invisible because Verilator
+does not lint the inside of a module nothing instantiates.  All three are now
+explicit: the RF row's `+ beat` term, `lsu_data_shift = {1'b0, off[2:0]}`, and
+`ele <= {1'b0, vstart}` (vstart is 7 bits, the walk register is 8).  A fourth,
+in `aq_lsu_vsew_dec`'s element mask, came out of the same sweep.  `WIDTHEXPAND`
+went 173 -> 171 and the baseline records it.
+
+#### Gates
+
+`run_unit.sh` 72 passed; `run_core_lint.sh` 0 errors, 238 gated warnings, none
+above baseline; `run_core_smoke.sh` `RVV_R2_PASS` and `RVV_R3_PASS`.
+Negative control: flip the switch to `1'b1`, rebuild, and `RVV_R2_FAIL
+out0=0000000000000000 out1=0000000000000000`.  A mux tree that reached nothing
+would pass in both positions; it does not.
+
+#### Still missing before the switch can go on
+
+The walker drives the store-data port but nothing yet starts it from a real
+issue: `aq_rvv_lsu_seq`'s `beat_start` is the pulse it gets, and the element
+address the AG accesses is still the AG's own sequence, not an address the walker
+names.  Until those agree, an element's data and its address can belong to
+different elements -- which is why the switch stays low rather than "mostly
+working".  Then: `idu_lsu_ex1_vsew`/`vlmul` from the RVV decoder instead of the
+0.7.1 `cp0_idu_vsew[1:0]` view, mask/tail/vstart, and the beat replay protocol.
 
 ## First slice (R2b-1 / R2b-2)
 

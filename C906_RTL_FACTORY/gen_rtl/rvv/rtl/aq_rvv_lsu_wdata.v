@@ -89,7 +89,7 @@ module aq_rvv_lsu_wdata(
 
     assign lsu_data_vld    = ele_vld;
     assign lsu_wdata       = repl;
-    assign lsu_data_shift  = off[2:0];
+    assign lsu_data_shift  = {1'b0, off[2:0]};
     assign lsu_src2_reg    = src2_reg;
     assign lsu_src2_depd   = src2_depd;
     assign elem_mask       = (lane << off[2:0]) | (lane >> (8 - off[2:0]));

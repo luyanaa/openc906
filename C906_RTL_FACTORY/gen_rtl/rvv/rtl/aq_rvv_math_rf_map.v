@@ -26,7 +26,7 @@ module aq_rvv_math_rf_map #(
     wire [1:0] b = (NBEATS == 2) ? {1'b0, beat[0]} : beat;
 
     wire [1:0] vbank = reg_id[1:0] ^ reg_id[3:2] ^ {1'b0, reg_id[4]} ^ b;
-    wire [ROW_W-1:0] vrow = 8 + (reg_id[4:2] * NBEATS) + b;
+    wire [ROW_W-1:0] vrow = 8 + (reg_id[4:2] * NBEATS) + {{(ROW_W-2){1'b0}}, b};
 
     assign bank = is_fp ? reg_id[1:0] : vbank;
     assign row  = is_fp ? {{(ROW_W-3){1'b0}}, reg_id[4:2]} : vrow;

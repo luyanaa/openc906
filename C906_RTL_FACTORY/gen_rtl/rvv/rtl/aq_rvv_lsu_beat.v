@@ -54,6 +54,8 @@ module aq_rvv_lsu_beat(
     // from the AG, load data for the element in hand
     input      [63:0] ld_data,
     input      [7:0]  ld_bytes,
+    // one element is through the RF port: the AG handshake acknowledges with it
+    output            ele_ack,
     // status
     output            busy,
     output reg        done
@@ -82,7 +84,7 @@ module aq_rvv_lsu_beat(
         .we (we), .wr_reg (wr_reg), .wr_bank (wr_bank),
         .wr_dw (wr_dw), .wr_bytes (wr_bytes),
         .ele_data (rw_ele_data), .ele_vld (rw_ele_vld),
-        .busy (rw_busy), .done ()
+        .busy (rw_busy), .done (ele_ack)
     );
 
     // ---- store-data port --------------------------------------------------
@@ -112,7 +114,8 @@ module aq_rvv_lsu_beat(
             S_IDLE: begin
                 if (start) begin
                     store_r <= store; sew_r <= sew; vl_r <= vl;
-                    vs_r    <= vstart; vd_r <= vd; ele <= vstart;
+                    vs_r    <= vstart; vd_r <= vd;
+                    ele     <= {1'b0, vstart};
                     // an empty vector completes without touching anything
                     if (vl <= {1'b0, vstart}) begin
                         done  <= 1'b1;

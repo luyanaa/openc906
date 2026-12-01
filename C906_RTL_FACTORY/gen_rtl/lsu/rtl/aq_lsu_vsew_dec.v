@@ -50,7 +50,8 @@ module aq_lsu_vsew_dec(
         emask_r   = 8'h00;
         for (i = 0; i < 8; i = i + 1)
             if (i < bytes_r)
-                emask_r = emask_r | (8'h01 << (({5'b0, offset} & ~{4'b0, amask_r}) + i[2:0]));
+                emask_r = emask_r | (8'h01 << (({5'b0, offset} & ~{4'b0, amask_r})
+                                              + {5'b0, i[2:0]}));
 
         // Elements are laid out from the element start, so a store offset is
         // the consumed element count scaled by the element size.
