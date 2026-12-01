@@ -1,0 +1,104 @@
+`timescale 1ns/1ps
+module tb_aq_rvv_lsu_beat;
+    reg clk, rst_b, flush, start, store;
+    reg [1:0] sew; reg [7:0] vl; reg [6:0] vstart; reg [4:0] vd;
+    wire rd_en; wire [4:0] rd_reg; wire rd_bank; reg [63:0] rd_dw;
+    wire we; wire [4:0] wr_reg; wire wr_bank; wire [63:0] wr_dw; wire [7:0] wr_bytes;
+    wire st_vld; wire [63:0] st_wdata; wire [3:0] st_shift; wire [4:0] st_reg; wire [7:0] st_bytes;
+    reg [63:0] ld_data; reg [7:0] ld_bytes;
+    wire busy; wire done;
+    integer errors, checks, n_st, n_we;
+    reg [3:0] got_shift [0:7];
+    reg [4:0] got_wr_reg [0:7];
+    reg [0:0] got_wr_bank [0:7];
+
+    aq_rvv_lsu_beat dut(.rvv_clk(clk),.cpurst_b(rst_b),.flush(flush),
+        .start(start),.store(store),.sew(sew),.vl(vl),.vstart(vstart),.vd(vd),
+        .rd_en(rd_en),.rd_reg(rd_reg),.rd_bank(rd_bank),.rd_dw(rd_dw),
+        .we(we),.wr_reg(wr_reg),.wr_bank(wr_bank),.wr_dw(wr_dw),.wr_bytes(wr_bytes),
+        .st_vld(st_vld),.st_wdata(st_wdata),.st_shift(st_shift),.st_reg(st_reg),.st_bytes(st_bytes),
+        .ld_data(ld_data),.ld_bytes(ld_bytes),.busy(busy),.done(done));
+
+    // behavioural RF: byte pattern per (reg, bank, byte)
+    function [7:0] bo; input [4:0] r; input b; input integer i; begin bo = 8'h21 + r + {7'b0,b}*8 + i[7:0]; end endfunction
+    task rf_dw; input [4:0] r; input b; output [63:0] d; integer i;
+        begin for (i=0;i<8;i=i+1) d[i*8 +: 8] = bo(r,b,i); end endtask
+    always @(posedge clk) if (rd_en) rf_dw(rd_reg, rd_bank, rd_dw);
+
+    always @(posedge clk) begin
+        if (st_vld) begin got_shift[n_st] = st_shift; n_st = n_st + 1; end
+        if (we) begin got_wr_reg[n_we] = wr_reg; got_wr_bank[n_we] = wr_bank; n_we = n_we + 1; end
+    end
+    task fail; input [255:0] w; begin
+        errors = errors + 1;
+        if (errors < 10) $display("FAIL %0s: sew=%0d vl=%0d vs=%0d vd=%0d n_st=%0d n_we=%0d", w, sew, vl, vstart, vd, n_st+0, n_we+0);
+    end endtask
+
+    task run; input st; input [1:0] s; input [7:0] l; input [6:0] vs; input [4:0] r;
+        begin
+            sew=s; vl=l; vstart=vs; vd=r; store=st; n_st=0; n_we=0;
+            @(negedge clk); start=1'b1;
+            @(negedge clk); start=1'b0;
+            // an empty vector (vl <= vstart) completes in the start cycle
+            checks = checks + 1;
+            if (vl > {1'b0, vstart} && !busy) fail("busy after start");
+            while (!done) begin @(posedge clk); #1; end
+            checks = checks + 1;
+            if (busy) fail("busy after done");
+            @(posedge clk); #1;
+        end endtask
+
+    integer i, e_i; reg [4:0] exp_reg; reg exp_bank; integer nb;
+    initial begin
+        errors=0; checks=0; n_st=0; n_we=0; clk=0; rst_b=0; flush=0; start=0; store=0;
+        sew=2'd2; vl=0; vstart=0; vd=0; ld_data=64'h0; ld_bytes=8'hff; rd_dw=64'h0;
+        #3 rst_b=1;
+        forever #5 clk=~clk;
+    end
+    initial begin
+        #10;
+        for (e_i = 0; e_i < 4; e_i = e_i + 1) begin
+            nb = 1 << e_i;
+            // store: one pulse per element, at the element's own byte offset
+            run(1'b1, e_i[1:0], 8'd4, 7'd0, 5'd3);
+            checks = checks + 2;
+            if (n_st != 4) fail("store pulse count");
+            if (n_we != 0) fail("store wrote the RF");
+            for (i = 0; i < 4; i = i + 1) begin
+                checks = checks + 1;
+                if (got_shift[i] !== (i*nb) % 8) fail("store shift");
+            end
+            // load: one write per element, to that element's register and half
+            run(1'b0, e_i[1:0], 8'd4, 7'd0, 5'd3);
+            checks = checks + 2;
+            if (n_st != 0) fail("load pushed store data");
+            if (n_we != 4) fail("load write count");
+            for (i = 0; i < 4; i = i + 1) begin
+                exp_reg = (5'd3 + (i*nb)/16) % 32;
+                exp_bank = ((i*nb)%16)/8;
+                checks = checks + 2;
+                if (got_wr_reg[i] !== exp_reg)  fail("load write reg");
+                if (got_wr_bank[i] !== exp_bank) fail("load write bank");
+            end
+            // vstart skips the elements before it, and nothing before it is touched
+            run(1'b1, e_i[1:0], 8'd4, 7'd2, 5'd3);
+            checks = checks + 2;
+            if (n_st != 2) fail("vstart pulse count");
+            if (got_shift[0] !== (2*nb)%8) fail("vstart first shift");
+            // an empty vector completes without touching anything
+            run(1'b1, e_i[1:0], 8'd2, 7'd2, 5'd3);
+            checks = checks + 2;
+            if (n_st != 0) fail("empty vector pushed data");
+            if (n_we != 0) fail("empty vector wrote");
+        end
+        // flush abandons an access
+        sew=2'd2; vl=8'd4; vstart=7'd0; vd=5'd3; store=1'b1; n_st=0; n_we=0;
+        @(negedge clk); start=1'b1; @(negedge clk); start=1'b0; flush=1'b1;
+        @(posedge clk); #1; flush=1'b0;
+        checks = checks + 1;
+        if (busy) fail("flush did not release");
+        $display("tb_aq_rvv_lsu_beat: %0d checks, %0d errors", checks, errors);
+        if (errors==0) $display("PASS tb_aq_rvv_lsu_beat"); else $display("FAIL tb_aq_rvv_lsu_beat: %0d errors", errors);
+        $finish;
+    end
+endmodule
