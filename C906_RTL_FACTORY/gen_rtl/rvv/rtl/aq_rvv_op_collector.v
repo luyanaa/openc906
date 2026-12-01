@@ -33,6 +33,11 @@ module aq_rvv_op_collector #(
     input      [5:0]         req_beat,   // 2 bits each
     input                    req_scalar_en,
     input      [63:0]        req_scalar,
+    // Which of the three descriptors the operation actually consumes, one bit
+    // per operand (A/vs2, B/vs1, C/vd).  A bit that is clear is marked done on
+    // entry with zero data, so it never costs a read: a two-source operation no
+    // longer reads the old vd, and a scalar form does not read vs1 either.
+    input      [2:0]         req_use,
     output                   req_ready,
     // collected operands (oldest first)
     input                    op_ready,
@@ -64,6 +69,7 @@ module aq_rvv_op_collector #(
     reg        [29:0]  s_reg;       // 5 bits per (slot,operand)
     reg        [11:0]  s_beat;      // 2 bits per (slot,operand)
     reg        [383:0] s_data;      // 64 bits per (slot,operand)
+    reg        [5:0]   s_use;       // one bit per (slot,operand): does it read
     reg        [1:0]   s_scalar_en;
     reg        [127:0] s_scalar;
     reg        [2*TAG_W-1:0] s_tag;
@@ -192,6 +198,7 @@ module aq_rvv_op_collector #(
         if (!rst_b || flush) begin
             s_valid <= 2'b00;
             s_done <= 6'b000000;
+            s_use  <= 6'b000000;
             s_scalar_en <= 2'b00;
         end else begin
             // writeback forwarding for every live slot, pending or captured
@@ -214,11 +221,15 @@ module aq_rvv_op_collector #(
             if (op_ready && op_valid) begin
                 s_valid[op_slot] <= 1'b0;
                 s_done[op_slot*3 +: 3] <= 3'b000;
+                s_use[op_slot*3 +: 3]  <= 3'b000;
                 s_scalar_en[op_slot] <= 1'b0;
             end
             if (req_valid && req_ready) begin
                 s_valid[ins_slot] <= 1'b1;
-                s_done[ins_slot*3 +: 3] <= 3'b000;
+                // An operand the operation does not consume starts out done,
+                // with zero data, so the scheduler never issues a read for it.
+                s_done[ins_slot*3 +: 3] <= ~req_use;
+                s_use[ins_slot*3 +: 3]  <= req_use;
                 s_fp[ins_slot*3 +: 3] <= req_fp;
                 s_reg[ins_slot*15 +: 15] <= req_reg;
                 s_beat[ins_slot*6 +: 6] <= req_beat;

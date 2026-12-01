@@ -3,7 +3,7 @@ module tb_aq_rvv_op_collector;
 localparam VLEN=128, NBEATS=2, ROW_W=6, TAG_W=4;
 reg clk, rst_b, flush;
 reg req_valid; reg [TAG_W-1:0] req_tag; reg [2:0] req_fp; reg [14:0] req_reg; reg [5:0] req_beat;
-reg req_scalar_en; reg [63:0] req_scalar;
+reg req_scalar_en; reg [63:0] req_scalar; reg [2:0] req_use;
 wire req_ready;
 reg op_ready;
 wire op_valid; wire [TAG_W-1:0] op_tag; wire [2:0] op_fp;
@@ -21,7 +21,8 @@ assign rf_rd_data[3*64 +: 64] = rf_rd_en[3] ? mem[3][rf_rd_row[3*ROW_W +: ROW_W]
 aq_rvv_op_collector #(.VLEN(VLEN), .NBEATS(NBEATS), .ROW_W(ROW_W), .TAG_W(TAG_W)) dut(
     .rvv_clk(clk), .rst_b(rst_b), .flush(flush),
     .req_valid(req_valid), .req_tag(req_tag), .req_fp(req_fp), .req_reg(req_reg), .req_beat(req_beat),
-    .req_scalar_en(req_scalar_en), .req_scalar(req_scalar), .req_ready(req_ready),
+    .req_scalar_en(req_scalar_en), .req_scalar(req_scalar), .req_use(req_use),
+    .req_ready(req_ready),
     .op_ready(op_ready), .op_valid(op_valid), .op_tag(op_tag), .op_fp(op_fp),
     .op_a(op_a), .op_b(op_b), .op_c(op_c), .op_scalar_en(op_scalar_en), .op_scalar(op_scalar), .busy(busy),
     .rf_rd_en(rf_rd_en), .rf_rd_row(rf_rd_row), .rf_rd_data(rf_rd_data),
@@ -48,6 +49,7 @@ task issue; input [3:0] tag; input [2:0] fp; input [14:0] rg; input [5:0] bt;
   begin
     @(negedge clk);
     req_valid=1; req_tag=tag; req_fp=fp; req_reg=rg; req_beat=bt; req_scalar_en=sen; req_scalar=sc;
+    req_use=3'b111;
     while (!req_ready) @(negedge clk);
     @(posedge clk); #1;
     req_valid=0;
@@ -76,7 +78,7 @@ endtask
 
 initial begin
   clk=0; rst_b=0; flush=0; req_valid=0; req_tag=0; req_fp=0; req_reg=0; req_beat=0;
-  req_scalar_en=0; req_scalar=0; op_ready=0;
+  req_scalar_en=0; req_scalar=0; req_use=3'b111; op_ready=0;
   wb_valid=0; wb_is_fp=0; wb_reg=0; wb_beat=0; wb_data=0;
   errors=0; n=0;
   for (b=0;b<4;b=b+1) for (r=0;r<24;r=r+1)
@@ -163,6 +165,34 @@ initial begin
   end
   ea=expect_data(0,10,0); eb=expect_data(0,11,0); ec=expect_data(0,12,0);
   check_and_pop(4'hD, 3'b000, ea, eb, ec, 0, 0);
+
+  //------------------------------------------------------------------
+  // A source the operation does not consume must not be read
+  //
+  // The old vd is the merge value for every element the beat does not write,
+  // so the engine only clears its use bit when the beat writes all eight; the
+  // vs1 bit is clear for the .vx/.vi forms, whose second operand arrives as a
+  // scalar broadcast.  What a clear bit has to mean at this boundary is that
+  // the operand is already complete on entry, reads as zero, and costs no RF
+  // read -- if it ever waited for a read, a .vx instruction would stall on a
+  // register that the assembler is allowed to set to anything.
+  //------------------------------------------------------------------
+  ea = expect_data(0,4,0);
+  @(negedge clk);
+  req_valid=1; req_tag=4'hE; req_fp=3'b000; req_reg={5'd6,5'd5,5'd4}; req_beat=0;
+  req_scalar_en=1; req_scalar=64'hfeed_0000_0000_0001; req_use=3'b001;
+  while (!req_ready) @(negedge clk);
+  @(posedge clk); #1; req_valid=0;
+  check_and_pop(4'hE, 3'b000, ea, 64'b0, 64'b0, 1, 64'hfeed_0000_0000_0001);
+
+  // and the same request with every bit set must still read b and c
+  eb = expect_data(0,5,0); ec = expect_data(0,6,0);
+  @(negedge clk);
+  req_valid=1; req_tag=4'hF; req_fp=3'b000; req_reg={5'd6,5'd5,5'd4}; req_beat=0;
+  req_scalar_en=0; req_scalar=0; req_use=3'b111;
+  while (!req_ready) @(negedge clk);
+  @(posedge clk); #1; req_valid=0;
+  check_and_pop(4'hF, 3'b000, ea, eb, ec, 0, 0);
 
   if (errors==0) $display("PASS: aq_rvv_op_collector (P2u-2, %0d requests)", n);
   else           $display("FAIL: aq_rvv_op_collector %0d errors", errors);

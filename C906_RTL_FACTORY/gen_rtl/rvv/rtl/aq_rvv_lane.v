@@ -46,7 +46,6 @@ module aq_rvv_lane(
 
     wire [63:0] shift_result;
     wire [63:0] shift_src;
-    wire [63:0] round_result;
     wire [63:0] add_sum;
     wire [7:0]  add_cout;
     wire [7:0]  elem_lsb = (sew == 3'd0) ? 8'hff :
@@ -162,9 +161,27 @@ module aq_rvv_lane(
         .sticky   (sh_sticky)
     );
 
-    // R = Q + inc with inc in {0,1} per element.
-    aq_rvv_inc_seg u_round_inc (
-        .sew(sew), .a(shift_result), .inc(inc_e), .sum(round_result));
+    //------------------------------------------------------------------
+    // One segmented incrementer, two clients
+    //
+    // R = Q + inc with inc in {0,1} per element is needed twice: the scaling
+    // shifts and the rounded plain shifts add to shift_result, and the
+    // averaging group adds to avg_q.  No opcode is both -- the case that
+    // produces `result` selects exactly one of them -- so the two 64-bit
+    // incrementers this file used to instantiate are one, with the operand and
+    // the increment byte selected ahead of it.  The select is 64 bits of 2:1
+    // mux against a second copy of the prefix network, and the networks are
+    // what the area is made of; the comparison is in regress/README.md.
+    //------------------------------------------------------------------
+    wire [63:0] inc_a   = is_avg ? avg_q : shift_result;
+    wire [7:0]  inc_sel = is_avg ? avg_inc : inc_e;
+    wire [63:0] inc_sum;
+
+    aq_rvv_inc_seg u_inc (
+        .sew(sew), .a(inc_a), .inc(inc_sel), .sum(inc_sum));
+
+    wire [63:0] round_result = inc_sum;
+    wire [63:0] avg_result   = inc_sum;
 
     //------------------------------------------------------------------
     // Averaging: Q = (a +/- b) >> 1 with the (SEW+1)-bit exact value, so Q's
@@ -175,7 +192,6 @@ module aq_rvv_lane(
     reg  [63:0] avg_q;
     reg  [7:0]  avg_g, avg_q0, avg_inc;
     reg         xm;
-    wire [63:0] avg_result;
 
     always @(*) begin
         avg_q  = 64'b0;
@@ -237,8 +253,7 @@ module aq_rvv_lane(
         avg_inc = avg_inc & elem_lsb;
     end
 
-    aq_rvv_inc_seg u_avg_inc (
-        .sew(sew), .a(avg_q), .inc(avg_inc), .sum(avg_result));
+    // avg_result is the shared incrementer above, selected by is_avg.
 
     // vssrl/vssra are scaling shifts, not saturating operations: a rounding
     // increment that carries out of the element simply wraps.  vxsat records a

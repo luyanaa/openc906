@@ -637,6 +637,81 @@ with `guard`/`sticky` as primary outputs, no consumer exists to fold the
 reduction into, and the isolated number overstates the cost.  That trap is worth
 remembering for the next area claim.
 
+### One incrementer, and why a hand-built prefix tree loses
+
+The averaging group added a *second* incrementer, because `(a +/- b) >> 1` also
+ends in `Q + 0/1`.  Two 64-bit prefix networks sat in the same combinational
+block for two operation families that can never execute in the same beat, so
+they are now one, with the operand and increment byte selected ahead of it
+(`is_avg ? avg_q : shift_result`).
+
+`regress/run_area.sh` reproduces both sides: with no argument it measures the
+working tree, with a revision it exports that revision and measures it.  The
+flow is `synth_gowin`, because the part this is aimed at is a Gowin FPGA: the
+counts are then cells the device actually has -- LUT1..LUT4 plus the wide
+`MUX2_LUT5/6` primitives -- rather than one aggregate `$lut` number.
+
+| variant | `aq_rvv_inc_seg` sites | lane LUT sites | lane wide muxes | lane cells |
+|---|---|---|---|---|
+| INC0: two flat incrementers (before) | 245 | 7860 | 3547 | 12293 |
+| INC1: one shared incrementer | 245 | **7589** | **3306** | **11720** |
+| INC2: one shared, carry-select prefix | 232 | 7846 | 3469 | 11896 |
+
+INC1 wins by 512 cells, 5.4% of the lane.  INC2 -- the eight-bit carry-select
+grouping, written because the flat version looks like a 64-link chain -- is
+**worse**: +257 LUT sites, and no faster.
+
+The reason is worth recording, because it is the opposite of the intuition the
+proposal was based on.  `abc` reassociates associative AND chains itself, so the
+flat recurrence is not 64 LUTs deep after mapping: `ltp` reports length 8 for
+the flat version and length 8 for the carry-select one.  Hand-building the
+prefix tree spends logic to shorten a path the mapper had already shortened, and
+the group selects it adds are exactly the optimisation `abc` was already doing
+for free.  The carry-select version is therefore not in the tree; it was kept as
+`regress/area/inc2_carry_select.v` instead, built and tested against the
+exhaustive incrementer testbench (`PASS`) before being rejected on the number.
+`./run_area.sh inc2` re-measures it, so the row above is reproducible rather
+than a remembered measurement.
+
+### One source at a time: the collector is told what the operation reads
+
+Every request used to carry three descriptors and the collector read all three,
+whether or not the operation had anything to do with the third.  It now carries
+a use mask as well, and an operand whose bit is clear is marked complete on
+entry with zero data, so it never issues an RF read.
+
+Which bits can be cleared is not a single question:
+
+| operand | when it is not read | decided by |
+|---|---|---|
+| B (vs1) | the `.vx`/`.vi` forms, whose second operand is the scalar broadcast | the encoding |
+| C (old vd) | only when the beat writes all eight elements | the mask and the tail, per beat |
+| C (old vd) | never for the mask compares and the two MAC families | the opcode |
+
+The C row is the one worth stating out loud, because the first version of this
+change cleared it for every non-MAC opcode and would have been a silent
+correctness bug: the old vd is the **merge value** for every element the beat
+does not write, so `vta=1` with a tail, or any `vm=0` beat, needs it even though
+no arithmetic reads it.  It is now gated on `&active`, and the MAC/comparison
+exceptions are or-ed in.
+
+That means the win is one read per beat on the scalar forms, not a latency win:
+with four banks and at most three descriptors the collector already finished in
+one cycle.  What it removes is RF read-enable activity per beat, which is why it
+is here as a supply change and not as a speedup.
+
+`tb_aq_rvv_op_collector` pins both directions: a request with the B and C bits
+clear must complete with those operands **zero** (the negative control, a
+collector that ignores the mask, reads real register contents instead and fails
+the same two comparisons), and the same request with all bits set must still
+return all three.
+
+Two things this does not say.  These are synthesis numbers, not place-and-route:
+utilisation is a pre-P&R cell count and nothing here is an Fmax claim.  And the
+`abc -lut 4` figures quoted above for R1 are not comparable with this table --
+they report a single `$lut` cell type, while the numbers here are device cells,
+which is why the same lane reads 4002 there and 7860 sites here.
+
 The first version of the shifter change decoded the guard position into a
 one-hot mask per element and derived the below-mask with a per-element subtract.
 That is tidier to read and measured 441 LUT4 in the shifter, about three times

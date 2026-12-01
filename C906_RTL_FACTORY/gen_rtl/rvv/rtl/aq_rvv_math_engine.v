@@ -220,11 +220,28 @@ module aq_rvv_math_engine #(
     wire [14:0] req_regs = req_sel0 ? q0_reqs : q1_reqs;
     wire [5:0]  req_beats = req_sel0 ? q0_rbeat : q1_rbeat;
 
+    // Which sources this instruction actually reads.  vs2 always is.  vs1 is a
+    // register only outside the .vx/.vi forms, where the second operand arrives
+    // as the scalar broadcast -- there the vs1 read is pure waste, and it is a
+    // property of the encoding, so it can be dropped at issue.
+    //
+    // The old vd is different: it is the merge value for every element the beat
+    // does not write, so it is only skippable when the beat writes all eight.
+    // That is a property of the mask and the tail, not of the opcode, so it is
+    // decided per beat from the activity mask; the mask compares and the two MAC
+    // families also read it as a real operand whatever the mask says.
+    wire       sel_active_c = req_sel0 ? (&q0_active) : (&q1_active);
+    wire       mac_needs_c  = is_mdu_r && (op_r[3:0] >= 4'd4) && (op_r[3:0] <= 4'd7);
+    wire [2:0] req_use = {is_cmp_r | mac_needs_c | !sel_active_c,
+                          !scalar_en_r,
+                          1'b1};
+
     aq_rvv_op_collector #(.VLEN(VLEN), .NBEATS(NBEATS), .ROW_W(ROW_W), .TAG_W(TAG_W)) col(
         .rvv_clk(rvv_clk), .rst_b(cpurst_b), .flush(flush),
         .req_valid(col_req_valid), .req_tag({TAG_W{1'b0}}), .req_fp(3'b000),
         .req_reg(req_regs), .req_beat(req_beats),
-        .req_scalar_en(scalar_en_r), .req_scalar(scalar_r), .req_ready(col_req_ready),
+        .req_scalar_en(scalar_en_r), .req_scalar(scalar_r),
+        .req_use(req_use), .req_ready(col_req_ready),
         .op_ready(pop), .op_valid(col_op_valid), .op_tag(col_op_tag),
         .op_fp(col_op_fp), .op_a(op_a), .op_b(op_b), .op_c(op_c),
         .op_scalar_en(op_scalar_en), .op_scalar(op_scalar), .busy(col_busy),
