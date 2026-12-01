@@ -56,6 +56,9 @@ module aq_rvv_lsu_beat(
     input      [7:0]  ld_bytes,
     // one element is through the RF port: the AG handshake acknowledges with it
     output            ele_ack,
+    // hold the AG's next beat off: the walker is between beats and cannot take
+    // one.  Idle is 0, so a walker nobody started never throttles the AG.
+    output            lsu_stall,
     // status
     output            busy,
     output reg        done
@@ -97,6 +100,14 @@ module aq_rvv_lsu_beat(
     );
 
     assign busy = (state != S_IDLE);
+
+    // The AG runs one beat per cycle out of its request-buffer entry
+    // (aq_lsu_ag.v:997 for the valid, :1074 for the offset), and this is the
+    // throttle that keeps it from running ahead of the vector RF.  The walker
+    // can take a beat only while it is presenting one (S_PUSH); during the RF
+    // read it has to be held off, or the AG advances the element offset under a
+    // read that has not finished yet.
+    assign lsu_stall = (state == S_REQ) || (state == S_WAIT);
 
     always @(posedge rvv_clk or negedge cpurst_b)
     begin

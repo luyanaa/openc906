@@ -1875,6 +1875,7 @@ aq_lsu_top  x_aq_lsu_top (
   .vlsu_vl                      (rvv_lsu_seq_vl              ),
   .vlsu_vs_ack                  (rvv_lsu_seq_ack             ),
   .vlsu_vs_start                (rvv_lsu_seq_start           ),
+  .vlsu_vs_stall                (rvv_beat_stall              ),
   .vlsu_vstart                  (rvv_lsu_seq_vstart          ),
   .ifu_lsu_warm_up              (ifu_lsu_warm_up             ),
   .iu_lsu_ex1_cur_pc            (iu_lsu_ex1_cur_pc           ),
@@ -2720,6 +2721,7 @@ wire [4:0]           rvv_beat_st_reg;
 wire [7:0]           rvv_beat_st_bytes;
 
 wire                 rvv_beat_ele_ack;
+wire                 rvv_beat_stall;
 wire                 rvv_beat_busy;
 wire                 rvv_beat_done;
 
@@ -2776,6 +2778,7 @@ aq_rvv_lsu_beat x_aq_rvv_lsu_beat (
     .ld_data              (lsu_vlsu_data          ),
     .ld_bytes             (lsu_vlsu_bytes_vld     ),
     .ele_ack              (rvv_beat_ele_ack       ),
+    .lsu_stall            (rvv_beat_stall         ),
     .busy                 (rvv_beat_busy          ),
     .done                 (rvv_beat_done          )
 );

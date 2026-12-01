@@ -537,14 +537,66 @@ element on `vlsu_lsu_*` at the cycle the AG's DC stage wants it, and the beat
 replay is still the AG's own `unalign` path rather than a protocol the walker
 drives.  `rvv_mem_via_lsu` stays at 0 until that is closed.
 
+### Step 2i: the AG's beat replay gets its create pulse and its throttle
+
+Step 2h made the two sequences agree.  It did not make the AG able to run a beat,
+and reading the loop shows the replay mechanism was already there, complete, with
+two of its inputs tied off:
+
+```
+ag_req_buffer_create_vld = ... || ag_vsplit_start && !vsplit_finish_once
+                                  && !vsplit_on                 (aq_lsu_ag.v:829-833)
+ag_pipe_inst_vld         = ag_inst_vld || ag_req_buffer_vld     (:999)
+ag_pipe_addr_offset      = ag_req_buffer_vld_rep2
+                           ? ag_req_buffer_src1_data : ...      (:1074)
+ag_pipe_last_inst        = ... || vsplit_last                   (:836-838)
+ag_req_buffer_pop_vld    = ... && ag_pipe_last_inst             (:842-843)
+ag_self_stall            = ... || vsplit_stall || ...           (:1105-1113)
+```
+
+So one request-buffer entry is re-run every cycle at the current offset, and it is
+popped exactly when `vsplit_last` says the vector is done.  `ag_vsplit_start` was
+`1'b0`, which means the entry was never created: a vector access could not have
+produced a single beat no matter what else was wired.  `vsplit_stall` was `1'b0`
+too, so nothing could hold the AG off while the consumer worked a beat.
+
+Both are driven now:
+
+| signal | driven by |
+|---|---|
+| `ag_vsplit_start` | `vlsu_vs_start`, the same pulse that starts the element sequencer |
+| `vsplit_stall` | `vlsu_vs_stall`, a new port up through `aq_lsu_top` from `aq_rvv_lsu_beat.lsu_stall` |
+
+One pulse starts both halves of the access because they have to agree about which
+element is first; starting them separately would be two places to get that wrong.
+
+`lsu_stall` is `(state == S_REQ) || (state == S_WAIT)`: the walker is at the RF
+port and cannot take a beat, so the AG must not advance the element offset under
+a read that has not finished.  Idle is 0, so a walker nobody started never
+throttles the AG -- which is what keeps the switch-off core identical.
+
+`tb_aq_rvv_lsu_beat` checks both directions of it: `lsu_stall` must never assert
+while the walker is idle or after it is done, and it must be held for at least two
+cycles per element (the RF read and its wait).  129 checks.  Negative controls:
+`lsu_stall = 1'b0` fails 12, `1'b1` fails 16.
+
+The store side is *not* closed by this.  `aq_lsu_dc.v:1521` wants the element's
+data at its own DC stage (`vlsu_create_wdata_en` needs `vlsu_lsu_data_vld`), and
+the walker presents it for one cycle from `S_PUSH`; there is no signal coming back
+that says the AG took it.  Worse, `aq_rvv_lsu_rw` merges the loaded data *inside*
+its own run, so for a load the merge happens before the beat's data has arrived.
+That is a contract change in `aq_rvv_lsu_rw` -- read during the beat, merge when
+`ld_vld` arrives -- not a wire, and it is the next piece.
+
 #### Still missing before the switch can go on
 
-The element/address agreement that used to head this list is closed by step 2h.
-What is left: the walker drives the store-data port but nothing starts it from a
-real issue yet (`aq_rvv_lsu_seq`'s `beat_start` is the pulse it gets), the beat
-replay is the AG's `unalign` path rather than a protocol the walker drives, and
+The element/address agreement (2h) and the replay entry and throttle (2i) are
+closed.  What is left: `aq_rvv_lsu_rw` has to stop merging inside its own run and
+merge when `ld_vld` arrives, the walker needs a per-beat "the AG took it"
+acknowledgement for a store rather than a one-cycle presentation, and
 `idu_lsu_ex1_vsew`/`vlmul` still come from the 0.7.1 `cp0_idu_vsew[1:0]` view
-instead of from the RVV decoder.  Then mask/tail/vstart.
+instead of from the RVV decoder.  Then mask/tail/vstart, and the acceptance
+program with the switch on.
 
 ## First slice (R2b-1 / R2b-2)
 

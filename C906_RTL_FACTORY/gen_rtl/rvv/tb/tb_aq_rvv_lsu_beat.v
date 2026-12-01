@@ -6,8 +6,8 @@ module tb_aq_rvv_lsu_beat;
     wire we; wire [4:0] wr_reg; wire wr_bank; wire [63:0] wr_dw; wire [7:0] wr_bytes;
     wire st_vld; wire [63:0] st_wdata; wire [3:0] st_shift; wire [4:0] st_reg; wire [7:0] st_bytes;
     reg [63:0] ld_data; reg [7:0] ld_bytes;
-    wire busy; wire done;
-    integer errors, checks, n_st, n_we;
+    wire busy; wire done; wire lsu_stall;
+    integer errors, checks, n_st, n_we, stall_cyc;
     reg [3:0] got_shift [0:7];
     reg [4:0] got_wr_reg [0:7];
     reg [0:0] got_wr_bank [0:7];
@@ -17,7 +17,8 @@ module tb_aq_rvv_lsu_beat;
         .rd_en(rd_en),.rd_reg(rd_reg),.rd_bank(rd_bank),.rd_dw(rd_dw),
         .we(we),.wr_reg(wr_reg),.wr_bank(wr_bank),.wr_dw(wr_dw),.wr_bytes(wr_bytes),
         .st_vld(st_vld),.st_wdata(st_wdata),.st_shift(st_shift),.st_reg(st_reg),.st_bytes(st_bytes),
-        .ld_data(ld_data),.ld_bytes(ld_bytes),.busy(busy),.done(done));
+        .ld_data(ld_data),.ld_bytes(ld_bytes),.busy(busy),.done(done),
+        .ele_ack(),.lsu_stall(lsu_stall));
 
     // behavioural RF: byte pattern per (reg, bank, byte)
     function [7:0] bo; input [4:0] r; input b; input integer i; begin bo = 8'h21 + r + {7'b0,b}*8 + i[7:0]; end endfunction
@@ -42,7 +43,22 @@ module tb_aq_rvv_lsu_beat;
             // an empty vector (vl <= vstart) completes in the start cycle
             checks = checks + 1;
             if (vl > {1'b0, vstart} && !busy) fail("busy after start");
-            while (!done) begin @(posedge clk); #1; end
+            stall_cyc = 0;
+            while (!done) begin
+                // idle must never throttle the AG
+                if (!busy && lsu_stall) fail("lsu_stall while idle");
+                if (lsu_stall) stall_cyc = stall_cyc + 1;
+                @(posedge clk); #1;
+            end
+            // one RF read (S_REQ) and one wait (S_WAIT) per element, and the AG
+            // must be held off for both of them
+            checks = checks + 1;
+            if (stall_cyc < 2*(vl - {1'b0, vstart})) begin
+                $display("FAIL lsu_stall held %0d cycles for %0d elements (want >= %0d)",
+                         stall_cyc, vl - vstart, 2*(vl - vstart));
+                errors = errors + 1;
+            end
+            if (!busy && lsu_stall) fail("lsu_stall after done");
             checks = checks + 1;
             if (busy) fail("busy after done");
             @(posedge clk); #1;

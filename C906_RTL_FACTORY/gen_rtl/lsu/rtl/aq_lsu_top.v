@@ -234,6 +234,7 @@ module aq_lsu_top(
   vlsu_vl,
   vlsu_vs_ack,
   vlsu_vs_start,
+  vlsu_vs_stall,
   vlsu_vstart,
   vlsu_xx_no_op
 );
@@ -331,6 +332,7 @@ input   [63 :0]  vlsu_lsu_wdata;
 input   [7  :0]  vlsu_vl;                     
 input            vlsu_vs_ack;                 
 input            vlsu_vs_start;               
+input            vlsu_vs_stall;               
 input   [6  :0]  vlsu_vstart;                 
 input            vlsu_xx_no_op;               
 output  [63 :0]  da_xx_fwd_data;              
@@ -1109,6 +1111,7 @@ wire    [63 :0]  vlsu_lsu_wdata;
 wire    [7  :0]  vlsu_vl;                     
 wire             vlsu_vs_ack;                 
 wire             vlsu_vs_start;               
+wire             vlsu_vs_stall;               
 wire    [6  :0]  vlsu_vstart;                 
 wire             vlsu_xx_no_op;               
 
@@ -1215,6 +1218,7 @@ aq_lsu_ag  x_aq_lsu_ag (
   .vlsu_vl                     (vlsu_vl                    ),
   .vlsu_vs_ack                 (vlsu_vs_ack                ),
   .vlsu_vs_start               (vlsu_vs_start              ),
+  .vlsu_vs_stall               (vlsu_vs_stall              ),
   .vlsu_vstart                 (vlsu_vstart                ),
   .ifu_lsu_warm_up             (ifu_lsu_warm_up            ),
   .iu_lsu_ex1_cur_pc           (iu_lsu_ex1_cur_pc          ),

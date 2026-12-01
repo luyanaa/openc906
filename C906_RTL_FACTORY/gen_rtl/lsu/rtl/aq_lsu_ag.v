@@ -116,6 +116,7 @@ module aq_lsu_ag(
   ifu_lsu_warm_up,
   vlsu_vl,
   vlsu_vs_ack,
+  vlsu_vs_stall,
   vlsu_vs_start,
   vlsu_vstart,
   iu_lsu_ex1_cur_pc,
@@ -205,6 +206,7 @@ input           ifu_lsu_warm_up;
 // vector sequencer in the core drives them.
 input   [7 :0]  vlsu_vl;                       
 input           vlsu_vs_ack;                   
+input           vlsu_vs_stall;                 
 input           vlsu_vs_start;                 
 input   [6 :0]  vlsu_vstart;                   
 input   [15:0]  iu_lsu_ex1_cur_pc;             
@@ -574,6 +576,7 @@ wire    [1 :0]  idu_lsu_ex1_vsew;
 wire            ifu_lsu_warm_up;               
 wire    [7 :0]  vlsu_vl;                       
 wire            vlsu_vs_ack;                   
+wire            vlsu_vs_stall;                 
 wire            vlsu_vs_start;                 
 wire    [6 :0]  vlsu_vstart;                   
 wire            vsplit_busy;                   
@@ -1537,14 +1540,28 @@ aq_lsu_vsplit  x_aq_lsu_vsplit (
   .offset_up  (vsplit_offset_up)
 );
 assign vsplit_no_op   = !vsplit_busy;
+// The replay loop.  The AG runs a vector access out of one request-buffer entry
+// that it re-runs every cycle: ag_req_buffer_vld -> ag_pipe_inst_vld (:999) and
+// ag_pipe_addr_offset (:1074), with the entry popped on ag_pipe_last_inst
+// (:838-843) which for a vector access is exactly vsplit_last.  Two things were
+// missing for that loop to exist at all in this fork:
+//
+//   ag_vsplit_start  creates the entry (ag_req_buffer_create_vld :829-833).  It
+//                    was tied low, so no vector access could ever be buffered,
+//                    which means no beat could ever be issued.
+//   vsplit_stall     throttles the pipe (ag_self_stall :1105-1113) while the
+//                    consumer cannot take another beat.
 assign vsplit_on      = vsplit_busy;
-assign vsplit_stall   = 1'b0;
+assign vsplit_stall   = vlsu_vs_stall;
 assign vsplit_no_inst = 1'b0;
 assign vsplit_mmu_req_mask = 1'b0;
 assign vsplit_part_fwd     = 1'b0;
 assign vector_nop = 1'b0;
 
-assign ag_vsplit_start       = 1'b0;
+// One pulse starts both halves of a vector access: the element sequencer and
+// the request-buffer entry its beats are run out of.  They come from the same
+// signal because they have to agree about which element is first.
+assign ag_vsplit_start       = vlsu_vs_start;
 // Byte-valid mask of one element.  A scalar access already has its mask in
 // ag_pipe_bytes_vld; a vector element does not, and taking the whole
 // doubleword (the old constant) would make an e8 store write eight bytes.
