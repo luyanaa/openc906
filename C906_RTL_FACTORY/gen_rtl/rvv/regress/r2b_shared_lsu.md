@@ -92,10 +92,16 @@ store buffer" -- and it is the option this note recommends.
   `ag_pipe_vls` all come from those two blocks.  `vlsu_vs_start` is tied low in
   `aq_lsu_top`, so the vector path is *reachable and unexercised* rather than
   absent.
+* `aq_rvv_lsu_seq` -- the core-side sequencer for one access: vl/vstart, element
+  progress, the RF-side element indices, and `vl_upval` on a fault.  Tested
+  against a behavioural model of the AG; not instantiated anywhere yet, and not
+  in the core filelist, so the core build is unchanged by construction.
 
-Still missing, in order: a driver for `vlsu_vs_start`/`vlsu_vl`/`vlsu_vstart`/
-`vlsu_vs_ack` (the sequencer in the core), issuing a vector access into the LSU
-EX1 slot, and the beat replay protocol on top of the AG's existing split update.
+Still missing, in order: connecting `aq_rvv_lsu_seq` through `aq_lsu_top` to the
+AG (the four ties become real wires), issuing a vector access into the LSU EX1
+slot, and the beat replay protocol on top of the AG's existing split update.
+`aq_rvv_mem_unit` keeps its private port until that is done, so the R2/R3 smoke
+programs are unaffected either way.
 
 ## First slice (R2b-1 / R2b-2)
 

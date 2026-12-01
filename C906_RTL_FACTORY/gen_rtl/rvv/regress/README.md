@@ -1218,6 +1218,38 @@ starts in and no beat carries more than its remaining slots, the beat count is
 Negative control: asserting `last` only from slot 0 (i.e. pretending every access
 is beat-aligned) fails 572 of the checks.
 
+### The core-side sequencer for one vector access
+
+`aq_rvv_lsu_seq` is the other end of that handshake: it holds `vl`/`vstart` and
+the element progress, tells the RF side which element a store must fetch or a
+load must merge, and reports `vl_upval` when the AG faults.  It does not touch an
+address -- the AG owns AGU, DTLB, PMP, cache and store buffer, and
+`aq_lsu_vsplit` owns the element split.
+
+The contract is written down in the module header because the 0.7.1 peer that
+used to define it is gone: `seq_start` (one cycle), `seq_vl`, `seq_vstart`,
+`seq_ack` per beat, load data back with a byte-valid mask, and `lsu_expt_vld` for
+a fault on the beat being presented.
+
+Three decisions are worth naming, because each of them was wrong in the first
+version and is now pinned:
+
+* a beat advances the element counter by the elements it actually carried, not by
+  `per_beat`.  Advancing by the width leaves `vl_upval` past `vl` -- 8 for a
+  one-element e8 vector -- and `vl_upval` is the resume point;
+* the indices handed to the RF side (`st_ele`, `ld_ele`) are **architectural**
+  element indices, `vstart + offset`, not offsets inside the remaining work: a
+  store re-executed after a fault must fetch the element it fetched before;
+* `vl <= vstart` retires with no beat and no memory access, and `done` stays
+  asserted until the next issue so a completion with zero beats is observable at
+  all.
+
+`tb_aq_rvv_lsu_seq` runs both directions over (sew x vl x vstart) against a
+behavioural model of the AG and asserts the beat count, the element indices the
+RF side sees, the empty-vector case, and that a trapped beat leaves `vl_upval` at
+the in-flight element.  Negative control: advancing by `per_beat` instead of the
+beat's own element count fails 222 checks.
+
 ### vxsat records committed saturations only, and vssra does not saturate
 
 Two corrections, both of which only appear if the flag is cleared before each
