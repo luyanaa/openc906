@@ -136,6 +136,51 @@ that the switch moves ownership rather than decorating a signal.
 | `run_core_smoke.sh` | `RVV_R2_PASS`, `RVV_R3_PASS` | `RVV_R2_FAIL` (expected) |
 | `run_unit.sh` | 67 passed | not run |
 
+### Step 2b: one element on the LSU's store-data port
+
+The store-data side is not a new interface to design; it is one that `aq_lsu_dc`
+already consumes and the 0.7.1 VLSU already drove.  What the LSU does with it is
+four lines:
+
+```
+vlsu_create_wdata_en = dc_stage_vld & dc_vfls & !dc_wdata_vld
+                       & vlsu_lsu_data_vld            (aq_lsu_dc.v:1521)
+dc_st_data_shift     = dc_data_shift + vlsu_fwd_data_shift   (:1848)
+dc_st_wdata          = vlsu_create_wdata_en ? vlsu_lsu_wdata : dc_st_data_reg (:1574)
+dc_src2_reg          = vlsu_create_wdata_en ? vlsu_lsu_src2_reg : dc_src2_reg (:1577)
+```
+
+So the vector side owns three things per beat: the data, the element's byte
+offset inside the doubleword, and the forwarding key (`src2_reg`).  The LSU adds
+the offset to the address shift and rotates the data itself, which means the
+data has to be valid for *every* rotation -- that is why the 0.7.1 align buffer
+fills the whole doubleword before handing a narrow element over
+(`aq_vlsu_st_align_buffer.v:396-410`).
+
+`aq_rvv_lsu_wdata` is that last step, one element at a time:
+
+| output | value |
+|---|---|
+| `lsu_wdata` | the element replicated to fill 64 bits (e8 x8, e16 x4, e32 x2, e64 x1) |
+| `lsu_data_shift` | `(ele * element_bytes) mod 8` |
+| `elem_mask` | the element's byte lanes after that shift |
+| `lsu_data_vld`, `lsu_src2_reg`, `lsu_src2_depd` | straight through from the RF side |
+
+`ele` is the architectural element index, not an index inside the remaining
+work, so a store re-executed after a fault with a different `vstart` computes
+the same offset for the same element.  The offset is relative to a beat base and
+is therefore exact for an 8-byte-aligned vector base; a misaligned base shifts
+every element by the same amount and that belongs to the AG's
+`ag_dc_vlsu_wdata_shift`, not to this block.
+
+`tb_aq_rvv_lsu_wdata` pins four claims over (sew x ele 0..15): every byte lane
+carries a byte of the element, rotating by `lsu_data_shift` puts the element's
+own bytes first, the shift is `(ele*bytes) mod 8`, and `elem_mask` has exactly
+the element's lanes with a popcount equal to the element size -- 950 checks.
+Negative control: presenting one copy of the element and zeros elsewhere (what
+forgetting that the LSU rotates looks like) fails 342 of them, and e64 still
+passes, which is the signature of a replication error rather than a mapping one.
+
 Still missing, in order: making `rvv_lsu_seq_start` a real issue -- a vector
 memory instruction has to take the LSU EX1 slot instead of `rvv_mem_issue`, which
 also means `idu_lsu_ex1_vsew`/`vlmul` must be populated from the RVV decoder and
@@ -153,6 +198,13 @@ baseline), `run_core_smoke.sh` (`RVV_R2_PASS`, `RVV_R3_PASS`) and `run_unit.sh`
 so a Verilator error printed as a bare `%Error:` (a duplicate declaration, for
 example) passed the gate while the log said `Exiting due to 4 error(s)`.  Both
 forms are matched now, and the closing summary line is excluded by name.
+
+The baseline moved once since: 589 -> 590 warnings, the extra one being
+`TIMESCALEMOD` on `aq_rvv_lsu_wdata.v` ("Timescale missing on this module as
+other modules have it").  No other file gained a warning.  Counting per code
+rather than per (code, file) means one such entry is absorbed silently next
+time; the alternative -- per-file counts -- would turn every file rename into a
+gate failure.
 
 ## First slice (R2b-1 / R2b-2)
 

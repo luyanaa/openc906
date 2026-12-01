@@ -1310,6 +1310,13 @@ never reach the VRF while the LSU treats the instruction as one scalar 8-byte
 access.  That is the negative control that says the switch moves ownership; see
 `r2b_shared_lsu.md` for the three things still missing behind it.
 
+The first of the three is in: `aq_rvv_lsu_wdata` maps one vector element onto
+the LSU's store-data port (`lsu_wdata`, `lsu_data_shift`, `src2_reg`,
+`src2_depd`).  The contract is dictated by `aq_lsu_dc`, which adds the element
+offset to the address shift and rotates the data itself, so the block fills the
+whole doubleword with the element instead of placing it.  `tb_aq_rvv_lsu_wdata`
+pins the replication, the offset and the byte lanes; see `r2b_shared_lsu.md`.
+
 ### vxsat records committed saturations only, and vssra does not saturate
 
 Two corrections, both of which only appear if the flag is cleared before each
