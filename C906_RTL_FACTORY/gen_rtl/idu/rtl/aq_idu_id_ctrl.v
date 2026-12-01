@@ -92,6 +92,7 @@ module aq_idu_id_ctrl(
   lsu_idu_full,
   lsu_idu_global_full,
   pad_yy_icg_scan_en,
+  rvv_mem_via_lsu,
   rtu_idu_commit,
   rtu_idu_commit_for_bju,
   rtu_idu_flush_fe,
@@ -152,6 +153,7 @@ input           iu_yy_xx_cancel;
 input           lsu_idu_full;                    
 input           lsu_idu_global_full;             
 input           pad_yy_icg_scan_en;              
+input           rvv_mem_via_lsu;                 
 input           rtu_idu_commit;                  
 input           rtu_idu_commit_for_bju;          
 input           rtu_idu_flush_fe;                
@@ -317,6 +319,7 @@ wire            iu_yy_xx_cancel;
 wire            lsu_idu_full;                    
 wire            lsu_idu_global_full;             
 wire            pad_yy_icg_scan_en;              
+wire            rvv_mem_via_lsu;                 
 wire            rtu_idu_commit;                  
 wire            rtu_idu_commit_for_bju;          
 wire            rtu_idu_flush_fe;                
@@ -624,34 +627,44 @@ assign idu_iu_ex1_bju_br_sel = ex1_eu_sel[`EU_BJU_SEL]  && !ctrl_ex1_internal_st
 assign idu_iu_ex1_mult_sel   = ex1_eu_sel[`EU_MULT_SEL] && !ctrl_ex1_internal_stall && rtu_idu_commit && !iu_idu_mult_full;
 assign idu_iu_ex1_div_sel    = ex1_eu_sel[`EU_DIV_SEL]  && !ctrl_ex1_internal_stall && rtu_idu_commit && !iu_idu_div_full;
 assign idu_cp0_ex1_sel       = ex1_eu_sel[`EU_CP0_SEL]  && !ctrl_ex1_internal_stall && rtu_idu_commit;
+// RVV 1.0 memory ops: aq_rvv_decd already classifies a vector load/store as
+// EU_VLSU (rvv/rtl/aq_rvv_decd.v:783), and the EU mux above keeps the VLSU bit
+// while setting the VEC bit, so today the LSU is excluded by the `!EU_VEC_SEL`
+// term and only the vector unit sees the instruction.  rvv_mem_via_lsu asks for
+// the other owner: the LSU takes the EX1 slot (address, DTLB, PMP, cache, store
+// buffer) and the vector unit is not selected.  Tied low in aq_core until the
+// vector-side data and completion paths exist, so the deasserted expression is
+// the historical one term for term.
+wire rvv_lsu_owns_ex1 = rvv_mem_via_lsu && ex1_eu_sel[`EU_VEC_SEL] && ex1_eu_sel[`EU_LSU_SEL];
+
 //flsu and vlsu sel should be 0 when lsu or flsu/vlsu full
-assign idu_lsu_ex1_sel       = ex1_eu_sel[`EU_LSU_SEL]  && !ctrl_ex1_internal_stall && rtu_idu_commit && !lsu_idu_full && !ex1_eu_sel[`EU_VEC_SEL]
+assign idu_lsu_ex1_sel       = ex1_eu_sel[`EU_LSU_SEL]  && !ctrl_ex1_internal_stall && rtu_idu_commit && !lsu_idu_full && (!ex1_eu_sel[`EU_VEC_SEL] || rvv_lsu_owns_ex1)
                                                         && (!ex1_eu_sel[`EU_FP_SEL]  || !vidu_idu_fp_full)
-                                                        && (!ex1_eu_sel[`EU_VEC_SEL] || !vidu_idu_vec_full);
+                                                        && (!ex1_eu_sel[`EU_VEC_SEL] || rvv_lsu_owns_ex1 || !vidu_idu_vec_full);
 assign idu_vidu_ex1_fp_sel   = ex1_eu_sel[`EU_FP_SEL]   && !ctrl_ex1_internal_stall && rtu_idu_commit && !vidu_idu_fp_full
                                                         && (!ex1_eu_sel[`EU_LSU_SEL] || !lsu_idu_full);
-assign idu_vidu_ex1_vec_sel  = ex1_eu_sel[`EU_VEC_SEL]  && !ctrl_ex1_internal_stall && rtu_idu_commit && !vidu_idu_vec_full
+assign idu_vidu_ex1_vec_sel  = ex1_eu_sel[`EU_VEC_SEL]  && !ctrl_ex1_internal_stall && rtu_idu_commit && !vidu_idu_vec_full && !rvv_lsu_owns_ex1
                                                         && (!ex1_eu_sel[`EU_LSU_SEL] || !lsu_idu_full);
 
 assign idu_iu_ex1_alu_dp_sel   = ex1_eu_sel[`EU_ALU_SEL]  && !ctrl_ex1_internal_stall;
 assign idu_iu_ex1_bju_dp_sel   = ex1_eu_sel[`EU_BJU_SEL]  && !ctrl_ex1_internal_stall && !iu_idu_bju_full;
 assign idu_iu_ex1_mult_dp_sel  = ex1_eu_sel[`EU_MULT_SEL] && !ctrl_ex1_internal_stall && !iu_idu_mult_full;
 assign idu_iu_ex1_div_dp_sel   = ex1_eu_sel[`EU_DIV_SEL]  && !ctrl_ex1_internal_stall && !iu_idu_div_full;
-assign idu_lsu_ex1_dp_sel      = ex1_eu_sel[`EU_LSU_SEL]  && !ctrl_ex1_internal_stall && !lsu_idu_full && !ex1_eu_sel[`EU_VEC_SEL]
+assign idu_lsu_ex1_dp_sel      = ex1_eu_sel[`EU_LSU_SEL]  && !ctrl_ex1_internal_stall && !lsu_idu_full && (!ex1_eu_sel[`EU_VEC_SEL] || rvv_lsu_owns_ex1)
                                                           && (!ex1_eu_sel[`EU_FP_SEL]  || !vidu_idu_fp_full)
-                                                          && (!ex1_eu_sel[`EU_VEC_SEL] || !vidu_idu_vec_full);
+                                                          && (!ex1_eu_sel[`EU_VEC_SEL] || rvv_lsu_owns_ex1 || !vidu_idu_vec_full);
 assign idu_cp0_ex1_dp_sel      = ex1_eu_sel[`EU_CP0_SEL]  && !ctrl_ex1_internal_stall;
 assign idu_vidu_ex1_fp_dp_sel  = ex1_eu_sel[`EU_FP_SEL]   && !ctrl_ex1_internal_stall && !vidu_idu_fp_full
                                                           && (!ex1_eu_sel[`EU_LSU_SEL] || !lsu_idu_full);
-assign idu_vidu_ex1_vec_dp_sel = ex1_eu_sel[`EU_VEC_SEL]  && !ctrl_ex1_internal_stall && !vidu_idu_vec_full
+assign idu_vidu_ex1_vec_dp_sel = ex1_eu_sel[`EU_VEC_SEL]  && !ctrl_ex1_internal_stall && !vidu_idu_vec_full && !rvv_lsu_owns_ex1
                                                           && (!ex1_eu_sel[`EU_LSU_SEL] || !lsu_idu_full);
 
 assign idu_alu_ex1_gateclk_sel      = ex1_eu_sel[`EU_ALU_SEL];
 assign idu_bju_ex1_gateclk_sel      = ex1_eu_sel[`EU_BJU_SEL];
-assign idu_lsu_ex1_gateclk_sel      = ex1_eu_sel[`EU_LSU_SEL] && !ex1_eu_sel[`EU_VEC_SEL];
+assign idu_lsu_ex1_gateclk_sel      = ex1_eu_sel[`EU_LSU_SEL] && (!ex1_eu_sel[`EU_VEC_SEL] || rvv_lsu_owns_ex1);
 assign idu_cp0_ex1_gateclk_sel      = ex1_eu_sel[`EU_CP0_SEL];
 assign idu_vidu_ex1_fp_gateclk_sel  = ex1_eu_sel[`EU_FP_SEL];
-assign idu_vidu_ex1_vec_gateclk_sel = ex1_eu_sel[`EU_VEC_SEL];
+assign idu_vidu_ex1_vec_gateclk_sel = ex1_eu_sel[`EU_VEC_SEL] && !rvv_lsu_owns_ex1;
 
 //----------------------------------------------------------
 //                  EX1 stall Signals
@@ -664,7 +677,7 @@ assign ctrl_ex1_eu_full =
   || ex1_eu_sel[`EU_DIV_SEL]  && iu_idu_div_full
   || ex1_eu_sel[`EU_LSU_SEL]  && lsu_idu_full
   || ex1_eu_sel[`EU_FP_SEL]   && vidu_idu_fp_full
-  || ex1_eu_sel[`EU_VEC_SEL]  && vidu_idu_vec_full;
+  || ex1_eu_sel[`EU_VEC_SEL]  && vidu_idu_vec_full && !rvv_lsu_owns_ex1;
 //2.if issue stall, ex1 inst should
 //  hold and keep issue (sel / data no change)
 assign ctrl_ex1_issue_stall    = ex1_inst_vld

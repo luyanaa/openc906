@@ -1,7 +1,8 @@
 # R2b: putting the RVV 1.0 memory unit on the real LSU
 
-Status: step 1 is in.  The AG's vector side is now driven by the core's
-sequencer, with `seq_start` tied low, so the path exists and is inert.  Nothing
+Status: step 1 is in -- the AG's vector side is driven by the core's sequencer
+with `seq_start` tied low -- and step 2a, the IDU handing the EX1 slot to the LSU
+for a vector access, is in behind `rvv_mem_via_lsu` (also tied low).  Nothing
 below is inferred: each claim names the file and line it was read out of.
 
 ## What the two memory paths are today
@@ -101,6 +102,40 @@ store buffer" -- and it is the option this note recommends.
   used to sit on the AG instance are gone and `aq_core` drives them.
   `assign rvv_lsu_seq_start = 1'b0` is the whole of the "inert" part.
 
+### Step 2a: the IDU can hand the EX1 slot to the LSU
+
+The hook was already there and unused.  `aq_rvv_decd` classifies every legal
+vector load/store as `EU_VLSU` (`rvv/rtl/aq_rvv_decd.v:783`), and the EU mux in
+`aq_idu_id_ctrl.v:565-573` keeps the VLSU bit while also setting the VEC bit.
+`EU_LSU_SEL` and `EU_VLSU_SEL` are the same bit (5), so `ex1_eu_sel[EU_LSU_SEL]`
+is already 1 for those instructions; what excluded the LSU was the
+`!ex1_eu_sel[EU_VEC_SEL]` term repeated in `idu_lsu_ex1_sel`, `idu_lsu_ex1_dp_sel`
+and `idu_lsu_ex1_gateclk_sel`.
+
+`rvv_mem_via_lsu` is a new IDU input that resolves the ownership the other way:
+one `wire rvv_lsu_owns_ex1` feeds all three LSU selects, the two vector selects
+(`_sel`, `_dp_sel`) and the vector gate clock are suppressed for it, and
+`ctrl_ex1_eu_full` stops asking `vidu_idu_vec_full` about an instruction the
+vector unit will not receive.  With the input low every expression reduces to
+the historical one term for term, which is why the smoke is unchanged.
+
+It is tied to `1'b0` in `aq_core` because two of the three things the LSU then
+needs do not exist yet: the store data still has to arrive from the VRF through
+the `vlsu_lsu_wdata` family instead of `src2`, and the load data still has to
+reach the VRF instead of a GPR.  Turning it on today is not "partly working", it
+is wrong in a silent way, and the smoke says so:
+with `rvv_mem_via_lsu = 1'b1` and nothing else changed, `RVV_R2` fails with
+`out0=0 out1=0` -- the vector unit is no longer issued, so the loads never reach
+the VRF, while the LSU services the same instruction as a single 8-byte scalar
+access.  That failure is the negative control for this step: it is the proof
+that the switch moves ownership rather than decorating a signal.
+
+| gate | with `rvv_mem_via_lsu = 0` | with `1` |
+|---|---|---|
+| `run_core_lint.sh` | 0 errors, 589 warnings, none above baseline | not run |
+| `run_core_smoke.sh` | `RVV_R2_PASS`, `RVV_R3_PASS` | `RVV_R2_FAIL` (expected) |
+| `run_unit.sh` | 67 passed | not run |
+
 Still missing, in order: making `rvv_lsu_seq_start` a real issue -- a vector
 memory instruction has to take the LSU EX1 slot instead of `rvv_mem_issue`, which
 also means `idu_lsu_ex1_vsew`/`vlmul` must be populated from the RVV decoder and
@@ -113,6 +148,11 @@ baseline), `run_core_smoke.sh` (`RVV_R2_PASS`, `RVV_R3_PASS`) and `run_unit.sh`
 (67 passed).  Negative controls: the previous `aq_lsu_top.v` gives four
 `%Error-PINNOTFOUND` at `aq_core.v:1870-1873`, and renaming `seq_ack` moves
 `PINMISSING` from 8 to 9.
+
+`run_core_lint.sh` had a hole until step 2a: it only matched `^%Error-<CODE>`,
+so a Verilator error printed as a bare `%Error:` (a duplicate declaration, for
+example) passed the gate while the log said `Exiting due to 4 error(s)`.  Both
+forms are matched now, and the closing summary line is excluded by name.
 
 ## First slice (R2b-1 / R2b-2)
 

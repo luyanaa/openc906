@@ -34,8 +34,11 @@ verilator --lint-only --timing \
     -f ../logical/filelists/smart.fl -f ../logical/filelists/tb.fl \
     >"$OUT/lint.log" 2>&1
 
-# %Error-<CODE> lines are real errors even with -Wno-fatal.
-grep -E '^%Error-' "$OUT/lint.log" >"$OUT/errors.txt"
+# Real errors even with -Wno-fatal.  Verilator prints them as "%Error-<CODE>:"
+# when the failure has a warning code and as a bare "%Error:" when it does not
+# (a duplicate declaration, for instance), so both forms have to be caught; the
+# closing "Exiting due to N error(s)" line is the summary, not a fifth error.
+grep -E '^%Error' "$OUT/lint.log" | grep -v '^%Error: Exiting due to' >"$OUT/errors.txt"
 if [ -s "$OUT/errors.txt" ]; then
     echo "FAIL core lint: $(wc -l < "$OUT/errors.txt") error(s)"
     sed -n "1,40p" "$OUT/errors.txt"

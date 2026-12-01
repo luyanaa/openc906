@@ -1293,6 +1293,23 @@ The legacy tree enters at 589 warnings; that number is a floor to defend, not a
 target.  The gate takes about 25 s, so it belongs in front of the smoke rather
 than after it.
 
+### Who owns a vector access in EX1
+
+A vector load/store is decoded as `EU_VLSU`, and `EU_LSU_SEL` and `EU_VLSU_SEL`
+are the same bit, so the IDU already knows the LSU's column of the EU vector is
+set; the only reason the LSU never saw one is the `!ex1_eu_sel[EU_VEC_SEL]` term
+in its three select expressions.  `rvv_mem_via_lsu` (a new IDU input, tied low in
+`aq_core`) moves that ownership to the LSU and suppresses the vector selects,
+which is the precondition for the AG, DTLB, PMP, cache and store buffer serving
+the access.
+
+It stays low until the vector-side data path exists, and the reason is written
+down as a failing test rather than as an argument: with the input forced to 1
+and nothing else changed, `RVV_R2` reports `out0=0 out1=0` because the loads
+never reach the VRF while the LSU treats the instruction as one scalar 8-byte
+access.  That is the negative control that says the switch moves ownership; see
+`r2b_shared_lsu.md` for the three things still missing behind it.
+
 ### vxsat records committed saturations only, and vssra does not saturate
 
 Two corrections, both of which only appear if the flag is cleared before each

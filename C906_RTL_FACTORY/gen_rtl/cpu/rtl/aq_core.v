@@ -1490,6 +1490,11 @@ aq_idu_top  x_aq_idu_top (
   .iu_idu_mult_full             (iu_idu_mult_full            ),
   .iu_idu_mult_issue_stall      (iu_idu_mult_issue_stall     ),
   .iu_yy_xx_cancel              (iu_yy_xx_cancel             ),
+  // R2b step 2: off until the vector-side store data and completion paths
+  // exist.  With this low the IDU selects the vector unit for every RVV memory
+  // op exactly as before; with it high the LSU takes the EX1 slot instead
+  // (address, DTLB, PMP, cache, store buffer) and the vector unit is not issued.
+  .rvv_mem_via_lsu              (1'b0                        ),
   .lsu_idu_full                 (lsu_idu_full                ),
   .lsu_idu_global_full          (lsu_idu_global_full         ),
   .pad_yy_icg_scan_en           (pad_yy_icg_scan_en          ),
