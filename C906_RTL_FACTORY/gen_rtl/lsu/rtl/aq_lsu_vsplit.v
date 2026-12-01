@@ -1,0 +1,122 @@
+//======================================================================
+// aq_lsu_vsplit.v -- unit-stride element sequencer for the LSU vector path
+//
+// The AG runs one 64-bit beat per EX1 replay.  What it needs from this block
+// is therefore not "how many elements are there" but three facts about *this
+// beat*: which element index it starts at, how many of its slots are spent,
+// and whether the vector ends inside it.  Everything else (address, DTLB,
+// PMP, cache, store data, writeback) stays where it already is.
+//
+//   slot(i)   = (offset_in_beat + i) mod per_beat
+//   n(i)      = min(per_beat - slot(i), vl - i)          elements this beat
+//   acc_cnt   = slot(i)                                  slots already spent
+//   last      = (i + n(i)) >= vl
+//
+// `offset_in_beat` is the base address's byte offset inside the doubleword,
+// divided by the element size, so a base that is not doubleword aligned
+// wastes the low slots of the first beat instead of reading past it.
+//
+// The element count is the architectural vl minus vstart: elements below
+// vstart are not re-executed, they are simply not part of this instruction's
+// remaining work, which is what makes resume after a fault a restart of this
+// sequencer with a different vstart rather than a new mechanism.
+//======================================================================
+module aq_lsu_vsplit(
+    input             rvv_clk,
+    input             rst_b,
+    input             flush,
+    input             start,          // a vector access enters the AG
+    input             beat_ack,       // the AG finished the current beat
+    input      [1:0]  sew,            // 0=e8, 1=e16, 2=e32, 3=e64
+    input      [7:0]  vl,
+    input      [6:0]  vstart,
+    input      [2:0]  base_off,       // base address bits [2:0]
+    output reg        busy,
+    output reg        done,
+    output reg        last,           // this beat holds the final element
+    output reg [7:0]  first_ele,      // element index this beat starts at
+    output reg [7:0]  ele_next,       // element index after this beat
+    output reg [3:0]  acc_cnt,        // slots of this beat already spent
+    output reg [3:0]  per_beat,       // elements in one doubleword
+    output reg [6:0]  vl_upval        // first element NOT completed
+);
+    reg [7:0] ele_idx;
+    reg [3:0] slot0;                  // element slots the base wastes
+    integer   cap, room_ele, n;
+
+    function [3:0] per_beat_of;
+        input [1:0] s;
+        begin
+            case (s)
+            2'd0:    per_beat_of = 4'd8;
+            2'd1:    per_beat_of = 4'd4;
+            2'd2:    per_beat_of = 4'd2;
+            default: per_beat_of = 4'd1;
+            endcase
+        end
+    endfunction
+
+    function [2:0] l2_of;
+        input [1:0] s;
+        begin
+            l2_of = {1'b0, s};
+        end
+    endfunction
+
+    // combinatorial picture of the beat that starts at `ele_idx`
+    wire [3:0] per_b = per_beat_of(sew);
+    wire [2:0] l2_b  = l2_of(sew);
+    wire [3:0] slot0_b = {1'b0, base_off} >> l2_b;
+    wire [7:0] rem    = (vl > {1'b0, vstart}) ? (vl - {1'b0, vstart}) : 8'd0;
+    wire [3:0] slot_i = (slot0_b + ele_idx[3:0]) % per_b;
+
+    always @(*) begin
+        per_beat = per_b;
+        acc_cnt  = slot_i;
+        cap      = per_b - slot_i;
+        room_ele = (ele_idx < rem) ? (rem - ele_idx) : 0;
+        n        = (cap < room_ele) ? cap : room_ele;
+        first_ele = ele_idx;
+        ele_next  = ele_idx + n[7:0];
+        last      = busy && (n > 0) && ((ele_idx + n[7:0]) >= rem);
+        vl_upval  = vstart + ele_idx[6:0];   // vl <= VLMAX, so seven bits hold it
+    end
+
+    always @(posedge rvv_clk or negedge rst_b) begin
+        if (!rst_b) begin
+            busy   <= 1'b0;
+            done   <= 1'b0;
+            ele_idx <= 8'd0;
+            slot0  <= 4'd0;
+        end else if (flush) begin
+            busy   <= 1'b0;
+            done   <= 1'b0;
+            ele_idx <= 8'd0;
+        end else begin
+            if (start && !busy) begin
+                ele_idx <= 8'd0;
+                slot0   <= slot0_b;
+                // vl <= vstart: nothing to do.  The instruction still retires,
+                // it just has no beat -- which is the case that has to be
+                // explicit, because the alternative (one empty beat) would
+                // make a zero-length vector access touch memory.
+                if (rem == 8'd0) begin
+                    busy <= 1'b0;
+                    done <= 1'b1;
+                end else begin
+                    busy <= 1'b1;
+                    done <= 1'b0;
+                end
+            end else if (busy && beat_ack) begin
+                // Advance first, so that on the last beat vl_upval ends up at
+                // vl -- "no element outstanding" -- rather than at the first
+                // element the last beat carried.
+                ele_idx <= ele_next;
+                if (ele_next >= rem) begin
+                    busy <= 1'b0;
+                    done <= 1'b1;
+                end
+            end
+        end
+    end
+endmodule

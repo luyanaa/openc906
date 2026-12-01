@@ -1182,9 +1182,41 @@ byte-valid mask bit by bit.  It also pins the two e64 statements that the old
 hand-spelled case got wrong (mask `0xff`, shift 8) so a regression to
 `BYTE/HALF/WORD` fails rather than silently passing.
 
-Not done here: the AG's element *sequencer* (`vsplit_*`) is still constant, and
-`ag_pipe_vls` is still zero.  Those are next, together with the sequencer that
-drives them.
+### The AG gets an element sequencer, and `ag_pipe_vls` stops being a constant
+
+The AG runs one 64-bit beat per EX1 replay, so what it needs per beat is not the
+vector length but three facts about the beat in front of it: which element it
+starts at, how many of its slots are spent, and whether the vector ends inside
+it.  `aq_lsu_vsplit` is that sequencer, and it is where `vsplit_acc_cnt`,
+`vsplit_ele_next_align`, `vsplit_last` and `vsplit_on` now come from instead of
+`4'b0`/`8'b0`/`1'b0`.
+
+    slot(i) = (base_offset_in_beat + i) mod per_beat
+    n(i)    = min(per_beat - slot(i), vl - vstart - i)
+    last    = i + n(i) >= vl - vstart
+
+`base_offset_in_beat` is what makes a misaligned base cost slots in the first
+beat instead of reading past it, and `vl - vstart` is what makes a resume after
+a fault a restart of this sequencer with a different `vstart` rather than a new
+mechanism.  `vl <= vstart` retires with **no beat at all** -- the instruction
+completes and touches no memory, which is the case a "one empty beat" shortcut
+would get wrong.
+
+`ag_pipe_vls` is now `vsplit_busy`: the slot carries a vector access exactly when
+the sequencer has one in flight.  That is a definition instead of a constant, and
+it is what turns the whole vector side of the AG (element size, alignment,
+byte-valid mask, store-data shift, the replay protocol) into logic that is merely
+*waiting for a driver*.  The driver is the next step; `aq_lsu_top` ties
+`vlsu_vs_start` low, so nothing in the core reaches it yet and no scalar timing
+path changes.
+
+`tb_aq_lsu_vsplit` checks properties, not expected values, over
+(sew x vl x vstart x base offset): the beats cover `[vstart, vl)` exactly once
+and in order, `last` fires on exactly one beat, `acc_cnt` is the slot the beat
+starts in and no beat carries more than its remaining slots, the beat count is
+`ceil((vl - vstart + slot0) / per_beat)`, and `vl_upval` ends at `vl`.
+Negative control: asserting `last` only from slot 0 (i.e. pretending every access
+is beat-aligned) fails 572 of the checks.
 
 ### vxsat records committed saturations only, and vssra does not saturate
 

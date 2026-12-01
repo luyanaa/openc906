@@ -82,6 +82,21 @@ B is what the earlier review asked for -- "decompose vector access into internal
 memory micro-ops the existing LSU can execute, sharing AG, DTLB, PMP, cache and
 store buffer" -- and it is the option this note recommends.
 
+## What is already in place
+
+* `aq_lsu_vsew_dec` -- SEW to element size/alignment/mask/store-shift, all four
+  widths including e64, exhaustive-tested.
+* `aq_lsu_vsplit` -- the element sequencer, property-tested over
+  (sew x vl x vstart x base offset).
+* `aq_lsu_ag` -- element size, alignment, byte-valid mask, store-data shift and
+  `ag_pipe_vls` all come from those two blocks.  `vlsu_vs_start` is tied low in
+  `aq_lsu_top`, so the vector path is *reachable and unexercised* rather than
+  absent.
+
+Still missing, in order: a driver for `vlsu_vs_start`/`vlsu_vl`/`vlsu_vstart`/
+`vlsu_vs_ack` (the sequencer in the core), issuing a vector access into the LSU
+EX1 slot, and the beat replay protocol on top of the AG's existing split update.
+
 ## First slice (R2b-1 / R2b-2)
 
 1. `aq_rvv_lsu_if.v`: one outstanding element, unit-stride, naturally aligned,

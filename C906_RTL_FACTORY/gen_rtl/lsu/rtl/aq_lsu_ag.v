@@ -114,6 +114,10 @@ module aq_lsu_ag(
   idu_lsu_ex1_vlmul,
   idu_lsu_ex1_vsew,
   ifu_lsu_warm_up,
+  vlsu_vl,
+  vlsu_vs_ack,
+  vlsu_vs_start,
+  vlsu_vstart,
   iu_lsu_ex1_cur_pc,
   lsu_idu_full,
   lsu_idu_global_full,
@@ -194,6 +198,15 @@ input   [5 :0]  idu_lsu_ex1_src2_reg;
 input   [1 :0]  idu_lsu_ex1_vlmul;             
 input   [1 :0]  idu_lsu_ex1_vsew;              
 input           ifu_lsu_warm_up;               
+// Vector element sequencer side port.  The LSU holds one beat per EX1_VA, so
+// the sequencer is told when a vector access starts, how long it is, and when
+// a beat has been accepted; everything else it needs is the SEW it already
+// has from the instruction.  These four are tied low in aq_lsu_top until the
+// vector sequencer in the core drives them.
+input   [7 :0]  vlsu_vl;                       
+input           vlsu_vs_ack;                   
+input           vlsu_vs_start;                 
+input   [6 :0]  vlsu_vstart;                   
 input   [15:0]  iu_lsu_ex1_cur_pc;             
 input           mcic_ag_stall;                 
 input           mmu_lsu_access_fault;          
@@ -559,6 +572,14 @@ wire    [5 :0]  idu_lsu_ex1_src2_reg;
 wire    [1 :0]  idu_lsu_ex1_vlmul;             
 wire    [1 :0]  idu_lsu_ex1_vsew;              
 wire            ifu_lsu_warm_up;               
+wire    [7 :0]  vlsu_vl;                       
+wire            vlsu_vs_ack;                   
+wire            vlsu_vs_start;                 
+wire    [6 :0]  vlsu_vstart;                   
+wire            vsplit_busy;                   
+wire            vsplit_done;                   
+wire    [7 :0]  vsplit_first_ele;              
+wire    [6 :0]  vsplit_vl_upval;               
 wire    [15:0]  iu_lsu_ex1_cur_pc;             
 wire            lsu_full_stall;                
 wire            lsu_idu_full;                  
@@ -1063,7 +1084,10 @@ assign ag_pipe_addr_offset[63:0] = ag_req_buffer_vld_rep2
 assign ag_pipe_base_sel        = ag_pipe_sel;
 
 assign ag_pipe_size[1:0]   = ag_pipe_func[3:2];
-assign ag_pipe_vls         = 1'b0;
+// This slot carries a vector access exactly when the element sequencer has one
+// in flight.  Tied low in aq_lsu_top for now, so nothing below changes until the
+// core's vector sequencer drives vlsu_vs_start.
+assign ag_pipe_vls         = vsplit_busy;
 assign ag_pipe_fls         = ag_pipe_func[10];
 assign ag_pipe_vls_cmplt   = 1'b0;
 assign ag_pipe_vls_cmplt_dp= 1'b0;
@@ -1485,13 +1509,36 @@ assign ag_pipe_pa[`PA_WIDTH-1:0] = {mmu_pa[`PA_WIDTH-13:0],ag_pipe_addr[11:0]};
 // The element's own size, in bytes.  Consumed only when ag_pipe_vls is set
 // (ag_pipe_access_size below), so the scalar path is untouched.
 assign vsplit_access_size[3:0] = vsew_elem_bytes[3:0];
-assign vsplit_no_op   = 1'b1;
-assign vsplit_on      = 1'b0;
+
+// Element sequencer: which element this beat starts at, how much of the beat
+// is spent, and whether the vector ends inside it.  `vsplit_on` -- and with it
+// the whole vector path -- is exactly "the sequencer has a vector access in
+// flight in this EX1 slot", which is a definition rather than a constant.
+aq_lsu_vsplit  x_aq_lsu_vsplit (
+  .rvv_clk    (ag_pipe_clk     ),
+  .rst_b      (cpurst_b        ),
+  .flush      (rtu_yy_xx_flush ),
+  .start      (vlsu_vs_start   ),
+  .beat_ack   (vlsu_vs_ack     ),
+  .sew        (ag_pipe_sew[1:0]),
+  .vl         (vlsu_vl         ),
+  .vstart     (vlsu_vstart     ),
+  .base_off   (ag_addr[2:0]    ),
+  .busy       (vsplit_busy     ),
+  .done       (vsplit_done     ),
+  .last       (vsplit_last     ),
+  .first_ele  (vsplit_first_ele),
+  .ele_next   (vsplit_ele_next_align[7:0]),
+  .acc_cnt    (vsplit_acc_cnt[3:0]),
+  .per_beat   (),
+  .vl_upval   (vsplit_vl_upval )
+);
+assign vsplit_no_op   = !vsplit_busy;
+assign vsplit_on      = vsplit_busy;
 assign vsplit_stall   = 1'b0;
 assign vsplit_no_inst = 1'b0;
 assign vsplit_mmu_req_mask = 1'b0;
 assign vsplit_part_fwd     = 1'b0;
-assign vsplit_acc_cnt[3:0] = 4'b0;
 assign vector_nop = 1'b0;
 
 assign ag_vsplit_start       = 1'b0;
@@ -1506,8 +1553,9 @@ assign first_no_mask_cnt[6:0] = 7'b0;
 
 assign vsplit_base_up   = 1'b0;
 assign vsplit_offset_up = 1'b0;
-assign vsplit_ele_next_align[7:0] = 8'b0;
-assign vsplit_last      = 1'b0;
+// vsplit_ele_next_align and vsplit_last come from the sequencer above.
+// The 10-bit split count is {round_bit[1:0], ele_next[7:0]}; VLEN 128 needs at
+// most 16 elements, so the two extra bits stay zero until a wider VLEN arrives.
 assign vsplit_round_bit[1:0] = 2'b0;
 assign vsplit_sseg_first= 1'b0;
 assign vsplit_up_offset[63:0] = 64'b0;
