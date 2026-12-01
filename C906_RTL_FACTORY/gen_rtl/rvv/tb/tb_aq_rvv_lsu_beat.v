@@ -5,7 +5,7 @@ module tb_aq_rvv_lsu_beat;
     wire rd_en; wire [4:0] rd_reg; wire rd_bank; reg [63:0] rd_dw;
     wire we; wire [4:0] wr_reg; wire wr_bank; wire [63:0] wr_dw; wire [7:0] wr_bytes;
     wire st_vld; wire [63:0] st_wdata; wire [3:0] st_shift; wire [4:0] st_reg; wire [7:0] st_bytes;
-    reg [63:0] ld_data; reg [7:0] ld_bytes;
+    reg [63:0] ld_data; reg [7:0] ld_bytes; reg ld_vld;
     wire busy; wire done; wire lsu_stall;
     integer errors, checks, n_st, n_we, stall_cyc;
     reg [3:0] got_shift [0:7];
@@ -17,7 +17,8 @@ module tb_aq_rvv_lsu_beat;
         .rd_en(rd_en),.rd_reg(rd_reg),.rd_bank(rd_bank),.rd_dw(rd_dw),
         .we(we),.wr_reg(wr_reg),.wr_bank(wr_bank),.wr_dw(wr_dw),.wr_bytes(wr_bytes),
         .st_vld(st_vld),.st_wdata(st_wdata),.st_shift(st_shift),.st_reg(st_reg),.st_bytes(st_bytes),
-        .ld_data(ld_data),.ld_bytes(ld_bytes),.busy(busy),.done(done),
+        .ld_data(ld_data),.ld_bytes(ld_bytes),.ld_vld(ld_vld),
+        .busy(busy),.done(done),
         .ele_ack(),.lsu_stall(lsu_stall));
 
     // behavioural RF: byte pattern per (reg, bank, byte)
@@ -50,12 +51,20 @@ module tb_aq_rvv_lsu_beat;
                 if (lsu_stall) stall_cyc = stall_cyc + 1;
                 @(posedge clk); #1;
             end
-            // one RF read (S_REQ) and one wait (S_WAIT) per element, and the AG
-            // must be held off for both of them
+            // A store has to be throttled until its data exists -- the AG must
+            // not issue the beat that data is for.  A load must not be throttled
+            // at all: its read and its beat are independent, and holding the AG
+            // off until the read finished would wait for data the read is not
+            // allowed to block.
             checks = checks + 1;
-            if (stall_cyc < 2*(vl - {1'b0, vstart})) begin
-                $display("FAIL lsu_stall held %0d cycles for %0d elements (want >= %0d)",
-                         stall_cyc, vl - vstart, 2*(vl - vstart));
+            if (store) begin
+                if (stall_cyc < 2*(vl - {1'b0, vstart})) begin
+                    $display("FAIL store lsu_stall held %0d cycles for %0d elements (want >= %0d)",
+                             stall_cyc, vl - vstart, 2*(vl - vstart));
+                    errors = errors + 1;
+                end
+            end else if (stall_cyc != 0) begin
+                $display("FAIL load throttled the AG for %0d cycles", stall_cyc);
                 errors = errors + 1;
             end
             if (!busy && lsu_stall) fail("lsu_stall after done");
@@ -68,6 +77,7 @@ module tb_aq_rvv_lsu_beat;
     initial begin
         errors=0; checks=0; n_st=0; n_we=0; clk=0; rst_b=0; flush=0; start=0; store=0;
         sew=2'd2; vl=0; vstart=0; vd=0; ld_data=64'h0; ld_bytes=8'hff; rd_dw=64'h0;
+        ld_vld=1'b1;
         #3 rst_b=1;
         forever #5 clk=~clk;
     end

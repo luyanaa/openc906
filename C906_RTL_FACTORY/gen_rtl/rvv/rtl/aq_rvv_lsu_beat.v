@@ -54,6 +54,7 @@ module aq_rvv_lsu_beat(
     // from the AG, load data for the element in hand
     input      [63:0] ld_data,
     input      [7:0]  ld_bytes,
+    input             ld_vld,
     // one element is through the RF port: the AG handshake acknowledges with it
     output            ele_ack,
     // hold the AG's next beat off: the walker is between beats and cannot take
@@ -82,7 +83,7 @@ module aq_rvv_lsu_beat(
         .rvv_clk (rvv_clk), .cpurst_b (cpurst_b), .flush (flush),
         .req_vld (state == S_REQ), .req_store (store_r),
         .sew (sew_r), .ele (ele), .vd (vd_r),
-        .ld_data (ld_data), .ld_bytes (ld_bytes),
+        .ld_vld (ld_vld), .ld_data (ld_data), .ld_bytes (ld_bytes),
         .rd_en (rd_en), .rd_reg (rd_reg), .rd_bank (rd_bank), .rd_dw (rd_dw),
         .we (we), .wr_reg (wr_reg), .wr_bank (wr_bank),
         .wr_dw (wr_dw), .wr_bytes (wr_bytes),
@@ -107,7 +108,12 @@ module aq_rvv_lsu_beat(
     // can take a beat only while it is presenting one (S_PUSH); during the RF
     // read it has to be held off, or the AG advances the element offset under a
     // read that has not finished yet.
-    assign lsu_stall = (state == S_REQ) || (state == S_WAIT);
+    // Only a store has to be throttled, and only until its data exists: the AG
+    // must not issue the beat the data is for.  A load needs no throttle at all
+    // -- the read and the beat are independent, and holding the AG off until the
+    // read finished would wait for data that the read is not allowed to block.
+    // An earlier version throttled both and deadlocked every load here.
+    assign lsu_stall = busy && store_r && (state != S_PUSH);
 
     always @(posedge rvv_clk or negedge cpurst_b)
     begin

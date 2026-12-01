@@ -28,6 +28,10 @@ module aq_rvv_lsu_rw(
     input             rvv_clk,
     input             cpurst_b,
     input             flush,
+    // the AG's beat data is here.  For a load the merge cannot happen before it
+    // arrives: the read is issued when the element starts and the data comes
+    // back later, so "read, then merge" cannot be one cycle any more.
+    input             ld_vld,
     // one element
     input             req_vld,
     input             req_store,
@@ -54,11 +58,14 @@ module aq_rvv_lsu_rw(
     output            busy,
     output reg        done
 );
-    localparam S_IDLE = 2'd0, S_RD = 2'd1, S_RESP = 2'd2;
+    localparam S_IDLE  = 3'd0, S_RD = 3'd1, S_RESP = 3'd2, S_MERGE = 3'd3,
+               S_WR    = 3'd4;
 
-    reg [1:0] state;
+    reg [2:0] state;
     reg       store_r;
     reg [10:0] off_r;       // ele * SEW, latched
+    reg [63:0] old_dw;      // the doubleword the read returned
+    reg [63:0] wr_dw_r;     // the merged doubleword, held for the write cycle
 
     wire [10:0] off     = {3'b000, ele} << sew;
     wire [6:0]  reg_off = off[10:4];
@@ -78,14 +85,27 @@ module aq_rvv_lsu_rw(
     wire [7:0]  sel      = 8'hff >> (8 - (4'd1 << sew));
     wire [63:0] ele_mask = {56'b0, sel};
 
-    // load: byte-mask merge, exactly the rule the standalone block uses
+    // load: byte-mask merge, exactly the rule the standalone block uses.  It is
+    // computed twice, once against the port's data (S_RESP, the beat was already
+    // there) and once against the latch (S_MERGE, the beat arrived late), because
+    // the merge can only be taken from the beat's data and the read's data at the
+    // same time, and those two are not available in the same cycle.
     genvar b;
     generate
         for (b = 0; b < 8; b = b + 1) begin : g_byte
-            assign wr_dw[b*8 +: 8] = ld_bytes[b] ? ld_data[b*8 +: 8]
-                                                 : rd_dw[b*8 +: 8];
+            assign merged_now[b*8 +: 8] = ld_bytes[b] ? ld_data[b*8 +: 8]
+                                                      : rd_dw[b*8 +: 8];
+            assign merged_late[b*8 +: 8] = ld_bytes[b] ? ld_data[b*8 +: 8]
+                                                       : old_dw[b*8 +: 8];
         end
     endgenerate
+    wire [63:0] merged_now;
+    wire [63:0] merged_late;
+
+    // `we` is registered and this is what the RF reads on that edge, so the data
+    // has to be registered in the cycle before.  A combinatorial wr_dw would be
+    // one cycle off -- the write would take whatever the port showed later.
+    assign wr_dw    = wr_dw_r;
     assign wr_bytes = ld_bytes;
 
     always @(posedge rvv_clk or negedge cpurst_b)
@@ -99,6 +119,8 @@ module aq_rvv_lsu_rw(
             ele_data <= 64'b0;
             store_r  <= 1'b0;
             off_r    <= 11'b0;
+            wr_dw_r  <= 64'b0;
+            old_dw   <= 64'b0;
         end
         else if (flush) begin
             state   <= S_IDLE;
@@ -126,13 +148,32 @@ module aq_rvv_lsu_rw(
                 state <= S_RESP;
             end
             S_RESP: begin
+                old_dw <= rd_dw;
                 if (store_r) begin
                     ele_data <= dw_shr & ele_mask;
                     ele_vld  <= 1'b1;
+                    done     <= 1'b1;
+                    state    <= S_IDLE;
+                end
+                else if (ld_vld) begin
+                    // the beat was already there: merge now, write next cycle
+                    wr_dw_r <= merged_now;
+                    state   <= S_WR;
                 end
                 else begin
-                    we <= 1'b1;
+                    state <= S_MERGE;
                 end
+            end
+            S_MERGE: begin
+                if (ld_vld) begin
+                    // the beat arrived late: merge against the doubleword the
+                    // read returned, not against whatever the port shows now
+                    wr_dw_r <= merged_late;
+                    state   <= S_WR;
+                end
+            end
+            S_WR: begin
+                we    <= 1'b1;
                 done  <= 1'b1;
                 state <= S_IDLE;
             end

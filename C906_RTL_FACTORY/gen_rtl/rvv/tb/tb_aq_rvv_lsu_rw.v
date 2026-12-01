@@ -32,6 +32,7 @@ module tb_aq_rvv_lsu_rw;
     reg  [4:0]  vd;
     reg  [63:0] ld_data;
     reg  [7:0]  ld_bytes;
+    reg         ld_vld;
     wire        rd_en;
     wire [4:0]  rd_reg;
     wire        rd_bank;
@@ -47,12 +48,14 @@ module tb_aq_rvv_lsu_rw;
     wire        done;
 
     integer errors, checks;
+    reg [63:0] old_read;
+    reg         captured;
 
     aq_rvv_lsu_rw dut (
         .rvv_clk (clk), .cpurst_b (rst_b), .flush (flush),
         .req_vld (req_vld), .req_store (req_store),
         .sew (sew), .ele (ele), .vd (vd),
-        .ld_data (ld_data), .ld_bytes (ld_bytes),
+        .ld_data (ld_data), .ld_bytes (ld_bytes), .ld_vld (ld_vld),
         .rd_en (rd_en), .rd_reg (rd_reg), .rd_bank (rd_bank), .rd_dw (rd_dw),
         .we (we), .wr_reg (wr_reg), .wr_bank (wr_bank),
         .wr_dw (wr_dw), .wr_bytes (wr_bytes),
@@ -138,6 +141,14 @@ module tb_aq_rvv_lsu_rw;
             @(posedge clk); #1;
             checks = checks + 1;
             if (n_we + n_ev != 0) fail("action before the data arrives");
+            // A load merges into a registered doubleword and writes from its own
+            // state, because `we` is registered and the data has to be there on
+            // that edge; a store still presents the element here.
+            if (!st) begin
+                checks = checks + 1;
+                if (we || ele_vld) fail("action before the merge is registered");
+                @(posedge clk); #1;
+            end
             // ... and the block acts on it in the cycle after that.  The action
             // is a one-cycle pulse on we or ele_vld, so it is sampled as a wire
             // here and counted by the monitor one posedge later.
@@ -175,6 +186,7 @@ module tb_aq_rvv_lsu_rw;
         clk = 1'b0; rst_b = 1'b0; flush = 1'b0;
         req_vld = 1'b0; req_store = 1'b0; sew = 2'd2; ele = 8'd0; vd = 5'd0;
         ld_data = 64'hdead_beef_0f0f_f0f0; ld_bytes = 8'h00; rd_dw = 64'h0;
+        ld_vld = 1'b1;
         #3 rst_b = 1'b1;
         forever #5 clk = ~clk;
     end
@@ -194,6 +206,52 @@ module tb_aq_rvv_lsu_rw;
                     ld_bytes = 8'h18;
                     run_one(s_i[1:0], e_i[7:0], v_i[4:0], 1'b0);
                 end
+            end
+        end
+
+        // The beat's data arrives late.  Three things have to hold, and each is a
+        // way the block can be wrong:
+        //   - nothing is written while the beat is missing, however many cycles
+        //     that is (merging in S_RESP instead of waiting writes early);
+        //   - the merge uses the doubleword the read returned, not whatever the
+        //     port shows while it waits (not latching writes the wrong bytes);
+        //   - every byte is one of the two -- the beat's or the old value.
+        sew = 2'd2; ele = 8'd1; vd = 5'd4; req_store = 1'b0;
+        ld_bytes = 8'h0f; ld_data = 64'hA5A5_5A5A_1122_3344;
+        ld_vld = 1'b0; n_we = 0;
+        req_vld = 1'b1;
+        @(posedge clk); #1; req_vld = 1'b0;
+        // S_RD, then S_RESP -- which is where the block takes the read value
+        repeat (2) begin
+            @(posedge clk); #1;
+            checks = checks + 1;
+            if (n_we != 0) fail("wrote before the beat was even expected");
+        end
+        old_read = rd_dw;                 // what the read returned
+        // now the port moves on, and the block must not care
+        repeat (3) begin
+            rd_dw = ~rd_dw ^ 64'h5a5a_5a5a_5a5a_5a5a;
+            @(posedge clk); #1;
+            checks = checks + 1;
+            if (n_we != 0) fail("wrote while the beat was missing");
+        end
+        ld_vld = 1'b1;
+        // S_MERGE registers the merge, S_WR raises the enable, and the monitor
+        // counts that enable one posedge after it is raised: three edges.
+        @(posedge clk); #1;
+        @(posedge clk); #1;
+        @(posedge clk); #1;
+        checks = checks + 1;
+        if (n_we != 1) fail("did not write when the beat arrived");
+        for (i = 0; i < 8; i = i + 1) begin
+            checks = checks + 1;
+            if (wr_bytes[i]) begin
+                if (wr_dw[i*8 +: 8] !== ld_data[i*8 +: 8])
+                    fail("merged byte did not take the beat's data");
+            end
+            else begin
+                if (wr_dw[i*8 +: 8] !== old_read[i*8 +: 8])
+                    fail("merge did not keep the old doubleword's byte");
             end
         end
 

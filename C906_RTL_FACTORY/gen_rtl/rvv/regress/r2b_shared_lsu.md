@@ -588,15 +588,73 @@ its own run, so for a load the merge happens before the beat's data has arrived.
 That is a contract change in `aq_rvv_lsu_rw` -- read during the beat, merge when
 `ld_vld` arrives -- not a wire, and it is the next piece.
 
+### Step 2j: read during the beat, merge when the beat arrives
+
+`aq_rvv_lsu_rw` merged the loaded data inside its own three-cycle run, i.e. it
+assumed the beat's data was already on `ld_data` when it read the RF.  Nothing
+guarantees that: the read is issued when the element starts and the data comes
+back from the AG later.  The unit test could not see it because it held `ld_data`
+constant for the whole test.
+
+The contract is now explicit:
+
+```
+S_IDLE   -> rd_en for the element
+S_RD     -> the port returns the doubleword
+S_RESP   -> store: present the element, done
+            load : beat already here -> merge (port data)  -> S_WR
+                   beat not here yet -> S_MERGE
+S_MERGE  -> wait for ld_vld, merge against the latched read -> S_WR
+S_WR     -> we, done
+```
+
+Three things fell out of writing it down.
+
+**`we` is registered, so `wr_dw` cannot be combinational.**  The first version
+kept `wr_dw` as a wire selected by the current state; the RF reads it on the edge
+`we` goes high, by which time the state has moved on and the wire had followed it.
+The unit test caught it as *wrong bytes merged*, not as a timing problem, because
+the port model had moved to the next pattern.  The merged doubleword is a register
+now, written the cycle before the enable.
+
+**The merge has to exist twice**, once against the port's data (beat already
+there) and once against the latched read (beat late), because the beat's data and
+the read's data are only valid in the same cycle in one of those two cases.  Both
+expressions are the same per-byte rule; what differs is which doubleword the
+`ld_bytes` lanes are merged into.
+
+**The test was not discriminating and had to be rewritten.**  The first version of
+the late-beat case compared only the bytes `ld_bytes` selects -- which are
+`ld_data` in every version of the block, so both negative controls passed it.  It
+also moved the RF port before the block had latched the read, so it was partly
+testing its own corruption.  The case now waits through the latch, perturbs the
+port only afterwards, and checks every one of the eight bytes against either the
+beat's data or the *read's* data.
+
+`tb_aq_rvv_lsu_rw` 11536 checks (was 10882).  Negative controls, each failing with
+its own message: merging into the port value instead of the latched read fails
+with `merge did not keep the old doubleword's byte`; merging in S_RESP without
+waiting fails with `wrote while the beat was missing`.
+
+#### And the throttle had to stop applying to loads
+
+Step 2i throttled the AG for the whole RF read, which deadlocks a load: the read
+cannot finish until the beat's data arrives, and the beat cannot be issued until
+the read finishes.  `lsu_stall` is now `busy && store_r && state != S_PUSH` -- a
+store is throttled until its data exists, a load is never throttled, because its
+read and its beat are independent.  `tb_aq_rvv_lsu_beat` checks both directions
+(129 checks); the negative control that throttles loads fails with `load throttled
+the AG for 16 cycles`.
+
 #### Still missing before the switch can go on
 
-The element/address agreement (2h) and the replay entry and throttle (2i) are
-closed.  What is left: `aq_rvv_lsu_rw` has to stop merging inside its own run and
-merge when `ld_vld` arrives, the walker needs a per-beat "the AG took it"
-acknowledgement for a store rather than a one-cycle presentation, and
-`idu_lsu_ex1_vsew`/`vlmul` still come from the 0.7.1 `cp0_idu_vsew[1:0]` view
-instead of from the RVV decoder.  Then mask/tail/vstart, and the acceptance
-program with the switch on.
+The element/address agreement (2h), the replay entry and throttle (2i) and the
+read/merge split (2j) are closed.  What is left: a store still presents its
+element for a single cycle from `S_PUSH` with nothing coming back that says the AG
+took it -- `lsu_vlsu_dc_create_vld` is the signal, and it is not wired into the
+walker yet -- and `idu_lsu_ex1_vsew`/`vlmul` still come from the 0.7.1
+`cp0_idu_vsew[1:0]` view instead of from the RVV decoder.  Then mask/tail/vstart,
+and the acceptance program with the switch on.
 
 ## First slice (R2b-1 / R2b-2)
 
