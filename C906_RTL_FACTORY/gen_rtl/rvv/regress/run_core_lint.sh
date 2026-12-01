@@ -46,9 +46,18 @@ if [ -s "$OUT/errors.txt" ]; then
 fi
 
 # Warning histogram, one "CODE COUNT" pair per line.
+#
+# TIMESCALEMOD is excluded on purpose.  It does not describe a module's design,
+# it counts how many modules in the tree lack a `timescale while the testbench
+# has one, so adding a file moves it by one for a reason nobody has to review
+# and a real regression would hide in that drift.  The count is still printed.
 grep -oE '%Warning-[A-Z0-9]+' "$OUT/lint.log" \
     | sed 's/%Warning-//' | sort | uniq -c \
-    | awk '{print $2" "$1}' | sort >"$OUT/hist.txt"
+    | awk '{print $2" "$1}' | sort \
+    | awk '$1 != "TIMESCALEMOD"' >"$OUT/hist.txt"
+
+tsc=$(grep -c '%Warning-TIMESCALEMOD' "$OUT/lint.log" || true)
+echo "note: TIMESCALEMOD $tsc (not gated, see comment)"
 
 if [ "${1:-}" = "--update" ]; then
     cp "$OUT/hist.txt" "$BASE"

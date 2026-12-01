@@ -1317,6 +1317,13 @@ offset to the address shift and rotates the data itself, so the block fills the
 whole doubleword with the element instead of placing it.  `tb_aq_rvv_lsu_wdata`
 pins the replication, the offset and the byte lanes; see `r2b_shared_lsu.md`.
 
+Two of the three are in now.  `aq_rvv_lsu_merge` takes the load direction: which
+vector register and which 64-bit half an element belongs to (`ele * SEW`, not
+`ele`), and a byte-mask merge that keeps every byte the AG did not mark valid --
+so one expression covers e8..e64 and a partially valid beat from a fault or a
+misaligned base.  `tb_aq_rvv_lsu_merge` pins it over (sew x ele 0..127 x vd);
+see `r2b_shared_lsu.md`.
+
 ### vxsat records committed saturations only, and vssra does not saturate
 
 Two corrections, both of which only appear if the flag is cleared before each

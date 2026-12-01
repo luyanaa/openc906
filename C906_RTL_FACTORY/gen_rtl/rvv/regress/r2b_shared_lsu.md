@@ -181,6 +181,54 @@ Negative control: presenting one copy of the element and zeros elsewhere (what
 forgetting that the LSU rotates looks like) fails 342 of them, and e64 still
 passes, which is the signature of a replication error rather than a mapping one.
 
+### Step 2c: one loaded element back into the vector RF
+
+The load direction needs no shifting on this side either, and for the same
+reason: `aq_lsu_ag` already placed the byte mask.
+
+```
+access_bytes_vld         = ag_pipe_bytes_vld & bytes_vld_vmask  (:1474)
+ag_pipe_access_bytes_vld = ag_pipe_addr[3] ? {bytes,8'b0} : {8'b0,bytes}  (:1479)
+```
+
+So `lsu_vlsu_bytes_vld` is absolute lanes of the 64-bit beat, split by the
+address bit that selects the half.  What the LSU cannot know is which vector
+register and which 64-bit half the element belongs to, and which bytes of that
+doubleword must survive.
+
+`aq_rvv_lsu_merge` answers both, as arithmetic on the element index instead of a
+case on the width:
+
+```
+off    = ele * SEW          (bytes from the start of the group)
+reg    = vd + off / 16      (16 bytes per vector register)
+in_reg = off mod 16
+bank   = in_reg / 8         (which 64-bit half)
+wr     = per byte: ld_bytes[b] ? ld_data[b] : old_dw[b]
+```
+
+Two mistakes are worth naming because the code around this is full of them.
+`aq_rvv_mem_unit` merges at 32-bit granularity
+(`{loaded_elem, old_beat[31:0]}`, `aq_rvv_mem_unit.v:69`), which is correct for
+the single SEW that unit supports and wrong for every other one -- hence
+`ele * SEW` and not `ele`.  And the merge is a byte mask, not a width case, so
+the same expression covers e8..e64 and also covers a partially valid beat, which
+is what a fault or a misaligned base leaves behind.
+
+`wr_en` is `ld_vld` and nothing else, and `wr_data` is defined to be `old_dw`
+when `ld_vld` is low: the write is already gated, but a caller that forgets the
+gate then still cannot corrupt the RF.  That distinction cost a test: the first
+version merged `ld_bytes` unconditionally, which is harmless in hardware and
+wrong as a contract, and `tb_aq_rvv_lsu_merge` says so.
+
+`tb_aq_rvv_lsu_merge` pins the address arithmetic and the merge over
+(sew x ele 0..127 x every third vd x {full element, one-byte partial beat}) --
+146434 checks.  `ele` reaches 127 because LMUL 8 at e8 is 128 elements, so the
+test covers the register index wrapping at 32 as well as the half selection.
+Negative control: taking the bank from `ele[1]` instead of from the byte offset
+(the natural mistake, and the one that only shows up for e32 and wider) fails
+4224 checks.
+
 Still missing, in order: making `rvv_lsu_seq_start` a real issue -- a vector
 memory instruction has to take the LSU EX1 slot instead of `rvv_mem_issue`, which
 also means `idu_lsu_ex1_vsew`/`vlmul` must be populated from the RVV decoder and
@@ -199,12 +247,13 @@ so a Verilator error printed as a bare `%Error:` (a duplicate declaration, for
 example) passed the gate while the log said `Exiting due to 4 error(s)`.  Both
 forms are matched now, and the closing summary line is excluded by name.
 
-The baseline moved once since: 589 -> 590 warnings, the extra one being
-`TIMESCALEMOD` on `aq_rvv_lsu_wdata.v` ("Timescale missing on this module as
-other modules have it").  No other file gained a warning.  Counting per code
-rather than per (code, file) means one such entry is absorbed silently next
-time; the alternative -- per-file counts -- would turn every file rename into a
-gate failure.
+`TIMESCALEMOD` is not gated.  It says "this module has no timescale while the
+testbench does", so every new RTL file adds one for a reason that has nothing to
+do with its design -- it moved 589 -> 590 -> 591 with two harmless files before
+this was fixed.  Drift like that would hide a real regression, so the code is
+excluded from the histogram and its count is printed instead.  The gated set is
+240 warnings: CASEINCOMPLETE 2, CMPCONST 3, IMPLICIT 15, MULTIDRIVEN 13,
+PINMISSING 8, UNSIGNED 5, WIDTHEXPAND 173, WIDTHTRUNC 21.
 
 ## First slice (R2b-1 / R2b-2)
 
