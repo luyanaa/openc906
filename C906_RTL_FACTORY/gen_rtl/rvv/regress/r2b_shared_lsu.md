@@ -1759,3 +1759,39 @@ entry 0 pops at 12165000, and the *same* access is created again at 12175000
 half in the way of the high-half beat.  It is a separate defect (the DC re-executes
 a beat that has already been replied to) and it wants item 4.4's response identity
 to be fixed properly; the fix above makes the half independent of it.
+
+## Step 2ab -- what stands between R2b passing and the switch being the only path
+
+`rvv_mem_via_lsu = 1` makes `RVV_R2b` pass (`dst 12 23 34 45`, `sig 5a5a`).  It
+does not yet make the rest of the gate pass, and the reason is worth writing down
+because it is not the fill buffer.
+
+`RVV_R2` fails with the switch on: `2000=00 00 00 00`.  The vector store writes
+nothing, and `+RVV_DBG8` shows why -- the walk itself is wrong for that program's
+form of the instruction:
+
+    vsetvli x0, t0, e32, m1   (R2)      vs    vsetivli ..., e32, m1, tu, mu  (R2b)
+    vle32.v v1, 0(a0)                   vle32.v v8, (a0)
+
+    create dcpa=0000 ele=0  ...          <- several beats addressed at 0
+    create dcpa=1000 ele=0
+    create dcpa=1000 ele=2 off=8         <- offset 8 computed but not applied
+    create dcpa=1008 ele=4 bytes=00      <- one beat past vl = 4
+
+Three separate observations: beats addressed at 0 before the access gets its
+base, a beat whose replay offset is 8 while the address stays 0x1000, and a beat
+beyond `vl`.  R2b's program shows none of them because it uses `vsetivli` with
+`tu, mu` and a single vector access, so the R2b pass says the beat protocol works
+for one access; it does not say the AG applies the replay offset for every form of
+the instruction, nor that the walk stops at `vl`.
+
+Moving R2/R3 onto one address space is therefore two things, and only the second
+is mechanical:
+
+* the operand image at 0x1000/0x1010/0x1020 has to be in system memory and the
+  result check has to read system memory (0x2000, in `RTL_MEM.ramN` byte lanes).
+  This was written and is what turns R2's failure into a readable one;
+* the walk has to be right for `vsetvli`-form accesses and it has to stop at `vl`.
+  Until it is, the switch stays 0 in the committed tree and R2/R3 continue to run
+  against the vector side's own array, which is the honest state: one address
+  space is proven for the R2b program, not yet for the others.
