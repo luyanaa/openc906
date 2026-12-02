@@ -1149,3 +1149,51 @@ and the create gated by the sequencer's request on both `ag_dc_inst_vld` and
 `ag_dc_inst_vld_dp`.  With it the load walk is exact (four elements, offsets
 0/4/8/c) and element 0 of the store is written; the missing piece is the window
 between the RF read and the create.
+
+### Step 2t -- the store walk works now; the data is stale, and that is a VRF hazard
+
+The beat handshake above was carried to the point where the store path is
+architecturally correct and the remaining defect is upstream of the LSU.
+Measured with `+RVV_DBG8` on `RVV_R2b` (`vse32.v v8,(a1)`, base 0x2000, e32):
+
+    16675000 TAKE dcpa=2000 ele=0          0x2000
+    16735000 CREA dcpa=2000 ele=1 off=4     0x2004
+    16755000 TAKE dcpa=2000 ele=1
+    16815000 CREA dcpa=2000 ele=2 off=8     0x2008
+    16835000 TAKE dcpa=2008 ele=2
+    16895000 CREA dcpa=2008 ele=3 off=c     0x200c
+    16915000 TAKE dcpa=2008 ele=3
+
+All four elements are created and taken at the right addresses and byte lanes,
+one access each, and the line is written to the bus once (awvalid/wvalid/bvalid
+at 16965000..16985000).  `RTL_MEM` still reads zero, and `+RVV_DBG12` says why:
+the data handed to the STB is zero --
+
+    16685000 S stbr=1 pa=2000 bv=f wdvf=1 stw=0000000000000000 vlw=0000000000000000
+
+`+RVV_DBG13` then shows the vector RF read returning the *pre-add* value, and the
+add's result arriving two elements later:
+
+    16585000 R rden=1 bank=0 row=c dw=0000000000000011     <- store reads v8[0] = 0x11
+    16705000 R rden=1 bank=0 row=c dw=0000000100000012     <- vadd.vi result 0x12 lands later
+
+so the element presented to the LSU is stale (or zero), and v8's upper element of
+each bank is 1 rather than 0x23/0x45, i.e. the add itself read a half-updated
+register.  That is a read/write hazard on the vector RF between the ALU writeback
+and the LSU's per-element read, not an LSU defect: `rvv_seq_rd_en` and the
+engine's writeback are not ordered by anything today (`aq_core.v:2767` reads
+`rvv_unit_ext_rd_data` straight through).
+
+Two smaller things seen on the way, both now fixed in the saved patch:
+
+* the AG popped its replay entry on `vsplit_last` while the last element was still
+  waiting to be dispatched, so `ag_pipe_dp_sel` fell to 0 (the scalar issue slot
+  is empty for a vector access) and the last element could never be created: the
+  entry must only be popped in the cycle its beat is created (`vec_pop_ok`).
+* `ag_pipe_inst_st = ag_pipe_func[0]` is the *scalar* slot's store bit, so a
+  `vse32.v` reached the DC with `dc_st_inst=0, dc_vfls=1`.  It takes the
+  sequencer's `beat_store` now, the same way `ag_sew` takes `vlsu_lsu_sew`.
+
+Saved as `/grid/yanlu_tmp/r2b_wip3.patch` (554 lines).  With it the load walk and
+the store walk are both exact; what is left is ordering the vector RF read
+against the vector ALU's writeback.
