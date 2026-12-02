@@ -9,8 +9,9 @@
 //      in order, with no gap and no repeat;
 //   2. `last` is set on exactly the beat whose elements reach vl, and on no
 //      other;
-//   3. `acc_cnt` is the slot the beat starts in, so it is < per_beat and the
-//      beat never carries more elements than per_beat - acc_cnt;
+//   3. `acc_cnt` is the slot the beat starts in, so it is < per_beat, and the
+//      beat carries exactly the elements that fit before the doubleword ends
+//      and before vl: n = min(per_beat - acc_cnt, vl - element);
 //   4. the run terminates: `done` in a bounded number of beats, and the total
 //      number of beats equals ceil((vl - vstart + slot0) / per_beat).
 //------------------------------------------------------------------------------
@@ -37,7 +38,7 @@ parameter VBASE = 64'h0000_0000_0000_1000;
 integer sew_bytes, rem_ele, bad_addr;
 
 integer errors, s_v, v_v, st_v, o_v;
-integer expect_ele, beats, exp_beats, n, cap, slot0, per_b;
+integer expect_ele, beats, exp_beats, n, cap, slot0, per_b, e, slot, room;
 integer last_count, guard;
 
 aq_lsu_vsplit dut(
@@ -70,11 +71,17 @@ task run_one;
         per_b = per_of(sew);
         slot0 = base_off >> sew;
         exp_beats = 0;
-        // One element per beat: the AG issues an element-sized access with that
-        // element's byte lanes, so every element is its own beat.
+        // Beats, not elements: one doubleword per access.
+        exp_beats = 0;
         if (vl > vstart) begin
-            n = vl - vstart;
-            exp_beats = n;
+            e = 0;
+            while (e < (vl - vstart)) begin
+                slot = (slot0 + e) % per_b;
+                cap = per_b - slot;
+                n = ((vl - vstart) - e < cap) ? ((vl - vstart) - e) : cap;
+                e = e + n;
+                exp_beats = exp_beats + 1;
+            end
         end
 
         while (!done && guard < 200) begin
@@ -96,7 +103,8 @@ task run_one;
                     errors = errors + 1;
                 end
                 cap = per_b - ((slot0 + expect_ele) % per_b);
-                n = 1;
+                room = (rem_ele > expect_ele) ? (rem_ele - expect_ele) : 0;
+                n = (cap < room) ? cap : room;
                 if (ele_next !== expect_ele + n) begin
                     $display("FAIL sew=%0d vl=%0d vst=%0d next=%0d want %0d",
                              sew, vl, vstart, ele_next, expect_ele + n);

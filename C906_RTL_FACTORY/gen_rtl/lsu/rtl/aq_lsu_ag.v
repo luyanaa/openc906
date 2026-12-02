@@ -669,6 +669,8 @@ wire    [2 :0]  vsew_elem_l2;
 wire    [3 :0]  vsew_per_beat;
 wire    [3 :0]  vsew_align_mask;
 wire    [7 :0]  vsew_elem_mask;
+wire    [7 :0]  vsew_lane_mask;
+wire    [3 :0]  vsplit_n_ele;
 wire    [3 :0]  vsew_byte_shift;
 
 aq_lsu_vsew_dec  x_aq_lsu_vsew_dec (
@@ -680,7 +682,9 @@ aq_lsu_vsew_dec  x_aq_lsu_vsew_dec (
   .per_beat   (vsew_per_beat     ),
   .align_mask (vsew_align_mask   ),
   .elem_mask  (vsew_elem_mask    ),
-  .byte_shift (vsew_byte_shift   )
+  .lane_mask  (vsew_lane_mask    ),
+  .byte_shift (vsew_byte_shift   ),
+  .n_ele      (vsplit_n_ele[3:0] )
 );
 wire    [4 :0]  vsplit_amr_hint_size;          
 wire            vsplit_base_up;                
@@ -1526,7 +1530,7 @@ end
 //-----------------------------------------------
 //for simplicity,always use 16 bit bytes_vld
 assign access_bytes_vld[7:0] = ag_pipe_vls
-                               ? ag_pipe_bytes_vld[7:0] & bytes_vld_vmask[7:0]
+                               ? bytes_vld_vmask[7:0]
                                : ag_pipe_bytes_vld[7:0];
 
 assign ag_pipe_access_bytes_vld[15:0] = ag_pipe_addr[3]
@@ -1590,6 +1594,10 @@ aq_lsu_vsplit  x_aq_lsu_vsplit (
   .base_up    (vsplit_base_up  ),
   .offset_up  (vsplit_offset_up)
 );
+// Elements this access carries.  The sequencer is the only block that knows:
+// one doubleword's worth of elements, or fewer when the doubleword's slots run
+// out or the vector ends inside it.
+assign vsplit_n_ele[3:0] = vsplit_ele_next_align[3:0] - vsplit_first_ele[3:0];
 assign vsplit_no_op   = !vsplit_busy;
 // The replay loop.  The AG runs a vector access out of one request-buffer entry
 // that it re-runs every cycle: ag_req_buffer_vld -> ag_pipe_inst_vld (:999) and
@@ -1626,7 +1634,7 @@ assign ag_vsplit_start       = vlsu_vs_start;
 // ag_pipe_bytes_vld; a vector element does not, and taking the whole
 // doubleword (the old constant) would make an e8 store write eight bytes.
 assign bytes_vld_vmask[`LSU_BYTEW-1:0] = ag_pipe_vls
-                                        ? {{(`LSU_BYTEW-8){1'b0}}, vsew_elem_mask[7:0]}
+                                        ? {{(`LSU_BYTEW-8){1'b0}}, vsew_lane_mask[7:0]}
                                         : {`LSU_BYTEW{1'b1}};
 assign first_element_active   = 1'b1;
 assign first_no_mask_cnt[6:0] = 7'b0;
@@ -1776,7 +1784,7 @@ assign ag_dc_addr[3:0]           = ag_pipe_unit_stride
 // and wrong for every element but the first -- so the vector arm has to override
 // it for loads as well as stores, not just for stores.
 assign ag_dc_bytes_vld[`LSU_BYTEW-1:0] = ag_pipe_vls
-                                         ? ag_pipe_bytes_vld[`LSU_BYTEW-1:0] & bytes_vld_vmask[`LSU_BYTEW-1:0]
+                                         ? bytes_vld_vmask[`LSU_BYTEW-1:0]
                                          : ag_pipe_bytes_vld[`LSU_BYTEW-1:0];
 assign ag_dc_hint_size[4:0]      = ag_pipe_unalign & !ag_pipe_unalign_last
                                    ? 5'h0

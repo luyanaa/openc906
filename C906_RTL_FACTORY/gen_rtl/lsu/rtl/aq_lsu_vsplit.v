@@ -92,7 +92,7 @@ module aq_lsu_vsplit(
     // the same is the mistake that makes a vector walk land on the next beat's
     // first element one element early, which reads like an off-by-one in the
     // address and is not.
-    wire [3:0]  n_ele = ele_next[3:0] - first_ele[3:0];   // always 1
+    wire [3:0]  n_ele = ele_next[3:0] - first_ele[3:0];
     wire [63:0] step  = {{60{1'b0}}, n_ele} << l2_b;
 
     // The base is written once, on the first beat, and is the address this
@@ -108,7 +108,10 @@ module aq_lsu_vsplit(
         acc_cnt  = slot_i;
         cap      = per_b - slot_i;          // slots left in this doubleword
         room_ele = (ele_idx < rem) ? (rem - ele_idx) : 0;
-        n        = (room_ele != 0) ? 1 : 0;  // one element per request
+        // The elements of one doubleword are one access.  `cap` is what is left
+        // of the beat after the slots a misaligned base wasted, so an unaligned
+        // base still gets a short first beat and then full ones.
+        n        = (room_ele != 0) ? ((cap < room_ele) ? cap : room_ele) : 0;
         first_ele = ele_idx;
         ele_next  = ele_idx + n[7:0];
         last      = busy && (n > 0) && ((ele_idx + n[7:0]) >= rem);

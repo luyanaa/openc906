@@ -18,11 +18,13 @@ module aq_lsu_vsew_dec(
     input  [1:0] sew,        // 0=e8, 1=e16, 2=e32, 3=e64
     input  [2:0] offset,     // byte offset of the access inside a doubleword
     input  [3:0] acc_cnt,    // element index already consumed in this beat
+    input  [3:0] n_ele,      // elements this access carries (1 .. per_beat)
     output [3:0] elem_bytes, // 1, 2, 4, 8
     output [2:0] elem_l2,    // 0..3 = log2(elem_bytes)
     output [3:0] per_beat,   // elements in one 64-bit beat: 8, 4, 2, 1
     output [3:0] align_mask, // low bits of the address the element ignores
     output [7:0] elem_mask,  // byte-valid mask of one element at `offset`
+    output [7:0] lane_mask,  // byte-valid mask of the n_ele elements at acc_cnt
     output [3:0] byte_shift  // `acc_cnt` elements expressed in bytes
 );
     reg [3:0] bytes_r;
@@ -32,7 +34,12 @@ module aq_lsu_vsew_dec(
     reg [7:0] emask_r;
     reg [3:0] shift_r;
     reg [7:0] emask_all;
+    reg [7:0] lmask_r;
     integer   i;
+    // 32-bit locals for the lane window: the loop index is an integer, so
+    // anything compared against it has to be the same width, or every
+    // comparison counts as a WIDTHEXPAND and the lint baseline moves.
+    integer   n_i, b_i, sh_i, hi_i;
 
     always @(*) begin
         case (sew)
@@ -58,6 +65,20 @@ module aq_lsu_vsew_dec(
         shift_r = acc_cnt << ((sew == 2'd0) ? 3'd0 :
                               (sew == 2'd1) ? 3'd1 :
                               (sew == 2'd2) ? 3'd2 : 3'd3);
+
+        // One access may carry several elements: the AG addresses a whole
+        // doubleword beat and says which of its lanes this beat's elements
+        // occupy.  `shift_r` is the first lane, n_ele * elem_bytes the width.
+        // n_ele = 1 gives back elem_mask, so the element case is a special case
+        // of this and not a second definition of it.
+        n_i  = {28'b0, n_ele};
+        b_i  = {28'b0, bytes_r};
+        sh_i = {28'b0, shift_r};
+        hi_i = sh_i + n_i * b_i;
+        lmask_r = 8'h00;
+        for (i = 0; i < 8; i = i + 1)
+            if ((i >= sh_i) && (i < hi_i))
+                lmask_r = lmask_r | (8'h01 << i);
     end
 
     assign elem_bytes = bytes_r;
@@ -65,5 +86,6 @@ module aq_lsu_vsew_dec(
     assign per_beat   = per_r;
     assign align_mask = amask_r;
     assign elem_mask  = emask_r;
+    assign lane_mask  = lmask_r;
     assign byte_shift = shift_r;
 endmodule
