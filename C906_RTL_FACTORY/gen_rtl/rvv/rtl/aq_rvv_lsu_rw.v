@@ -58,6 +58,10 @@ module aq_rvv_lsu_rw(
     // store data for aq_rvv_lsu_wdata
     output reg [63:0] ele_data,
     output reg        ele_vld,
+    // The doubleword exactly as it came out of the port, unshifted and
+    // unmasked: a beat's store data is the whole word, since the elements are
+    // already in their slots inside it.
+    output     [63:0] beat_dw,
     // status
     output            busy,
     output reg        done
@@ -136,6 +140,7 @@ module aq_rvv_lsu_rw(
     // has to be registered in the cycle before.  A combinatorial wr_dw would be
     // one cycle off -- the write would take whatever the port showed later.
     assign wr_dw    = wr_dw_r;
+    assign beat_dw  = rd_lat;
 
     always @(posedge rvv_clk or negedge cpurst_b)
     begin

@@ -4,16 +4,17 @@
 //
 // The properties the merged block has to satisfy, as properties:
 //
-//   1. the elements worked are exactly vstart .. vl-1, in order, each once;
-//   2. seq_ack pulses once per *beat*, not once per element: ceil(n/per_beat);
-//   3. a store presents exactly one element per element worked, and each
-//      presentation is taken exactly once;
+//   1. the beats worked start at vstart and cover vstart .. vl-1 exactly once,
+//      in order, each beat carrying min(per_beat - slot, vl - element);
+//   2. seq_ack pulses once per *beat*: ceil(n/per_beat) with the walk above;
+//   3. a store presents exactly one doubleword per beat, and each presentation
+//      is taken exactly once;
 //   4. a load never presents anything;
 //   5. vl <= vstart retires with no beat, no RF read and no presentation;
 //   6. lsu_stall is only asserted while the walk is running, and only in the
 //      cycle the acknowledgement is raised;
-//   7. beat_req is raised for every element, and the element's own access is
-//      created before its store data is presented.
+//   7. beat_req is raised for every beat, and the beat's own access is created
+//      before its store data is presented.
 //------------------------------------------------------------------------------
 module tb_aq_rvv_lsu_seq;
     reg clk, rst_b, flush, start, store, eng_idle;
@@ -48,7 +49,7 @@ module tb_aq_rvv_lsu_seq;
 
     integer errors, checks;
     integer n_ack, n_st, n_rd, n_ele, expect_ele, exp_beats, guard, n_req;
-    integer per_beat, nele, i;
+    integer per_beat, nele, i, e_w, slot_w, cap_w, room_w, n_w, msk;
     reg ack_r, st_vld_d, rd_en_d, beat_req_d;
     reg [7:0] got_ele [0:255];
 
@@ -75,11 +76,11 @@ module tb_aq_rvv_lsu_seq;
 
     always #5 clk = ~clk;
 
-    // One element per AG request, so one acknowledgement per element: the AG
-    // issues an element-sized access with that element's byte lanes
-    // (aq_lsu_ag.v:1514, :1706) and advances the address by one element.
+    // One doubleword per AG request: the AG addresses a vector access at the
+    // doubleword base and its byte-valid mask is that beat's lanes
+    // (aq_lsu_vsew_dec.v's lane_mask), so one acknowledgement is one beat.
     function integer per_of; input [1:0] s;
-        begin per_of = 1; end
+        begin per_of = 8 >> s; end
     endfunction
 
     // behavioural RF: one doubleword, one cycle after the enable
@@ -140,6 +141,22 @@ module tb_aq_rvv_lsu_seq;
         if (beat_req && !beat_req_d) n_req = n_req + 1;
         if (take) begin
             got_ele[n_st] = vl_upval;
+            // What is presented is the beat's doubleword, so the elements are
+            // already in their slots: the shift is 0 and the mask is the lanes
+            // those n elements occupy inside the doubleword.
+            slot_w = (vl_upval - vstart) % per_beat;
+            cap_w  = per_beat - slot_w;
+            room_w = nele - (vl_upval - vstart);
+            n_w    = (cap_w < room_w) ? cap_w : room_w;
+            msk    = ((8'hff >> (8 - n_w * (1 << sew))) << (slot_w * (1 << sew))) & 8'hff;
+            checks = checks + 2;
+            if (st_shift !== 4'd0)
+                fail("store shift is not 0, the beat is not shifted");
+            if (st_bytes !== msk[7:0]) begin
+                $display("FAIL store mask %h is not the beat's lanes %h (ele=%0d sew=%0d)",
+                         st_bytes, msk[7:0], vl_upval, sew);
+                errors = errors + 1;
+            end
             n_st = n_st + 1;
         end
         rd_en_d <= rd_en;
@@ -194,18 +211,31 @@ module tb_aq_rvv_lsu_seq;
             if (!done && nele != 0) fail("never finished");
             checks = checks + 1;
             n_ele = n_rd;
-            if (n_ele != nele) begin
-                $display("FAIL walked %0d of %0d elements (sew=%0d vl=%0d vs=%0d store=%0d)",
-                         n_ele, nele, sew, vl, vstart, store);
+            if (n_ele != exp_beats) begin
+                $display("FAIL %0d RF beats for %0d beats (sew=%0d vl=%0d vs=%0d store=%0d)",
+                         n_ele, exp_beats, sew, vl, vstart, store);
                 errors = errors + 1;
             end
-            for (i = 0; i < nele; i = i + 1) begin
+            // the walk: each beat starts where the previous one ended
+            e_w = 0;
+            for (i = 0; i < exp_beats; i = i + 1) begin
                 checks = checks + 1;
-                if (got_ele[i] !== (vstart + i)) begin
-                    $display("FAIL element %0d was %0d, want %0d (sew=%0d vl=%0d vs=%0d)",
-                             i, got_ele[i], vstart + i, sew, vl, vstart);
+                if (got_ele[i] !== (vstart + e_w)) begin
+                    $display("FAIL beat %0d started at %0d, want %0d (sew=%0d vl=%0d vs=%0d)",
+                             i, got_ele[i], vstart + e_w, sew, vl, vstart);
                     errors = errors + 1;
                 end
+                slot_w = e_w % per_beat;
+                cap_w  = per_beat - slot_w;
+                room_w = nele - e_w;
+                n_w    = (cap_w < room_w) ? cap_w : room_w;
+                e_w = e_w + n_w;
+            end
+            checks = checks + 1;
+            if (e_w != nele) begin
+                $display("FAIL beats covered %0d of %0d elements (sew=%0d vl=%0d vs=%0d)",
+                         e_w, nele, sew, vl, vstart, store);
+                errors = errors + 1;
             end
             @(posedge clk); #1;   // seq_ack is registered: let the pulse land
             checks = checks + 1;
@@ -216,14 +246,14 @@ module tb_aq_rvv_lsu_seq;
             end
             checks = checks + 1;
             checks = checks + 1;
-            if (nele != 0 && n_req != nele) begin
-                $display("FAIL %0d beat requests for %0d elements (sew=%0d vl=%0d vs=%0d store=%0d)",
-                         n_req, nele, sew, vl, vstart, store);
+            if (nele != 0 && n_req != exp_beats) begin
+                $display("FAIL %0d beat requests for %0d beats (sew=%0d vl=%0d vs=%0d store=%0d)",
+                         n_req, exp_beats, sew, vl, vstart, store);
                 errors = errors + 1;
             end
             if (store) begin
-                if (n_st != nele) begin
-                    $display("FAIL store presented %0d of %0d elements", n_st, nele);
+                if (n_st != exp_beats) begin
+                    $display("FAIL store presented %0d of %0d beats", n_st, exp_beats);
                     errors = errors + 1;
                 end
             end else if (n_st != 0) begin
@@ -287,7 +317,8 @@ module tb_aq_rvv_lsu_seq;
         end
         checks = checks + 2;
         if (!done)     fail("interlock: never finished after the engine went idle");
-        if (n_rd != 2) fail("interlock: did not walk both elements");
+        // vl = 2 at e32 is one beat, i.e. one doubleword
+        if (n_rd != 1) fail("interlock: did not walk the beat");
         @(posedge clk); #1;
 
         if (errors == 0)

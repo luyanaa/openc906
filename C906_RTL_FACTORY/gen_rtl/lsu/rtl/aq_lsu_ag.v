@@ -878,16 +878,29 @@ wire vec_pop_ok;
 // the create pulse of the last beat is gone by then and vsplit_busy has already
 // fallen while vec_rb is still set.
 reg  vec_last_acked;
+// ... and it belongs to one access.  Clearing it only on the pop leaves it set
+// across accesses, and it then satisfies vec_pop_ok for a beat of the *next*
+// access: measured, the second beat of the vse32.v that follows the vle32.v was
+// popped before it was created and addressed at 0 (the replay entry had already
+// fallen back to the dead IDU slot).  A new walk starts a new answer.
 always@(posedge ag_pipe_clk or negedge cpurst_b)
 begin
   if (!cpurst_b)
     vec_last_acked <= 1'b0;
-  else if (ag_req_buffer_pop_vld)
+  else if (ag_req_buffer_pop_vld || vlsu_vs_start)
     vec_last_acked <= 1'b0;
   else if (vlsu_vs_ack && vsplit_last)
     vec_last_acked <= 1'b1;
 end
-assign vec_pop_ok = !(vsplit_busy || vec_rb) || ag_dc_inst_vld || vec_last_acked;
+// For a vector access the entry may only go when a beat is actually being
+// presented.  ag_dc_inst_vld alone is not that: for a store the sequencer
+// reads the beat out of the VRF before it asks for the beat, so there are
+// cycles in which the AG could present a beat but nothing asks for one, and
+// popping then threw the instruction away -- measured, the second beat of a
+// vse32.v was addressed at 0 because the buffer's base and offset had both
+// fallen back to the live (long gone) IDU slot.
+assign vec_pop_ok = !(vsplit_busy || vec_rb) || (ag_dc_inst_vld && vlsu_beat_req)
+                    || vec_last_acked;
 
 assign ag_req_buffer_pop_vld = ag_req_buffer_vld
                                && !ag_stall

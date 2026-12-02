@@ -513,8 +513,8 @@ always @(posedge clk) begin
   if (!`VSEQ.busy) dbg22_cnt <= 16'd0;
   else if (dbg22_cnt != 16'hffff) dbg22_cnt <= dbg22_cnt + 16'd1;
   if ($test$plusargs("RVV_DBG22") && `VSEQ.busy && dbg22_cnt < 16'd220)
-    $display("%0t A stt=%0h rw=%0h ele=%0h ei=%0h ds=%b dsn=%b ok=%b bi=%0h dcn=%0h hit=%b | breq=%b ack=%b stall=%b | addr=%0h asz=%0h | pa=%0h bv=%0h sv=%b cr=%b | lv=%b lbv=%0h ld=%h expt=%b stageb=%b",
-      $time, `VSEQ.state, `VSEQ.u_rw.state, `VSEQ.ele, `VSEQ.ele_idx,
+    $display("%0t A stt=%0h rw=%0h ele=%0h bn=%0h ds=%b dsn=%b ok=%b bi=%0h dcn=%0h hit=%b | breq=%b ack=%b stall=%b | addr=%0h asz=%0h | pa=%0h bv=%0h sv=%b cr=%b | lv=%b lbv=%0h ld=%h expt=%b stageb=%b",
+      $time, `VSEQ.state, `VSEQ.u_rw.state, `VSEQ.ele, `VSEQ.beat_no,
       `VSEQ.disp_seen, `VSEQ.data_seen, `VSEQ.beat_ok_r, `VSEQ.beat_idx_r,
       `VSEQ.deliv_cnt, `VSEQ.beat_hit,
       `VSEQ.beat_req, `VSEQ.seq_ack, `VSEQ.lsu_stall,
@@ -537,6 +537,20 @@ always @(posedge clk) begin
       `VDC.dc_stage_pipedown, `VDC.dc_stage_vld, `VDC.dc_ag_stall,
       `VDC.dc_pa[15:0], `VDC.dc_bytes_vld[7:0], `VDC.dc_vls, `VDC.dc_fls,
       `VDC.dc_size[1:0], `VDC.da_inst_vld, `VDC.da_bytes_vld[7:0], `VDC.da_expt_vld);
+end
+
+// The AG's request buffer while a vector walk runs.  +RVV_DBG24
+reg [15:0] dbg24_cnt;
+always @(posedge clk) begin
+  if (!`VSEQ.busy) dbg24_cnt <= 16'd0;
+  else if (dbg24_cnt != 16'hffff) dbg24_cnt <= dbg24_cnt + 16'd1;
+  if ($test$plusargs("RVV_DBG24") && `VSEQ.busy && dbg24_cnt < 16'd90)
+    $display("%0t B ele=%0h | rbv=%b pop=%b last=%b la=%b inst=%b dciv=%b stall=%b | vsb=%b vrb=%b breq=%b | bsel=%b addr=%h off=%h",
+      $time, `VSEQ.ele,
+      `VAG.ag_req_buffer_vld, `VAG.ag_req_buffer_pop_vld, `VAG.vsplit_last,
+      `VAG.vec_last_acked, `VAG.ag_pipe_last_inst, `VAG.ag_dc_inst_vld,
+      `VAG.ag_self_stall, `VAG.vsplit_busy, `VAG.vec_rb, `VAG.vlsu_beat_req,
+      `VAG.ag_pipe_base_sel, `VAG.ag_addr[31:0], `VAG.ag_pipe_addr_offset[31:0]);
 end
 
 // Opt-in with +RVV_DBG.

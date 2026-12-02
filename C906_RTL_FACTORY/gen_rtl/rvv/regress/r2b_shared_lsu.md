@@ -1426,3 +1426,83 @@ next step is therefore beat granularity, which is what `aq_lsu_vsplit`'s
 With that the walk is two accesses for `vl=4, e32` (0x1000 and 0x1008) instead
 of four, `bytes_vld` is never zero, and `vsplit_last` fires on the beat that
 really ends the vector.
+
+## Step 2w -- the sequencer walks beats, and two AG liveness bugs it exposed
+
+### What changed
+
+`aq_rvv_lsu_seq` counted elements; it now counts beats, because that is what the
+path around it works in (one AG access = one doubleword, the mask is that beat's
+lanes, one DC reply per access):
+
+    per_beat = 8/4/2/1 for e8/e16/e32/e64
+    slot     = (ele - vstart) mod per_beat
+    n        = min(per_beat - slot, vl - ele)
+
+per beat: one RF read (`aq_rvv_lsu_rw`, addressed with the *doubleword's* first
+element so the byte offset inside the bank is 0), and for a load one
+read-modify-write pair over the beat's lanes; for a store the beat's doubleword
+as it comes out of the RF, unshifted, masked with the beat's lanes (the elements
+are already in their slots).  `aq_rvv_lsu_wdata` is no longer instantiated by the
+walk -- its element-level formatting is the thing the beat replaces.
+
+Unit test: 6877 checks over (sew, vl, vstart, store).  The properties are the
+beat ones: the beats start at vstart and cover vstart..vl-1 exactly once, one
+`seq_ack` and one presentation per beat, `vl <= vstart` retires with no beat, and
+the presented mask/shift are the beat's.  Negative controls: forcing `n = 1`
+gives "2 RF beats for 1 beats" from the first case, and using the element mask
+for `st_bytes` fails "store mask 01 is not the beat's lanes 03".
+
+### Two AG bugs the beat walk exposed
+
+**1. the replay entry popped without a beat being presented.**
+`vec_pop_ok` accepted `ag_dc_inst_vld` alone, which is "the AG *could* present a
+beat", not "it is presenting one".  A store reads the beat out of the VRF before
+it asks for the beat, so there are cycles where the entry was popped in that
+gap: measured, the second beat of a `vse32.v` was created with `pa = 0` (`+RVV_DBG24`: `pop=1`
+in a cycle with `breq=0`), because base and offset had both fallen back to the
+live IDU slot that no longer exists.  The vector arm now requires
+`vlsu_beat_req`.
+
+**2. `vec_last_acked` outlived its access.**
+It was cleared only by the pop, so it stayed set across accesses and satisfied
+`vec_pop_ok` for the next access's beats -- the same premature pop, one
+instruction later (`+RVV_DBG24`: `la=1` three cycles before the first beat of
+the store was even requested).  It is now also cleared by `vlsu_vs_start`.
+
+### Measured with the switch on
+
+    R2B src 1000: 11 22 33 44 | 00 00 00 00
+    R2B dst 2000: 12 23 12 23
+    R2B sig 3000: 0000 0000 0000 0000 vs=11
+
+The vector load still reads the scalar stores' data out of the shared address
+space, and now the **first beat of the store lands byte-exactly**: `0x12` and
+`0x23` at 0x2000 and 0x2004, from `v8[0]=0x11, v8[1]=0x22` after `vadd.vi`.  No
+earlier version got a second element into its slot.
+
+### The one remaining blocker: the second beat of a line reads the first half
+
+    +RVV_DBG15  12275000 L pa=1008 rawdata=… shift=8 dcdshift=8 rshift=8 bv=ff size=2
+    +RVV_DBG22  12275000 A … lv=1 ld=00000011 …
+
+`ld` for the access at 0x1008 is the line's *first* doubleword, so the store then
+writes `12 23` again at 0x2008 instead of `34 45`.  The cause is in the LFB, not
+in the walk:
+
+    assign lfb_dc_data = ldbus[`LSU_LD_ADDR_3] ? rdata[127:64] : rdata[63:0];
+
+`LD_ADDR_3` is latched **per LFB entry**.  The first beat's miss fills the line
+and the entry keeps `ADDR_3 = 0`; the second beat's access to the same line hits
+that entry (`lfb_dc_hit_idx`) and is answered with the entry's half.  The
+`data_shift` that would have said "8 bytes in" (= `ag_addr[3:0]`, measured 8) is
+applied as a 64-bit rotate (`data_shift[2:0]`), which cannot move a byte across
+the half boundary, so nothing corrects it.
+
+That is C906's own LFB behaviour, and it wants a decision rather than a patch:
+either the LFB answers a hit with the *requesting* access's `ADDR_3` (one line,
+two halves, per-reply selection), or a vector access may only ever take one
+doubleword per line while its entry is live -- which would mean the beat walk has
+to interleave the walk to different lines, i.e. reorder, and that is worse.
+The first is the honest fix and it is one signal: select with `dc_pa[3]` on the
+reply path instead of the entry's latched bit.

@@ -1,28 +1,40 @@
 //======================================================================
-// aq_rvv_lsu_seq.v -- one vector access, walked element by element
+// aq_rvv_lsu_seq.v -- one vector access, walked one doubleword beat at a time
 //
-// This block is the only place the elements of a vector access are counted.  It
-// used to share that job with aq_rvv_lsu_beat, and the two could never agree:
-// whichever one an ack advanced, the other still counted, so a beat the AG
-// re-issues was worked twice and the element index went nowhere (vl_upval sat at
-// vstart for a whole access while acks were pulsing).
+// This block is the only place the elements of a vector access are counted.
 //
-//   S_IDLE  a vector access starts; the AG is asked to create its buffer entry
-//   S_ELEM  read the RF doubleword the element lives in (aq_rvv_lsu_rw)
-//   S_HOLD  store: present the element until the AG takes it (st_ack)
-//   S_NEXT  the element is done; ack the AG if it ended a beat; next element
+//   S_IDLE    a vector access starts; the AG is asked to create its buffer entry
+//   S_WAITENG the instruction is accepted, the first RF read waits for the engine
+//   S_REQ     read the beat's doubleword out of the RF (aq_rvv_lsu_rw)
+//   S_HOLD    store: present the beat until the AG takes it (st_ack)
+//   S_NEXT    the beat is done; acknowledge the AG, next beat
 //
-// The AG hands back one doubleword per beat and re-issues that beat until it is
-// acknowledged, so `seq_ack` is asserted once per *beat*, on the element that
-// ends it -- not once per element.  That is the difference the two walkers could
-// not have agreed on.
+// A beat is one doubleword, and it carries up to per_beat elements:
 //
-//   per_beat = 8/4/2/1 for e8/e16/e32/e64   (elements in a doubleword)
-//   a beat ends at ((ele - vstart + 1) mod per_beat) == 0, or at ele == vl-1
+//   per_beat = 8/4/2/1 for e8/e16/e32/e64    (elements in a doubleword)
+//   slot     = (ele - vstart) mod per_beat   (the slot this beat starts in)
+//   n        = min(per_beat - slot, vl - ele)
+//
+// That is the unit the rest of the path works in, and it is not a choice this
+// block makes: the AG addresses a vector access at the doubleword base
+// (ag_dc_addr[3:0] = hint_addr_low, aq_lsu_ag.v:1769), its byte-valid mask is
+// the beat's lanes (vsew_lane_mask), and the DC takes one LFB entry and one
+// reply per access.  Walking one element per access made three of those four
+// disagree: elements past the low lanes arrived with a zero mask, so their
+// stores wrote nothing (measured 161:b v=0 for the element at offset 4).
+//
+// The store data is therefore the beat's doubleword as it comes out of the RF,
+// unshifted (the elements are already in their slots) and masked by the beat's
+// lanes, and a load merges the delivered doubleword into the same lanes.  One
+// RF read, and for a load one RF read-modify-write pair, per beat.
 //
 // Everything is in architectural element numbers (vstart..vl-1), so a store
 // re-executed after a fault fetches the element it fetched the first time, and
 // vl_upval is the first element that was NOT completed.
+//
+// The base is assumed doubleword aligned (the AG's beat_shift is fixed at 0 for
+// the same reason); a misaligned base needs the beat walk to start at the
+// alignment, not at vstart.
 //======================================================================
 `timescale 1ns/1ps
 module aq_rvv_lsu_seq(
@@ -47,14 +59,11 @@ module aq_rvv_lsu_seq(
     output     [6:0]  seq_vstart,
     output reg        seq_ack,
     // The beat handshake with the AG, and the two facts only the DC knows.
-    //   beat_req   this element's access may be created now
+    //   beat_req   this beat's access may be created now
     //   beat_disp  dc_ag_create_vld: an access is being created this cycle (a
     //              level -- see the note on stage_busy below)
     //   stage_busy the DC stage is occupied, so no store data can be taken
     output            beat_req,
-    // The direction of the access being walked.  The LSU must not take it
-    // from its EX1 slot: a vector access does not own that slot, and
-    // ag_pipe_func[0] there is whatever the last scalar instruction left.
     output            beat_store,
     input             beat_disp,
     input             stage_busy,
@@ -90,111 +99,94 @@ module aq_rvv_lsu_seq(
                      S_HOLD = 3'd3, S_NEXT = 3'd4, S_WAITENG = 3'd5;
 
     reg [2:0]  state;
-    reg [7:0]  ele;          // architectural element index, vstart..vl-1
+    reg [7:0]  ele;          // first element of the beat in flight
     reg [7:0]  vl_r;
     reg [6:0]  vs_r;
     reg [1:0]  sew_r;
     reg        store_r;
     reg [4:0]  vd_r;
-    reg        disp_seen;    // this element's access has been created
-    reg        data_seen;    // this element's doubleword is out of the RF
+    reg        disp_seen;    // this beat's access has been created
+    reg        data_seen;    // this beat's doubleword is out of the RF
     reg        stage_busy_q;
+    reg [63:0] pres_data;    // the beat's doubleword, for the store data path
+    reg [7:0]  beat_no;      // beats acknowledged so far
 
-    // One element per AG request.  The AG issues an element-sized access
-    // (ag_pipe_access_size = vsew_elem_bytes, aq_lsu_ag.v:1514) carrying that
-    // element's byte lanes, and addresses the next one by n * sew with n = 1
-    // (aq_lsu_vsplit.v).  So one acknowledgement is one element, and the walk
-    // advances one element at a time; a doubleword at a time would acknowledge
-    // beats the AG never issues.
+    // ---- the beat in flight ----------------------------------------------
+    // Combinatorial from the registered element, so it is stable for the whole
+    // beat: `ele` only moves in S_NEXT.
+    wire [7:0] perb     = 8'd8 >> sew_r;                 // 8/4/2/1
+    wire [7:0] rel      = ele - vs_r;
+    wire [7:0] slot_b   = rel & (perb - 8'd1);
+    wire [7:0] room_b   = vl_r - ele;
+    wire [7:0] cap_b    = perb - slot_b;
+    wire [7:0] n_b      = (cap_b < room_b) ? cap_b : room_b;
+    // the doubleword's own first element: what the RF port has to be addressed
+    // with, since the beat's byte offset inside the bank must be 0
+    wire [7:0] beat_ele = ele - slot_b;
+    wire [7:0] lanes_b  = n_b << sew_r;
+    wire [7:0] shift_b  = slot_b << sew_r;
+    // the beat's byte lanes inside the doubleword: n elements from the slot
+    wire [7:0] lane     = (lanes_b == 8'd0) ? 8'h00
+                        : ((8'hff >> (8'd8 - lanes_b)) << shift_b);
 
     // The AG captures the instruction's own fields into its request buffer on the
-    // cycle this pulse is high, and plays the buffer back for every later beat.
-    // So the pulse has to be in the cycle the access is dispatched -- the cycle
-    // `start` is high -- and not one cycle later: a cycle later the IDU has moved
-    // on, the AG reads src0/offset as zero, and every beat is addressed at 0.
+    // cycle this pulse is high, so it has to be the cycle the access is
+    // dispatched, not a cycle later: a cycle later the IDU has moved on and
+    // every beat is addressed at 0.
     assign seq_start  = start && (state == S_IDLE) && (vl > {1'b0, vstart});
 
     assign seq_vl     = vl;
     assign seq_vstart = vstart;
     assign vl_upval   = ele;
 
-    // Presentation decision, and the request for the beat.
-    //
+    // ---- the beat handshake ----------------------------------------------
     // vlsu_create_wdata_en (aq_lsu_dc.v:1526) includes dc_stage_vld, so a vector
-    // store element is only absorbed while its access is in the DC stage.  Data
-    // presented before that is taken by the previous element's access; data
-    // presented after the stage has emptied is taken by nobody.  So: present
-    // when the doubleword is out of the RF and either the stage is free (this
-    // cycle's access is about to be created for it) or the access in the stage
-    // is its own.
-    wire st_fmt_vld;
-    assign st_vld   = store_r && st_fmt_vld && (!stage_busy || disp_seen);
+    // store's data is only absorbed while its access is in the DC stage.  Data
+    // presented before that is taken by the previous beat's access; data
+    // presented after the stage has emptied is taken by nobody.
+    assign st_vld   = store_r && data_seen && (!stage_busy || disp_seen);
     assign beat_req = busy && !disp_seen && (!store_r || data_seen);
     assign beat_store = store_r;
 
-    // ---- one element through the RF port ----------------------------------
-    // The doublewords the DC delivered, and which element each belongs to.
-    // One access per element, one delivery per access, in order: the Nth
-    // delivery is the Nth element's, so the index is the whole attribution.
+    // ---- one beat through the RF port ------------------------------------
+    // One delivery per access, in order: the Nth delivery is the Nth beat's, so
+    // the index is the whole attribution.
     reg  [63:0] beat_data_r;
-    reg  [7:0]  beat_idx_r;       // element index this doubleword belongs to
+    reg  [7:0]  beat_idx_r;       // beat index this doubleword belongs to
     reg         beat_ok_r;        // beat_idx_r/beat_data_r are meaningful
     reg  [7:0]  deliv_cnt;        // deliveries seen since the walk started
     reg         lsu_data_vld_q;   // the previous cycle's delivery level
-    wire [7:0]  ele_idx  = ele - vs_r;
-    // the element's own bytes: every access here is element sized
-    wire [7:0]  sel_r    = 8'hff >> (8 - (4'd1 << sew_r));
-    wire        beat_hit = beat_ok_r && (beat_idx_r == ele_idx);
-    // The DC rotates the doubleword by data_shift[2:0] of the access that is in
-    // its align stage when the beat registers -- the FIRST element of that beat.
-    // With the vector base 8-byte aligned that offset is 0 and the doubleword
-    // arrives with its bytes in place, which is the case this walk supports;
-    // aq_lsu_vsplit already carries base_off(ag_addr[2:0]), so an unaligned base
-    // needs that value here and the rotation subtracted in aq_rvv_lsu_rw.
-    wire [2:0]  beat_shift_c = 3'b000;
+    wire        beat_hit = beat_ok_r && (beat_idx_r == beat_no);
 
     wire        rw_busy, rw_done, rw_ele_vld;
     wire [63:0] rw_ele_data;
-    reg  [63:0] pres_data;
+    wire [63:0] rw_beat_dw;
 
     aq_rvv_lsu_rw u_rw (
         .rvv_clk  (rvv_clk), .cpurst_b (cpurst_b), .flush (flush),
         .req_vld  (state == S_REQ), .req_store (store_r),
-        .sew      (sew_r), .ele (ele), .vd (vd_r),
-        .ld_data  (beat_data_r), .ld_bytes (sel_r), .ld_vld (beat_hit),
-        .beat_shift (beat_shift_c),
+        .sew      (sew_r), .ele (beat_ele), .vd (vd_r),
+        .ld_data  (beat_data_r), .ld_bytes (lane), .ld_vld (beat_hit),
+        .beat_shift (3'b000),
         .rd_en    (rd_en), .rd_reg (rd_reg), .rd_bank (rd_bank), .rd_dw (rd_dw),
         .we       (we), .wr_reg (wr_reg), .wr_bank (wr_bank),
         .wr_dw    (wr_dw), .wr_bytes (wr_bytes),
         .ele_data (rw_ele_data), .ele_vld (rw_ele_vld),
+        .beat_dw  (rw_beat_dw),
         .busy     (rw_busy), .done (rw_done)
     );
 
-    // A store's element is held until the AG takes it; a load never presents.
-    aq_rvv_lsu_wdata u_wdata (
-        .sew (sew_r), .ele (ele),
-        .ele_data (pres_data),
-        .ele_vld (data_seen), .src2_reg (vd_r), .src2_depd (1'b0),
-        .lsu_data_vld (st_fmt_vld), .lsu_wdata (st_wdata),
-        .lsu_data_shift (st_shift), .lsu_src2_reg (st_reg),
-        .lsu_src2_depd (), .elem_mask (st_bytes)
-    );
+    // A store presents the beat's doubleword whole: the elements are already in
+    // their slots, so the shift is 0 and the mask is the beat's lanes.
+    assign st_wdata = pres_data;
+    assign st_shift = 4'b0;
+    assign st_reg   = vd_r;
+    assign st_bytes = lane;
 
-    // Two things keep the AG from presenting a beat early.
-    //
-    // A store's beat may not be issued before its data exists (pres_vld).  And
-    // no beat of either kind may be issued in the cycle the acknowledgement
+    // No beat of either kind may be issued in the cycle the acknowledgement
     // pulse is high: the sequencer's ack is what installs the next beat's
     // offset (aq_lsu_vsplit's offset_up), and an AG create in that same cycle
-    // samples the offset before it lands -- the next element is then addressed
-    // at the previous element's address, and the walk skips every other one.
-    // The create and the data presentation have to be the same cycle: an access
-    // created while the RF read is still running leaves the DC stage again
-    // before the data lands (measured: dc_stage_vld 1 -> 0 with dc_wdata_vld
-    // still 0) and the data then arrives at an empty stage.  That is what
-    // beat_req already expresses, so nothing extra is needed here beyond the
-    // acknowledgement cycle, which must not present the next beat because the AG
-    // samples the next offset before it lands.
+    // samples the offset before it lands.
     assign lsu_stall = busy && seq_ack;
 
     always @(posedge rvv_clk or negedge cpurst_b) begin
@@ -206,6 +198,7 @@ module aq_rvv_lsu_seq(
             pres_data <= 64'b0; disp_seen <= 1'b0; data_seen <= 1'b0;
             beat_data_r <= 64'b0; beat_idx_r <= 8'b0;
             beat_ok_r <= 1'b0; deliv_cnt <= 8'b0; lsu_data_vld_q <= 1'b0;
+            beat_no <= 8'b0;
         end
         else if (flush) begin
             state <= S_IDLE; seq_ack <= 1'b0;
@@ -216,17 +209,13 @@ module aq_rvv_lsu_seq(
             seq_ack <= 1'b0;
             if (lsu_expt_vld && (state != S_IDLE)) begin
                 // fault: stop where we are.  `ele` is the first element that was
-                // not completed, which is exactly the resume point, so no extra
-                // bookkeeping is needed for a restart.
+                // not completed, which is exactly the resume point.
                 trap     <= 1'b1;
                 busy     <= 1'b0;
                 state    <= S_IDLE;
             end
             else begin
                 stage_busy_q <= stage_busy;
-                // the delivery that carries bytes is the beat; the walk drops it
-                // when it starts the next beat (see S_NEXT) so an element can
-                // never be merged from the previous one
                 lsu_data_vld_q <= lsu_data_vld;
                 // a delivery is a pulse, one per access, in order
                 if (lsu_data_vld && !lsu_data_vld_q) begin
@@ -235,9 +224,8 @@ module aq_rvv_lsu_seq(
                     beat_ok_r   <= 1'b1;
                     deliv_cnt   <= deliv_cnt + 8'd1;
                 end
-                // "This element's access now exists" is the DC stage becoming
-                // occupied.  dc_ag_create_vld is a level (high for every cycle
-                // the DC spends idle with a beat presented), so latching the
+                // "This beat's access now exists" is the DC stage becoming
+                // occupied.  dc_ag_create_vld is a level, so latching the
                 // dispatch from it closes the request before an access exists.
                 if (stage_busy && !stage_busy_q)
                     disp_seen <= 1'b1;
@@ -251,8 +239,8 @@ module aq_rvv_lsu_seq(
                         vl_r     <= vl;
                         vs_r     <= vstart;
                         ele      <= {1'b0, vstart};
-                        // the beat the first element lands in starts at it
                         beat_ok_r  <= 1'b0;
+                        beat_no    <= 8'b0;
                         deliv_cnt  <= 8'b0;
                         disp_seen <= 1'b0;
                         data_seen <= 1'b0;
@@ -260,7 +248,6 @@ module aq_rvv_lsu_seq(
                         // retires without a beat and never touches memory
                         if (vl > {1'b0, vstart}) begin
                             busy      <= 1'b1;
-                            // the first RF read must wait for the engine
                             state     <= eng_idle ? S_REQ : S_WAITENG;
                         end
                         else begin
@@ -279,14 +266,13 @@ module aq_rvv_lsu_seq(
                 end
                 S_REQ: begin
                     // one cycle wide: req_vld is a request, not a level.  Held
-                    // high, rw starts the same element again the cycle it
-                    // finishes, which reads the RF repeatedly and never advances.
+                    // high, rw starts the same beat again the cycle it finishes.
                     state <= S_ELEM;
                 end
                 S_ELEM: begin
                     if (rw_done) begin
                         if (store_r) begin
-                            pres_data <= rw_ele_data;
+                            pres_data <= rw_beat_dw;
                             data_seen <= 1'b1;
                             state     <= S_HOLD;
                         end
@@ -310,18 +296,16 @@ module aq_rvv_lsu_seq(
                     seq_ack   <= 1'b1;
                     disp_seen <= 1'b0;
                     data_seen <= 1'b0;
-                    if (ele + 8'd1 >= vl_r) begin
+                    beat_no   <= beat_no + 8'd1;
+                    if ((ele + n_b) >= vl_r) begin
                         busy  <= 1'b0;
                         done  <= 1'b1;
-                        // vl_upval is the first element NOT completed.  While the
-                        // walk runs that is the element in flight; once every
-                        // element is done it is vl itself, which makes a resume a
-                        // no-op.
+                        // vl_upval is the first element NOT completed
                         ele   <= vl_r;
                         state <= S_IDLE;
                     end
                     else begin
-                        ele   <= ele + 8'd1;
+                        ele   <= ele + n_b;
                         state <= S_REQ;
                     end
                 end
