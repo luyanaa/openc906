@@ -1506,3 +1506,81 @@ doubleword per line while its entry is live -- which would mean the beat walk ha
 to interleave the walk to different lines, i.e. reorder, and that is worse.
 The first is the honest fix and it is one signal: select with `dc_pa[3]` on the
 reply path instead of the entry's latched bit.
+
+## Step 2x -- review decisions, and the fence acknowledgement fixed
+
+### Decisions taken from the review (recorded so they are not re-litigated)
+
+**The LFB reply path is not switched to the live `dc_pa[3]`.**  An LFB reply is
+asynchronous: the data returns when it returns, and the DC stage may by then be
+working on a different access.  Selecting the 64-bit half with the *current*
+address would fix this RVV case and break the scalar non-blocking load that the
+same reply is owed to.  The identity of a *cache line* and the identity of the
+*load request waiting for it* are two things, and the fix has to keep them apart:
+
+| plan | what it does | when |
+|---|---|---|
+| LFB0 | wait for the previous refill to complete; the next beat re-accesses the cache | the functional baseline for R2b |
+| LFB1 | request-specific half selection carried in the entry | performance, later |
+| LFB2 | several waiters per line, each with its own half and byte mask | later, with the generator |
+| live `dc_pa[3]` | global replacement of the reply select | rejected |
+
+**`vstart` and the RF beat address are two coordinate systems.**  `aq_rvv_lsu_seq`
+currently derives the RF doubleword from the element index *relative to vstart*
+(`rel & (per_beat-1)`), so for `e32, vl=4, vstart=1` it computes `ele=1 ->
+slot=0 -> beat_ele=1`, i.e. a full-doubleword access starting at element 1, which
+is not an RF beat boundary and whose byte offset inside the bank is 4, not 0 --
+exactly what the module's own comment says must not happen.  The two must be
+derived separately:
+
+    rf_offset  = i * EEW/8                      (element index, absolute)
+    mem_beat   = (base + i * EEW/8) rounded down to 8 bytes
+
+and `aq_lsu_vsplit` has the same defect from the other side: it computes the
+memory slot from `slot0 + ele_idx` (vstart-relative), which only coincides with
+the address-based slot when `vstart * EEW` is a multiple of 8.
+
+**One beat descriptor as the contract.**  The AG (`ele_idx`, `cons`, `slot_i`) and
+the sequencer (`ele`, `beat_no`, `slot_b`) must not each derive the beat boundary
+-- they will disagree exactly where the base or vstart is not beat aligned.  The
+intended interface:
+
+    first_element, element_count, mem_address,
+    mem_byte_enable, rf_byte_enable, last
+
+**The sequencer's trap path is not architectural yet.**  `rvv_lsu_seq_trap` and
+`rvv_lsu_seq_vl_upval` are produced but the bridge still takes the old simulation
+memory unit's `rvv_mem_trap`, and a plain OR is wrong because the old path reports
+it as an illegal instruction.  Page/access fault cause, `mtval`/`stval`, partial
+completion of `vstart`, and clearing `vstart` on normal completion all belong to
+that path.
+
+**Response attribution is bring-up grade.**  `lsu_data_vld && !lsu_data_vld_q`
+plus a delivery counter requires a low cycle between replies and assumes every
+reply belongs to the current walk.  The target interface is
+`resp_valid/ready/owner/tag/data/byte_mask/fault`; one outstanding vector request
+is fine until then.
+
+### Fixed here: the fence acknowledgement did not look at in-flight accesses
+
+    assign lsu_cp0_fence_ack = lfb_xx_idle & icc_xx_idle & stb_xx_idle & vb_xx_idle;
+
+Four queues, and nothing else.  A store that has been dispatched but has not
+reached the STB yet is in neither of them -- it is in the AG's pipe or in the DC
+stage -- so the fence could be acknowledged before that store existed and then be
+overtaken by it.  This is the scalar core, not RVV, and it is a P0 for the same
+reason the last STB fix was: ordering is what everything later (RVV/scalar
+ordering, RVWMO, AMO/LR/SC, cache management, non-blocking LSU) stands on.
+
+The ack now also requires the DC stage empty and the AG's pipe empty, and holds
+for two consecutive quiet cycles:
+
+    wire lsu_fence_quiet = lfb_xx_idle & icc_xx_idle & stb_xx_idle & vb_xx_idle
+                         & dc_xx_no_op & ag_xx_no_op & biu_lsu_no_op;
+    assign lsu_cp0_fence_ack = lsu_fence_quiet & lsu_fence_quiet_q;
+
+`biu_lsu_no_op` is added because `lsu_cp0_sync_ack` -- the stronger statement the
+core already trusts for `fence.i`/`sfence`-class ordering -- includes it and the
+fence ack did not.  The extra cycle costs one cycle per fence and closes the
+hand-off cycle in which an access leaves the AG pipe and has not yet appeared in
+the DC stage, which checking the two levels in the same cycle cannot.

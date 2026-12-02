@@ -2366,7 +2366,26 @@ aq_lsu_dtif  x_aq_lsu_dtif (
 
 assign lsu_rtu_no_op    = ag_xx_no_op & vlsu_xx_no_op & dc_xx_no_op & lfb_xx_no_op & da_xx_no_op;
 assign lsu_cp0_sync_ack = lfb_xx_idle & icc_xx_idle & stb_xx_idle & vb_xx_idle & biu_lsu_no_op;
-assign lsu_cp0_fence_ack = lfb_xx_idle & icc_xx_idle & stb_xx_idle & vb_xx_idle;
+// A fence is ordered against the accesses that have not reached a queue yet as
+// well as the ones in a queue.  The old ack only looked at the four queues, so a
+// store still in the AG or in the DC stage -- it exists, it has been dispatched,
+// but no STB entry holds it yet -- was not part of the condition: the fence was
+// acknowledged before that access was even created, and could then be overtaken
+// by it.  The DC stage and the AG's own pipe are the two places such an access
+// can be, and both are levels, so `lsu_fence_quiet` covers them; the register adds
+// one more cycle, which closes the hand-off cycle in which an access leaves the
+// AG pipe and has not appeared in the DC stage yet.
+wire lsu_fence_quiet = lfb_xx_idle & icc_xx_idle & stb_xx_idle & vb_xx_idle
+                     & dc_xx_no_op & ag_xx_no_op & biu_lsu_no_op;
+reg  lsu_fence_quiet_q;
+always @(posedge forever_cpuclk or negedge cpurst_b)
+begin
+    if (!cpurst_b)
+        lsu_fence_quiet_q <= 1'b0;
+    else
+        lsu_fence_quiet_q <= lsu_fence_quiet;
+end
+assign lsu_cp0_fence_ack = lsu_fence_quiet & lsu_fence_quiet_q;
 
 assign lsu_no_op = dc_xx_no_op & lfb_xx_idle & stb_xx_idle;
 
