@@ -1795,3 +1795,51 @@ is mechanical:
   Until it is, the switch stays 0 in the committed tree and R2/R3 continue to run
   against the vector side's own array, which is the honest state: one address
   space is proven for the R2b program, not yet for the others.
+
+## Step 2ac -- two vector accesses in a row are what the beat handshake cannot do
+
+With the switch on, R2's failure is not the walk and not the fill buffer.  Moving
+the operand image into system memory (0x1000/0x1010, checked through
+`RTL_MEM.ramN`) shows the first load working end to end:
+
+    beat 0  addr=1000  delivered ld=00000001   element 0 = 1
+    beat 1  addr=1008  delivered              element 2 = 3
+    store   addr=2000  completes, 2000 = 01 02 03 04
+
+The destination is `01 02 03 04` -- the *loaded* values, not the sum.  R2 has two
+`vle32.v` before the `vadd.vv`; the second one never finishes.  `+RVV_DBG22`
+shows its access sitting in the DC stage for good while the store walks:
+
+    13925000 A stt=1 ... addr=2000 | pa=1010 bv=f sv=1 cr=0 stageb=1
+    (pa stays 1010 through the whole store walk)
+
+so `v2` is 0 at the add and `v3` = `v1`.  `RVV_R2b` passes because it has a single
+load, and a single access never has to share the stage with the one before it.
+
+The beat handshake is the reason.  Each beat's "my access now exists" is
+`disp_seen`, a rising edge of `dc_stage_busy`; the intended signal is
+`beat_disp`, and `beat_disp` is `dc_ag_create_vld`, which **has no driver at all**
+in `aq_lsu_dc.v` -- the sequencer has been watching a constant since the block was
+written.  Wiring it to `ag_dc_create_vld` (the documented meaning: an access is
+being created this cycle) makes it rise, but it is a level that is also high while
+the DC idles between accesses and while `ag_ptw_pa` is still 0, so latching it for
+`disp_seen` closes `beat_req` before the request was ever made -- measured as
+`ds=1 pa=0 stageb=0 breq=0` held forever from the first beat.
+
+A store may not be created while the stage holds the previous access either, and
+gating `beat_req` on an idle stage for stores does fix the store (the run above
+writes 0x2000 correctly).  It does not fix the second load, which needs the stage
+for itself and gets no reply for the access that is already there.
+
+None of these three attempts is in the tree: each was tried on top of the switch
+and each leaves at least one vector access unserved, and a change that cannot be
+shown to fix or to preserve anything does not belong in it.
+
+The conclusion is the one the fill buffer already taught: the sequencer is
+inferring "the access in the DC stage is mine" from the stage's *occupancy*, and
+occupancy is not ownership.  Two accesses in a row make the difference visible.
+What the block needs is the identity of the access it presented --
+`resp_owner`/`resp_tag` in item 4.4's terms -- and then `disp_seen`, `st_vld` and
+the reply attribution all become comparisons against a tag instead of guesses
+about edges and levels.  That is the next piece of R2b, and it is a better use of
+the next round than another permutation of the handshake's boolean conditions.
