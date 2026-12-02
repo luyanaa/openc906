@@ -1107,3 +1107,45 @@ where the next pass starts.
 `$time` in `smart_run/logical/tb/tb.v` is in the module's timescale unit (ns)
 while `%0t` prints at the precision (ps).  A time window written from a `%0t`
 reading (`$time >= 18835000`) therefore never fires; divide by 1000.
+
+### The DC's store-data window, measured
+
+The first cut of the beat handshake above was taken further on a branch of its
+own and measured; it does not converge yet, but it pins down what the store path
+has to satisfy.  Everything below is from `+RVV_DBG8/10` traces of `RVV_R2b`
+with `rvv_mem_via_lsu = 1`.
+
+The take condition is
+
+    vlsu_create_wdata_en = dc_stage_vld & dc_vfls & !dc_wdata_vld
+                           & vlsu_lsu_data_vld            (aq_lsu_dc.v:1526)
+
+so the data is only absorbed while the access is **in the DC stage**.  What the
+traces show, cycle by cycle, for `vse32.v v8,(a1)` (base 0x2000, e32, vl=4):
+
+| order tried | what happened |
+|---|---|
+| data presented as soon as the RF read lands (the committed behaviour) | element 1's data is taken by element 0's access: `TAKE 0x2000 ele=1` while `create=0`, then element 1's own create has nothing left |
+| data presented only after `dc_stage_busy` rising (create first) | element 0 works (`TAKE` in the create cycle), element 1's access is created while its RF read still runs, the DC leaves the stage (`dc_stage_vld 1->0`) with `dc_wdata_vld=0`, and the data then lands on an empty stage and is taken by nobody |
+| request held until the RF read lands (`beat_req &= data_seen`) | no access is created at all for the store -- the RF read does not complete while `lsu_stall` (which is `vsplit_stall` => `ag_self_stall`) is held.  That is the next thing to look at: either the RF port is blocked by the stall, or `S_REQ`/`S_ELEM` never runs because of it |
+
+Two facts worth keeping:
+
+* `dc_ag_create_vld` (`= dc_stage_pipedown & ag_ptw_vld_dp`) is a **level**: it is
+  high for every cycle the DC spends idle with a beat presented.  Any handshake
+  that latches "dispatched" from it closes the request before an access exists.
+  The unambiguous edge is `dc_stage_vld` going 0 -> 1.
+* `ag_dc_inst_vld_dp` is `ag_ptw_vld_dp` in the DC, and `ag_ptw_vld_dp` has
+  exactly one consumer, `ag_dc_create_vld` (:1448).  So it *can* be gated by the
+  sequencer's request without disturbing anything else -- unlike
+  `vsplit_no_inst`, which feeds both `ag_dc_inst_vld` and `ag_dc_inst_vld_dp` and
+  therefore also drops the access's validity.
+
+The branch is saved as `/grid/yanlu_tmp/r2b_wip2.patch` (585 lines): sequencer
+`beat_req`/`beat_disp`/`data_seen`/`disp_seen` with `st_vld = store_r &
+st_fmt_vld & (!stage_busy | disp_seen)`, the take (`dc_vlsu_wdata_take`) as the
+acknowledgement, `dc_stage_busy` and `dc_ag_create_vld` exported from the DC,
+and the create gated by the sequencer's request on both `ag_dc_inst_vld` and
+`ag_dc_inst_vld_dp`.  With it the load walk is exact (four elements, offsets
+0/4/8/c) and element 0 of the store is written; the missing piece is the window
+between the RF read and the create.
