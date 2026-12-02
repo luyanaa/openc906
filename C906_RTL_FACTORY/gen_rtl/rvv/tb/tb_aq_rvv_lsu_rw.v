@@ -12,7 +12,10 @@
 //          neighbours -- for e8 the other seven bytes of the doubleword must be
 //          gone;
 //   load:  one write, to the register and bank the read came from, and wr_dw is
-//          the old doubleword with exactly ld_bytes replaced;
+//          the old doubleword with the element's bytes taken from the beat at
+//          (off%8 + j - beat_shift) and put back at (off%8 + j) -- the merge is
+//          not a byte-for-byte copy of the beat, because the beat is rotated to
+//          its first element while the mask is relative to the element;
 //   both:  busy is high for the read cycle and the one after it, and the block
 //          returns to idle on its own so a sequencer can issue the next element;
 //   flush abandons the element without writing.
@@ -32,6 +35,7 @@ module tb_aq_rvv_lsu_rw;
     reg  [4:0]  vd;
     reg  [63:0] ld_data;
     reg  [7:0]  ld_bytes;
+    reg  [2:0]  beat_shift;
     reg         ld_vld;
     wire        rd_en;
     wire [4:0]  rd_reg;
@@ -55,7 +59,8 @@ module tb_aq_rvv_lsu_rw;
         .rvv_clk (clk), .cpurst_b (rst_b), .flush (flush),
         .req_vld (req_vld), .req_store (req_store),
         .sew (sew), .ele (ele), .vd (vd),
-        .ld_data (ld_data), .ld_bytes (ld_bytes), .ld_vld (ld_vld),
+        .ld_data (ld_data), .ld_bytes (ld_bytes), .beat_shift (beat_shift),
+        .ld_vld (ld_vld),
         .rd_en (rd_en), .rd_reg (rd_reg), .rd_bank (rd_bank), .rd_dw (rd_dw),
         .we (we), .wr_reg (wr_reg), .wr_bank (wr_bank),
         .wr_dw (wr_dw), .wr_bytes (wr_bytes),
@@ -73,25 +78,46 @@ module tb_aq_rvv_lsu_rw;
         end
     endfunction
 
-    task rf_dw;
-        input [4:0]  r;
-        input        b;
-        output [63:0] d;
+    function [63:0] rf_word;
+        input [4:0] r;
+        input       b;
         integer i;
         begin
             for (i = 0; i < 8; i = i + 1)
-                d[i*8 +: 8] = byte_of(r, b, i);
+                rf_word[i*8 +: 8] = byte_of(r, b, i);
         end
-    endtask
+    endfunction
 
-    // one cycle of latency: enable now, data during the next cycle
-    always @(posedge clk)
-        if (rd_en) rf_dw(rd_reg, rd_bank, rd_dw);
+    // The port shows the word only while its enable is high, exactly as the core
+    // gates it; the block has to capture it in that cycle.
+    always @(*)
+        rd_dw = rd_en ? rf_word(rd_reg, rd_bank) : 64'b0;
 
     // ---- bookkeeping ------------------------------------------------------
-    integer n_we, n_ev, i, k, nbytes, off;
-    reg [63:0] exp_ele, exp_wr, old_dw;
+    integer n_we, n_ev, i, k, nbytes, off, bj, sj;
+    reg [63:0] exp_ele, exp_wr, old_dw, exp_bits;
     reg [7:0]  exp_mask;
+
+    // The expected merge, shared by every case: element byte j is beat byte
+    // (off%8 + j), it sits at ld_data position (off%8 + j - beat_shift) because
+    // the doubleword is rotated by the beat's first element, and it belongs at
+    // bank byte (off%8 + j).  With beat_shift 0 this is the case the R2b walk
+    // measured -- the doubleword arrives with its bytes at their own positions
+    // and the element is one half of it.
+    task calc_exp;
+        begin
+            exp_mask = 8'h00;
+            exp_wr   = old_dw;
+            for (i = 0; i < 8; i = i + 1) begin
+                bj = i - (off % 8);
+                sj = (off % 8) + bj - beat_shift;
+                if ((bj >= 0) && (bj < 8) && (sj >= 0) && (sj < 8) && ld_bytes[bj]) begin
+                    exp_mask[i]      = 1'b1;
+                    exp_wr[i*8 +: 8] = ld_data[sj*8 +: 8];
+                end
+            end
+        end
+    endtask
 
     task fail;
         input [255:0] what;
@@ -119,14 +145,13 @@ module tb_aq_rvv_lsu_rw;
             nbytes = 1 << s;
             // expected element: the bytes at off%8 .. +nbytes of the doubleword
             ele = e;
-            rf_dw(vd + (off/16), (off%16)/8, old_dw);
+            old_dw = rf_word(vd + (off/16), (off%16)/8);
+            // the element's own bits: nbytes bytes, not nbytes bits
             exp_ele = old_dw >> ((off%8)*8);
-            exp_ele = exp_ele & ({56'b0, (8'hff >> (8 - nbytes))});
-            // expected merge: old with the loaded lanes replaced
-            exp_mask = ld_bytes;
-            for (i = 0; i < 8; i = i + 1)
-                exp_wr[i*8 +: 8] = exp_mask[i] ? ld_data[i*8 +: 8]
-                                               : old_dw[i*8 +: 8];
+            exp_bits = (nbytes == 8) ? {64{1'b1}}
+                                     : ({64{1'b1}} >> (64 - nbytes*8));
+            exp_ele = exp_ele & exp_bits;
+            calc_exp;
             n_we = 0; n_ev = 0;
             // req is held across a posedge, which is where the block samples it
             req_vld = 1'b1;
@@ -164,7 +189,7 @@ module tb_aq_rvv_lsu_rw;
                 checks = checks + 4;
                 if (!we) fail("load did not write");
                 if (wr_dw !== exp_wr) fail("load merge");
-                if (wr_bytes !== ld_bytes) fail("wr_bytes");
+                if (wr_bytes !== exp_mask) fail("wr_bytes");
                 if (wr_reg !== rd_reg || wr_bank !== rd_bank) begin
                     errors = errors + 1;
                     if (errors < 12)
@@ -185,7 +210,8 @@ module tb_aq_rvv_lsu_rw;
         errors = 0; checks = 0; n_we = 0; n_ev = 0;
         clk = 1'b0; rst_b = 1'b0; flush = 1'b0;
         req_vld = 1'b0; req_store = 1'b0; sew = 2'd2; ele = 8'd0; vd = 5'd0;
-        ld_data = 64'hdead_beef_0f0f_f0f0; ld_bytes = 8'h00; rd_dw = 64'h0;
+        ld_data = 64'hdead_beef_0f0f_f0f0; ld_bytes = 8'h00;
+        beat_shift = 3'd0;
         ld_vld = 1'b1;
         #3 rst_b = 1'b1;
         forever #5 clk = ~clk;
@@ -205,6 +231,10 @@ module tb_aq_rvv_lsu_rw;
                     run_one(s_i[1:0], e_i[7:0], v_i[4:0], 1'b0);
                     ld_bytes = 8'h18;
                     run_one(s_i[1:0], e_i[7:0], v_i[4:0], 1'b0);
+                    // the R2b shape: one e32 element, its mask relative to
+                    // itself, the doubleword at its own positions
+                    ld_bytes = 8'h0f;
+                    run_one(s_i[1:0], e_i[7:0], v_i[4:0], 1'b0);
                 end
             end
         end
@@ -218,7 +248,7 @@ module tb_aq_rvv_lsu_rw;
         //   - every byte is one of the two -- the beat's or the old value.
         sew = 2'd2; ele = 8'd1; vd = 5'd4; req_store = 1'b0;
         ld_bytes = 8'h0f; ld_data = 64'hA5A5_5A5A_1122_3344;
-        ld_vld = 1'b0; n_we = 0;
+        ld_vld = 1'b0; n_we = 0; beat_shift = 3'd0;
         req_vld = 1'b1;
         @(posedge clk); #1; req_vld = 1'b0;
         // S_RD, then S_RESP -- which is where the block takes the read value
@@ -227,10 +257,12 @@ module tb_aq_rvv_lsu_rw;
             checks = checks + 1;
             if (n_we != 0) fail("wrote before the beat was even expected");
         end
-        old_read = rd_dw;                 // what the read returned
+        off = 4;                                          // e32, element 1
+        old_read = rf_word(vd + (off/16), (off%16)/8);    // what the read returned
         // now the port moves on, and the block must not care
         repeat (3) begin
-            rd_dw = ~rd_dw ^ 64'h5a5a_5a5a_5a5a_5a5a;
+            // the port drops as soon as the enable does, which is exactly the
+            // abuse the block must survive
             @(posedge clk); #1;
             checks = checks + 1;
             if (n_we != 0) fail("wrote while the beat was missing");
@@ -243,10 +275,17 @@ module tb_aq_rvv_lsu_rw;
         @(posedge clk); #1;
         checks = checks + 1;
         if (n_we != 1) fail("did not write when the beat arrived");
+        // the same rule as everywhere else, with the doubleword at its own
+        // positions and the element at offset 4: the element's bytes are then the
+        // top half of the doubleword and belong at the top half of the bank
+        old_dw = old_read;      // the merge is against what the read returned
+        calc_exp;
+        checks = checks + 1;
+        if (exp_mask !== 8'hf0) fail("expected the top half to be written");
         for (i = 0; i < 8; i = i + 1) begin
             checks = checks + 1;
-            if (wr_bytes[i]) begin
-                if (wr_dw[i*8 +: 8] !== ld_data[i*8 +: 8])
+            if (exp_mask[i]) begin
+                if (wr_dw[i*8 +: 8] !== ld_data[(i - beat_shift)*8 +: 8])
                     fail("merged byte did not take the beat's data");
             end
             else begin
@@ -254,6 +293,22 @@ module tb_aq_rvv_lsu_rw;
                     fail("merge did not keep the old doubleword's byte");
             end
         end
+
+        // the element mask is bits, not byte enables: an e32 element whose low
+        // byte has bits above its own size must keep them
+        beat_shift = 3'd0;
+        for (s_i = 0; s_i < 4; s_i = s_i + 1) begin
+            ld_bytes = 8'hff;
+            run_one(s_i[1:0], 8'd0, 5'd4, 1'b1);   // store: ele_data = the element
+        end
+
+        // the general form: a beat the DC aligned to an element at offset 4, so
+        // the element's bytes are the top half of the doubleword and the two
+        // halves must not be confused
+        beat_shift = 3'd4;
+        ld_bytes   = 8'h0f;
+        run_one(2'd2, 8'd1, 5'd4, 1'b0);
+        beat_shift = 3'd0;
 
         // flush abandons the element
         sew = 2'd2; ele = 8'd3; vd = 5'd4; req_store = 1'b0; ld_bytes = 8'hff;

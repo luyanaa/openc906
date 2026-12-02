@@ -41,6 +41,18 @@ module aq_rvv_lsu_seq(
     output     [7:0]  seq_vl,
     output     [6:0]  seq_vstart,
     output reg        seq_ack,
+    // The beat handshake with the AG, and the two facts only the DC knows.
+    //   beat_req   this element's access may be created now
+    //   beat_disp  dc_ag_create_vld: an access is being created this cycle (a
+    //              level -- see the note on stage_busy below)
+    //   stage_busy the DC stage is occupied, so no store data can be taken
+    output            beat_req,
+    // The direction of the access being walked.  The LSU must not take it
+    // from its EX1 slot: a vector access does not own that slot, and
+    // ag_pipe_func[0] there is whatever the last scalar instruction left.
+    output            beat_store,
+    input             beat_disp,
+    input             stage_busy,
     input      [63:0] lsu_data,
     input      [7:0]  lsu_bytes_vld,
     input             lsu_data_vld,
@@ -79,6 +91,9 @@ module aq_rvv_lsu_seq(
     reg [1:0]  sew_r;
     reg        store_r;
     reg [4:0]  vd_r;
+    reg        disp_seen;    // this element's access has been created
+    reg        data_seen;    // this element's doubleword is out of the RF
+    reg        stage_busy_q;
 
     // One element per AG request.  The AG issues an element-sized access
     // (ag_pipe_access_size = vsew_elem_bytes, aq_lsu_ag.v:1514) carrying that
@@ -98,18 +113,51 @@ module aq_rvv_lsu_seq(
     assign seq_vstart = vstart;
     assign vl_upval   = ele;
 
+    // Presentation decision, and the request for the beat.
+    //
+    // vlsu_create_wdata_en (aq_lsu_dc.v:1526) includes dc_stage_vld, so a vector
+    // store element is only absorbed while its access is in the DC stage.  Data
+    // presented before that is taken by the previous element's access; data
+    // presented after the stage has emptied is taken by nobody.  So: present
+    // when the doubleword is out of the RF and either the stage is free (this
+    // cycle's access is about to be created for it) or the access in the stage
+    // is its own.
+    wire st_fmt_vld;
+    assign st_vld   = store_r && st_fmt_vld && (!stage_busy || disp_seen);
+    assign beat_req = busy && !disp_seen && (!store_r || data_seen);
+    assign beat_store = store_r;
+
     // ---- one element through the RF port ----------------------------------
+    // The doublewords the DC delivered, and which element each belongs to.
+    // One access per element, one delivery per access, in order: the Nth
+    // delivery is the Nth element's, so the index is the whole attribution.
+    reg  [63:0] beat_data_r;
+    reg  [7:0]  beat_idx_r;       // element index this doubleword belongs to
+    reg         beat_ok_r;        // beat_idx_r/beat_data_r are meaningful
+    reg  [7:0]  deliv_cnt;        // deliveries seen since the walk started
+    reg         lsu_data_vld_q;   // the previous cycle's delivery level
+    wire [7:0]  ele_idx  = ele - vs_r;
+    // the element's own bytes: every access here is element sized
+    wire [7:0]  sel_r    = 8'hff >> (8 - (4'd1 << sew_r));
+    wire        beat_hit = beat_ok_r && (beat_idx_r == ele_idx);
+    // The DC rotates the doubleword by data_shift[2:0] of the access that is in
+    // its align stage when the beat registers -- the FIRST element of that beat.
+    // With the vector base 8-byte aligned that offset is 0 and the doubleword
+    // arrives with its bytes in place, which is the case this walk supports;
+    // aq_lsu_vsplit already carries base_off(ag_addr[2:0]), so an unaligned base
+    // needs that value here and the rotation subtracted in aq_rvv_lsu_rw.
+    wire [2:0]  beat_shift_c = 3'b000;
+
     wire        rw_busy, rw_done, rw_ele_vld;
     wire [63:0] rw_ele_data;
-    reg         pres_vld;
     reg  [63:0] pres_data;
 
     aq_rvv_lsu_rw u_rw (
         .rvv_clk  (rvv_clk), .cpurst_b (cpurst_b), .flush (flush),
-        .ld_vld   (lsu_data_vld),
         .req_vld  (state == S_REQ), .req_store (store_r),
         .sew      (sew_r), .ele (ele), .vd (vd_r),
-        .ld_data  (lsu_data), .ld_bytes (lsu_bytes_vld),
+        .ld_data  (beat_data_r), .ld_bytes (sel_r), .ld_vld (beat_hit),
+        .beat_shift (beat_shift_c),
         .rd_en    (rd_en), .rd_reg (rd_reg), .rd_bank (rd_bank), .rd_dw (rd_dw),
         .we       (we), .wr_reg (wr_reg), .wr_bank (wr_bank),
         .wr_dw    (wr_dw), .wr_bytes (wr_bytes),
@@ -120,9 +168,9 @@ module aq_rvv_lsu_seq(
     // A store's element is held until the AG takes it; a load never presents.
     aq_rvv_lsu_wdata u_wdata (
         .sew (sew_r), .ele (ele),
-        .ele_data (pres_vld ? pres_data : rw_ele_data),
-        .ele_vld (pres_vld), .src2_reg (vd_r), .src2_depd (1'b0),
-        .lsu_data_vld (st_vld), .lsu_wdata (st_wdata),
+        .ele_data (pres_data),
+        .ele_vld (data_seen), .src2_reg (vd_r), .src2_depd (1'b0),
+        .lsu_data_vld (st_fmt_vld), .lsu_wdata (st_wdata),
         .lsu_data_shift (st_shift), .lsu_src2_reg (st_reg),
         .lsu_src2_depd (), .elem_mask (st_bytes)
     );
@@ -135,7 +183,14 @@ module aq_rvv_lsu_seq(
     // offset (aq_lsu_vsplit's offset_up), and an AG create in that same cycle
     // samples the offset before it lands -- the next element is then addressed
     // at the previous element's address, and the walk skips every other one.
-    assign lsu_stall = busy && ((store_r && !pres_vld) || seq_ack);
+    // The create and the data presentation have to be the same cycle: an access
+    // created while the RF read is still running leaves the DC stage again
+    // before the data lands (measured: dc_stage_vld 1 -> 0 with dc_wdata_vld
+    // still 0) and the data then arrives at an empty stage.  That is what
+    // beat_req already expresses, so nothing extra is needed here beyond the
+    // acknowledgement cycle, which must not present the next beat because the AG
+    // samples the next offset before it lands.
+    assign lsu_stall = busy && seq_ack;
 
     always @(posedge rvv_clk or negedge cpurst_b) begin
         if (!cpurst_b) begin
@@ -143,11 +198,14 @@ module aq_rvv_lsu_seq(
             busy <= 1'b0; done <= 1'b0; trap <= 1'b0;
             ele <= 8'd0; vl_r <= 8'd0; vs_r <= 7'd0;
             sew_r <= 2'd0; store_r <= 1'b0; vd_r <= 5'd0;
-            pres_vld <= 1'b0; pres_data <= 64'b0;
+            pres_data <= 64'b0; disp_seen <= 1'b0; data_seen <= 1'b0;
+            beat_data_r <= 64'b0; beat_idx_r <= 8'b0;
+            beat_ok_r <= 1'b0; deliv_cnt <= 8'b0; lsu_data_vld_q <= 1'b0;
         end
         else if (flush) begin
             state <= S_IDLE; seq_ack <= 1'b0;
-            busy <= 1'b0; done <= 1'b0; trap <= 1'b0; pres_vld <= 1'b0;
+            busy <= 1'b0; done <= 1'b0; trap <= 1'b0;
+            disp_seen <= 1'b0; data_seen <= 1'b0;
         end
         else begin
             seq_ack <= 1'b0;
@@ -157,10 +215,27 @@ module aq_rvv_lsu_seq(
                 // bookkeeping is needed for a restart.
                 trap     <= 1'b1;
                 busy     <= 1'b0;
-                pres_vld <= 1'b0;
                 state    <= S_IDLE;
             end
             else begin
+                stage_busy_q <= stage_busy;
+                // the delivery that carries bytes is the beat; the walk drops it
+                // when it starts the next beat (see S_NEXT) so an element can
+                // never be merged from the previous one
+                lsu_data_vld_q <= lsu_data_vld;
+                // a delivery is a pulse, one per access, in order
+                if (lsu_data_vld && !lsu_data_vld_q) begin
+                    beat_data_r <= lsu_data;
+                    beat_idx_r  <= deliv_cnt;
+                    beat_ok_r   <= 1'b1;
+                    deliv_cnt   <= deliv_cnt + 8'd1;
+                end
+                // "This element's access now exists" is the DC stage becoming
+                // occupied.  dc_ag_create_vld is a level (high for every cycle
+                // the DC spends idle with a beat presented), so latching the
+                // dispatch from it closes the request before an access exists.
+                if (stage_busy && !stage_busy_q)
+                    disp_seen <= 1'b1;
                 case (state)
                 S_IDLE: begin
                     done <= 1'b0; trap <= 1'b0;
@@ -171,7 +246,11 @@ module aq_rvv_lsu_seq(
                         vl_r     <= vl;
                         vs_r     <= vstart;
                         ele      <= {1'b0, vstart};
-                        pres_vld <= 1'b0;
+                        // the beat the first element lands in starts at it
+                        beat_ok_r  <= 1'b0;
+                        deliv_cnt  <= 8'b0;
+                        disp_seen <= 1'b0;
+                        data_seen <= 1'b0;
                         // vl <= vstart is a vector access with nothing to do: it
                         // retires without a beat and never touches memory
                         if (vl > {1'b0, vstart}) begin
@@ -195,7 +274,7 @@ module aq_rvv_lsu_seq(
                     if (rw_done) begin
                         if (store_r) begin
                             pres_data <= rw_ele_data;
-                            pres_vld  <= 1'b1;
+                            data_seen <= 1'b1;
                             state     <= S_HOLD;
                         end
                         else begin
@@ -204,13 +283,20 @@ module aq_rvv_lsu_seq(
                     end
                 end
                 S_HOLD: begin
-                    if (st_ack) begin
-                        pres_vld <= 1'b0;
-                        state    <= S_NEXT;
+                    // st_ack is the take itself (dc_vlsu_wdata_take =
+                    // vlsu_create_wdata_en), not the DC's data grant: a grant
+                    // is high while the DC merely waits for a beat this block
+                    // has not presented, and it carries dc_st_inst, which a
+                    // vector store does not set.
+                    if (st_vld && st_ack) begin
+                        data_seen <= 1'b0;
+                        state     <= S_NEXT;
                     end
                 end
                 S_NEXT: begin
-                    seq_ack <= 1'b1;
+                    seq_ack   <= 1'b1;
+                    disp_seen <= 1'b0;
+                    data_seen <= 1'b0;
                     if (ele + 8'd1 >= vl_r) begin
                         busy  <= 1'b0;
                         done  <= 1'b1;

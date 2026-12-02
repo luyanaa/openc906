@@ -10,7 +10,10 @@
 //      presentation is taken exactly once;
 //   4. a load never presents anything;
 //   5. vl <= vstart retires with no beat, no RF read and no presentation;
-//   6. lsu_stall is only asserted by a store that has not presented yet.
+//   6. lsu_stall is only asserted while the walk is running, and only in the
+//      cycle the acknowledgement is raised;
+//   7. beat_req is raised for every element, and the element's own access is
+//      created before its store data is presented.
 //------------------------------------------------------------------------------
 module tb_aq_rvv_lsu_seq;
     reg clk, rst_b, flush, start, store;
@@ -24,7 +27,7 @@ module tb_aq_rvv_lsu_seq;
     wire seq_ack;
     reg [63:0] lsu_data;
     reg [7:0] lsu_bytes_vld;
-    reg lsu_data_vld;
+    wire lsu_data_vld;
     reg lsu_expt_vld;
     wire lsu_stall;
     wire rd_en, rd_bank, we, wr_bank;
@@ -37,14 +40,16 @@ module tb_aq_rvv_lsu_seq;
     wire [3:0] st_shift;
     wire [4:0] st_reg;
     wire [7:0] st_bytes;
-    reg st_ack;
+    wire st_ack;
     wire busy, done, trap;
     wire [7:0] vl_upval;
+    wire beat_req, beat_store;
+    reg  beat_disp, stage_busy;
 
     integer errors, checks;
-    integer n_ack, n_st, n_rd, n_ele, expect_ele, exp_beats, guard;
+    integer n_ack, n_st, n_rd, n_ele, expect_ele, exp_beats, guard, n_req;
     integer per_beat, nele, i;
-    reg ack_r, st_vld_d, rd_en_d;
+    reg ack_r, st_vld_d, rd_en_d, beat_req_d;
     reg [7:0] got_ele [0:255];
 
     aq_rvv_lsu_seq dut (
@@ -52,7 +57,10 @@ module tb_aq_rvv_lsu_seq;
         .start (start), .store (store), .sew (sew), .vl (vl), .vstart (vstart),
         .vd (vd),
         .seq_start (seq_start), .seq_vl (seq_vl), .seq_vstart (seq_vstart),
-        .seq_ack (seq_ack), .lsu_data (lsu_data),
+        .seq_ack (seq_ack),
+        .beat_req (beat_req), .beat_store (beat_store),
+        .beat_disp (beat_disp), .stage_busy (stage_busy),
+        .lsu_data (lsu_data),
         .lsu_bytes_vld (lsu_bytes_vld), .lsu_data_vld (lsu_data_vld),
         .lsu_expt_vld (lsu_expt_vld),
         .lsu_stall (lsu_stall),
@@ -76,13 +84,60 @@ module tb_aq_rvv_lsu_seq;
     // behavioural RF: one doubleword, one cycle after the enable
     always @(posedge clk) if (rd_en) rd_dw <= 64'h1111_2222_3333_4444;
 
-    // the AG's store-data take: one pulse per presentation, one cycle later
-    always @(posedge clk) ack_r <= st_vld && !ack_r;
-    always @(*) st_ack = ack_r;
+    // ---- the AG and the DC, as far as this block can tell --------------------
+    // A create happens when the sequencer asks for a beat and the DC stage is
+    // free; the stage then stays occupied for a few cycles (the create and the
+    // data phase, aq_lsu_dc.v:1448/1526).  A store's presentation is absorbed
+    // once while the stage is occupied: that is dc_vlsu_wdata_take, the only
+    // thing that lets the element move on.
+    reg       take_q;
+    reg [1:0] stage_cnt;
+    reg       create_d1, create_d2;
+    wire      take = st_vld && stage_busy && !take_q;
+    assign st_ack = take;
+
+    always @(posedge clk) begin
+        beat_disp <= 1'b0;
+        if (!rst_b) begin
+            stage_busy <= 1'b0; stage_cnt <= 2'd0; take_q <= 1'b0;
+        end
+        else begin
+            if (beat_req && !stage_busy) begin
+                beat_disp  <= 1'b1;
+                stage_busy <= 1'b1;
+                stage_cnt  <= 2'd2;
+            end
+            else if (stage_busy) begin
+                if (stage_cnt == 2'd0) begin
+                    stage_busy <= 1'b0;
+                    take_q     <= 1'b0;
+                end
+                else
+                    stage_cnt <= stage_cnt - 2'd1;
+            end
+            if (take)
+                take_q <= 1'b1;
+        end
+    end
+
+    // One delivery per accepted create, two cycles later -- a pulse, in order,
+    // exactly like the DC's (measured: one cycle high per element, low between).
+    always @(posedge clk) begin
+        if (!rst_b) begin
+            create_d1 <= 1'b0; create_d2 <= 1'b0;
+        end
+        else begin
+            create_d1 <= beat_disp;
+            create_d2 <= create_d1;
+        end
+    end
+    assign lsu_data_vld = create_d2;
 
     always @(posedge clk) begin
         st_vld_d <= st_vld;
-        if (st_vld && !st_vld_d) begin
+        beat_req_d <= beat_req;
+        if (beat_req && !beat_req_d) n_req = n_req + 1;
+        if (take) begin
             got_ele[n_st] = vl_upval;
             n_st = n_st + 1;
         end
@@ -100,13 +155,14 @@ module tb_aq_rvv_lsu_seq;
 
     task run_one;
         begin
-            n_ack = 0; n_st = 0; n_rd = 0; n_ele = 0;
+            n_ack = 0; n_st = 0; n_rd = 0; n_ele = 0; n_req = 0;
             nele = (vl > vstart) ? (vl - vstart) : 0;
             per_beat = per_of(sew);
             exp_beats = (nele == 0) ? 0 : ((nele + per_beat - 1) / per_beat);
             lsu_data = 64'hAAAA_5555_0f0f_f0f0; lsu_bytes_vld = 8'hff;
-            lsu_data_vld = 1'b1; st_ack = 1'b0; lsu_expt_vld = 1'b0;
-            ack_r = 1'b0; st_vld_d = 1'b0; rd_en_d = 1'b0;
+            lsu_expt_vld = 1'b0;
+            st_vld_d = 1'b0; rd_en_d = 1'b0; beat_req_d = 1'b0;
+            stage_busy = 1'b0; stage_cnt = 2'd0; take_q = 1'b0; beat_disp = 1'b0;
             @(negedge clk); start = 1'b1;
             // The AG captures the instruction into its replay buffer on the cycle
             // seq_start is high, and every later beat is addressed out of that
@@ -158,6 +214,12 @@ module tb_aq_rvv_lsu_seq;
                 errors = errors + 1;
             end
             checks = checks + 1;
+            checks = checks + 1;
+            if (nele != 0 && n_req != nele) begin
+                $display("FAIL %0d beat requests for %0d elements (sew=%0d vl=%0d vs=%0d store=%0d)",
+                         n_req, nele, sew, vl, vstart, store);
+                errors = errors + 1;
+            end
             if (store) begin
                 if (n_st != nele) begin
                     $display("FAIL store presented %0d of %0d elements", n_st, nele);
@@ -181,8 +243,10 @@ module tb_aq_rvv_lsu_seq;
         errors = 0; checks = 0;
         clk = 0; rst_b = 0; flush = 0; start = 0; store = 0;
         sew = 2'd2; vl = 0; vstart = 0; vd = 5'd1;
-        lsu_data = 0; lsu_bytes_vld = 8'hff; lsu_data_vld = 0; lsu_expt_vld = 0;
-        ack_r = 0; st_vld_d = 0; rd_en_d = 0;
+        lsu_data = 0; lsu_bytes_vld = 8'hff; lsu_expt_vld = 0;
+        create_d1 = 0; create_d2 = 0;
+        st_vld_d = 0; rd_en_d = 0; n_req = 0; beat_req_d = 0;
+        stage_busy = 0; stage_cnt = 0; take_q = 0; beat_disp = 0;
         repeat (3) @(negedge clk);
         rst_b = 1;
         repeat (2) @(negedge clk);

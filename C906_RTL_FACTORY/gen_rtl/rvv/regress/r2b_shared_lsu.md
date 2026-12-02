@@ -1197,3 +1197,125 @@ Two smaller things seen on the way, both now fixed in the saved patch:
 Saved as `/grid/yanlu_tmp/r2b_wip3.patch` (554 lines).  With it the load walk and
 the store walk are both exact; what is left is ordering the vector RF read
 against the vector ALU's writeback.
+## Step 2u -- the RF port contract, measured cycle by cycle
+
+The remaining "the store data is stale" turned out to be four separate defects
+in how the vector RF port is used, all found by probing the R2b walk rather than
+by reading the code.  Each one is measured, fixed, and covered by a unit test
+that fails when the fix is reverted.
+
+### 1. The RF read is valid only in the cycle its enable is high
+
+`aq_core` gates the port with `rvv_ext_rd_en = rvv_seq_rd_en ? (4'b0001 << bank)
+: 0`, so `rvv_unit_ext_rd_data` is zero once the one-cycle enable drops.
+`aq_rvv_lsu_rw` merged in `S_RESP`, one cycle after the enable, and read zero:
+
+```
+12225  S_RD    rd_dw = 0000000000000011      (ele1 reads the beat)
+12255  S_WR    wdw   = 0000002200000000      (the low half was merged from 0)
+```
+
+so element 1's write wiped element 0's.  The doubleword is now latched in `S_RD`
+(`rd_lat`) and both the merge and the store extraction work from the latch.
+
+### 2. The RF write has no byte enables
+
+`rvv_ext_we` is one bit per bank (`aq_core.v:2766`); there is no byte-enable
+port, so `wr_bytes` is documentation only.  A write of `0x00000022_00000000`
+replaces the whole doubleword.  Every write is therefore a complete merged word,
+and the merge must always include the bytes the element does not own.
+
+### 3. `ele_mask` was a byte enable used as a bit mask
+
+```
+wire [7:0]  sel      = 8'hff >> (8 - (4'd1 << sew));   // byte enables
+wire [63:0] ele_mask = {56'b0, sel};                   // ... used as bits
+```
+
+For e32 that masks to `0xf`, so the element `0x00000012` became `0x00000002` and
+the store presented `0x00000002_00000002`.  Memory got `01 00 00 03 00` instead
+of `12 00 00 23 00`.  `ele_mask` is now the element's own bits; `sel` stays the
+byte enable and is what `aq_rvv_lsu_wdata` rotates.
+
+### 4. The load merge put every element in bank bytes 0..3
+
+`ld_bytes` is relative to the *element* (`0fh` for every e32 element) while
+`ld_data` is the doubleword at its own byte positions, so
+`merged[b] = ld_bytes[b] ? ld_data[b] : rd_dw[b]` sent every element to the low
+half and left the high half of each bank unwritten (post-add `v8` was
+`{0x00000001, 0x00000012}` per bank).  The merge now puts element byte `j` at
+bank byte `boff + j`, taken from beat byte `boff + j - beat_shift`:
+
+```
+12255  wdw = 0000002200000011     (ele1: both halves, one complete word)
+16545  wdw = 0000000000000033     (ele2, its own beat at last)
+```
+
+`beat_shift` is the byte offset of the beat's *first* element, which is what the
+DC aligns the doubleword to (`data_align` rotates by `data_shift[2:0]` of the
+access in the align stage when the beat registers).  With the vector base 8-byte
+aligned it is 0; `aq_lsu_vsplit` already carries `base_off(ag_addr[2:0])`, so an
+unaligned base needs that value plumbed here.
+
+### 5. Deliveries have to be paired with elements, not with levels
+
+The DC presents one doubleword per element access, but the delivery lands after
+that element has finished, and the byte mask is non-zero only on the one that
+first carries the beat:
+
+```
+ele0  dvld=1 dabytes=0f dada=<0x1000>     ele1  dvld=1 dabytes=0f dada=<same>
+ele2  dvld=1 dabytes=00 dada=<stale>      ele3  dvld=1 dabytes=0f dada=<0x1008>
+```
+
+So "the level is high", "the level just rose" and "the mask has bytes" all
+mis-attribute it.  Each element creates exactly one access and each access
+produces exactly one delivery, in order, so the Nth delivery belongs to the Nth
+element after `vstart`: the sequencer counts deliveries, keeps the index the
+latched doubleword belongs to, and an element merges only when that index is its
+own.  Every access here is element sized, so the element's own `sel` bytes are
+the mask (`aq_rvv_lsu_wdata` and the merge both want that).
+
+### 6. Two slot-identity bugs on the store side
+
+* `rvv_lsu_seq_store = idu_lsu_ex1_func[0]` is the *scalar* slot's store bit, so
+  `vse32.v` walked as a load.  It decodes the vector instruction's opcode now
+  (`0100111`).
+* the DC takes an access's identity out of the func (`dc_vls <=
+  ag_ptw_func[FVLS]`, `dc_st_inst = !dc_func[3] & dc_func[0]`) and the AG drove
+  it straight from the slot, which is stale for a replayed beat: every store
+  element reached the DC with `vfls=0 sti=0`, so `vlsu_create_wdata_en` never
+  fired and `dc_stb_req` never asked for anything.  The AG overlays FVLS and the
+  direction from `vlsu_beat_store` while `ag_pipe_vls` is set.
+
+### 7. The replay entry has to pop after the walk, not before it
+
+`vec_pop_ok = !(vsplit_busy || vec_rb) || ag_dc_inst_vld` can never become true
+again once the walk's last element is acked (`vsplit_busy` has fallen, `vec_rb`
+is still set, and the create pulse is long gone), so `ag_req_buffer_vld` stayed
+high, `lsu_idu_full` stuck at 1 and the *next* vector access never got the LSU's
+EX1 slot: `rvv_lsu_seq_req=0`, `idu_lsu_ex1_sel=0`, nothing issued.  The last
+element's acknowledgement is latched and re-arms the pop.
+
+## What is still missing
+
+With all of the above the walk is exact in both directions and the data is
+correct, but one ordering defect remains and it is the last thing between this
+and `RVV_R2b_PASS`:
+
+* **the vector RF read is not ordered against the vector engine's writeback.**
+  Measured: `vse32.v` read `v8[0]` before `vadd.vi` had written it and got
+  `0x00000011`, while `v8[1]` read 120 cycles later was correct, so memory ended
+  up `11 00 00 23 00` where it should be `12 00 00 23 00`.  Gating the walk on
+  `rvv_vec_score_ok` does not help (it is already 1: `rvv_unit_inst_done` is
+  earlier than the last writeback), and gating on `!rvv_unit_busy` deadlocks --
+  `rvv_unit_busy` is 1 for as long as the access itself sits in EX1, which is a
+  different meaning.  The next step is a real interlock between the engine's
+  write port and the sequencer's read/write pair, and the honest statement of it
+  belongs with the switch.
+
+Because of that the switch `rvv_mem_via_lsu` stays **0** in the committed tree:
+every block above is fixed and unit tested, the sequencer is simply never
+started, and `R2`/`R3` keep taking their operands from the vector side's own
+simulation RAM.  Turning the switch on needs that rework (scalar stores seed the
+operands into the shared address space) plus the interlock above.

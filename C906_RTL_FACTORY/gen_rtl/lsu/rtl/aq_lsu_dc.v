@@ -161,6 +161,9 @@ module aq_lsu_dc(
   dc_stb_lock,
   dc_stb_pa,
   dc_stb_priv_mode,
+  dc_ag_create_vld,
+  dc_vlsu_wdata_take,
+  dc_stage_busy,
   dc_stb_req,
   dc_stb_req_gate,
   dc_stb_size,
@@ -533,6 +536,9 @@ output  [3  :0]  dc_stb_hit_way;
 output           dc_stb_lock;                
 output  [39 :0]  dc_stb_pa;                  
 output  [1  :0]  dc_stb_priv_mode;           
+output           dc_ag_create_vld;            
+output           dc_vlsu_wdata_take;          
+output           dc_stage_busy;               
 output           dc_stb_req;                 
 output           dc_stb_req_gate;            
 output  [1  :0]  dc_stb_size;                
@@ -952,6 +958,9 @@ wire    [3  :0]  dc_stb_hit_way;
 wire             dc_stb_lock;                
 wire    [39 :0]  dc_stb_pa;                  
 wire    [1  :0]  dc_stb_priv_mode;           
+wire             dc_ag_create_vld;            
+wire             dc_vlsu_wdata_take;          
+wire             dc_stage_busy;               
 wire             dc_stb_req;                 
 wire             dc_stb_req_gate;            
 wire    [1  :0]  dc_stb_size;                
@@ -1437,6 +1446,19 @@ parameter FFLS   = 10;
 parameter FVLS   = 11;
 
 assign ag_dc_create_vld = dc_stage_pipedown & ag_ptw_vld_dp;
+
+// The three things the vector sequencer needs from this block.
+//
+// dc_ag_create_vld  an access is being created this cycle.  A LEVEL: it is high
+//                   for every cycle the DC spends idle with a beat presented.
+// dc_vlsu_wdata_take the vector store data was latched.  This -- not
+//                   lsu_vlsu_data_grant -- is the transfer: data_grant carries
+//                   dc_st_inst, and a vector store is marked by ag_vfls, so
+//                   dc_st_inst is 0 for it (measured on a real vse32.v).
+// dc_stage_busy     the stage is occupied, so no store data can be taken this
+//                   cycle: vlsu_create_wdata_en includes dc_stage_vld (:1526).
+assign dc_vlsu_wdata_take = vlsu_create_wdata_en;
+assign dc_stage_busy      = dc_stage_vld;
 assign ag_st_inst       = !ag_ptw_func[6] &  ag_ptw_func[0];
 assign ag_vfls          = ag_ptw_func[FVLS] | ag_ptw_func[FFLS];
 assign ag_vls           = ag_ptw_func[FVLS];

@@ -372,6 +372,140 @@ always @(posedge clk) begin
   end
 end
 
+// Vector store beat plumbing.  +RVV_DBG8 / +RVV_DBG10 / +RVV_DBG11
+`define VSEQ  `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_rvv_lsu_seq
+`define VDC   `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_dc
+`define VAG   `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_ag
+`define VCORE `CPU_TOP.x_aq_top_0.x_aq_core
+always @(posedge clk) begin
+  if ($test$plusargs("RVV_DBG8") &&
+      (`VDC.vlsu_create_wdata_en || `VDC.ag_dc_create_vld))
+    $display("%0t %s create=%0h dcpa=%0h ele=%0h shift=%0h bytes=%0h wdv=%0h sew: pipe=%0h asize=%0h off=%0h",
+      $time,
+      `VDC.vlsu_create_wdata_en ? "TAKE" : "CREA",
+      `VDC.ag_dc_create_vld,
+      `VDC.dc_pa[15:0], `VSEQ.ele, `VSEQ.st_shift, `VSEQ.st_bytes,
+      `VDC.dc_wdata_vld, `VAG.ag_pipe_sew, `VAG.vsplit_access_size,
+      `VAG.ag_pipe_addr_offset[15:0]);
+end
+
+// The vector RF's external port as the sequencer drives it, and what comes back.
+// +RVV_DBG13
+always @(posedge clk) begin
+  if ($test$plusargs("RVV_DBG13") && $time >= 12150 && $time <= 17000 &&
+      (`VCORE.rvv_seq_rd_en || `VCORE.rvv_seq_we))
+    $display("%0t R rden=%b reg=%0h beat=%b bank=%b row=%0h dw=%h | we=%b wreg=%0h wbank=%b wrow=%0h wdw=%h wbytes=%0h",
+      $time, `VCORE.rvv_seq_rd_en, `VCORE.rvv_seq_rd_reg, `VCORE.rvv_seq_rd_beat,
+      `VCORE.rvv_seq_rd_bank, `VCORE.rvv_seq_rd_row, `VCORE.rvv_seq_rd_dw,
+      `VCORE.rvv_seq_we, `VCORE.rvv_seq_wr_reg, `VCORE.rvv_seq_wr_bank,
+      `VCORE.rvv_seq_wr_row, `VCORE.rvv_seq_wr_dw, `VCORE.rvv_seq_wr_bytes);
+end
+
+// What the STB is actually handed, at the create that feeds it.  +RVV_DBG12
+always @(posedge clk) begin
+  if ($test$plusargs("RVV_DBG12") && $time >= 16600 && $time <= 17200)
+    $display("%0t S stbr=%b pa=%0h bv=%0h wdvf=%b stw=%h wsh=%0h vlw=%h vsh=%0h sti=%b vfls=%b",
+      $time, `VDC.dc_stb_req, `VDC.dc_stb_pa[15:0], `VDC.dc_bytes_vld[7:0],
+      `VDC.dc_wdata_vld_final, `VDC.dc_st_wdata[63:0], `VDC.dc_vlsu_data_shift[3:0],
+      `VDC.vlsu_lsu_wdata[63:0], `VDC.vlsu_lsu_data_shift[3:0],
+      `VDC.dc_st_inst, `VDC.dc_vfls);
+end
+
+reg [7:0] dbg10_cnt;
+always @(posedge clk) begin
+  if (!`VSEQ.busy) dbg10_cnt <= 8'd0;
+  else if (dbg10_cnt != 8'hff) dbg10_cnt <= dbg10_cnt + 8'd1;
+  if ($test$plusargs("RVV_DBG10") && $time >= 18630 && $time <= 19000)
+    $display("%0t W st=%0h ele=%0h ds=%b dsn=%b pv=%b sacc=%b breq=%b | stagev=%b wdv=%b cr=%b | rwb=%b rwd=%b rden=%b evld=%b",
+      $time, `VSEQ.state, `VSEQ.ele, `VSEQ.disp_seen, `VSEQ.data_seen,
+      `VSEQ.st_vld, `VSEQ.seq_ack, `VSEQ.beat_req,
+      `VDC.dc_stage_vld, `VDC.dc_wdata_vld, `VDC.ag_dc_create_vld,
+      `VSEQ.u_rw.busy, `VSEQ.u_rw.done, `VSEQ.rd_en, `VSEQ.rw_ele_vld);
+end
+
+reg [7:0] dbg11_cnt;
+always @(posedge clk) begin
+  if (!(`VSEQ.busy && `VSEQ.state == 3'd5)) dbg11_cnt <= 8'd0;
+  else if (dbg11_cnt != 8'hff)              dbg11_cnt <= dbg11_cnt + 8'd1;
+  if ($test$plusargs("RVV_DBG11") && `VSEQ.busy && `VSEQ.state == 3'd5 &&
+      dbg11_cnt < 8'd12)
+    $display("%0t D stt=%0h pipedn=%b ptwv=%b create=%b sti=%b vfls=%b wdv=%b stbr=%b stagev=%b",
+      $time, `VDC.dc_cur_state, `VDC.dc_stage_pipedown, `VDC.ag_ptw_vld_dp,
+      `VDC.ag_dc_create_vld, `VDC.dc_st_inst, `VDC.dc_vfls, `VDC.dc_wdata_vld,
+      `VDC.dc_stb_req, `VDC.dc_stage_vld);
+end
+
+// The element's RF read-modify-write, cycle by cycle.  +RVV_DBG14
+`define VRW `VSEQ.u_rw
+always @(posedge clk) begin
+  if ($test$plusargs("RVV_DBG14") && (`VRW.state != 3'd0 || `VRW.we))
+    $display("%0t M ele=%0h st=%b off=%0h stt=%0h ldbytes=%0h lddata=%h rd_dw=%h merged=%h wrdw=%h wr=%0h/%b/%b",
+      $time, `VSEQ.ele, `VRW.store_r, `VRW.off_r, `VRW.state,
+      `VRW.ld_bytes, `VRW.ld_data, `VRW.rd_dw, `VRW.merged_now,
+      `VRW.wr_dw_r, `VSEQ.wr_reg, `VSEQ.wr_bank, 1'b0);
+end
+
+// The load response as the DC builds it.  +RVV_DBG15
+always @(posedge clk) begin
+  if ($test$plusargs("RVV_DBG15") && `VDC.lsu_vlsu_data_vld)
+    $display("%0t L pa=%0h rawdata=%h shift=%0h dcdshift=%0h rshift=%0h align=%h bv=%0h size=%0h esz=%0h vfls=%b ele=%0h off=%0h",
+      $time, `VDC.dc_pa[15:0], `VDC.data, `VDC.data_shift, `VDC.dc_data_shift,
+      `VDC.dc_rdata_shift, `VDC.data_align, `VDC.bytes_vld, `VDC.size,
+      `VDC.element_size, `VDC.vfls, `VSEQ.ele, `VSEQ.u_rw.off_r);
+end
+
+// The registered response the sequencer consumes.  +RVV_DBG16
+always @(posedge clk) begin
+  if ($test$plusargs("RVV_DBG16") && $time >= 12100 && $time <= 12400)
+    $display("%0t G st=%0h ele=%0h off=%0h | dainst=%b davf=%b dvld=%b | dabytes=%0h dada=%h | raw=%h sh=%0h pa=%0h | rwst=%0h",
+      $time, `VSEQ.state, `VSEQ.ele, `VSEQ.u_rw.off_r,
+      `VDC.da_inst_vld, `VDC.da_vfls, `VDC.lsu_vlsu_data_vld,
+      `VDC.da_bytes_vld, `VDC.da_data, `VDC.data_shift, `VDC.data, `VDC.dc_pa[15:0],
+      `VSEQ.u_rw.state);
+end
+
+// The vector access issue path.  +RVV_DBG17
+always @(posedge clk) begin
+  if ($test$plusargs("RVV_DBG17") && $time >= 16500 && $time <= 30000)
+    $display("%0t I req=%b owns=%b iss=%b rdy=%b meminst=%b opc=%h st=%b | seqb=%b seqd=%b stt=%0h ele=%0h | memb=%b unib=%b irdy=%b dest=%b",
+      $time, `VCORE.rvv_lsu_seq_req, `VCORE.idu_rvv_lsu_owns_ex1,
+      `VCORE.idu_rvv_issue, `VCORE.idu_rvv_ready, `VCORE.rvv_mem_inst,
+      `VCORE.rvv_idu_ex1_inst[6:0], `VCORE.rvv_mem_is_store,
+      `VCORE.rvv_lsu_seq_busy, `VCORE.rvv_lsu_seq_done, `VSEQ.state, `VSEQ.ele,
+      `VCORE.rvv_mem_busy, `VCORE.rvv_unit_busy, `VCORE.rvv_unit_inst_ready,
+      `VSEQ.store);
+end
+
+// The LSU front end after the load.  +RVV_DBG18
+always @(posedge clk) begin
+  if ($test$plusargs("RVV_DBG18") && $time >= 16500 && $time <= 20000)
+    $display("%0t F full=%b sel=%b f11=%b f0=%b owns=%b | reqbuf=%b vsb=%b vrb=%b ack=%b | iduiss=%b req=%b | stt=%0h ele=%0h",
+      $time, `VCORE.lsu_idu_full, `VCORE.idu_lsu_ex1_sel,
+      `VCORE.idu_lsu_ex1_func[11], `VCORE.idu_lsu_ex1_func[0],
+      `VCORE.idu_rvv_lsu_owns_ex1,
+      `VAG.ag_req_buffer_vld, `VAG.vsplit_busy, `VAG.vec_rb, `VSEQ.seq_ack,
+      `VCORE.idu_rvv_issue, `VCORE.rvv_lsu_seq_req, `VSEQ.state, `VSEQ.ele);
+end
+
+// The AG request-buffer pop.  +RVV_DBG19
+always @(posedge clk) begin
+  if ($test$plusargs("RVV_DBG19") && $time >= 16450 && $time <= 16800)
+    $display("%0t P pop=%b reqbuf=%b agstall=%b dtidle=%b dtcmpl=%b last=%b vslast=%b vsb=%b vrb=%b create=%b acks=%b | stt=%0h ele=%0h",
+      $time, `VAG.ag_req_buffer_pop_vld, `VAG.ag_req_buffer_vld, `VAG.ag_stall,
+      `VAG.dt_fsm_idle, `VAG.dt_cmplt_ready, `VAG.ag_pipe_last_inst,
+      `VAG.vsplit_last, `VAG.vsplit_busy, `VAG.vec_rb, `VAG.ag_dc_inst_vld,
+      `VAG.vlsu_vs_ack, `VSEQ.state, `VSEQ.ele);
+end
+
+// Engine and sequencer arbitration.  +RVV_DBG20
+always @(posedge clk) begin
+  if ($test$plusargs("RVV_DBG20") && $time >= 16300 && $time <= 17500)
+    $display("%0t E unib=%b done=%b scoreok=%b req=%b | seqb=%b stt=%0h ele=%0h rd=%b we=%b | extwe=%b",
+      $time, `VCORE.rvv_unit_busy, `VCORE.rvv_unit_inst_done, `VCORE.rvv_vec_score_ok,
+      `VCORE.rvv_lsu_seq_req, `VCORE.rvv_lsu_seq_busy, `VSEQ.state, `VSEQ.ele,
+      `VSEQ.rd_en, `VSEQ.we, `VCORE.rvv_ext_we);
+end
+
 // Opt-in with +RVV_DBG.
 wire [18:0] dbg_v = {
   `SOC_TOP.x_axi_slave128.cur_state,

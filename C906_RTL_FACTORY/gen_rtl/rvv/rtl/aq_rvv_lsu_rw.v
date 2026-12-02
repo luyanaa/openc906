@@ -41,6 +41,10 @@ module aq_rvv_lsu_rw(
     // what the LSU returned, for the load direction
     input      [63:0] ld_data,
     input      [7:0]  ld_bytes,
+    // The byte offset, within the beat, of the element the DC aligned the beat
+    // to: the first element of that beat.  For a contiguous walk from an
+    // 8-byte aligned base it is 0, and the doubleword arrives unrotated.
+    input      [2:0]  beat_shift,
     // RF external port
     output reg        rd_en,
     output     [4:0]  rd_reg,
@@ -50,7 +54,7 @@ module aq_rvv_lsu_rw(
     output     [4:0]  wr_reg,
     output            wr_bank,
     output     [63:0] wr_dw,
-    output     [7:0]  wr_bytes,
+    output reg [7:0]  wr_bytes,
     // store data for aq_rvv_lsu_wdata
     output reg [63:0] ele_data,
     output reg        ele_vld,
@@ -64,7 +68,8 @@ module aq_rvv_lsu_rw(
     reg [2:0] state;
     reg       store_r;
     reg [10:0] off_r;       // ele * SEW, latched
-    reg [63:0] old_dw;      // the doubleword the read returned
+    reg [63:0] rd_lat;      // the doubleword, captured while the enable is high
+    reg [63:0] old_dw;      // ... and again the cycle the merge is decided
     reg [63:0] wr_dw_r;     // the merged doubleword, held for the write cycle
 
     wire [10:0] off     = {3'b000, ele} << sew;
@@ -79,34 +84,58 @@ module aq_rvv_lsu_rw(
 
     // The element is right justified in the doubleword once the low three bits
     // of its byte offset are shifted out; e64 fills the bank and shifts by 0.
-    wire [63:0] dw_shr = off_r[2:0] == 3'd0 ? rd_dw
-                                            : rd_dw >> {off_r[2:0], 3'b000};
+    wire [63:0] dw_shr = off_r[2:0] == 3'd0 ? rd_lat
+                                            : rd_lat >> {off_r[2:0], 3'b000};
     // 1, 3, 0fh, ffh for e8..e64: the element's own bytes, nothing else.
     wire [7:0]  sel      = 8'hff >> (8 - (4'd1 << sew));
-    wire [63:0] ele_mask = {56'b0, sel};
+    // The element's own bits: 8, 16, 32 or the whole doubleword.  (sel above is
+    // a byte enable -- one bit per byte -- and using it here truncated the
+    // element: 0x00000012 & 0xf = 0x2.)
+    wire [63:0] ele_mask = (sew == 2'd3) ? 64'hffff_ffff_ffff_ffff
+                                         : ({64{1'b1}} >> (64 - (8 << sew)));
 
-    // load: byte-mask merge, exactly the rule the standalone block uses.  It is
-    // computed twice, once against the port's data (S_RESP, the beat was already
-    // there) and once against the latch (S_MERGE, the beat arrived late), because
-    // the merge can only be taken from the beat's data and the read's data at the
-    // same time, and those two are not available in the same cycle.
-    genvar b;
-    generate
-        for (b = 0; b < 8; b = b + 1) begin : g_byte
-            assign merged_now[b*8 +: 8] = ld_bytes[b] ? ld_data[b*8 +: 8]
-                                                      : rd_dw[b*8 +: 8];
-            assign merged_late[b*8 +: 8] = ld_bytes[b] ? ld_data[b*8 +: 8]
-                                                       : old_dw[b*8 +: 8];
+    // load: the merge is computed twice, once against the port's data (S_RESP, the
+    // beat was already there) and once against the latch (S_MERGE, the beat
+    // arrived late), because the merge can only be taken from the beat's data and
+    // the read's data at the same time, and those two are not available in the
+    // same cycle.
+    // The two views have to be put together by hand.  Measured on the R2b walk:
+    // for both e32 elements of one 8-byte beat the DC presents the same
+    // doubleword -- the beat rotated by the byte offset of the beat's FIRST
+    // element (data_shift[2:0] of the access in the DA stage when it lands) -- and
+    // ld_bytes = 0fh, i.e. relative to the element.  So the element's byte j is
+    // beat byte (boff + j), which sits at ld_data position
+    // (boff + j - beat_shift), and belongs at bank byte (boff + j).  Taking
+    // ld_data[b] whenever ld_bytes[b] put every element into bank bytes 0..3 and
+    // left the high half of each bank unwritten.
+    wire [2:0] boff = off_r[2:0];
+    // integer-width copies: the loop below is 32-bit arithmetic, and mixing in
+    // the 3-bit selects is what verilator's WIDTHEXPAND counts
+    wire [31:0] boff_w = {29'b0, boff};
+    wire [31:0] bsh_w  = {29'b0, beat_shift};
+    reg  [63:0] merged_now;
+    reg  [63:0] merged_late;
+    integer     bi, ej, si;
+    always @(*)
+    begin
+        merged_now  = rd_lat;
+        merged_late = old_dw;
+        wr_bytes    = 8'h00;
+        for (bi = 0; bi < 8; bi = bi + 1) begin
+            ej = bi - boff_w;
+            si = boff_w + ej - bsh_w;
+            if ((ej >= 0) && (ej < 8) && (si >= 0) && (si < 8) && ld_bytes[ej]) begin
+                merged_now [bi*8 +: 8] = ld_data[si*8 +: 8];
+                merged_late[bi*8 +: 8] = ld_data[si*8 +: 8];
+                wr_bytes[bi]           = 1'b1;
+            end
         end
-    endgenerate
-    wire [63:0] merged_now;
-    wire [63:0] merged_late;
+    end
 
     // `we` is registered and this is what the RF reads on that edge, so the data
     // has to be registered in the cycle before.  A combinatorial wr_dw would be
     // one cycle off -- the write would take whatever the port showed later.
     assign wr_dw    = wr_dw_r;
-    assign wr_bytes = ld_bytes;
 
     always @(posedge rvv_clk or negedge cpurst_b)
     begin
@@ -121,6 +150,7 @@ module aq_rvv_lsu_rw(
             off_r    <= 11'b0;
             wr_dw_r  <= 64'b0;
             old_dw   <= 64'b0;
+            rd_lat   <= 64'b0;
         end
         else if (flush) begin
             state   <= S_IDLE;
@@ -144,11 +174,12 @@ module aq_rvv_lsu_rw(
                 end
             end
             S_RD: begin
-                // the port's data appears during the next cycle
-                state <= S_RESP;
+                // the enable is high in this cycle and so is the port's data
+                rd_lat <= rd_dw;
+                state  <= S_RESP;
             end
             S_RESP: begin
-                old_dw <= rd_dw;
+                old_dw <= rd_lat;
                 if (store_r) begin
                     ele_data <= dw_shr & ele_mask;
                     ele_vld  <= 1'b1;

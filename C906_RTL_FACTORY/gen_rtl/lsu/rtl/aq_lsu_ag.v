@@ -115,6 +115,8 @@ module aq_lsu_ag(
   idu_lsu_ex1_vsew,
   ifu_lsu_warm_up,
   vlsu_lsu_vsew,
+  vlsu_beat_req,
+  vlsu_beat_store,
   vlsu_vl,
   vlsu_vs_ack,
   vlsu_vs_stall,
@@ -206,6 +208,8 @@ input           ifu_lsu_warm_up;
 // has from the instruction.  These four are tied low in aq_lsu_top until the
 // vector sequencer in the core drives them.
 input   [1 :0]  vlsu_lsu_vsew;                 
+input           vlsu_beat_req;                 
+input           vlsu_beat_store;               
 input   [7 :0]  vlsu_vl;                       
 input           vlsu_vs_ack;                   
 input           vlsu_vs_stall;                 
@@ -577,6 +581,8 @@ wire    [1 :0]  idu_lsu_ex1_vlmul;
 wire    [1 :0]  idu_lsu_ex1_vsew;              
 wire            ifu_lsu_warm_up;               
 wire    [1 :0]  vlsu_lsu_vsew;                 
+wire            vlsu_beat_req;                 
+wire            vlsu_beat_store;               
 wire    [7 :0]  vlsu_vl;                       
 wire            vlsu_vs_ack;                   
 wire            vlsu_vs_stall;                 
@@ -856,10 +862,34 @@ assign ag_pipe_last_inst     = !ag_pipe_vls
                                        || ag_pipe_unalign_last)
                                || vsplit_last;
 
+// A vector entry may only be popped in the cycle the beat it carries is actually
+// created.  ag_pipe_last_inst is vsplit_last for a vector access, and vsplit_last
+// is already true while the last element is *waiting* to be dispatched -- so the
+// entry was consumed before its beat went out, ag_pipe_dp_sel fell to 0
+// (ag_dp_sel is the scalar issue slot, empty here), and the last element could
+// never be created at all.  Measured: element 3 of a 4-element vse32.v sat with
+// beat_req high, the data presented, the DC idle and dc_ag_create_vld=0.
+wire vec_pop_ok;
+// The walk is over when its last element is acknowledged: latch that, because
+// the create pulse of the last beat is gone by then and vsplit_busy has already
+// fallen while vec_rb is still set.
+reg  vec_last_acked;
+always@(posedge ag_pipe_clk or negedge cpurst_b)
+begin
+  if (!cpurst_b)
+    vec_last_acked <= 1'b0;
+  else if (ag_req_buffer_pop_vld)
+    vec_last_acked <= 1'b0;
+  else if (vlsu_vs_ack && vsplit_last)
+    vec_last_acked <= 1'b1;
+end
+assign vec_pop_ok = !(vsplit_busy || vec_rb) || ag_dc_inst_vld || vec_last_acked;
+
 assign ag_req_buffer_pop_vld = ag_req_buffer_vld
                                && !ag_stall
                                && (dt_fsm_idle || dt_cmplt_ready) 
-                               && ag_pipe_last_inst;
+                               && ag_pipe_last_inst
+                               && vec_pop_ok;
 
 //for expt flush,should mask cmplt until flush
 always@(posedge ag_pipe_clk or negedge cpurst_b)
@@ -1277,7 +1307,14 @@ assign ag_pipe_atomic   = ag_pipe_func[5];
 assign ag_pipe_amo      = &ag_pipe_func[5:4];
 assign ag_pipe_inst_dca = ag_pipe_func[6];
 assign ag_pipe_inst_ld  = !ag_pipe_func[0] && !ag_pipe_inst_dca; 
-assign ag_pipe_inst_st  = ag_pipe_func[0];
+// A vector access takes its direction from the sequencer that owns it.  From the
+// EX1 slot it read ag_pipe_func[0] of the last scalar instruction, so a vse32.v
+// arrived at the DC with dc_st_inst=0 while dc_vfls=1 -- and the DC's store path
+// is gated on dc_st_inst (dc_stb_req, :1835), so the vector store was carried to
+// the bus with the store-data register never written: one awvalid/wvalid/bvalid
+// burst of zeros, measured.
+assign ag_pipe_inst_st  = (vsplit_busy || vec_rb) ? vlsu_beat_store
+                                                 : ag_pipe_func[0];
 assign ag_pipe_dca_st   = ag_pipe_inst_dca || ag_pipe_inst_st;
 assign ag_pipe_dca_pa   = ag_pipe_inst_dca && ag_pipe_func[3];
 
@@ -1567,6 +1604,15 @@ assign vsplit_no_op   = !vsplit_busy;
 //                    consumer cannot take another beat.
 assign vsplit_on      = vsplit_busy;
 assign vsplit_stall   = vlsu_vs_stall;
+reg  vec_rb;
+always @(posedge ag_pipe_clk or negedge cpurst_b) begin
+    if (!cpurst_b)
+        vec_rb <= 1'b0;
+    else if (vlsu_vs_start)
+        vec_rb <= 1'b1;
+    else if (ag_req_buffer_pop_vld)
+        vec_rb <= 1'b0;
+end
 assign vsplit_no_inst = 1'b0;
 assign vsplit_mmu_req_mask = 1'b0;
 assign vsplit_part_fwd     = 1'b0;
@@ -1706,9 +1752,16 @@ assign ag_arb_data_idx[13:0] = ag_pipe_addr[13:0];
 assign ag_dc_inst_vld            = ag_pipe_inst_vld
                                    && !ag_self_stall
                                    && !vsplit_no_inst
-                                   && !ag_dc_pipe_mask;
+                                   && !ag_dc_pipe_mask
+                                   && (!(vsplit_busy || vec_rb) || vlsu_beat_req);
+// Also gated by the sequencer's request.  ag_dc_inst_vld_dp is ag_ptw_vld_dp in
+// the DC and ag_ptw_vld_dp has exactly one consumer, ag_dc_create_vld
+// (aq_lsu_dc.v:1346, :1448), so this only decides *when* an access is created --
+// unlike vsplit_no_inst, which feeds both this and ag_dc_inst_vld and therefore
+// also drops the validity of an access already in the stage.
 assign ag_dc_inst_vld_dp         = ag_pipe_dp_sel
-                                   && !vsplit_no_inst; 
+                                   && !vsplit_no_inst
+                                   && (!(vsplit_busy || vec_rb) || vlsu_beat_req);
 assign ag_dc_inst_vld_gate       = ag_pipe_sel;
 assign ag_dc_addr[`PA_WIDTH-1:4] = ag_pipe_mmu_req
                                    ? ag_pipe_pa[`PA_WIDTH-1:4]
@@ -1755,7 +1808,19 @@ assign ag_dc_sec = mmu_sec && !ag_pipe_dca_pa;
 assign ag_dc_priv_mode[1:0] = ag_pipe_priv_mode[1:0];
 
 //decd info
-assign ag_dc_func[`FUNC_WIDTH-1:0] = ag_pipe_func[`FUNC_WIDTH-1:0];
+// A vector beat's identity comes from the sequencer, not from the slot.  FVLS
+// (bit 11) tells the DC the access is a vector one -- vlsu_create_wdata_en
+// (:1526) and the whole vector reply path are gated on it -- and bit 0 is the
+// direction.  Both are stale in the slot for a replayed beat, so a vse32.v
+// reached the DC as neither a store nor a vector access and its data was never
+// taken.  Everything else, in particular the size bits, stays as captured.
+assign ag_dc_func[`FUNC_WIDTH-1:0] = ag_pipe_vls
+                                   ? {ag_pipe_func[`FUNC_WIDTH-1:12],
+                                      1'b1,
+                                      1'b0,
+                                      ag_pipe_func[9:1],
+                                      vlsu_beat_store}
+                                   : ag_pipe_func[`FUNC_WIDTH-1:0];
 assign ag_dc_dest_reg[5:0] = ag_pipe_dst0_reg[5:0];
 assign ag_dc_src2_reg[5:0] = ag_pipe_src2_reg[5:0];
 assign ag_dc_st_data[63:0] = ag_pipe_src2_data[63:0];

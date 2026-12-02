@@ -1035,6 +1035,11 @@ wire             lsu_vlsu_st_expt;
 wire    [3  :0]  lsu_vlsu_st_offset;              
 wire    [1  :0]  lsu_vlsu_st_sew;                 
 wire    [1  :0]  lsu_vlsu_st_size;                
+wire             rvv_seq_beat_req;                 
+wire             rvv_seq_beat_store;               
+wire             rvv_seq_beat_disp;                
+wire             rvv_seq_data_taken;               
+wire             rvv_seq_stage_busy;               
 wire             lsu_vlsu_vl_update;              
 wire    [6  :0]  lsu_vlsu_vl_upval;               
 wire             mmu_cp0_cmplt;                   
@@ -1876,6 +1881,8 @@ aq_lsu_top  x_aq_lsu_top (
   .idu_lsu_ex1_src2_reg         (idu_lsu_ex1_src2_reg        ),
   .idu_lsu_ex1_vlmul            (idu_lsu_ex1_vlmul           ),
   .idu_lsu_ex1_vsew             (idu_lsu_ex1_vsew            ),
+  .vlsu_beat_req                (rvv_seq_beat_req            ),
+  .vlsu_beat_store              (rvv_seq_beat_store          ),
   .vlsu_vl                      (rvv_lsu_seq_vl              ),
   .vlsu_vs_ack                  (rvv_lsu_seq_ack             ),
   .vlsu_vs_start                (rvv_lsu_seq_start           ),
@@ -2002,6 +2009,9 @@ aq_lsu_top  x_aq_lsu_top (
   .lsu_vlsu_st_offset           (lsu_vlsu_st_offset          ),
   .lsu_vlsu_st_sew              (lsu_vlsu_st_sew             ),
   .lsu_vlsu_st_size             (lsu_vlsu_st_size            ),
+  .lsu_vlsu_beat_disp           (rvv_seq_beat_disp           ),
+  .lsu_vlsu_wdata_take          (rvv_seq_data_taken          ),
+  .lsu_vlsu_stage_busy          (rvv_seq_stage_busy          ),
   .lsu_vlsu_vl_update           (lsu_vlsu_vl_update          ),
   .lsu_vlsu_vl_upval            (lsu_vlsu_vl_upval           ),
   .mmu_lsu_access_fault         (mmu_lsu_access_fault        ),
@@ -2821,8 +2831,18 @@ assign vlsu_lsu_fwd_dest_reg = rvv_mem_via_lsu ? 5'b0             : vpu_vlsu_fwd
 // IDU's own answer to "is this EX1 op a vector access".
 wire rvv_lsu_ex1_vec  = idu_lsu_ex1_sel && idu_lsu_ex1_func[11]
                         && idu_rvv_lsu_owns_ex1;
-assign rvv_lsu_seq_req = rvv_lsu_ex1_vec && !rvv_lsu_seq_busy;
-assign rvv_lsu_seq_store = idu_lsu_ex1_func[0];
+// ... and only once the register it reads has no pending writer.  This access
+// reads the VRF from the LSU's EX1 slot, so nothing else orders that read against
+// the vector engine's writes (measured without it: vse32.v read element 0 before
+// vadd.vi had written it, and memory got 0x11 instead of 0x12).  rvv_unit_busy is
+// not usable here -- it never falls -- while the scoreboard is register-precise.
+assign rvv_lsu_seq_req = rvv_lsu_ex1_vec && !rvv_lsu_seq_busy && rvv_vec_score_ok;
+// The direction is the vector instruction's own.  func[0] in this slot is the
+// last *scalar* instruction's store bit -- measured: vse32.v reached the
+// sequencer as a load, so no store data was ever presented and every element
+// merged into v8 instead of being written out.
+wire rvv_mem_is_store = (rvv_idu_ex1_inst[6:0] == 7'b0100111);
+assign rvv_lsu_seq_store = rvv_mem_is_store;
 
 aq_rvv_lsu_seq x_aq_rvv_lsu_seq (
     .rvv_clk              (forever_cpuclk      ),
@@ -2837,6 +2857,10 @@ aq_rvv_lsu_seq x_aq_rvv_lsu_seq (
     .seq_start            (rvv_lsu_seq_start   ),
     .seq_vl               (rvv_lsu_seq_vl      ),
     .seq_vstart           (rvv_lsu_seq_vstart  ),
+    .beat_req             (rvv_seq_beat_req    ),
+    .beat_store           (rvv_seq_beat_store  ),
+    .beat_disp            (rvv_seq_beat_disp   ),
+    .stage_busy           (rvv_seq_stage_busy  ),
     .seq_ack              (rvv_lsu_seq_ack     ),
     .lsu_data             (lsu_vlsu_data       ),
     .lsu_bytes_vld        (lsu_vlsu_bytes_vld  ),
@@ -2857,7 +2881,7 @@ aq_rvv_lsu_seq x_aq_rvv_lsu_seq (
     .st_shift             (rvv_seq_st_shift    ),
     .st_reg               (rvv_seq_st_reg      ),
     .st_bytes             (rvv_seq_st_bytes    ),
-    .st_ack               (lsu_vlsu_data_grant),
+    .st_ack               (rvv_seq_data_taken),
     .busy                 (rvv_lsu_seq_busy    ),
     .done                 (rvv_lsu_seq_done    ),
     .trap                 (rvv_lsu_seq_trap    ),

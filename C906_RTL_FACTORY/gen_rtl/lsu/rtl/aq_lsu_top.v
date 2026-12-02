@@ -198,6 +198,9 @@ module aq_lsu_top(
   lsu_vlsu_st_offset,
   lsu_vlsu_st_sew,
   lsu_vlsu_st_size,
+  lsu_vlsu_beat_disp,
+  lsu_vlsu_wdata_take,
+  lsu_vlsu_stage_busy,
   lsu_vlsu_vl_update,
   lsu_vlsu_vl_upval,
   mmu_lsu_access_fault,
@@ -232,6 +235,8 @@ module aq_lsu_top(
   vlsu_lsu_src2_reg,
   vlsu_lsu_vsew,
   vlsu_lsu_wdata,
+  vlsu_beat_req,
+  vlsu_beat_store,
   vlsu_vl,
   vlsu_vs_ack,
   vlsu_vs_start,
@@ -331,6 +336,8 @@ input            vlsu_lsu_src2_depd;
 input   [4  :0]  vlsu_lsu_src2_reg;           
 input   [1  :0]  vlsu_lsu_vsew;               
 input   [63 :0]  vlsu_lsu_wdata;              
+input            vlsu_beat_req;               
+input            vlsu_beat_store;             
 input   [7  :0]  vlsu_vl;                     
 input            vlsu_vs_ack;                 
 input            vlsu_vs_start;               
@@ -459,6 +466,9 @@ output           lsu_vlsu_st_expt;
 output  [3  :0]  lsu_vlsu_st_offset;          
 output  [1  :0]  lsu_vlsu_st_sew;             
 output  [1  :0]  lsu_vlsu_st_size;            
+output           lsu_vlsu_beat_disp;          
+output           lsu_vlsu_wdata_take;         
+output           lsu_vlsu_stage_busy;         
 output           lsu_vlsu_vl_update;          
 output  [6  :0]  lsu_vlsu_vl_upval;           
 
@@ -668,6 +678,9 @@ wire    [3  :0]  dc_stb_hit_way;
 wire             dc_stb_lock;                 
 wire    [39 :0]  dc_stb_pa;                   
 wire    [1  :0]  dc_stb_priv_mode;            
+wire             dc_ag_create_vld;             
+wire             dc_vlsu_wdata_take;           
+wire             dc_stage_busy;                
 wire             dc_stb_req;                  
 wire             dc_stb_req_gate;             
 wire    [1  :0]  dc_stb_size;                 
@@ -967,6 +980,12 @@ wire             lsu_vlsu_st_expt;
 wire    [3  :0]  lsu_vlsu_st_offset;          
 wire    [1  :0]  lsu_vlsu_st_sew;             
 wire    [1  :0]  lsu_vlsu_st_size;            
+wire             lsu_vlsu_beat_disp;          
+assign lsu_vlsu_beat_disp  = dc_ag_create_vld;
+assign lsu_vlsu_wdata_take = dc_vlsu_wdata_take;
+assign lsu_vlsu_stage_busy = dc_stage_busy;
+wire             lsu_vlsu_wdata_take;         
+wire             lsu_vlsu_stage_busy;         
 wire             lsu_vlsu_vl_update;          
 wire    [6  :0]  lsu_vlsu_vl_upval;           
 wire             mcic_ag_stall;               
@@ -1111,6 +1130,8 @@ wire             vlsu_lsu_src2_depd;
 wire    [4  :0]  vlsu_lsu_src2_reg;           
 wire    [1  :0]  vlsu_lsu_vsew;               
 wire    [63 :0]  vlsu_lsu_wdata;              
+wire             vlsu_beat_req;               
+wire             vlsu_beat_store;             
 wire    [7  :0]  vlsu_vl;                     
 wire             vlsu_vs_ack;                 
 wire             vlsu_vs_start;               
@@ -1219,6 +1240,8 @@ aq_lsu_ag  x_aq_lsu_ag (
   // With vlsu_vs_start low every cycle the AG's vector side stays idle and the
   // scalar paths are bit-identical to before this port existed.
   .vlsu_lsu_vsew               (vlsu_lsu_vsew              ),
+  .vlsu_beat_req               (vlsu_beat_req              ),
+  .vlsu_beat_store             (vlsu_beat_store            ),
   .vlsu_vl                     (vlsu_vl                    ),
   .vlsu_vs_ack                 (vlsu_vs_ack                ),
   .vlsu_vs_start               (vlsu_vs_start              ),
@@ -1412,6 +1435,9 @@ aq_lsu_dc  x_aq_lsu_dc (
   .dc_stb_lock                 (dc_stb_lock                ),
   .dc_stb_pa                   (dc_stb_pa                  ),
   .dc_stb_priv_mode            (dc_stb_priv_mode           ),
+  .dc_ag_create_vld            (dc_ag_create_vld           ),
+  .dc_vlsu_wdata_take          (dc_vlsu_wdata_take         ),
+  .dc_stage_busy               (dc_stage_busy              ),
   .dc_stb_req                  (dc_stb_req                 ),
   .dc_stb_req_gate             (dc_stb_req_gate            ),
   .dc_stb_size                 (dc_stb_size                ),
