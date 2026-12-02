@@ -2835,7 +2835,10 @@ wire rvv_lsu_ex1_vec  = idu_lsu_ex1_sel && idu_lsu_ex1_func[11]
 // reads the VRF from the LSU's EX1 slot, so nothing else orders that read against
 // the vector engine's writes (measured without it: vse32.v read element 0 before
 // vadd.vi had written it, and memory got 0x11 instead of 0x12).  rvv_unit_busy is
-// not usable here -- it never falls -- while the scoreboard is register-precise.
+// not usable as a dispatch gate -- the access then never reaches the LSU slot at
+// all (req=0 iss=0 ready=1 for 200us), because the wait has to be inside the
+// sequencer, which takes the instruction and then holds its first RF read until
+// the engine is idle (eng_idle).
 assign rvv_lsu_seq_req = rvv_lsu_ex1_vec && !rvv_lsu_seq_busy && rvv_vec_score_ok;
 // The direction is the vector instruction's own.  func[0] in this slot is the
 // last *scalar* instruction's store bit -- measured: vse32.v reached the
@@ -2849,6 +2852,7 @@ aq_rvv_lsu_seq x_aq_rvv_lsu_seq (
     .cpurst_b             (cpurst_b            ),
     .flush                (rtu_yy_xx_flush     ),
     .start                (rvv_lsu_seq_req     ),
+    .eng_idle             (!rvv_unit_busy      ),
     .store                (rvv_lsu_seq_store   ),
     .sew                  (cp0_idu_vsew[1:0]   ),
     .vl                   (cp0_idu_vl          ),

@@ -31,6 +31,11 @@ module aq_rvv_lsu_seq(
     input             flush,
     // issue
     input             start,
+    // The vector engine has no writeback in flight.  The RF port is shared, and
+    // this access reads it from the LSU's EX1 slot, so nothing else orders the
+    // read against the engine's writes (measured: vse32.v read v8[0] before
+    // vadd.vi had written it).
+    input             eng_idle,
     input             store,
     input      [1:0]  sew,
     input      [7:0]  vl,
@@ -82,7 +87,7 @@ module aq_rvv_lsu_seq(
     output     [7:0]  vl_upval
 );
     localparam [2:0] S_IDLE = 3'd0, S_REQ = 3'd1, S_ELEM = 3'd2,
-                     S_HOLD = 3'd3, S_NEXT = 3'd4;
+                     S_HOLD = 3'd3, S_NEXT = 3'd4, S_WAITENG = 3'd5;
 
     reg [2:0]  state;
     reg [7:0]  ele;          // architectural element index, vstart..vl-1
@@ -255,7 +260,8 @@ module aq_rvv_lsu_seq(
                         // retires without a beat and never touches memory
                         if (vl > {1'b0, vstart}) begin
                             busy      <= 1'b1;
-                            state     <= S_REQ;
+                            // the first RF read must wait for the engine
+                            state     <= eng_idle ? S_REQ : S_WAITENG;
                         end
                         else begin
                             busy  <= 1'b0;
@@ -263,6 +269,13 @@ module aq_rvv_lsu_seq(
                             state <= S_IDLE;
                         end
                     end
+                end
+                S_WAITENG: begin
+                    // the instruction is accepted and the walk is armed; only the
+                    // port is held, so the AG sees no beat request and the DC
+                    // stays idle while we wait
+                    if (eng_idle)
+                        state <= S_REQ;
                 end
                 S_REQ: begin
                     // one cycle wide: req_vld is a request, not a level.  Held

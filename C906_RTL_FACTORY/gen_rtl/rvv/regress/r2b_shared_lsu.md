@@ -1319,3 +1319,110 @@ every block above is fixed and unit tested, the sequencer is simply never
 started, and `R2`/`R3` keep taking their operands from the vector side's own
 simulation RAM.  Turning the switch on needs that rework (scalar stores seed the
 operands into the shared address space) plus the interlock above.
+
+## Step 2v -- the engine interlock, and the switch turned on for the first time
+
+### The interlock (fixed here)
+
+Step 2u ended with "the vector RF read is not ordered against the vector
+engine's writeback".  The reason `!rvv_unit_busy` could not be used as the
+*dispatch* gate is that `rvv_unit_busy` is high for as long as the vector access
+itself sits in the LSU's EX1 slot -- i.e. for the whole time the access that is
+being gated has not been taken yet, so gating on it deadlocks (measured:
+`req=0 iss=0 ready=1` for 200us).
+
+So the wait goes *inside* the sequencer, where the instruction has already been
+accepted and only the RF port is held:
+
+    S_IDLE --start--> eng_idle ? S_REQ : S_WAITENG
+    S_WAITENG: if (eng_idle) state <= S_REQ;
+
+`aq_core` drives `eng_idle` from `!rvv_unit_busy`, which is exactly the "no
+writeback in flight" fact the read has to be ordered against.  The unit test has
+a directed case for it (arm the walk with `eng_idle = 0`, hold it, then let it
+go) and the negative control -- putting `state <= S_REQ` back -- fails it:
+
+    FAIL the RF while the engine was busy: sew=2 vl=2 vs=0 store=0 n_ack=0 n_st=0 n_rd=1
+    FAIL: aq_rvv_lsu_seq 1 errors of 6277 checks
+
+With the gate: `PASS aq_rvv_lsu_seq 6277 checks`.
+
+### The switch on, measured
+
+`rvv_mem_via_lsu = 1` for one build, R2b's program
+(`sw x4 -> vsetvli -> vle32.v -> vadd.vi -> vse32.v -> lw x4`):
+
+    R2B src 1000: 11 22 33 44 | 00 00 00 00
+    R2B dst 2000: 12 00 23 00
+    R2B sig 3000: 0000 0000 0000 0000 vs=11
+
+The source is the *scalar* stores' data, read by a vector load through the real
+LSU, D-cache and address space -- that half of R2b works now, and it is the first
+time it has.  What is still wrong is the layout of the walk, and the three
+defects below are what `+RVV_DBG22` / `+RVV_DBG23` measured.
+
+### 1. `bytes_vld` is zero for every element that is not in the low lanes
+
+    ag_dc_bytes_vld = ag_pipe_vls ? ag_pipe_bytes_vld & bytes_vld_vmask
+                                  : ag_pipe_bytes_vld;
+
+`bytes_vld_vmask` is `vsew_elem_mask`, built at `ag_addr[2:0]` (correct: the
+element's own lanes), but `ag_pipe_bytes_vld` is built from the *low end* of the
+doubleword (0x0f for a 4-byte access).  ANDing the two gives 0 for an element at
+offset 4, which is what the DC then registers:
+
+    12235000 ... pa=1000 bv=0 ...     <- element 1 at 0x1004
+    12345000 ... pa=1008 bv=f ...     <- element 2 at 0x1008
+
+A store with `dc_bytes_vld = 0` writes nothing, which is why the destination has
+only every other element in it.
+
+### 2. the DC's address for a vector access is the *beat* base, not the element
+
+    assign ag_dc_addr[3:0] = ag_pipe_unit_stride ? hint_addr_low[3:0]
+                                                : ag_pipe_addr[3:0];
+
+and `hint_addr_low` clears the low three bits (`max_access_size` = DWORD).  So
+the DC sees `dc_pa = 0x1000` for both element 0 (offset 0) and element 1 (offset
+4); which byte lanes the element occupies is carried *only* by `bytes_vld` and
+by `data_shift`.  The element-per-access model this sequencer walks in has to
+say that explicitly and currently does not.
+
+### 3. `vlsu_buf_stall` = 0 removes the only wakeup a vector load has
+
+    assign dc_ld_reply  = ... | dc_vfls & vlsu_buf_stall;
+    assign dc_wakeup_imm = dc_st_inst & !dc_st_wdata_ready |
+                           dc_ld_inst & dc_vfls & vlsu_buf_stall;
+
+With the switch on the 0.7.1 VPU no longer drains its own buffer, so its stall
+was tied low -- and that is half of the vector load's reply/wakeup pair.  In
+parallel, `lfb_dc_uncmplt_vreg` is a *global* OR over the LFB entries
+(`|dc_hit_lfb_vreg`, "some entry holds a live vector load"), so a cache-hit
+vector access can be told to freeze without any entry of its own to wake it:
+
+    12345000 D st=1 reply=1 ...      <- created, forced to reply
+    12355000 D st=2 reply=1 wkup=0   <- FRZ, and it stays there forever
+
+Measured: the third element's access (0x1008) never gets a wakeup, the walk
+never gets its delivery, and the vector load only ends because the program's
+next instruction eventually retires.  Element 3 is then never issued at all:
+`vsplit_last` had already fired, so the AG wrapped its address to 0 while the
+sequencer still had one element to store (`stt=3`, `addr=0`, `breq=1` forever).
+
+### What this means for the next step
+
+An element per access fights the AG/DC plumbing, which is beat oriented:
+address aligned to the doubleword, `bytes_vld` a beat lane mask, `data_shift`
+the element's slot inside the beat, and one LFB entry per vector access.  The
+next step is therefore beat granularity, which is what `aq_lsu_vsplit`'s
+`per_beat` was for:
+
+    n(i)        = min(per_beat - slot(i), rem - i)     elements this beat
+    step        = n << log2(elem_bytes)
+    bytes_vld   = lane mask of those n elements at slot(i)
+    st data     = the beat's doubleword, shift 0
+    load merge  = copy the beat's n elements in one RF read/write pair
+
+With that the walk is two accesses for `vl=4, e32` (0x1000 and 0x1008) instead
+of four, `bytes_vld` is never zero, and `vsplit_last` fires on the beat that
+really ends the vector.

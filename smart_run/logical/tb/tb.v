@@ -506,6 +506,39 @@ always @(posedge clk) begin
       `VSEQ.rd_en, `VSEQ.we, `VCORE.rvv_ext_we);
 end
 
+// The whole walk, cycle by cycle, while the sequencer owns the access.
+// +RVV_DBG22
+reg [15:0] dbg22_cnt;
+always @(posedge clk) begin
+  if (!`VSEQ.busy) dbg22_cnt <= 16'd0;
+  else if (dbg22_cnt != 16'hffff) dbg22_cnt <= dbg22_cnt + 16'd1;
+  if ($test$plusargs("RVV_DBG22") && `VSEQ.busy && dbg22_cnt < 16'd220)
+    $display("%0t A stt=%0h rw=%0h ele=%0h ei=%0h ds=%b dsn=%b ok=%b bi=%0h dcn=%0h hit=%b | breq=%b ack=%b stall=%b | addr=%0h asz=%0h | pa=%0h bv=%0h sv=%b cr=%b | lv=%b lbv=%0h ld=%h expt=%b stageb=%b",
+      $time, `VSEQ.state, `VSEQ.u_rw.state, `VSEQ.ele, `VSEQ.ele_idx,
+      `VSEQ.disp_seen, `VSEQ.data_seen, `VSEQ.beat_ok_r, `VSEQ.beat_idx_r,
+      `VSEQ.deliv_cnt, `VSEQ.beat_hit,
+      `VSEQ.beat_req, `VSEQ.seq_ack, `VSEQ.lsu_stall,
+      `VAG.ag_addr[15:0], `VAG.vsplit_access_size,
+      `VDC.dc_pa[15:0], `VDC.dc_bytes_vld[7:0], `VDC.dc_stage_vld,
+      `VDC.ag_dc_create_vld,
+      `VSEQ.lsu_data_vld, `VSEQ.lsu_bytes_vld, `VSEQ.lsu_data[31:0],
+      `VSEQ.lsu_expt_vld, `VSEQ.stage_busy);
+end
+
+// The DC's own stage while a vector access is in it.  +RVV_DBG23
+reg [15:0] dbg23_cnt;
+always @(posedge clk) begin
+  if (!`VSEQ.busy) dbg23_cnt <= 16'd0;
+  else if (dbg23_cnt != 16'hffff) dbg23_cnt <= dbg23_cnt + 16'd1;
+  if ($test$plusargs("RVV_DBG23") && `VSEQ.busy && dbg23_cnt < 16'd60)
+    $display("%0t D st=%0h reply=%b wkup=%b grant=%b | ptwv=%b ptwvd=%b pipedn=%b busy=%b stall=%b | pa=%0h bv=%0h vls=%b fls=%b size=%0h | davld=%b dabv=%0h daexpt=%b",
+      $time, `VDC.dc_cur_state, `VDC.dc_reply, `VDC.dc_wakeup,
+      `VDC.arb_dc_grant, `VDC.ag_ptw_vld, `VDC.ag_ptw_vld_dp,
+      `VDC.dc_stage_pipedown, `VDC.dc_stage_vld, `VDC.dc_ag_stall,
+      `VDC.dc_pa[15:0], `VDC.dc_bytes_vld[7:0], `VDC.dc_vls, `VDC.dc_fls,
+      `VDC.dc_size[1:0], `VDC.da_inst_vld, `VDC.da_bytes_vld[7:0], `VDC.da_expt_vld);
+end
+
 // Opt-in with +RVV_DBG.
 wire [18:0] dbg_v = {
   `SOC_TOP.x_axi_slave128.cur_state,

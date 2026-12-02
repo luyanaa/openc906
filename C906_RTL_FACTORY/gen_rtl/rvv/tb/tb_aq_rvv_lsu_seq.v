@@ -16,7 +16,7 @@
 //      created before its store data is presented.
 //------------------------------------------------------------------------------
 module tb_aq_rvv_lsu_seq;
-    reg clk, rst_b, flush, start, store;
+    reg clk, rst_b, flush, start, store, eng_idle;
     reg [1:0] sew;
     reg [7:0] vl;
     reg [6:0] vstart;
@@ -54,7 +54,8 @@ module tb_aq_rvv_lsu_seq;
 
     aq_rvv_lsu_seq dut (
         .rvv_clk (clk), .cpurst_b (rst_b), .flush (flush),
-        .start (start), .store (store), .sew (sew), .vl (vl), .vstart (vstart),
+        .start (start), .eng_idle (eng_idle),
+        .store (store), .sew (sew), .vl (vl), .vstart (vstart),
         .vd (vd),
         .seq_start (seq_start), .seq_vl (seq_vl), .seq_vstart (seq_vstart),
         .seq_ack (seq_ack),
@@ -241,7 +242,7 @@ module tb_aq_rvv_lsu_seq;
     integer s_i, v_i, st_i, o_i;
     initial begin
         errors = 0; checks = 0;
-        clk = 0; rst_b = 0; flush = 0; start = 0; store = 0;
+        clk = 0; rst_b = 0; flush = 0; start = 0; store = 0; eng_idle = 1;
         sew = 2'd2; vl = 0; vstart = 0; vd = 5'd1;
         lsu_data = 0; lsu_bytes_vld = 8'hff; lsu_expt_vld = 0;
         create_d1 = 0; create_d2 = 0;
@@ -260,6 +261,34 @@ module tb_aq_rvv_lsu_seq;
                   @(negedge clk);
                   run_one;
               end
+
+        // ---- the engine interlock ---------------------------------------
+        // The instruction is taken and the walk is armed, but this access reads
+        // the VRF from the LSU's EX1 slot and nothing else orders that read
+        // against the engine's writeback, so nothing may be read until the
+        // engine is idle.
+        sew = 2'd2; vl = 8'd2; vstart = 7'd0; vd = 5'd8; store = 1'b0;
+        eng_idle = 1'b0; n_rd = 0; n_ack = 0; n_st = 0; rd_en_d = 1'b0;
+        beat_req_d = 1'b0;
+        @(negedge clk); start = 1'b1;
+        @(negedge clk); start = 1'b0;
+        repeat (6) begin
+            @(posedge clk); #1;
+        end
+        checks = checks + 3;
+        if (!busy)     fail("interlock: the walk is not armed");
+        if (n_rd != 0) fail("interlock: read the RF while the engine was busy");
+        if (done)      fail("interlock: retired while the engine was busy");
+        eng_idle = 1'b1;
+        guard = 0;
+        while (!done && guard < 80) begin
+            @(posedge clk); #1;
+            guard = guard + 1;
+        end
+        checks = checks + 2;
+        if (!done)     fail("interlock: never finished after the engine went idle");
+        if (n_rd != 2) fail("interlock: did not walk both elements");
+        @(posedge clk); #1;
 
         if (errors == 0)
             $display("PASS: aq_rvv_lsu_seq (%0d checks: element coverage, one ack per beat, one presentation per element)", checks);
