@@ -144,7 +144,11 @@ module tb_aq_rvv_lsu_seq;
             // What is presented is the beat's doubleword, so the elements are
             // already in their slots: the shift is 0 and the mask is the lanes
             // those n elements occupy inside the doubleword.
-            slot_w = (vl_upval - vstart) % per_beat;
+            // The slot is the element's own slot in its own doubleword:
+            // absolute, because the register file places element i at
+            // i*EEW/8 regardless of vstart.  Counting from vstart here is the
+            // bug this test has to catch, so the model must not repeat it.
+            slot_w = vl_upval % per_beat;
             cap_w  = per_beat - slot_w;
             room_w = nele - (vl_upval - vstart);
             n_w    = (cap_w < room_w) ? cap_w : room_w;
@@ -176,7 +180,21 @@ module tb_aq_rvv_lsu_seq;
             n_ack = 0; n_st = 0; n_rd = 0; n_ele = 0; n_req = 0;
             nele = (vl > vstart) ? (vl - vstart) : 0;
             per_beat = per_of(sew);
-            exp_beats = (nele == 0) ? 0 : ((nele + per_beat - 1) / per_beat);
+            // beats, not elements: a beat ends where its doubleword ends, and
+            // the first one can start mid-doubleword when vstart is not a
+            // multiple of per_beat
+            exp_beats = 0;
+            if (nele != 0) begin
+                e_w = 0;
+                while (e_w < nele) begin
+                    slot_w = (vstart + e_w) % per_beat;
+                    cap_w  = per_beat - slot_w;
+                    room_w = nele - e_w;
+                    n_w    = (cap_w < room_w) ? cap_w : room_w;
+                    e_w = e_w + n_w;
+                    exp_beats = exp_beats + 1;
+                end
+            end
             lsu_data = 64'hAAAA_5555_0f0f_f0f0; lsu_bytes_vld = 8'hff;
             lsu_expt_vld = 1'b0;
             st_vld_d = 1'b0; rd_en_d = 1'b0; beat_req_d = 1'b0;
@@ -225,7 +243,7 @@ module tb_aq_rvv_lsu_seq;
                              i, got_ele[i], vstart + e_w, sew, vl, vstart);
                     errors = errors + 1;
                 end
-                slot_w = e_w % per_beat;
+                slot_w = (vstart + e_w) % per_beat;
                 cap_w  = per_beat - slot_w;
                 room_w = nele - e_w;
                 n_w    = (cap_w < room_w) ? cap_w : room_w;

@@ -1584,3 +1584,110 @@ core already trusts for `fence.i`/`sfence`-class ordering -- includes it and the
 fence ack did not.  The extra cycle costs one cycle per fence and closes the
 hand-off cycle in which an access leaves the AG pipe and has not yet appeared in
 the DC stage, which checking the two levels in the same cycle cannot.
+
+## Step 2y -- the register offset and the memory beat are two coordinates (item 4.1)
+
+A vector walk carries three quantities that look like one.  They are not:
+
+    rf_offset(i) = i * EEW / 8                 position in the register group
+    mem_byte(i)  = base_off + i * EEW         position in the access's range
+    beat(i)      = mem_byte(i) / 8            the doubleword to touch
+
+`rf_offset` depends on the element index alone and knows nothing about the
+address; `beat` is where the address puts the element.  Both sequencers used one
+number for both, and counted the element from `vstart` instead of from element 0
+of the group:
+
+    aq_lsu_vsplit.v:  slot_i = (slot0_b + ele_idx) % per_b     ele_idx relative to vstart
+    aq_rvv_lsu_seq.v: slot_b = (ele - vs_r) & (perb - 1)       same mistake, core side
+
+With `SEW=32, vl=4, vstart=1` the first beat was taken at `slot 0`, so the beat
+covering element 1 was addressed as if it started at a doubleword boundary: the
+register file places element 1 at bytes 4..7 of the group's first doubleword, and
+a beat that thinks it starts at slot 0 reads element 0.
+
+**What changed.**
+
+* `aq_lsu_vsplit` indexes by the absolute element: `ele_idx` is initialised to
+  `vstart`, the beat's element count is `min(per_beat - slot(i), vl - i)`, and
+  `last` is `i + n(i) >= vl`.
+* The memory axis advances one doubleword per beat, always: `step = 8`, not
+  `n * EEW`.  Those two are equal only when the beat is full *and* the base is
+  doubleword aligned, which is exactly the case that hid the difference.
+* Element `vstart` can sit in a later doubleword than element 0 (a misaligned
+  base with a vstart past the boundary), so the first beat cannot use the
+  instruction's own offset.  `start_off = 8*(mem_byte(vstart)/8) - base_off` is
+  the distance to the containing doubleword, 0 while `vstart` is still inside the
+  doubleword the access address sits in.  `aq_lsu_ag` adds it in place of
+  `ag_offset_aft_shift` for the first beat and installs it into the request
+  buffer entry as the access is created, so every later beat, which runs out of
+  that entry, already carries its own offset.
+* `aq_rvv_lsu_seq` derives its slot the same way, `slot_b = ele & (per_beat-1)`,
+  and `vs_r` is gone: nothing in the block needs `vstart` any more, because every
+  index it uses is absolute.
+
+**Evidence.**
+
+`tb_aq_lsu_vsplit` is exhaustive over (sew, vl, vstart, base offset) and checks
+the properties rather than golden vectors: the beats cover `[vstart, vl)` by
+absolute index with no gap and no repeat, `acc_cnt` is the element's own slot,
+the beat's address is the doubleword holding its first element, `base_up` fires
+once, `offset_up` moves the address when the beat starts mid-doubleword, and
+`start_off` is the distance to the containing doubleword.  The AG's own address
+model is reproduced in the testbench, so a missing `start_off` shows up as a beat
+issued at the wrong doubleword.
+
+Negative controls, run by compiling the old behaviour back in:
+
+| variant | result |
+|---|---|
+| absolute element index replaced by `vstart`-relative | 105304 failures |
+| `start_off` forced to 0 (instruction offset only) | 964 failures |
+| both | 106268 failures |
+| neither | PASS |
+
+`tb_aq_rvv_lsu_seq` models the beat walk the same way (6997 checks) and fails 501
+times with the relative slot restored, first at `sew=2 vl=17 vstart=15`.
+
+The three gates stay green: `unit regression: 71 passed, 0 failed`, `PASS core
+lint (0 errors, 238 warnings, none above baseline)`, `RVV_R2_PASS` + `RVV_R3_PASS`.
+
+## Step 2z -- LFB0: what the probes show, and why it is not in the tree yet
+
+The second beat of `R2b` still reads the first doubleword of its line, so the
+destination ends up as `12 23 12 23` where `12 23 34 45` is correct.  The review
+asked for LFB0 (wait for the fill, then re-access the cache) rather than
+selecting the reply half from the live `dc_pa[3]`, because a reply belongs to the
+request that created the entry.
+
+Two additions were tried and taken back out again, because neither changed a
+single byte of the result:
+
+* masking the LFB's DC-side hit (`lfb_dc_hit_idx`, `lfb_dc_uncmplt_vreg`) with
+  "the entry's address bit 3 equals this request's", plus `!mismatch` on the three
+  `dc_ld_reply` terms that can serve a vector load from a fill;
+* holding the next beat until the fill buffer is empty (`lfb_xx_idle` into
+  `beat_req`), which is LFB0 stated directly.
+
+What the opt-in probes (`+RVV_DBG25`, `+RVV_DBG26`, both added here) show for the
+current tree:
+
+    beat 0  pa=1000  entry created, `dvld=1 lsel=1` -> delivery, entry pops
+    beat 1  pa=1008  miss + queue hit (`idx=1`) -> accepted on the spot
+            `dvld=1 lsel=1 data=0000_0022_0000_0011`   <- the *low* doubleword
+
+so the beat is not being served by the cache and not by the entry that carries
+its own half either: it is served by a fill whose `LD_ADDR_3` says 0 while the
+request's `dc_pa[3]` says 1.  `+RVV_DBG26` shows a second entry (`ent=0x02`)
+appearing around the time the first one pops, with `wb` set for both, which
+points at a prefetch entry (`lfb_create_pf = !dc_sel`) rather than at the vector
+beat's own fill.
+
+That is a different defect from the one the review described, and it is the one
+the review's other point predicts: until a response carries the identity of the
+request it answers (`resp_owner`/`resp_tag`, item 4.4), "the line is in the
+cache", "someone is waiting for the line" and "this reply is mine" cannot be
+separated, and every fix is a guess about which entry the DC happened to hit.
+The next step is therefore to name the entry in the probe (index, `ldbus`
+`LD_ADDR_3`, `create_pf`) and to tag deliveries by owner, rather than to keep
+adjusting the reply select.

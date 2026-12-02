@@ -7,28 +7,50 @@
 // and whether the vector ends inside it.  Everything else (address, DTLB,
 // PMP, cache, store data, writeback) stays where it already is.
 //
-//   slot(i)   = (offset_in_beat + i) mod per_beat
-//   acc_cnt   = slot(i)                                  slots already spent
-//   n(i)      = 1                                        elements this beat
-//   last      = (i + n(i)) >= vl
+//   slot(i)      = (slot0 + i) mod per_beat        i an *absolute* element
+//   acc_cnt      = slot(i)                         slots already spent
+//   n(i)         = min(per_beat - slot(i), vl - i) elements this beat
+//   last         = (i + n(i)) >= vl
 //
-// One element per beat, not one doubleword.  Everything the spelling above
-// cannot say is decided by what the AG actually issues: ag_pipe_access_size is
-// vsew_elem_bytes (aq_lsu_ag.v:1514), the byte-valid mask is one element's lanes
-// (bytes_vld_vmask = vsew_elem_mask), the store data is one element already
-// shifted (aq_rvv_lsu_wdata), and the load merge is one element's bytes
-// (aq_rvv_lsu_rw).  A beat that carried per_beat elements would skip
-// per_beat - 1 of them, because the address advances by n * sew and the access
-// only ever covers one element.
+// Element indices are absolute, i.e. counted from element 0 of the vector
+// register group, not from vstart.  Three separate quantities in a vector
+// memory walk live in three different coordinate systems, and this module is
+// where they are kept apart:
 //
-// `offset_in_beat` is the base address's byte offset inside the doubleword,
-// divided by the element size, so a base that is not doubleword aligned
-// wastes the low slots of the first beat instead of reading past it.
+//   rf_offset(i)  = i * EEW / 8        position inside the register group.
+//                                      Depends on the element index only; a
+//                                      misaligned base does not move it.
+//   mem_byte(i)   = base_off + i * EEW position inside the access's address
+//                                      range.  Depends on base_off.
+//   beat(i)       = mem_byte(i) / 8    the doubleword the access touches.
 //
-// The element count is the architectural vl minus vstart: elements below
-// vstart are not re-executed, they are simply not part of this instruction's
-// remaining work, which is what makes resume after a fault a restart of this
-// sequencer with a different vstart rather than a new mechanism.
+// Conflating them is what makes a walk with a non-zero vstart address an
+// element that is not the one the sequencer names: `ele - vstart` is relative
+// to vstart, while the register group and the memory doubleword both index by
+// the absolute element.  `slot0` carries base_off -- the only place where the
+// two coordinate systems meet -- and it is captured once, on the first beat.
+//
+// The doubleword that holds element `i` has to be addressed explicitly too:
+// element `vstart` can sit in a later doubleword than element 0 (a misaligned
+// base plus a vstart past the boundary), so the first beat's offset within the
+// access is `8 * (mem_byte(vstart) / 8) - base_off`, which is exactly the
+// distance from the access address to the aligned doubleword, and is never
+// negative in address terms (the sum lands on the aligned doubleword itself).
+// `start_off` is that value; the AG adds it to the access address in place of
+// the instruction's own offset when it issues the first beat.
+//
+// After the first beat the base the AG installs is that aligned doubleword, so
+// every following beat is exactly +8: the memory axis advances one doubleword
+// per beat, while the register axis advances n(i) elements.  `step` is 8, not
+// n * EEW -- those two are only equal when the beat is full *and* the base is
+// doubleword aligned, which is precisely the case that hid the difference.
+//
+// One beat per EX1 replay, so a beat is one access: ag_pipe_access_size is
+// vsew_elem_bytes (aq_lsu_ag.v), the byte-valid mask is the beat's lanes, the
+// store data is the beat's doubleword and the load merge is the beat's bytes.
+//
+// vl <= vstart (including vl == 0) is a vector access with nothing to do: it
+// retires with no beat and never touches memory.
 //======================================================================
 module aq_lsu_vsplit(
     input             rvv_clk,
@@ -43,19 +65,26 @@ module aq_lsu_vsplit(
     output reg        busy,
     output reg        done,
     output reg        last,           // this beat holds the final element
-    output reg [7:0]  first_ele,      // element index this beat starts at
-    output reg [7:0]  ele_next,       // element index after this beat
+    output reg [7:0]  first_ele,      // first element of this beat (absolute)
+    output reg [7:0]  ele_next,       // first element after this beat
     output reg [3:0]  acc_cnt,        // slots of this beat already spent
     output reg [3:0]  per_beat,       // elements in one doubleword
     output reg [6:0]  vl_upval,       // first element NOT completed
+    // first beat, relative to the access address: the aligned doubleword that
+    // holds element `vstart`.  Combinational, valid on the start cycle -- the
+    // AG samples it in place of the instruction's offset for beat 0.
+    output     [63:0] start_off,
+    // this access has not completed a beat yet: the base is still the
+    // instruction's own address, so the AG must add start_off to it
+    output            first_beat,
     // the AG's side: where the next beat starts.  The AG addresses a beat as
     // base + offset and re-runs the same request buffer entry for the next one
-    // (aq_lsu_ag.v:913-922, :1298), so these three are the whole handshake.
+    // (aq_lsu_ag.v), so these three are the whole handshake.
     output     [63:0] up_offset,      // offset to install, measured from the base
     output            base_up,        // install the current address as the base
     output            offset_up       // install up_offset
 );
-    reg [7:0] ele_idx;
+    reg [7:0] ele_idx;                // absolute element index of this beat
     reg [3:0] slot0;                  // element slots the base wastes
     reg [63:0] cons;                  // bytes consumed since the base was written
     integer   cap, room_ele, n;
@@ -80,42 +109,56 @@ module aq_lsu_vsplit(
     endfunction
 
     // combinatorial picture of the beat that starts at `ele_idx`
-    wire [3:0] per_b = per_beat_of(sew);
-    wire [2:0] l2_b  = l2_of(sew);
+    wire [3:0] per_b   = per_beat_of(sew);
+    wire [2:0] l2_b    = l2_of(sew);
     wire [3:0] slot0_b = {1'b0, base_off} >> l2_b;
-    wire [7:0] rem    = (vl > {1'b0, vstart}) ? (vl - {1'b0, vstart}) : 8'd0;
-    wire [3:0] slot_i = (slot0_b + ele_idx[3:0]) % per_b;
+    wire [4:0] slot_sum = {1'b0, slot0_b} + {1'b0, ele_idx[3:0]};
+    wire [3:0] slot_i  = slot_sum[3:0] & (per_b - 4'd1);
 
-    // Bytes one beat consumes: the elements it fully covers, at the element
-    // size.  Not acc_cnt*sew -- acc_cnt is the *slot* the beat starts in, so it
-    // says what the misaligned base wasted, not what moved.  Getting those two
-    // the same is the mistake that makes a vector walk land on the next beat's
-    // first element one element early, which reads like an off-by-one in the
-    // address and is not.
-    wire [3:0]  n_ele = ele_next[3:0] - first_ele[3:0];
-    wire [63:0] step  = {{60{1'b0}}, n_ele} << l2_b;
+    // Element `vstart`'s byte position inside the access, and the offset of the
+    // doubleword that holds it.  Sixteen bits hold the largest case (vstart 255,
+    // e64); the subtraction is exact -- base_off + start_off is the aligned
+    // doubleword -- so no address goes below the access address.
+    wire [15:0] vst_byte  = ({9'b0, vstart} << l2_b) + {13'b0, base_off};
+    // Below one doubleword the first beat is simply the doubleword the access
+    // address already sits in -- offset 0, and the element's own byte position
+    // inside it is carried by acc_cnt/base_off, not by the offset.  Above that
+    // the offset is the distance to the containing doubleword, 8*j - base_off,
+    // which lands the address exactly on the aligned doubleword and is never
+    // negative, so no beat is ever addressed below the access.
+    wire [63:0] start_off_c = (vst_byte < 16'd8)
+                              ? 64'd0
+                              : ({48'b0, (vst_byte & 16'hfff8)} - {61'b0, base_off});
 
-    // The base is written once, on the first beat, and is the address this
-    // access starts at; up_offset is then always measured from it.  Writing it
-    // every beat would also work arithmetically and would turn every beat into
-    // a dependency on the base request buffer entry.
-    assign up_offset = cons + step;
+    assign start_off = start_off_c;
+    // The memory axis: one doubleword per beat, always, and a beat only exists
+    // if the vector did not end inside the previous one.
+    wire [63:0] step = 64'd8;
+    wire [63:0] up_offset_c = cons + step;
+
+    assign first_beat = busy && (cons == 64'd0);
+
     assign base_up   = busy && beat_ack && (cons == 64'd0);
-    assign offset_up = busy && beat_ack && (n_ele != 4'd0) && !last;
+    assign offset_up = (start && !busy && (vl > {1'b0, vstart}))
+                    || (busy && beat_ack && (ele_next != first_ele) && !last);
+    // On the start cycle the base is still the instruction's own address, so the
+    // first offset is the distance to the aligned doubleword; afterwards it is a
+    // plain +8 measured from the installed base.
+    assign up_offset = busy ? up_offset_c : start_off_c;
 
     always @(*) begin
         per_beat = per_b;
         acc_cnt  = slot_i;
         cap      = per_b - slot_i;          // slots left in this doubleword
-        room_ele = (ele_idx < rem) ? (rem - ele_idx) : 0;
+        room_ele = (ele_idx < vl) ? ({1'b0, vl} - {1'b0, ele_idx}) : 0;
         // The elements of one doubleword are one access.  `cap` is what is left
         // of the beat after the slots a misaligned base wasted, so an unaligned
         // base still gets a short first beat and then full ones.
         n        = (room_ele != 0) ? ((cap < room_ele) ? cap : room_ele) : 0;
         first_ele = ele_idx;
         ele_next  = ele_idx + n[7:0];
-        last      = busy && (n > 0) && ((ele_idx + n[7:0]) >= rem);
-        vl_upval  = vstart + ele_idx[6:0];   // vl <= VLMAX, so seven bits hold it
+        last      = busy && (n > 0) && (ele_next >= vl);
+        vl_upval  = ele_idx[6:0];           // vl <= VLMAX, so seven bits hold it
     end
 
     always @(posedge rvv_clk or negedge rst_b) begin
@@ -132,14 +175,14 @@ module aq_lsu_vsplit(
             cons   <= 64'd0;
         end else begin
             if (start && !busy) begin
-                ele_idx <= 8'd0;
+                ele_idx <= {1'b0, vstart};
                 slot0   <= slot0_b;
                 cons    <= 64'd0;
                 // vl <= vstart: nothing to do.  The instruction still retires,
                 // it just has no beat -- which is the case that has to be
                 // explicit, because the alternative (one empty beat) would
                 // make a zero-length vector access touch memory.
-                if (rem == 8'd0) begin
+                if (vl <= {1'b0, vstart}) begin
                     busy <= 1'b0;
                     done <= 1'b1;
                 end else begin
@@ -152,7 +195,7 @@ module aq_lsu_vsplit(
                 // element the last beat carried.
                 ele_idx <= ele_next;
                 cons    <= cons + step;
-                if (ele_next >= rem) begin
+                if (ele_next >= vl) begin
                     busy <= 1'b0;
                     done <= 1'b1;
                 end

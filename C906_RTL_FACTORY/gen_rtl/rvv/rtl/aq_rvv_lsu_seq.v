@@ -101,7 +101,7 @@ module aq_rvv_lsu_seq(
     reg [2:0]  state;
     reg [7:0]  ele;          // first element of the beat in flight
     reg [7:0]  vl_r;
-    reg [6:0]  vs_r;
+
     reg [1:0]  sew_r;
     reg        store_r;
     reg [4:0]  vd_r;
@@ -115,8 +115,14 @@ module aq_rvv_lsu_seq(
     // Combinatorial from the registered element, so it is stable for the whole
     // beat: `ele` only moves in S_NEXT.
     wire [7:0] perb     = 8'd8 >> sew_r;                 // 8/4/2/1
-    wire [7:0] rel      = ele - vs_r;
-    wire [7:0] slot_b   = rel & (perb - 8'd1);
+    // The element's own slot inside its doubleword, counted from element 0 of
+    // the group -- not from vstart.  `ele` is already the absolute element, and
+    // the register file places element i at i*EEW/8 whatever the access address
+    // was, so subtracting vstart here both mis-names the doubleword and makes a
+    // beat that starts mid-doubleword look aligned.  The memory axis is the
+    // other coordinate system: it is `slot0 + i` (aq_lsu_vsplit), and it is the
+    // base's low bits, not vstart, that shift it.
+    wire [7:0] slot_b   = ele & (perb - 8'd1);
     wire [7:0] room_b   = vl_r - ele;
     wire [7:0] cap_b    = perb - slot_b;
     wire [7:0] n_b      = (cap_b < room_b) ? cap_b : room_b;
@@ -193,7 +199,7 @@ module aq_rvv_lsu_seq(
         if (!cpurst_b) begin
             state <= S_IDLE; seq_ack <= 1'b0;
             busy <= 1'b0; done <= 1'b0; trap <= 1'b0;
-            ele <= 8'd0; vl_r <= 8'd0; vs_r <= 7'd0;
+            ele <= 8'd0; vl_r <= 8'd0;
             sew_r <= 2'd0; store_r <= 1'b0; vd_r <= 5'd0;
             pres_data <= 64'b0; disp_seen <= 1'b0; data_seen <= 1'b0;
             beat_data_r <= 64'b0; beat_idx_r <= 8'b0;
@@ -237,7 +243,7 @@ module aq_rvv_lsu_seq(
                         store_r  <= store;
                         vd_r     <= vd;
                         vl_r     <= vl;
-                        vs_r     <= vstart;
+
                         ele      <= {1'b0, vstart};
                         beat_ok_r  <= 1'b0;
                         beat_no    <= 8'b0;

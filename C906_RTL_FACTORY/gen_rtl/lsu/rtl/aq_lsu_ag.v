@@ -701,6 +701,8 @@ wire            vsplit_pf_mask;
 wire    [1 :0]  vsplit_round_bit;              
 wire            vsplit_sseg_first;             
 wire            vsplit_stall;                  
+wire    [63:0]  vsplit_start_off;
+wire            vsplit_first_beat;
 wire    [63:0]  vsplit_up_offset;              
 
 
@@ -1135,9 +1137,18 @@ assign ag_pipe_func[`FUNC_WIDTH-1:0] = ag_req_buffer_vld_rep1
                                        ? ag_req_buffer_func[`FUNC_WIDTH-1:0]
                                        : ag_func[`FUNC_WIDTH-1:0];
 
+// A vector access needs its own offset for the first beat, and only there: the
+// sequencer installs that offset into the request buffer entry as the access is
+// created, so every beat that runs out of the buffer already carries it.  The
+// cycle before the entry is valid is still the instruction's own offset, and
+// element `vstart` can sit in a later doubleword than element 0 (a misaligned
+// base with a vstart past the doubleword boundary), so the first beat is
+// addressed with the sequencer's start offset instead.
 assign ag_pipe_addr_offset[63:0] = ag_req_buffer_vld_rep2
                                    ? ag_req_buffer_src1_data[63:0]
-                                   : ag_offset_aft_shift[63:0];
+                                   : (ag_pipe_vls && vsplit_first_beat)
+                                     ? vsplit_start_off[63:0]
+                                     : ag_offset_aft_shift[63:0];
 
 //================================================
 //        ag control
@@ -1603,6 +1614,8 @@ aq_lsu_vsplit  x_aq_lsu_vsplit (
   .acc_cnt    (vsplit_acc_cnt[3:0]),
   .per_beat   (),
   .vl_upval   (vsplit_vl_upval ),
+  .start_off  (vsplit_start_off),
+  .first_beat (vsplit_first_beat),
   .up_offset  (vsplit_up_offset),
   .base_up    (vsplit_base_up  ),
   .offset_up  (vsplit_offset_up)

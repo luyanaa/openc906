@@ -374,6 +374,7 @@ end
 
 // Vector store beat plumbing.  +RVV_DBG8 / +RVV_DBG10 / +RVV_DBG11
 `define VSEQ  `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_rvv_lsu_seq
+`define VLFB  `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_lfb
 `define VDC   `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_dc
 `define VAG   `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_ag
 `define VCORE `CPU_TOP.x_aq_top_0.x_aq_core
@@ -551,6 +552,35 @@ always @(posedge clk) begin
       `VAG.vec_last_acked, `VAG.ag_pipe_last_inst, `VAG.ag_dc_inst_vld,
       `VAG.ag_self_stall, `VAG.vsplit_busy, `VAG.vec_rb, `VAG.vlsu_beat_req,
       `VAG.ag_pipe_base_sel, `VAG.ag_addr[31:0], `VAG.ag_pipe_addr_offset[31:0]);
+end
+
+// Which side serves each vector beat's load: an in-flight fill, the cache, or
+// neither.  +RVV_DBG25
+reg [15:0] dbg25_cnt;
+always @(posedge clk) begin
+  if (!`VSEQ.busy) dbg25_cnt <= 16'd0;
+  else if (dbg25_cnt != 16'hffff) dbg25_cnt <= dbg25_cnt + 16'd1;
+  if ($test$plusargs("RVV_DBG25") && `VSEQ.busy && dbg25_cnt < 16'd80)
+    $display("%0t H pa=%0h a3=%b vls=%b ld=%b hit=%b miss=%b | unc=%b dvld=%b lsel=%b idx=%b | reply=%b wku=%b stg=%b | dav=%b dabv=%0h data=%h",
+      $time, `VDC.dc_pa[15:0], `VDC.dc_pa[3], `VDC.dc_vls, `VDC.dc_ld_inst,
+      `VDC.dc_cache_hit, `VDC.dc_cache_miss,
+      `VDC.lfb_dc_uncmplt_vreg, `VDC.lfb_dc_data_vld,
+      `VDC.lfb_data_sel, `VDC.lfb_dc_hit_idx,
+      `VDC.dc_ld_reply, `VDC.dc_wakeup, `VDC.dc_stage_vld,
+      `VDC.da_inst_vld, `VDC.da_bytes_vld[7:0], `VDC.data);
+end
+
+// The beat handshake and the fill buffer, cycle by cycle.  +RVV_DBG26
+reg [15:0] dbg26_cnt;
+always @(posedge clk) begin
+  if (!`VSEQ.busy) dbg26_cnt <= 16'd0;
+  else if (dbg26_cnt != 16'hffff) dbg26_cnt <= dbg26_cnt + 16'd1;
+  if ($test$plusargs("RVV_DBG26") && `VSEQ.busy && dbg26_cnt < 16'd90)
+    $display("%0t Q ele=%0h stt=%0h breq=%b | agbreq=%b vrb=%b rbv=%b pop=%b | ent=%b wb=%b | deliv=%b dcn=%0h",
+      $time, `VSEQ.ele, `VSEQ.state, `VSEQ.beat_req,
+      `VAG.vlsu_beat_req, `VAG.vec_rb, `VAG.ag_req_buffer_vld,
+      `VAG.ag_req_buffer_pop_vld,
+      `VLFB.lfb_entry_vld, `VLFB.lfb_entry_wb_en, `VSEQ.lsu_data_vld, `VSEQ.deliv_cnt);
 end
 
 // Opt-in with +RVV_DBG.
