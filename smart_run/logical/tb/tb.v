@@ -583,6 +583,45 @@ always @(posedge clk) begin
       `VLFB.lfb_entry_vld, `VLFB.lfb_entry_wb_en, `VSEQ.lsu_data_vld, `VSEQ.deliv_cnt);
 end
 
+// Who owns the fill that serves a vector beat: the per-entry address bit 3, the
+// entry's valid/writeback state, and the one-hot of entries that claim this
+// request.  +RVV_DBG27
+reg [15:0] dbg27_cnt;
+always @(posedge clk) begin
+  if (!`VSEQ.busy) dbg27_cnt <= 16'd0;
+  else if (dbg27_cnt != 16'hffff) dbg27_cnt <= dbg27_cnt + 16'd1;
+  if ($test$plusargs("RVV_DBG27") && `VSEQ.busy && dbg27_cnt < 16'd90)
+    $display("%0t R pa3=%b hit=%b vld=%b wb=%b | a3@19=%b%b%b%b%b%b%b%b a3@27=%b%b%b%b%b%b%b%b | pfb=%b dcsel=%b crtvld=%b crtpa3=%b dcpa3=%b | ldsel=%b dvld=%b data=%h",
+      $time, `VDC.dc_pa[3], `VLFB.dc_hit_lfb_vreg,
+      `VLFB.lfb_entry_vld, `VLFB.lfb_entry_wb_en,
+      `VLFB.lfb_entry7_ldbus[19], `VLFB.lfb_entry6_ldbus[19],
+      `VLFB.lfb_entry5_ldbus[19], `VLFB.lfb_entry4_ldbus[19],
+      `VLFB.lfb_entry3_ldbus[19], `VLFB.lfb_entry2_ldbus[19],
+      `VLFB.lfb_entry1_ldbus[19], `VLFB.lfb_entry0_ldbus[19],
+      `VLFB.lfb_entry7_ldbus[27], `VLFB.lfb_entry6_ldbus[27],
+      `VLFB.lfb_entry5_ldbus[27], `VLFB.lfb_entry4_ldbus[27],
+      `VLFB.lfb_entry3_ldbus[27], `VLFB.lfb_entry2_ldbus[27],
+      `VLFB.lfb_entry1_ldbus[27], `VLFB.lfb_entry0_ldbus[27],
+      `VLFB.lfb_create_pf, `VLFB.dc_sel, `VLFB.lfb_create_vld,
+      `VLFB.lfb_create_pa[3], `VDC.dc_lfb_pa[3],
+      `VDC.lfb_data_sel, `VDC.lfb_dc_data_vld, `VDC.data);
+end
+
+// Cacheability and the lookup itself.  A beat that never hits the cache after
+// its line has been refilled means the refill did not install the line, or the
+// access is not being looked up at all.  +RVV_DBG28
+reg [15:0] dbg28_cnt;
+always @(posedge clk) begin
+  if (!`VSEQ.busy) dbg28_cnt <= 16'd0;
+  else if (dbg28_cnt != 16'hffff) dbg28_cnt <= dbg28_cnt + 16'd1;
+  if ($test$plusargs("RVV_DBG28") && `VSEQ.busy && dbg28_cnt < 16'd90)
+    $display("%0t C pa=%0h ca=%b dca=%b hit_raw=%b hit=%b miss=%b dcen=%b | agca=%b reqvld=%b vls=%b | wb=%b state=%0h",
+      $time, `VDC.dc_pa[15:0], `VDC.dc_ca, `VDC.ag_dc_ca, `VDC.dc_cache_hit_raw,
+      `VDC.dc_cache_hit, `VDC.dc_cache_miss, `VDC.cp0_lsu_dcache_en,
+      `VAG.ag_pipe_ca, `VDC.dc_req_vld, `VDC.dc_vls,
+      `VLFB.lfb_entry_wb_en, `VDC.dc_cur_state);
+end
+
 // Opt-in with +RVV_DBG.
 wire [18:0] dbg_v = {
   `SOC_TOP.x_axi_slave128.cur_state,

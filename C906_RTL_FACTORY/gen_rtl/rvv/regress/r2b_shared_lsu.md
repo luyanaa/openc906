@@ -1691,3 +1691,71 @@ separated, and every fix is a guess about which entry the DC happened to hit.
 The next step is therefore to name the entry in the probe (index, `ldbus`
 `LD_ADDR_3`, `create_pf`) and to tag deliveries by owner, rather than to keep
 adjusting the reply select.
+
+## Step 2aa -- the fill buffer's identity was the line, not the request (R2b passes)
+
+`RVV_R2b_PASS`, destination `12 23 34 45`, `sig` word `5a5a` -- with
+`rvv_mem_via_lsu = 1`.  Two defects in the fill buffer's entry explain every
+symptom the review attributed to the 128-bit reply split, and one of them also
+changes what the right fix is.
+
+### 1. A vector load "hit" every vector entry, whatever line it was for
+
+    assign dc_hit_lfb_vreg_x  = lfb_entry_vld & lfb_ld & lfb_vls & !lfb_pf;
+
+No address term at all.  Its siblings compare (`dc_hit_lfb_idx_x` compares the
+line index, `dc_hit_lfb_addr_x` compares `pa[21:6]`), so this one was almost
+certainly meant to as well: as written, a vector beat merges into whichever vector
+fill happens to be in flight and takes that line's data.  It now requires the same
+line index.
+
+This guard is not what makes `R2b` pass -- the run is identical with it removed --
+and that is recorded here rather than left implicit: it is the one vector hit
+signal that did not compare addresses, and merging into an unrelated line is a
+wrong-data path no current test reaches.
+
+### 2. The half came from the entry's creating address, but the walk's beats do
+###    not all want that half
+
+    lfb_entryx_ldbus[`LSU_LD_ADDR_3] = lfb_pa[3];
+
+The AXI response is one 128-bit beat holding both doublewords of the line, and
+`ldbus[LSU_LD_ADDR_3]` says which half this request gets -- taken from the address
+that *created* the entry.  A vector walk issues several beats against one line:
+the beat that created the entry wants its own half, and the next beat wants the
+other one, so it is served the creating beat's doubleword.  That is exactly what
+`+RVV_DBG27` shows:
+
+    create entry for pa=0x1000   (crtpa3=0)
+    delivery to the same beat    data=0000_0022_0000_0011   low half, correct
+    beat pa=0x1008 hits it       data=0000_0022_0000_0011   low half, WRONG
+
+The entry now carries the identity of the request it is serving: `lfb_dc_a3` is
+latched from the creating address and updated by whichever request merges into the
+entry afterwards, and the split uses that instead of `lfb_pa[3]`.  One register is
+enough because the DC serves one request at a time.
+
+### Why this is not LFB0
+
+The review proposed LFB0 -- wait for the refill, then re-access the cache, where
+`dc_pa[3]` picks the half -- and rejected selecting from the live `dc_pa[3]` in
+the reply path.  Both parts of that are right, but LFB0 cannot work in this
+configuration, and `+RVV_DBG28` says why:
+
+    pa=1000 ca=1 hit_raw=0 hit=0 miss=1 dcen=0
+
+`cp0_lsu_dcache_en` is 0, so `dc_cache_hit = dc_cache_hit_raw & cp0_lsu_dcache_en`
+is zero for every access: the DC never reads the cache, and the fill buffer is the
+only data source.  "Wait for the fill and re-read the cache" would wait forever.
+So the per-request half is a functional requirement here, not the LFB1
+performance step; LFB1's full form (several waiters per line, each with its own
+half and tag) is still what replaces this single register when the walk can have
+more than one request outstanding.
+
+`RVV_DBG27` also shows the duplicate create that made the wrong half visible in
+the first place: beat 0 is created at 12065000, its data is delivered at 12155000,
+entry 0 pops at 12165000, and the *same* access is created again at 12175000
+(`reqvld` pulses, `crtpa3=0`).  That replay is what puts an entry with the low
+half in the way of the high-half beat.  It is a separate defect (the DC re-executes
+a beat that has already been replied to) and it wants item 4.4's response identity
+to be fixed properly; the fix above makes the half independent of it.

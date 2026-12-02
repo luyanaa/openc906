@@ -507,7 +507,12 @@ assign dc_hit_lfb_addr_x  = (dc_xx_pa[21:6] == lfb_pa[21:6]) & lfb_entry_vld;
 assign dc_hit_lfb_so_x    = lfb_entry_vld & lfb_ld & lfb_so;
 assign dc_hit_lfb_preg_x  = lfb_entry_vld & lfb_ld & !lfb_vls & !lfb_pf &
                             (dc_xx_dest_preg[5:0] == lfb_dest_reg[5:0]);
-assign dc_hit_lfb_vreg_x  = lfb_entry_vld & lfb_ld & lfb_vls & !lfb_pf;
+// A vector load merges into an entry for *this line*.  Without the address
+// compare the hit is "some vector fill is in flight", which is a different
+// statement, and it made a beat take the data of an unrelated line.
+assign dc_hit_lfb_vreg_x  = lfb_entry_vld & lfb_ld & lfb_vls & !lfb_pf
+                            & (dc_xx_pa[`D_TAG_INDEX_WIDTH+6-1:6]
+                               == lfb_pa[`D_TAG_INDEX_WIDTH+6-1:6]);
 
 assign pfb_hit_lfb_idx_x  = (pfb_xx_pa[`D_TAG_INDEX_WIDTH+6-1:6] == lfb_pa[`D_TAG_INDEX_WIDTH+6-1:6]) & lfb_ca & lfb_entry_vld;
 
@@ -615,7 +620,7 @@ assign lfb_entryx_ldbus[`LSU_LD_WIDTH-1:0]
                           lfb_ptw,
                           lfb_size[1:0],
                           lfb_wb_en,
-                          lfb_pa[3],
+                          lfb_dc_a3,
                           lfb_sign_ext,
                           lfb_byte_vld[`LSU_BYTEW-1:0],
                           lfb_split,
@@ -623,6 +628,22 @@ assign lfb_entryx_ldbus[`LSU_LD_WIDTH-1:0]
                           lfb_vls,
                           lfb_fls,
                           lfb_dest_reg[5:0]};
+// Which doubleword of the line the request being served needs.  A 128-bit fill
+// response holds both halves and the split is per request, not per line: the
+// vector walk issues several beats against one line, and they do not all want
+// the same half.  Latched from the creating address, then from whichever request
+// merges into the entry -- one register, because the DC serves one at a time.
+reg lfb_dc_a3;
+always@(posedge lfb_dp_clk or negedge cpurst_b)
+begin
+  if (!cpurst_b)
+    lfb_dc_a3 <= 1'b0;
+  else if (lfb_create_en_gate_x | ifu_lsu_warm_up)
+    lfb_dc_a3 <= lfb_create_pa[3];
+  else if (dc_hit_lfb_vreg_x)
+    lfb_dc_a3 <= dc_xx_pa[3];
+end
+
 assign lfb_entryx_vldbus[VLD_WIDTH-1:0] 
                        = {lfb_vsplit_last,
                           lfb_vl_val[6:0],
