@@ -1592,3 +1592,198 @@ cycle after        seq_start = 0            one cycle wide
 `req_pend` is 1 for `vl <= vstart` as well: such an access still has to retire, and it retires from
 the captured fields with no beat.  With that, `run_unit.sh` is 45 passed, 0 failed, and
 `run_core_smoke.sh` is `RVV_R2_PASS` + `RVV_R3_PASS` with the switch at 0.
+
+## Step 2bu: the other two smokes never tested this path, and the switch-on program stops in the IDU's branch unit
+
+Step 2bs closed with two claims that this step takes back.  One of them was mine from an earlier
+round: the `tlb_miss` level that never falls in the tail of the switch-on run is not a stuck
+translation.
+
+### `RVV_R2` and `RVV_R3` drive the legacy simulation memory, not system memory
+
+The two programs do not touch `RTL_MEM`.  Their stimulus is placed in `RVV_MEM.mem[...]` and their
+results are read back from `RVV_MEM.mem[...]`:
+
+```verilog
+// smart_run/logical/tb/tb.v
+wire ... RVV_MEM = ... x_rvv_mem ...;      // the RVV unit's own memory model
+
+RVV_R2:  inputs  at RVV_MEM.mem[0x200]   outputs checked at RVV_MEM.mem[0x400]
+RVV_R3:  inputs  at RVV_MEM.mem[0x200]   results in  RVV_MEM.mem[0x400..]
+RVV_R2b: data    in RTL_MEM               checked in  RTL_MEM
+```
+
+`x_rvv_mem` is the simulation-only memory the vector unit addressed before this work.  With
+`rvv_mem_via_lsu = 1` the vector unit addresses the real cache hierarchy instead, so those two
+programs read a memory nobody writes and write a memory nobody checks.  `RVV_R2_FAIL out0=0 out1=0`
+and `RVV_R3_FAIL beat=0 got=0` are what that looks like -- not a regression, and not evidence that
+the switch cannot be turned on.
+
+| case | memory the program uses | meaningful with switch = 1 |
+| --- | --- | --- |
+| `RVV_R2`  | `RVV_MEM` (`x_rvv_mem`) | no |
+| `RVV_R3`  | `RVV_MEM` (`x_rvv_mem`) | no |
+| `RVV_R2b` | `RTL_MEM` (real system memory) | yes |
+
+So the sentence in Step 2bs -- "they are the reason the switch stays 0 in the tree" -- is struck.
+`run_core_smoke.sh` keeps running both at switch 0, where they are the regression that matters:
+
+```
+switch 0, /tmp/smoke_g5 and /tmp/smoke_g6:   RVV_R2_PASS   RVV_R3_PASS
+```
+
+### The tree's own `RVV_R2b` program: the vector side is right, the scalar side stops issuing
+
+`RVV_R2b/rvv_r2b.S` is not my two-access program.  It is the plain shape:
+
+```
+4 x sw (0x1000..)  ->  vle32.v (a0)  ->  vadd.vi  ->  vse32.v (0x2000)
+                   ->  lw t3,0(a1) / bne / lw t3,4(a1) / bne ...  ->  0x5a5a signature
+```
+
+With the switch on:
+
+```
+R2B src 1000: 11 22 33 44 | 00 00 00 00
+R2B dst 2000: 12 23 34 45          <- the vector store's data, correct, in system memory
+R2B dst 2010: 00 00 00 00
+R2B sig 3000: 0000 0000 0000 0000 vs=11
+[200000000] Assertion failed: RVV_R2B_FAIL scalar loads did not see the vector stores
+```
+
+The store's first doubleword is right, so the vector side of this program works (it is the same
+shape the acceptance program already passes).  What is left is the four scalar `lw`s behind it, and
+the run shows the core stops issuing long before it reaches them.
+
+### The `tlb_miss` in the tail is the idle level, not a failed translation
+
+`DBG70` (`P0`) shows the AG walking exactly the instructions the program contains and then going
+silent:
+
+| time | AG |
+| --- | --- |
+| 11.435 .. 11.825 us | `instvld=1 addr=1000 1004 1008 100c` -- the four scalar `sw`, `self=0` |
+| 14.285 us | `vsplit=1 addr=1000` -- the vector load's first beat |
+| 14.295 us | `vsplit=0 addr=1008` -- its second beat |
+| 16.655 .. 16.685 us | `vsplit=1 addr=2000`, then `vsplit=0 addr=2008` -- the vector store's two beats |
+| 16.775 us | `instvld=1 addr=2000 self=0` -- the first scalar `lw`, and it is *not* stalled |
+| 16.805 us .. 200 us | `instvld=0`, `self=1` -- idle for the rest of the run |
+
+`ag_pipe_tlb_miss = ag_pipe_mmu_req && !mmu_pa_vld`, and the MMU is asked to translate only on the
+cycles the AG presents an address (`lsu_mmu_va_vld = ag_pipe_dp_sel && ag_pipe_mmu_req`, and
+`mmu_xxu_pa_vld` is valid only while `xxu_mmu_va_vld` carries a lookup).  So the term is 1 in *any*
+cycle without a lookup -- it is 1 on the very first sampled cycle of every run, at address 0 -- and
+a tail that shows `tlbmiss=1` with `instvld=0` says the AG is idle, nothing more.  The earlier
+reading, "the DTLB cannot translate `0x2004` and never recovers", is withdrawn: the DTLB is not on
+the path of this failure.
+
+### The stall is the branch unit waiting for an operand
+
+`DBG71` (`P6`) names the term of the IDU's ex1 stall:
+
+```
+16475000 P6 bjug=0 lsug=1 istall=1 ...      <- the LSU's request buffer, briefly
+16485000 P6 bjug=0 lsug=0 istall=0 eufull=0 lsusel=1   <- the vector store dispatches
+16765000 P6 bjug=0 lsug=1 istall=1 ...
+16775000 P6 bjug=0 lsug=0 istall=0 lsusel=1  <- lw presented to the AG (addr 2000, P0 above)
+16785000 P6 bjug=0 lsug=0 istall=0 lsusel=0  <- AG empty
+16805000 P6 bjug=1 lsug=0 istall=1 | rbv=0 vsb=0 vacc=0 pop=0
+```
+
+and never changes again.  `ctrl_ex1_internal_stall` has exactly two sources:
+
+```verilog
+// aq_idu_id_ctrl.v:697
+assign ctrl_ex1_internal_stall = ex1_inst_vld && (iu_idu_bju_global_full || lsu_idu_global_full);
+
+// aq_lsu_ag.v:2032
+assign lsu_idu_global_full = ag_req_buffer_vld && !vsplit_busy;
+
+// aq_iu_bju.v:478
+assign iu_idu_bju_global_full = bju_entry_vld && !(bju_entry_src0_vld && bju_entry_src1_vld);
+```
+
+`lsug=0` and `rbv=0` together rule out the LSU half.  The stall is `iu_idu_bju_global_full = 1`:
+the branch unit holds an entry whose source operand never becomes valid.  There is exactly one
+instruction between the vector store and the first `bne` that has to produce an operand, and it is
+`lw t3, 0(a1)` -- so a scalar load is issued, never writes back, and everything behind it stops.
+This is a real finding and it is upstream of every beat/half/attribution question Steps 2bf..2br
+were about.
+
+### What the data cache says about that load
+
+`DBG72` (`P9`) traces the data cache's view.  Every access it accepts after the vector load is the
+vector one, `dc_vls = 1`, and from 166.75 us on its reply is held:
+
+| time | DC |
+| --- | --- |
+| 14.285 / 14.295 us | `dp=1 addr=1000 vls=1 miss=1` then `addr=1008` -- the vector load's two beats |
+| 14.315 / 16.405 us | `lfbidx=1 lfbdat=0/1 unc=1` -- the line is missing and a vector entry waits on it |
+| 16.475 / 16.525 us | `lfbidx=0 lfbidle=1` -- LFB empty again, the vector load's data came back |
+| 16.635 / 16.715 us | `vld=1 dp=1 addr=2000 vls=1` -- the vector store's first beat |
+| 16.675 us on | `rp=1 stbidx=1` -- reply held, and an **STB entry matches the address** |
+| 16.695 us on | `stbpart=1` -- and the STB's coverage of the address is only partial |
+| 16.805 us | `pc=05c addr=2004 rp=1 stbidx=1 stbpart=1` and it stays there to the end |
+
+Two facts are read off that table and nothing more:
+
+* the `dc_vls` register is loaded only when the cache takes a new access (`dc_vls <= ag_ptw_func[FVLS]`
+  under `ag_dc_create_vld`, `aq_lsu_dc.v:1499`), and it is still 1 at the end -- so **no scalar access
+  was ever accepted by the data cache**, even though the AG presented one at 16.775 us;
+* with the LFB idle and `resp` held, the standing reply blocker is an **STB entry that matches the
+  load address and covers it only partially** (`stb_dc_hit_idx` / `stb_dc_multi_or_part_hit`), i.e.
+  the store's bytes are still sitting in the store buffer, unfinished, in front of the load.
+
+Whether the cache is holding the vector store or has simply kept stale registers while idle is not
+decided by this table -- `dc_vls` is a register, so it says what the last accepted access was, not
+what the cache is doing now.  The probe that separates the two cases is `dc_inst_vld` / `dc_xx_idle`
+together with the retire PC of the last committed instruction, and that is the next run, not a
+conclusion of this step.
+
+### Two candidate defects that measurement rejected
+
+Both were believed to be suspects and neither survived a run:
+
+1. **The AG pop gate does not leak.**  `DBG67` shows `ag_req_buffer_vld` 1 -> 0, `vec_acc_vld` 0 and
+   `stall` 0 on the pop cycle (`P7`), so the vector ownership is released and the buffer is freed.
+2. **`vec_last_acked || vsplit_done` in `vlsu_vs_idle` makes no difference.**  The change was applied
+   and the same program produced the same pass result and the same cycle counts, so it was reverted
+   with `git checkout`; it stays only as a robustness candidate for the non-blocking work, where the
+   ack and the walk can be genuinely out of step.
+
+Neither of them is the stall, and neither of them is in the tree.
+
+### Where this leaves the switch
+
+The acceptance program from Step 2bs still passes:
+
+```
+~/rvv_tmp/r2/inst.pat    RVV_R2b_PASS    dst 2000 = 12 23 34 45   dst 2010 = 56 67 78 89
+                                          sig 3000 = 5a5a          VS = Dirty
+```
+
+so the switch-on data path is sound for the shape it was built and verified against -- two
+consecutive vector accesses, one load and one store, whose second beat must come back from the upper
+half of a 128-bit line.  The tree's own program adds a vector store followed by scalar loads that
+read what the store wrote, and it stops on the first of those.  Both statements are measured;
+neither one is a claim about the other, and the switch stays at 0 in the tree.
+
+### TODO, in the order the evidence now orders it
+
+1. **The scalar load whose data never comes back** (this step).  One probe run: `dc_inst_vld`,
+   `dc_xx_idle`, the retire PC, and the STB entry's state for the line -- to decide between "the
+   cache is still inside the vector store" and "the load was let go at the AG/DC handoff without
+   ever being executed".  The second case would be a lost access, which is worse than a stall and
+   would explain `bju_entry_src0_vld` never rising.
+2. **The store's three completion events** (`DATA_TAKEN` / `ACCEPTED` / `DRAINED`), because the STB
+   entry that blocks the load above is a store that was taken but not finished.  A vector store may
+   be allowed to retire before its data drains, but not to hold an entry that blocks the next load.
+3. **The trap path.**  The sequencer's `rvv_lsu_seq_trap` / `vl_upval` are still not in the
+   architectural exception path, and the old memory trap is interpreted as an illegal instruction.
+4. **`ag_xx_no_op` as an exact in-flight count for FENCE.**  `aq_lsu_top.v` still acks a fence from
+   `lfb/stb/vb/icc` idle alone, without the AG's or the DC's in-flight state.  Fixed-in-principle is
+   not verified, so it stays open until it is.
+5. **The cross-RF-beat alignment buffer** for `vstart`/base combinations whose memory beat and RF
+   beat have different boundaries.  The element fallback is the short-term answer.
+6. **The scalar FP regression proof** (`FLD/FSD/FLW/FSW` with the switch 0 and 1), since the AG's
+   ownership gate is written as `ag_func[11] | ag_func[10]` and bit 10 is also `FFLS`.

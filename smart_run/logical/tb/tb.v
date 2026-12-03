@@ -989,6 +989,120 @@ always @(posedge clk) begin
 end
 
 
+// Why a vector request-buffer entry that has finished its walk never pops:
+// every term of the pop condition, as it changes.  +RVV_DBG67
+wire [12:0] dbg67_sig = {`VAG.ag_req_buffer_vld, `VAG.ag_stall, `VAG.dc_ag_stall,
+                         `VAG.ag_self_stall, `VAG.dt_fsm_idle, `VAG.dt_cmplt_ready,
+                         `VAG.vec_acc_vld, `VAG.vec_last_acked, `VAG.vsplit_done,
+                         `VAG.vsplit_busy, `VAG.ag_pipe_last_inst, `VAG.vec_pop_ok,
+                         `VAG.ag_req_buffer_pop_vld};
+reg [12:0] dbg67_q;
+reg [15:0] dbg67_cnt;
+always @(posedge clk) begin
+  dbg67_q <= dbg67_sig;
+  if (dbg67_cnt != 16'hffff) dbg67_cnt <= dbg67_cnt + 16'd1;
+  if ($test$plusargs("RVV_DBG67") && (dbg67_sig != dbg67_q) && dbg67_cnt < 16'd30000)
+    $display("%0t P7 rbv=%b stall=%b dcst=%b self=%b | dtidle=%b dtcmpl=%b | vacc=%b lastack=%b done=%b vsb=%b lastinst=%b popok=%b pop=%b",
+      $time, `VAG.ag_req_buffer_vld, `VAG.ag_stall, `VAG.dc_ag_stall,
+      `VAG.ag_self_stall, `VAG.dt_fsm_idle, `VAG.dt_cmplt_ready,
+      `VAG.vec_acc_vld, `VAG.vec_last_acked, `VAG.vsplit_done, `VAG.vsplit_busy,
+      `VAG.ag_pipe_last_inst, `VAG.vec_pop_ok, `VAG.ag_req_buffer_pop_vld);
+end
+
+
+// The retirement side of a vector memory access: who is still busy and who is
+// waiting for whom, as it changes.  +RVV_DBG68
+wire [13:0] dbg68_sig = {`VCORE.rvv_mem_done, `VCORE.rvv_lsu_seq_done,
+                         `VCORE.rvv_mem_busy, `VCORE.rvv_unit_busy,
+                         `VCORE.rvv_rtu_cmplt, `VCORE.rvv_rtu_no_op,
+                         `VCTRL.rtu_idu_commit, `VCORE.idu_lsu_ex1_sel,
+                         `VCORE.idu_rvv_lsu_owns_ex1, `VCORE.lsu_idu_full,
+                         `VCORE.rvv_vec_score_ok, `VCTRL.ctrl_ex1_internal_stall,
+                         `VCTRL.ctrl_ex1_eu_full, `VCORE.rvv_rtu_expt_vld};
+reg [13:0] dbg68_q;
+reg [15:0] dbg68_cnt;
+always @(posedge clk) begin
+  dbg68_q <= dbg68_sig;
+  if (dbg68_cnt != 16'hffff) dbg68_cnt <= dbg68_cnt + 16'd1;
+  if ($test$plusargs("RVV_DBG68") && (dbg68_sig != dbg68_q) && dbg68_cnt < 16'd30000)
+    $display("%0t P8 done=%b seqdone=%b membusy=%b ubusy=%b cmplt=%b noop=%b | commit=%b lsusel=%b owns=%b lsufull=%b score=%b istall=%b eufull=%b expt=%b",
+      $time, `VCORE.rvv_mem_done, `VCORE.rvv_lsu_seq_done, `VCORE.rvv_mem_busy,
+      `VCORE.rvv_unit_busy, `VCORE.rvv_rtu_cmplt, `VCORE.rvv_rtu_no_op,
+      `VCTRL.rtu_idu_commit, `VCORE.idu_lsu_ex1_sel, `VCORE.idu_rvv_lsu_owns_ex1,
+      `VCORE.lsu_idu_full, `VCORE.rvv_vec_score_ok,
+      `VCTRL.ctrl_ex1_internal_stall, `VCTRL.ctrl_ex1_eu_full, `VCORE.rvv_rtu_expt_vld);
+end
+
+
+// Which term of the AG's own stall is holding the pipe: the five that make
+// ag_self_stall, as they change.  +RVV_DBG70
+wire [12:0] dbg70_sig = {`VAG.ag_pipe_tlb_miss, `VAG.mcic_ag_stall, `VAG.dt_stall,
+                         `VAG.vsplit_stall, `VAG.ag_dcache_grnt, `VAG.ag_pipe_ca,
+                         `VAG.target_ca_ff, `VAG.ag_pipe_inst_vld,
+                         `VAG.ag_pipe_addr[15:0], `VAG.ag_self_stall};
+reg [12:0] dbg70_q;
+reg [15:0] dbg70_cnt;
+always @(posedge clk) begin
+  dbg70_q <= dbg70_sig;
+  if (dbg70_cnt != 16'hffff) dbg70_cnt <= dbg70_cnt + 16'd1;
+  if ($test$plusargs("RVV_DBG70") && (dbg70_sig != dbg70_q) && dbg70_cnt < 16'd30000)
+    $display("%0t P0 tlbmiss=%b mcic=%b dt=%b vsplit=%b grnt=%b ca=%b cafe=%b | instvld=%b addr=%h self=%b",
+      $time, `VAG.ag_pipe_tlb_miss, `VAG.mcic_ag_stall, `VAG.dt_stall,
+      `VAG.vsplit_stall, `VAG.ag_dcache_grnt, `VAG.ag_pipe_ca,
+      `VAG.target_ca_ff, `VAG.ag_pipe_inst_vld, `VAG.ag_pipe_addr[15:0],
+      `VAG.ag_self_stall);
+end
+
+
+// The IDU's ex1 stall, term by term, plus the two wires that make its internal
+// half: a branch entry waiting for an operand, and the AG's request buffer.
+// +RVV_DBG71
+wire [9:0] dbg71_sig = {`VCORE.iu_idu_bju_global_full, `VCORE.lsu_idu_global_full,
+                         `VCTRL.ctrl_ex1_internal_stall, `VCTRL.ctrl_ex1_issue_stall,
+                         `VCTRL.ctrl_ex1_eu_full, `VCORE.idu_lsu_ex1_sel,
+                         `VAG.ag_req_buffer_vld, `VAG.vsplit_busy,
+                         `VAG.vec_acc_vld, `VAG.ag_req_buffer_pop_vld};
+reg [9:0] dbg71_q;
+reg [15:0] dbg71_cnt;
+always @(posedge clk) begin
+  dbg71_q <= dbg71_sig;
+  if (dbg71_cnt != 16'hffff) dbg71_cnt <= dbg71_cnt + 16'd1;
+  if ($test$plusargs("RVV_DBG71") && (dbg71_sig != dbg71_q) && dbg71_cnt < 16'd30000)
+    $display("%0t P6 bjug=%b lsug=%b istall=%b ist=%b eufull=%b lsusel=%b | rbv=%b vsb=%b vacc=%b pop=%b",
+      $time, `VCORE.iu_idu_bju_global_full, `VCORE.lsu_idu_global_full,
+      `VCTRL.ctrl_ex1_internal_stall, `VCTRL.ctrl_ex1_issue_stall,
+      `VCTRL.ctrl_ex1_eu_full, `VCORE.idu_lsu_ex1_sel,
+      `VAG.ag_req_buffer_vld, `VAG.vsplit_busy, `VAG.vec_acc_vld,
+      `VAG.ag_req_buffer_pop_vld);
+end
+
+
+// What the data cache is being asked for, and which term of dc_ld_reply is
+// holding the answer back.  +RVV_DBG72
+wire [42:0] dbg72_sig = {`VDC.ag_dc_inst_vld, `VDC.ag_dc_inst_vld_dp,
+                         `VDC.ag_dc_addr[15:0], `VDC.ag_dc_inst_pc[11:0],
+                         `VDC.dc_ld_reply, `VDC.dc_cache_hit, `VDC.dc_cache_miss,
+                         `VDC.dc_vls, `VDC.lfb_dc_full, `VDC.lfb_dc_hit_idx,
+                         `VDC.lfb_dc_hit_preg, `VDC.lfb_dc_data_vld,
+                         `VDC.lfb_dc_uncmplt_vreg, `VDC.stb_dc_hit_idx,
+                         `VDC.stb_dc_hit_not_ready, `VDC.stb_dc_multi_or_part_hit,
+                         `VLFB.lfb_xx_idle};
+reg [42:0] dbg72_q;
+reg [15:0] dbg72_cnt;
+always @(posedge clk) begin
+  dbg72_q <= dbg72_sig;
+  if (dbg72_cnt != 16'hffff) dbg72_cnt <= dbg72_cnt + 16'd1;
+  if ($test$plusargs("RVV_DBG72") && (dbg72_sig != dbg72_q) && dbg72_cnt < 16'd30000)
+    $display("%0t P9 vld=%b dp=%b addr=%h pc=%h rp=%b hit=%b miss=%b vls=%b | lfbfull=%b lfbidx=%b preg=%b lfbdat=%b unc=%b stbidx=%b stbntrdy=%b stbpart=%b lfbidle=%b",
+      $time, `VDC.ag_dc_inst_vld, `VDC.ag_dc_inst_vld_dp, `VDC.ag_dc_addr[15:0],
+      `VDC.ag_dc_inst_pc[11:0], `VDC.dc_ld_reply, `VDC.dc_cache_hit,
+      `VDC.dc_cache_miss, `VDC.dc_vls, `VDC.lfb_dc_full, `VDC.lfb_dc_hit_idx,
+      `VDC.lfb_dc_hit_preg, `VDC.lfb_dc_data_vld, `VDC.lfb_dc_uncmplt_vreg,
+      `VDC.stb_dc_hit_idx, `VDC.stb_dc_hit_not_ready,
+      `VDC.stb_dc_multi_or_part_hit, `VLFB.lfb_xx_idle);
+end
+
+
 // Opt-in with +RVV_DBG.
 wire [18:0] dbg_v = {
   `SOC_TOP.x_axi_slave128.cur_state,

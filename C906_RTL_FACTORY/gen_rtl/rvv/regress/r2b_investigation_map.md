@@ -99,3 +99,23 @@ Next, in order: (1) the two smokes with the switch on; (2) the trap path -- the 
 program was seen to re-execute from the top before this fix; (3) store phases
 (`DATA_TAKEN / ACCEPTED / DRAINED`), (4) `ag_xx_no_op` as an exact in-flight count for FENCE,
 (5) the cross-RF-beat alignment buffer, (6) the scalar FP regression proof.
+
+Status after Step 2bu (`r2b_beat_delivery.md`, same step number):
+
+* The two extra smokes are **not** switch-on evidence: `RVV_R2`/`RVV_R3` read and write
+  `RVV_MEM = x_rvv_mem`, the vector unit's old simulation memory.  At switch 1 they cannot pass and
+  their failure says nothing about this work.  The gate keeps running them at switch 0, where they
+  are green (`/tmp/smoke_g5`, `/tmp/smoke_g6`).
+* The tree's own `RVV_R2b` program at switch 1 gets the vector store right in memory and then stops
+  with **no scalar load ever issued**.  The stall is `iu_idu_bju_global_full` -- the branch unit
+  waiting for a load's operand -- and not the LSU (`ctrl_ex1_internal_stall`, `DBG71`).
+* The `ag_pipe_tlb_miss` that never falls in the tail is the *idle* level of a level that is 1 in
+  every cycle without a lookup.  The DTLB is not on this failure's path.
+* The data cache never accepts a scalar access after the vector store (`dc_vls` still 1 at the end)
+  and its standing reply blocker is an STB entry that covers the load address only partially.
+
+Next, in order: (1) decide whether the first scalar `lw` is held inside the cache or lost at the
+AG/DC handoff (probe `dc_inst_vld`/`dc_xx_idle` + retire PC); (2) the store's three completion events,
+because the STB entry that blocks that load is a store that was taken but never finished; (3) the
+trap path; (4) `ag_xx_no_op` as an exact in-flight count for FENCE; (5) the cross-RF-beat alignment
+buffer; (6) the scalar FP regression proof.
