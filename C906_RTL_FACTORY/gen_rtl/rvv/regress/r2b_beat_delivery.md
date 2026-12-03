@@ -379,3 +379,37 @@ What has not been printed yet is `ag_dc_addr` / `ag_pipe_addr` **in the cycle th
 created**, which is the value the DC actually takes.  That is the next probe, and it should
 be printed together with `ag_dc_bytes_vld` so the address and the lanes are seen as one
 pair.
+
+## Measurement (step 2aq): the beat's access is created correctly -- 0x1008, all lanes
+
+`+RVV_DBG40` prints every AG->DC create with `ag_dc_addr`, `ag_dc_bytes_vld`,
+`ag_pipe_addr` and the DC's `dc_pa`/`dc_bytes_vld`/`dc_inst_vld`.  The load walk:
+
+```
+12865000 C pa=1000 bv=ff |pipe=1000 | dcpa=101c dciv=1 vls=0   beat 0 created, 0x1000
+15095000 C pa=1008 bv=ff |pipe=1008 | dcpa=1000 dciv=0 vls=1   beat 1 presented, 0x1008
+15105000 C pa=1010 bv=ff |pipe=1010 | dcpa=1008 dciv=1 vls=1   DC takes 0x1008; the AG
+                                                               is already on the next
+                                                               instruction's 0x1010
+```
+
+So the second beat's access carries **0x1008 with all eight bytes enabled**, and the DC
+accepts exactly that (`dciv=1` in the cycle its `dc_pa` is 0x1008).  The whole AG side --
+request buffer, `vsplit` offsets, `hint_addr_low`, `ag_dc_addr` -- is therefore correct, and
+so is the `dc_pa` that reaches the cache and the LFB.
+
+That also settles the store side in the same run (`pa=2000`, then `pa=2008`, then the next
+instruction's `pa=2010`; `dciv` alternates because the AG's request is a level held until
+the DC takes it -- not a duplicated beat).
+
+Conclusion: the failure is entirely in the **DC -> LSU response path for a beat served from
+a line that is already in the cache or already in an LFB entry**, not in the address.  It
+agrees with the earlier finding that beat 1's delivered doubleword is the low half of line
+0x1000 (`11 22`), i.e. beat 0's data: the access is for 0x1008 and what comes back is
+0x1000's doubleword.
+
+Next: watch `dc_cache_hit`, `lfb_dc_hit_addr`, `lfb_dc_uncmplt_vreg`, `lfb_dc_data_vld`
+and the DC's data in the two cycles after 15105.  If `dc_cache_hit` is 1 the data comes from
+the cache array and the vector beat's mux/shift is the suspect; if it is 0 the beat is
+taking an LFB entry of the same 64-byte block and the half select by the entry's own
+address is the suspect (the latent bug recorded at `aq_lsu_lfb_entry.v:506`).
