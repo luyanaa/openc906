@@ -70,3 +70,32 @@ cd ~/rvv_tmp/r2 && ./Vtb +RVV_R2B_SMOKE +RVV_DBG<nn>
 
 Probes are all opt-in and change-triggered (never `$time` windows -- those silently printed
 nothing twice): 8, 10, 12-20, 22-28, 37-57.
+
+## Status after Step 2bs: R2b is closed
+
+`RVV_R2b_PASS` with `rvv_mem_via_lsu = 1`: `dst 2000 = 12 23 34 45`, `dst 2010 = 56 67 78 89`,
+`sig 3000 = 5a5a`, `VS = Dirty`.  Two fixes, now in the tree (`75164d7`):
+
+* the second consecutive access starts -- capture of the accept strobe in the sequencer, `ag_idle`
+  from the AG, the request-buffer entry created at the presentation cycle and popped only by
+  `vec_last_acked`, and the IDU-side `lsu_idu_full` covering `busy | pend`;
+* the reply carries the access's own doubleword -- `lfb_dc_data_vld` also requires the served
+  entry's saved address bit 3 to equal the DC's current `dc_xx_pa[3]`, gated to vector loads.
+
+The tree is still `rvv_mem_via_lsu = 1'b0`: with the switch on, `RVV_R2_SMOKE` and `RVV_R3_SMOKE`
+still fail (`out0 = 0`, `case 3 beat 0 = 0`).  Those two programs are the next work, and they are
+the only reason the switch is not on.
+
+Verified state:
+
+* `run_core_smoke.sh` (switch 0): `RVV_R2_PASS` + `RVV_R3_PASS`, `/tmp/smoke_g4`.
+* `run_unit.sh`: 45 passed, 0 failed, `/tmp/unit_g5` (the sequencer's own test now drives the
+  capture/fire protocol, `93604f0`).
+* `git diff --stat 9ba7cfa HEAD -- "*.v"` is no longer "tb only": the four RTL files of the two
+  fixes are in the tree on purpose now that the acceptance program passes.
+
+Next, in order: (1) the two smokes with the switch on; (2) the trap path -- the sequencer's
+`rvv_lsu_seq_trap`/`vl_upval` are still not in the architectural exception path and the acceptance
+program was seen to re-execute from the top before this fix; (3) store phases
+(`DATA_TAKEN / ACCEPTED / DRAINED`), (4) `ag_xx_no_op` as an exact in-flight count for FENCE,
+(5) the cross-RF-beat alignment buffer, (6) the scalar FP regression proof.
