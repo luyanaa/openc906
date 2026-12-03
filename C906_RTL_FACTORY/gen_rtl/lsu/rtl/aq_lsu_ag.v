@@ -123,6 +123,7 @@ module aq_lsu_ag(
   vlsu_vs_stall,
   vlsu_vs_start,
   vlsu_vstart,
+  vlsu_vs_idle,
   iu_lsu_ex1_cur_pc,
   lsu_idu_full,
   lsu_idu_global_full,
@@ -226,6 +227,7 @@ input           vlsu_vs_ack;
 input           vlsu_vs_stall;                 
 input           vlsu_vs_start;                 
 input   [6 :0]  vlsu_vstart;                   
+output          vlsu_vs_idle;                  
 input   [15:0]  iu_lsu_ex1_cur_pc;             
 input           mcic_ag_stall;                 
 input           mmu_lsu_access_fault;          
@@ -599,6 +601,7 @@ wire            vlsu_vs_ack;
 wire            vlsu_vs_stall;                 
 wire            vlsu_vs_start;                 
 wire    [6 :0]  vlsu_vstart;                   
+wire            vlsu_vs_idle;                  
 wire            vsplit_busy;                   
 wire            vsplit_done;                   
 wire    [7 :0]  vsplit_first_ele;              
@@ -870,7 +873,17 @@ assign ag_req_buffer_create_vld = ag_inst_vld
                                      && !unalign_cur_state 
                                   || ag_vsplit_start
                                      && !vsplit_finish_once
-                                     && !vsplit_on; 
+                                     && !ag_req_buffer_vld; // LOCAL EXPERIMENT
+// The third term used to be qualified by !vsplit_on (= !vsplit_busy), which is
+// the walk's own notion of being in flight -- and it is still high in the cycle
+// the *next* access's start pulse arrives, because the walker only falls back to
+// idle in the cycle after its last beat.  Measured with the sequencer's busy
+// holding the slot: the second vle32.v's start pulse landed in exactly that
+// cycle, the entry was never created, the beats were then run out of the dead
+// IDU slot and addressed at 0, the DC's load never came back, and the walk sat
+// in S_ELEM for ever.  What the term has to exclude is an entry that already
+// exists (the walk runs out of it, and it is popped after the last beat), which
+// is ag_req_buffer_vld itself. 
 
 assign ag_req_buffer_create_dp  = ag_dp_sel;
 
@@ -918,8 +931,18 @@ assign vec_pop_ok = !(vsplit_busy || vec_rb) || (ag_dc_inst_vld && vlsu_beat_req
 assign ag_req_buffer_pop_vld = ag_req_buffer_vld
                                && !ag_stall
                                && (dt_fsm_idle || dt_cmplt_ready) 
-                               && ag_pipe_last_inst
-                               && vec_pop_ok;
+                               && (vec_acc_vld ? vec_last_acked
+                                               : (ag_pipe_last_inst && vec_pop_ok)); // LOCAL EXPERIMENT
+// A vector entry is popped by one fact and one only: the walk's last element was
+// acknowledged (vec_last_acked).  Every other route to ag_pipe_last_inst is a
+// guess about timing -- vsplit_last is combinational off the walker's element
+// counter, ag_pipe_vls falls a cycle before the beat's create pulse, and for a
+// store the sequencer reads the VRF before it asks for the beat, so there are
+// whole cycles in which the entry exists and nothing is presenting it.  Popped
+// in one of those, the walk had no entry left: measured, the vse32.v's beats
+// were addressed from the dead IDU slot (addr 0, func 60420) and the store's
+// access sat in the DC stage waiting for data that never came.  The scalar path
+// does not have vec_acc_vld set, so it keeps the old condition unchanged.
 
 //for expt flush,should mask cmplt until flush
 always@(posedge ag_pipe_clk or negedge cpurst_b)
@@ -1648,6 +1671,20 @@ assign vsplit_no_op   = !vsplit_busy;
 //   vsplit_stall     throttles the pipe (ag_self_stall :1105-1113) while the
 //                    consumer cannot take another beat.
 assign vsplit_on      = vsplit_busy;
+// Nothing of a vector access is left in this pipe: the element sequencer is
+// idle AND the request-buffer entry its beats are addressed from is gone.  The
+// core's sequencer may only start a new walk on this, because vsplit ignores a
+// start pulse in the cycle its own busy is still high -- one cycle after the
+// last ack -- and that pulse is gone by then.  Measured: the second vle32.v's
+// start landed in exactly that cycle, its walk was never initialised,
+// vsplit_last stayed 0, and the walker had nothing to run the beats out of.
+// It is *not* "and no request-buffer entry": the access that is waiting to
+// start has one already (it is created at the cycle the IDU hands it over, so
+// that its address is the instruction's own), and asking for it to be gone
+// deadlocks against the pop gate that waits for the walk.  What has to be gone
+// is the *previous* access's, and that is exactly vec_last_acked: it latches at
+// the previous walk's last ack and clears when its entry is popped.
+assign vlsu_vs_idle = !vsplit_busy && !vec_last_acked;
 assign vsplit_stall   = vlsu_vs_stall;
 reg  vec_rb;
 always @(posedge ag_pipe_clk or negedge cpurst_b) begin
@@ -1669,6 +1706,14 @@ always @(posedge ag_pipe_clk or negedge cpurst_b) begin
     if (!cpurst_b)
         vec_acc_vld <= 1'b0;
     else if (vlsu_vs_start)
+        vec_acc_vld <= 1'b1;
+    // ... and it starts at the cycle the IDU hands the access over, which is a
+    // cycle (or more) before the sequencer can start the walk: a store has to
+    // read the VRF first, and the sequencer only fires when the pipe is free.
+    // Its request-buffer entry is created at that presentation cycle and must
+    // live until the walk's last beat is acknowledged, so the pop gate below
+    // needs the same window.
+    else if (ag_inst_vld && vlsu_owns_ex1)
         vec_acc_vld <= 1'b1;
     // ... and it ends when the walk has finished and its entry is gone, or on
     // flush, or as soon as a scalar instruction arrives in the IDU slot: that

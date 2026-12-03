@@ -243,6 +243,7 @@ module aq_lsu_top(
   vlsu_vs_ack,
   vlsu_vs_start,
   vlsu_vs_stall,
+  vlsu_vs_idle,
   vlsu_owns_ex1,
   vlsu_vstart,
   vlsu_xx_no_op
@@ -345,6 +346,7 @@ input   [7  :0]  vlsu_vl;
 input            vlsu_vs_ack;                 
 input            vlsu_vs_start;               
 input            vlsu_vs_stall;
+output           vlsu_vs_idle;                 
 input            vlsu_owns_ex1;              // the RVV bridge owns this EX1 slot               
 input   [6  :0]  vlsu_vstart;                 
 input            vlsu_xx_no_op;               
@@ -1143,6 +1145,7 @@ wire    [7  :0]  vlsu_vl;
 wire             vlsu_vs_ack;                 
 wire             vlsu_vs_start;               
 wire             vlsu_vs_stall;
+wire             vlsu_vs_idle;                 
 wire             vlsu_owns_ex1;               
 wire    [6  :0]  vlsu_vstart;                 
 wire             vlsu_xx_no_op;               
@@ -1255,6 +1258,7 @@ aq_lsu_ag  x_aq_lsu_ag (
   .vlsu_vs_ack                 (vlsu_vs_ack                ),
   .vlsu_vs_start               (vlsu_vs_start              ),
   .vlsu_vs_stall               (vlsu_vs_stall              ),
+  .vlsu_vs_idle                (vlsu_vs_idle               ),
   .vlsu_vstart                 (vlsu_vstart                ),
   .ifu_lsu_warm_up             (ifu_lsu_warm_up            ),
   .iu_lsu_ex1_cur_pc           (iu_lsu_ex1_cur_pc          ),

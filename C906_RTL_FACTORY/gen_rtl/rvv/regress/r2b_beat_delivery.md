@@ -1514,3 +1514,60 @@ The v1 patch in `patches/` stops at the start fix plus the tag filter (the file 
 `vlsu_vs_idle`, the capture in the sequencer and the pop gate are what took `dst 2000` from empty
 to `12 23 34 45`.
 
+
+## Step 2bs: R2b passes -- two fixes, and the half-select was the data defect
+
+`RVV_R2b_PASS`:
+
+```
+R2B src 1000: 11 22 33 44 | 00 00 00 00
+R2B dst 2000: 12 23 34 45
+R2B src 1010: 55 66 77 88
+R2B dst 2010: 56 67 78 89
+R2B sig 3000: 5a5a 0000 0000 0000 vs=11
+RVV_R2b_PASS
+```
+
+Two changes were needed, and both are in the tree now (`rvv_mem_via_lsu` stays 0, so nothing of
+this is on by default):
+
+1. **the second access starts** -- the sequencer captures the accept strobe and fires the walk when
+   the AG's vector pipe is idle (`vlsu_vs_idle`), the request-buffer entry is created at the
+   presentation cycle and popped only by `vec_last_acked`, and `lsu_idu_full` (IDU side only)
+   covers `rvv_lsu_seq_busy | rvv_lsu_seq_pend`.  Details in Step 2bq.
+2. **the reply is the access's own doubleword** -- `lfb_dc_data_vld` is now qualified by the half
+   the DC's access needs:
+
+```
+wire lfb_ld_half_match = !ldbus[`LSU_LD_VLS] ||
+                         (ldbus[`LSU_LD_ADDR_3] == dc_xx_pa[3]);
+assign lfb_dc_data_vld = rvalid & ldbus[`LSU_LD_WB_EN] & lfb_ld_half_match;
+```
+
+   The refill that returns belongs to the entry the bus response named, and `lfb_dc_data` picks its
+   half from that entry's *saved* address bit 3 -- which is only sound while the DC has one entry's
+   worth of access in its stage.  A vector walk re-created one beat's access while the previous
+   entry was still in the LFB, so a refill for 0x1008 came back while the stage held 0x1010 and
+   that stale half was handed over as 0x1010's data.  Measured, one doubleword behind per beat:
+
+```
+before:  17425000 D4 pa=1010 data=0000004400000033   (0x1008's)   dst 2010 = 34 45 56 67
+after :  19555000 S8 DELIV cnt=0 data=0000006600000055 (0x1010's)  dst 2010 = 56 67 78 89
+```
+
+The address is the only thing the half depends on, so an entry whose half is not the half the
+current access needs cannot be that access's reply.  The gate is conditioned on the *served entry*
+being a vector load (`ldbus[LSU_LD_VLS]`), so the scalar path keeps the old behaviour bit for bit.
+
+### What the switch-on configuration still is not
+
+With `rvv_mem_via_lsu = 1` the other two smokes do not pass, and they never did in this
+configuration:
+
+```
++RVV_R3_SMOKE  RVV_R3_FAIL beat=0 got=0 expected=0000_0003_ffff_fffe
++RVV_R2_SMOKE  RVV_R2_FAIL out0=0 out1=0
+```
+
+Both programs use vector memory instructions whose data did not have to be `56 67 78 89`-exact
+before; they are the next thing to look at, and they are the reason the switch stays 0 in the tree.

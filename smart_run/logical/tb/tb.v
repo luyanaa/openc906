@@ -944,6 +944,51 @@ always @(posedge clk) begin
 end
 
 
+// Every access the DC hands to DA, and the terms that decide whether it is
+// replayed: the vector load reply has no ack, so a replay shows up here as an
+// extra presentation.  +RVV_DBG63
+wire [39:0] dbg63_sig = {`VDC.da_inst_vld, `VDC.dc_da_data_vld, `VDC.dc_stage_vld,
+                         `VDC.lfb_dc_uncmplt_vreg, `VDC.dc_vls, `VDC.dc_ld_reply,
+                         `VDC.dc_vlsu_stage_tag, `VDC.dc_vlsu_beat_tag,
+                         `VDC.dc_pa[15:0]};
+reg [39:0] dbg63_q;
+reg [15:0] dbg63_cnt;
+always @(posedge clk) begin
+  dbg63_q <= dbg63_sig;
+  if (dbg63_cnt != 16'hffff) dbg63_cnt <= dbg63_cnt + 16'd1;
+  if ($test$plusargs("RVV_DBG63") && (dbg63_sig != dbg63_q) && dbg63_cnt < 16'd30000)
+    $display("%0t D3 davld=%b dcda=%b stage=%b uncvreg=%b vls=%b ldreply=%b | stag=%0d btag=%0d pa=%h",
+      $time, `VDC.da_inst_vld, `VDC.dc_da_data_vld, `VDC.dc_stage_vld,
+      `VDC.lfb_dc_uncmplt_vreg, `VDC.dc_vls, `VDC.dc_ld_reply,
+      `VDC.dc_vlsu_stage_tag, `VDC.dc_vlsu_beat_tag, `VDC.dc_pa[15:0]);
+end
+
+
+// What the DC hands to DA for a vector load, at the transfer itself: the raw
+// data, the aligned doubleword, the packed element layout, and the shift the
+// alignment used.  A vector load's data path is data -> data_align (rotate) ->
+// data_align_vls_ext (element packing) -> dc_da_data.  +RVV_DBG64
+reg [15:0] dbg64_cnt;
+always @(posedge clk) begin
+  if (dbg64_cnt != 16'hffff) dbg64_cnt <= dbg64_cnt + 16'd1;
+  if ($test$plusargs("RVV_DBG64") && dbg64_cnt < 16'd30000 &&
+      `VDC.dc_da_data_vld && `VDC.dc_da_vls)
+    $display("%0t D4 pa=%h data=%h align=%h dada=%h shift=%0d esz=%0d dsh=%0d stag=%0d btag=%0d",
+      $time, `VDC.dc_pa[15:0], `VDC.data, `VDC.data_align, `VDC.dc_da_data,
+      `VDC.data_shift, `VDC.element_size, `VDC.dc_vlsu_data_shift,
+      `VDC.dc_vlsu_stage_tag, `VDC.dc_vlsu_beat_tag);
+  // ... and where `data` came from: the byte-mask merge of a one-cycle-old copy
+  // of dc_data (mb_data), or the live bus.
+  if ($test$plusargs("RVV_DBG65") && dbg64_cnt < 16'd30000 &&
+      `VDC.dc_da_data_vld && `VDC.dc_da_vls)
+    $display("%0t D5 pa=%h dcbus=%h mb=%h mbmask=%b mbvld=%b sel=%b | split2=%b lfbsplit2=%b vfls=%b dshift=%0d rshift=%0d",
+      $time, `VDC.dc_pa[15:0], `VDC.dc_data, `VDC.mb_data, `VDC.mb_bytes_vld,
+      `VDC.mb_vld, `VDC.lfb_data_sel, `VDC.dc_split_second,
+      `VDC.lfb_dc_split_second, `VDC.vfls, `VDC.dc_data_shift,
+      `VDC.dc_rdata_shift);
+end
+
+
 // Opt-in with +RVV_DBG.
 wire [18:0] dbg_v = {
   `SOC_TOP.x_axi_slave128.cur_state,

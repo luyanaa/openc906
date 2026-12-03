@@ -43,6 +43,13 @@ module aq_rvv_lsu_seq(
     input             flush,
     // issue
     input             start,
+    // Nothing of the previous access is left in the AG's vector pipe.  The start
+    // above is one cycle wide and comes from the IDU's EX1 accept, so it cannot
+    // be retried: an access whose pulse arrives while the AG is still finishing
+    // the one before it would be silently dropped (measured: the second
+    // consecutive vle32.v).  So the access is captured here and the walk fires on
+    // this instead.
+    input             ag_idle,
     // The vector engine has no writeback in flight.  The RF port is shared, and
     // this access reads it from the LSU's EX1 slot, so nothing else orders the
     // read against the engine's writes (measured: vse32.v read v8[0] before
@@ -93,11 +100,20 @@ module aq_rvv_lsu_seq(
     output     [7:0]  st_bytes,
     input             st_ack,
     // status
+    output            req_pend,
     output reg        busy,
     output reg        done,
     output reg        trap,
     output     [7:0]  vl_upval
 );
+    // ---- the captured access --------------------------------------------
+    reg        pend_vld;
+    reg [4:0]  pend_vd;
+    reg        pend_store;
+    reg [1:0]  pend_sew;
+    reg [7:0]  pend_vl;
+    reg [6:0]  pend_vstart;
+    assign req_pend = pend_vld;
     localparam [2:0] S_IDLE = 3'd0, S_REQ = 3'd1, S_ELEM = 3'd2,
                      S_HOLD = 3'd3, S_NEXT = 3'd4, S_WAITENG = 3'd5;
 
@@ -141,10 +157,13 @@ module aq_rvv_lsu_seq(
     // cycle this pulse is high, so it has to be the cycle the access is
     // dispatched, not a cycle later: a cycle later the IDU has moved on and
     // every beat is addressed at 0.
-    assign seq_start  = start && (state == S_IDLE) && (vl > {1'b0, vstart});
+    // Capture on the accept strobe, fire when the AG is free.  One access at a
+    // time: the core also holds the IDU off while this is pending or running.
+    wire fire = pend_vld && (state == S_IDLE) && !busy && ag_idle;
+    assign seq_start  = fire && (pend_vl > {1'b0, pend_vstart});
 
-    assign seq_vl     = vl;
-    assign seq_vstart = vstart;
+    assign seq_vl     = pend_vl;
+    assign seq_vstart = pend_vstart;
     assign vl_upval   = ele;
 
     // ---- the beat handshake ----------------------------------------------
@@ -183,6 +202,9 @@ module aq_rvv_lsu_seq(
     reg  [7:0]  deliv_cnt;        // deliveries seen since the walk started
     reg         lsu_data_vld_q;   // the previous cycle's delivery level
     wire        beat_hit = beat_ok_r && (beat_idx_r == beat_no);
+    // The stage's tag is the tag this walk wrote into the access when it created
+    // it, so it names the beat the reply belongs to.
+    wire        trial_ok = !stage_busy || (stage_tag == beat_no);
 
     wire        rw_busy, rw_done, rw_ele_vld;
     wire [63:0] rw_ele_data;
@@ -219,6 +241,8 @@ module aq_rvv_lsu_seq(
         if (!cpurst_b) begin
             state <= S_IDLE; seq_ack <= 1'b0;
             busy <= 1'b0; done <= 1'b0; trap <= 1'b0;
+            pend_vld <= 1'b0; pend_vd <= 5'd0; pend_store <= 1'b0;
+            pend_sew <= 2'd0; pend_vl <= 8'd0; pend_vstart <= 7'd0;
             ele <= 8'd0; vl_r <= 8'd0;
             sew_r <= 2'd0; store_r <= 1'b0; vd_r <= 5'd0;
             pres_data <= 64'b0; data_seen <= 1'b0; beat_created <= 1'b0;
@@ -229,6 +253,7 @@ module aq_rvv_lsu_seq(
         else if (flush) begin
             state <= S_IDLE; seq_ack <= 1'b0;
             busy <= 1'b0; done <= 1'b0; trap <= 1'b0;
+            pend_vld <= 1'b0;
             data_seen <= 1'b0; beat_created <= 1'b0;
         end
         else begin
@@ -241,12 +266,28 @@ module aq_rvv_lsu_seq(
                 state    <= S_IDLE;
             end
             else begin
+                // the access's own fields, at the cycle the IDU is giving it to
+                // the LSU -- they name the instruction only then
+                if (start && !pend_vld && !busy && (state == S_IDLE)) begin
+                    pend_vld     <= 1'b1;
+                    pend_vd      <= vd;
+                    pend_store   <= store;
+                    pend_sew     <= sew;
+                    pend_vl      <= vl;
+                    pend_vstart  <= vstart;
+                end
                 lsu_data_vld_q <= lsu_data_vld;
                 // this beat's access exists from the cycle the stage is ours
                 if (stage_mine)
                     beat_created <= 1'b1;
                 // a delivery is a pulse, one per access, in order
-                if (lsu_data_vld && !lsu_data_vld_q) begin
+                // A delivery is only this walk's when the access it comes from is
+                // the one this beat created.  Order ("the Nth delivery is the Nth
+                // beat") was measured wrong: the second load's walk saw two
+                // replays of the *previous* access's last beat before its own
+                // reply, and counting them gave v9 the stale doubleword twice.
+                // trial_ok is the same question asked of the DC's own tag.
+                if (lsu_data_vld && !lsu_data_vld_q && trial_ok) begin
                     beat_data_r <= lsu_data;
                     beat_idx_r  <= deliv_cnt;
                     beat_ok_r   <= 1'b1;
@@ -255,13 +296,14 @@ module aq_rvv_lsu_seq(
                 case (state)
                 S_IDLE: begin
                     done <= 1'b0; trap <= 1'b0;
-                    if (start) begin
-                        sew_r    <= sew;
-                        store_r  <= store;
-                        vd_r     <= vd;
-                        vl_r     <= vl;
+                    if (fire) begin
+                        pend_vld <= 1'b0;
+                        sew_r    <= pend_sew;
+                        store_r  <= pend_store;
+                        vd_r     <= pend_vd;
+                        vl_r     <= pend_vl;
 
-                        ele      <= {1'b0, vstart};
+                        ele      <= {1'b0, pend_vstart};
                         beat_ok_r  <= 1'b0;
                         beat_no    <= 8'b0;
                         deliv_cnt  <= 8'b0;
@@ -269,7 +311,7 @@ module aq_rvv_lsu_seq(
                         beat_created <= 1'b0;
                         // vl <= vstart is a vector access with nothing to do: it
                         // retires without a beat and never touches memory
-                        if (vl > {1'b0, vstart}) begin
+                        if (pend_vl > {1'b0, pend_vstart}) begin
                             busy      <= 1'b1;
                             state     <= eng_idle ? S_REQ : S_WAITENG;
                         end

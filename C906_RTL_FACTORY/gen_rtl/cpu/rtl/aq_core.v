@@ -972,6 +972,20 @@ wire             lsu_hpcp_cache_write_miss;
 wire             lsu_hpcp_inst_store;             
 wire             lsu_hpcp_unalign_inst;           
 wire             lsu_idu_full;                    
+wire             lsu_idu_full_lsu;                // the LSU's own answer
+// LOCAL EXPERIMENT: the vector sequencer is a second client of the same slot.
+// It generates every beat of one access and cannot start a second one until the
+// walk is done, but the IDU's accept (idu_lsu_ex1_sel, aq_idu_id_ctrl.v:650) is
+// a one-cycle strobe qualified by lsu_idu_full -- and the LSU is empty at that
+// moment because the walk has nothing to do with the slot.  Measured: the second
+// consecutive vle32.v was selected for exactly one cycle while the first walk
+// was still running, the sequencer's req (which includes !busy) was therefore
+// false in that cycle, and no later cycle ever presented the access again.  Its
+// v9 kept the value it had.  A vector access must not be accepted while the
+// sequencer still owes beats, so the sequencer's busy stalls the slot the same
+// way occupancy does.
+assign lsu_idu_full = lsu_idu_full_lsu
+                      | (rvv_mem_via_lsu & (rvv_lsu_seq_busy | rvv_lsu_seq_pend));
 wire             lsu_idu_global_full;             
 wire    [63 :0]  lsu_iu_ex2_data;                 
 wire             lsu_iu_ex2_data_vld;             
@@ -1948,7 +1962,8 @@ aq_lsu_top  x_aq_lsu_top (
   .lsu_hpcp_cache_write_miss    (lsu_hpcp_cache_write_miss   ),
   .lsu_hpcp_inst_store          (lsu_hpcp_inst_store         ),
   .lsu_hpcp_unalign_inst        (lsu_hpcp_unalign_inst       ),
-  .lsu_idu_full                 (lsu_idu_full                ),
+  .vlsu_vs_idle                 (rvv_vs_idle                 ),
+  .lsu_idu_full                 (lsu_idu_full_lsu            ),
   .lsu_idu_global_full          (lsu_idu_global_full         ),
   .lsu_iu_ex2_data              (lsu_iu_ex2_data             ),
   .lsu_iu_ex2_data_vld          (lsu_iu_ex2_data_vld         ),
@@ -2542,6 +2557,8 @@ wire [7:0]           rvv_lsu_seq_vl;
 wire [6:0]           rvv_lsu_seq_vstart;
 wire                 rvv_lsu_seq_ack;
 wire                 rvv_lsu_seq_busy;
+wire                 rvv_lsu_seq_pend;
+wire                 rvv_vs_idle;
 wire                 rvv_lsu_seq_done;
 wire                 rvv_lsu_seq_trap;
 wire [7:0]           rvv_lsu_seq_vl_upval;
@@ -2850,7 +2867,12 @@ wire rvv_lsu_ex1_vec  = idu_lsu_ex1_sel && idu_lsu_ex1_func[11]
 // all (req=0 iss=0 ready=1 for 200us), because the wait has to be inside the
 // sequencer, which takes the instruction and then holds its first RF read until
 // the engine is idle (eng_idle).
-assign rvv_lsu_seq_req = rvv_lsu_ex1_vec && !rvv_lsu_seq_busy && rvv_vec_score_ok;
+// ... and it is a one-cycle strobe, so it must not also carry the "can start
+// now" condition: the sequencer captures it and starts the walk when the AG's
+// vector pipe is free (ag_idle).  Measured with the busy term here: the second
+// consecutive vle32.v's strobe arrived while the first walk was running and was
+// dropped, taking the access with it.
+assign rvv_lsu_seq_req = rvv_lsu_ex1_vec && rvv_vec_score_ok;
 // The direction is the vector instruction's own.  func[0] in this slot is the
 // last *scalar* instruction's store bit -- measured: vse32.v reached the
 // sequencer as a load, so no store data was ever presented and every element
@@ -2863,6 +2885,7 @@ aq_rvv_lsu_seq x_aq_rvv_lsu_seq (
     .cpurst_b             (cpurst_b            ),
     .flush                (rtu_yy_xx_flush     ),
     .start                (rvv_lsu_seq_req     ),
+    .ag_idle              (rvv_vs_idle         ),
     .eng_idle             (!rvv_unit_busy      ),
     .store                (rvv_lsu_seq_store   ),
     .sew                  (cp0_idu_vsew[1:0]   ),
@@ -2899,6 +2922,7 @@ aq_rvv_lsu_seq x_aq_rvv_lsu_seq (
     .st_reg               (rvv_seq_st_reg      ),
     .st_bytes             (rvv_seq_st_bytes    ),
     .st_ack               (rvv_seq_data_taken),
+    .req_pend             (rvv_lsu_seq_pend    ),
     .busy                 (rvv_lsu_seq_busy    ),
     .done                 (rvv_lsu_seq_done    ),
     .trap                 (rvv_lsu_seq_trap    ),
