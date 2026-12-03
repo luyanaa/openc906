@@ -231,3 +231,52 @@ completes when the RF write issues, and the slot is free one cycle later.
 
 Do not touch `aq_lsu_lfb.v` before 1..3 are in: the measured failure is a walk that asks
 for one beat out of four.
+
+## Correction (step 2am): the walk is right, and the beat ack is not the cause
+
+`+RVV_DBG38` prints one line per sequencer state change.  The load walk is **correct in
+every bookkeeping field**, and it really does two beats:
+
+```
+12865000 Q stt=1 ele=0 bn=0 n_b=2 vl_r=4 sew_r=2 perb=2 store=0 busy=1 vd=8   S_REQ
+12875000 Q stt=2 ele=0 bn=0 ...                                              S_ELEM, beat 0
+15075000 Q stt=4 ele=0 bn=0 ...                                              S_NEXT
+15085000 Q stt=1 ele=2 bn=1 ...                                              S_REQ, beat 1
+15095000 Q stt=2 ele=2 bn=1 ...                                              S_ELEM, beat 1
+17255000 Q stt=4 ele=2 bn=1 ...                                              S_NEXT
+17265000 Q stt=0 ele=4 bn=2 n_b=0 ... done=1 busy=0                          walk complete
+```
+
+So the earlier "one beat out of four" reading was wrong: `sew_r=2`, `perb=2`, `n_b=2`,
+`ele 0 -> 2 -> 4`, `beat_no 0 -> 1 -> 2`, `vl_r=4`.  The defect is downstream of the walk.
+
+Two things were then tried and measured, and neither is the cause:
+
+1. **The offset-install contract.**  `aq_lsu_ag.v` installs `ag_req_buffer_src1_data <=
+   vsplit_up_offset` and the vsplit advances `cons` on `beat_ack` (= the sequencer's ack),
+   so an ack that is wide, or two acks one cycle apart, installs base+8 and then base+16 --
+   and `pa=1010` does appear for 16 cycles after beat 1 is requested.  Adding an
+   edge-detected ack (`beat_ack && !ack_q`) in `aq_lsu_vsplit.v`, with a tb case that holds
+   the ack one extra cycle (negative control: old RTL 8528 errors, new RTL PASS), was
+   therefore built and run: **the two-access program fails byte-identically**
+   (`dst 2000 = 12 23 12 23`).  Reverted -- correct hardening, not this bug, and it does
+   not go into the tree without a measured effect.
+2. **The LFB half select.**  Beat 1's delivered doubleword was `11 22`, i.e. the low half
+   of line 0x1000, which is what `ldbus[LSU_LD_ADDR_3] = 0` produces.  That is only
+   consistent with the beat being presented at an address whose bit 3 is 0 (0x1000, or
+   0x1010) -- not with 0x1008.
+
+### So the open question is now exactly one
+
+What address does beat 1's access actually carry to the DC?  Next probe, no cap: print
+`VAG.ag_req_buffer_src0_data`, `VAG.ag_req_buffer_src1_data`, `VAG.vsplit_base_up`,
+`VAG.vsplit_offset_up`, `VAG.vsplit_up_offset`, `VDC.dc_pa` around the two beats
+(12860..17400).  Three outcomes and their meaning:
+
+- `src1 = 8`, `dc_pa = 0x1008` -> the address is right, and the wrong half comes from the
+  LFB entry that answers it (then LFB1: the response must select by the waiter's own
+  address, or the beat must not merge into the previous beat's entry).
+- `src1` is 8 but `dc_pa` is 0x1000 -> the AG presents the base and the offset does not
+  reach the address adder for the vector path.
+- `src1 = 16` -> the offset is installed twice and the edge-detected ack above is needed
+  after all (then it must also be shown to fix this program before it is committed).
