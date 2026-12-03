@@ -451,3 +451,41 @@ Next: print `lfb_dc_full`, `lfb_create_vld`, `lfb_create_ptr`, the entry valid b
 `dc_lfb_*` create side at 15105, which separates 1 from 2 directly.  If it is 1 the fix is
 back-pressure (a vector walk must not start a beat it cannot allocate for), not data
 selection.
+
+## Measurement (step 2as): the entry is allocated -- the DC just does not keep the access
+
+`+RVV_DBG42`, the LFB's own view around the create:
+
+```
+15105000 F pa=1008 full=0 crtv=1 crtp=1 pop=1 evld=00000000 busp=1 arv=00000000
+15115000 F pa=1010 full=0 crtv=0 crtp=2 pop=1 evld=00000010 busp=1 arv=00000000
+15135000 F pa=1010 full=0 crtv=0 crtp=2 pop=1 evld=00000010 busp=1 arv=00000010
+```
+
+So the beat's access **is** taken up: the LFB is not full, `lfb_create_vld` is high with
+`create_ptr=1`, and entry 1 becomes valid in the next cycle (`evld=00000010`), later issuing
+its own AR (`arv=00000010`).  "The LFB was full and the create was dropped" is excluded.
+
+What happens instead is the second mechanism: in the very next cycle the DC's stage holds the
+**next instruction's** 0x1010, which hits entry 1 through the 64-byte compare
+(`unv=1 ha=1`, 0x1010 and 0x1008 are in one 64-byte block).  The 0x1010 access then parks on
+the beat's entry for the whole fill, and when that fill completes the delivery is taken by
+whatever the stage holds.
+
+That is the defect in one sentence: **a vector beat's access is not held in the DC until its
+own fill completes**.  The vector stall exists (`lfb_dc_uncmplt_vreg`) and it does fire, but
+only for the *following* instruction's access -- the beat itself saw `unv=0` in the cycle it
+created its entry, so nothing kept it there, and the next access inherited both the entry and
+the response.
+
+### What the fix has to be
+
+- The DC must not accept a vector beat's access and then let the stage move on: after the
+  create, the same access has to stay in the stage (or the beat's response has to be matched
+  to the beat by identity) until its own entry completes.
+- The 64-byte hit compare makes this worse: an unrelated access in the same block claims the
+  entry (`aq_lsu_lfb_entry.v:506`, already recorded).  Both changes are needed, and the
+  second one alone was measured not to be enough, which is consistent with this picture:
+  with the compare at bit 3 the 0x1010 access would miss, but the beat's access would still
+  not be held, so the delivery would go to nobody and the walk would hang or take a later
+  response.
