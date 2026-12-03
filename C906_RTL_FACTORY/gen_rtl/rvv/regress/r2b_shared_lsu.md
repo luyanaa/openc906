@@ -2030,3 +2030,62 @@ precise, minimal form:
   round: `ag_dc_inst_vld_dp && (!(vec_acc_vld || vlsu_vs_start) || vlsu_beat_req)`.
 
 Both C and D are outside the tree; the RTL is at `9adabca`'s state.
+
+#### Step 2ag: the stray access has a name -- it is the IDU slot presenting a vector op
+
+`DBG32` (state, `beat_req`, `ag_pipe_dp_sel`, `ag_req_buffer_vld_rep2`, the entry's
+`src1_data`, `ag_pipe_addr`, `vsplit_offset_up/base_up/up_offset`, create, `dc_pa`)
+run with D's create gate answers where the stray access comes from, and it is not
+the sequencer at all:
+
+```
+17105000 P stt=2 bn=1 breq=0 | dp=0 rbv2=0 off=0 addr=0    | up=0 bup=0 upof=10 | cr=0 pa=1010
+17405000 P stt=5 bn=0 breq=0 | dp=1 rbv2=1 off=0 addr=2000 | up=0 bup=0 upof=8  | cr=0 pa=1010
+```
+
+* The beat address does not come from the entry at all in the failing cycles:
+  `rbv2=0`, the entry is not valid, and `ag_pipe_addr` is 0 (`addr=0`).  The
+  address the DC ends up with is `pa=0x1010` -- the *instruction's* address out of
+  the IDU slot.
+* `vsplit_up_offset` is already the right value (8 for the store walk at 0x2000, 10
+  for the load at 0x1000) and `vsplit_offset_up` is low in the whole window, so the
+  sequencer is not the one supplying the address: the AG's presentation mux is
+  falling back to the IDU slot.
+
+The mux is named in the file: `ag_pipe_dp_sel = ag_dp_sel || ag_req_buffer_vld`
+(:1063) and `ag_pipe_inst_vld = ag_inst_vld || ag_req_buffer_vld` (:1065).  When
+the replay entry is not valid but the IDU is issuing, the AG presents the IDU's
+slot -- and a vector load/store **is still issued into the LSU's EX1 slot**, so
+that presentation becomes a memory access for the instruction itself, at the
+instruction's own address, with `ag_pipe_vls = vsplit_busy = 0` (a scalar-looking
+access).  That is the stray: not a beat, and not the sequencer's.
+
+So the create gate cannot be the fix, and the experiments say why:
+
+| attempt | result |
+|---|---|
+| gate the create on `beat_req` (C, D) | the timer simply moved: the walk then takes the IDU-slot address instead of its own (`pa=0x1010` for what should be `0x1008`), because with the create waiting, `rbv2` falls and `ag_pipe_dp_sel` is left standing on `ag_dp_sel` |
+
+The fix belongs one level up, and there are two equivalent places to put it:
+
+* the IDU should not issue a vector load/store into the LSU's EX1 slot at all -- the
+  sequencer dispatches those accesses (`rvv_mem_issue`, aq_core.v:2546) and the AG
+  only ever needs the replay entry for them; or
+* the AG should not present the IDU slot for a vector op, which it can tell from the
+  instruction's own func (`ag_pipe_func[FVLS] | ag_pipe_func[FFLS]`), i.e.
+
+  ```
+  wire idu_vls_present = ag_dp_sel && (ag_pipe_func[FVLS] | ag_pipe_func[FFLS]);
+  assign ag_dc_inst_vld_dp = ag_pipe_dp_sel && !vsplit_no_inst
+                           && (!(vec_acc_vld || vlsu_vs_start || idu_vls_present)
+                               || vlsu_beat_req);
+  ```
+
+  with `vec_acc_vld` as in Step 2af, and the first beat then addressed from
+  `vsplit_start_off` (which the AG already computes for `ag_pipe_vls &&
+  vsplit_first_beat`) rather than from the IDU slot.
+
+The second is the smaller change and does not touch the IDU, but it is only correct
+if the first beat's address really can come from `vsplit_start_off` in that cycle --
+that is the thing to verify first, and it is why this is written down rather than
+committed.
