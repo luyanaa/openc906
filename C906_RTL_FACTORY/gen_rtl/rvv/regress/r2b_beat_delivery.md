@@ -1172,3 +1172,35 @@ beat see the same latch, which means the beat create must not depend on `vec_rb`
 having settled, but on "this beat belongs to the walk in progress" -- a tag, not a level.
 
 Reverted again; tree unchanged, switch off.
+
+## Step 2bk: with the base owned by the walk, the LOAD is now correct and the store is one access ahead
+
+Seventh configuration, on the uncommitted back-pressure scaffold:
+
+* `vs_base_r` latched on the first cycle the slot owns a vector access
+  (`vlsu_vs_start && !vec_acc_vld`), from the slot's `ag_src0_data`;
+* `ag_pipe_src0_data = vec_acc_vld ? vs_base_r : (entry / slot)`, so **every** beat of a walk,
+  including the first, takes the walk's own base.
+
+```
+R2B dst 2000: 00 00 00 00
+R2B dst 2010: 12 23 34 45
+R2B sig 3000: 0000 0000 0222 0000
+```
+
+`12 23 34 45` is `(11 22 33 44) + 1`, so **v8 now holds the correct first group** -- both of its
+load beats read their own addresses (0x1000 and 0x1008) and the earlier `11 22 77 88` is gone.
+The load path is fixed by these two changes.
+
+What is left is the store: `vse32 v8, (a1 = 0x2000)` writes its 16 bytes at **0x2010**, i.e. the
+next access's base, so the store's latch is one access ahead of the access it belongs to (and
+the second store then writes nothing).  Both the create-cycle condition and the
+`!vec_acc_vld` qualification are already in place, so the slot's `ag_src0_data` on the cycle
+the store owns the slot is itself the following instruction's -- which means the base has to be
+taken from the moment the request-buffer entry is written, not from the slot a cycle later.
+
+Next experiment: latch `vs_base_r` from `ag_req_buffer_src0_data` on the cycle after the entry
+is created (`ag_req_buffer_create_vld && ag_vsplit_start`), where the entry is guaranteed to
+hold the access that created it.
+
+Reverted again; tree unchanged, switch off.
