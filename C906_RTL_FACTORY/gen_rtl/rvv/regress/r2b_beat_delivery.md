@@ -815,3 +815,36 @@ Next step: `start` for the second load.  Either the core never pulses it, or the
 still `busy` with the first walk because of the third delivery, and the pulse is lost.  The
 distinguishing probe is `seq_start`/`seq_ack`/`busy` at the sequencer's own port, printed for
 every cycle of the second load's dispatch window rather than only on change.
+
+## Step 2bb: only three accesses ever reach the LSU slot, and the second load is not one
+
+`+RVV_DBG52` prints the whole start qualification of a vector access whenever any part of it
+changes (`idu_lsu_ex1_sel`, `idu_rvv_lsu_owns_ex1`, `rvv_vec_score_ok`, `rvv_lsu_seq_busy`,
+`rvv_lsu_seq_req`, `rvv_mem_inst`, the EX1 opcode, the sequencer state and its `vd`).  Over
+the whole program there are exactly **three** cycles with `req=1`:
+
+```
+12855000 sel=1 owns=1 score=1 busy=0 req=1 meminst=1 op=07            <- vle32.v v8
+17395000 sel=1 owns=1 score=1 busy=0 req=1 meminst=1 op=27 st=0 vd=8  <- vse32.v v8
+17855000 sel=1 owns=1 score=1 busy=0 req=1 meminst=1 op=27 st=0 vd=8  <- vse32.v v9
+```
+
+`op` is `rvv_idu_ex1_inst[6:0]`: 0x07 is the vector load opcode, 0x27 the vector store one.
+Three pulses for four vector memory instructions.  The program's second load
+(`vle32.v v9, (a3)`, opcode 0x07) never appears in the LSU's EX1 slot at all: between the
+first load's walk ending (17335000) and the first store's start (17395000) the slot shows
+`sel=0 owns=0 req=0 meminst=0` in every printed line, i.e. nothing was offered.
+
+So the second `vle32.v` is not "started too late" and not "lost to a busy sequencer": it is
+never presented to the LSU.  Whatever drops it happens at or before the IDU's vector-memory
+dispatch, and the RTU still retires it -- the program walks on to the two adds and the two
+stores, and `vs` ends Dirty.
+
+Note also that the two store walks report `vd=8` for both, the second one included (the
+sequencer's `vd_r` only becomes 9 after the walk has been started), so the direction and
+register reported at start are the previous access's until the sequencer latches them.
+
+Next step: print every cycle with `sel=1` (not change-triggered) together with the opcode and
+`vd`/`rs1`, for the whole run, to see whether an `op=07` for the second load ever reaches the
+slot and is simply not qualified -- or whether it never arrives, which would put the bug in
+the IDU's dispatch of two consecutive vector loads.

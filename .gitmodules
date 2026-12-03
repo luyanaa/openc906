@@ -1,3 +1,6 @@
 [submodule "deps/riscv-vector-tests"]
 	path = deps/riscv-vector-tests
 	url = https://github.com/chipsalliance/riscv-vector-tests
+[submodule "deps/riscv-dv"]
+	path = deps/riscv-dv
+	url = https://github.com/chipsalliance/riscv-dv.git

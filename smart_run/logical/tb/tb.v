@@ -739,6 +739,34 @@ always @(posedge clk) begin
       `VSEQ.data_seen);
 end
 
+// Why the second vector load never starts: print the whole start qualification
+// every cycle of the window, not on change.  +RVV_DBG51
+always @(posedge clk) begin
+  if ($test$plusargs("RVV_DBG51") && $time >= 17250000 && $time <= 17620000)
+    $display("%0t X sel=%b f11=%b owns=%b score=%b busy=%b req=%b | ex1inst=%h | st=%0d ele=%0d vd=%0d",
+      $time, `VCORE.idu_lsu_ex1_sel, `VCORE.idu_lsu_ex1_func[11],
+      `VCORE.idu_rvv_lsu_owns_ex1, `VCORE.rvv_vec_score_ok,
+      `VCORE.rvv_lsu_seq_busy, `VCORE.rvv_lsu_seq_req,
+      `VCORE.rvv_idu_ex1_inst, `VSEQ.state, `VSEQ.ele, `VSEQ.vd_r);
+end
+
+// Same question as +RVV_DBG51 but change-triggered, which is the pattern that has
+// worked: the start qualification of every vector access, as it changes.  +RVV_DBG52
+wire [30:0] dbg52_sig = {`VCORE.idu_lsu_ex1_sel, `VCORE.idu_rvv_lsu_owns_ex1,
+                         `VCORE.rvv_vec_score_ok, `VCORE.rvv_lsu_seq_busy,
+                         `VCORE.rvv_lsu_seq_req, `VCORE.rvv_mem_inst,
+                         `VCORE.rvv_idu_ex1_inst[6:0], `VSEQ.state,
+                         `VSEQ.vd_r};
+reg [30:0] dbg52_q;
+always @(posedge clk) begin
+  dbg52_q <= dbg52_sig;
+  if ($test$plusargs("RVV_DBG52") && (dbg52_sig != dbg52_q))
+    $display("%0t W2 sel=%b owns=%b score=%b busy=%b req=%b meminst=%b op=%h st=%0d vd=%0d",
+      $time, `VCORE.idu_lsu_ex1_sel, `VCORE.idu_rvv_lsu_owns_ex1,
+      `VCORE.rvv_vec_score_ok, `VCORE.rvv_lsu_seq_busy, `VCORE.rvv_lsu_seq_req,
+      `VCORE.rvv_mem_inst, `VCORE.rvv_idu_ex1_inst[6:0], `VSEQ.state, `VSEQ.vd_r);
+end
+
 // Opt-in with +RVV_DBG.
 wire [18:0] dbg_v = {
   `SOC_TOP.x_axi_slave128.cur_state,
