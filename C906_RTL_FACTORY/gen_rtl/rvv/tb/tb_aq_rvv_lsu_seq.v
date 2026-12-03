@@ -45,7 +45,10 @@ module tb_aq_rvv_lsu_seq;
     wire busy, done, trap;
     wire [7:0] vl_upval;
     wire beat_req, beat_store;
-    reg  beat_disp, stage_busy;
+    wire [7:0] beat_tag;
+    reg  create_pulse, stage_busy;
+    reg  [7:0] stage_tag;
+    reg  beat_create_q;
 
     integer errors, checks;
     integer n_ack, n_st, n_rd, n_ele, expect_ele, exp_beats, guard, n_req;
@@ -61,7 +64,9 @@ module tb_aq_rvv_lsu_seq;
         .seq_start (seq_start), .seq_vl (seq_vl), .seq_vstart (seq_vstart),
         .seq_ack (seq_ack),
         .beat_req (beat_req), .beat_store (beat_store),
-        .beat_disp (beat_disp), .stage_busy (stage_busy),
+        .beat_tag (beat_tag), .stage_tag (stage_tag),
+        .beat_create (beat_create_q),
+        .stage_busy (stage_busy),
         .lsu_data (lsu_data),
         .lsu_bytes_vld (lsu_bytes_vld), .lsu_data_vld (lsu_data_vld),
         .lsu_expt_vld (lsu_expt_vld),
@@ -99,14 +104,16 @@ module tb_aq_rvv_lsu_seq;
     assign st_ack = take;
 
     always @(posedge clk) begin
-        beat_disp <= 1'b0;
+        create_pulse <= 1'b0;
         if (!rst_b) begin
             stage_busy <= 1'b0; stage_cnt <= 2'd0; take_q <= 1'b0;
         end
         else begin
             if (beat_req && !stage_busy) begin
-                beat_disp  <= 1'b1;
-                stage_busy <= 1'b1;
+                create_pulse <= 1'b1;
+                stage_busy   <= 1'b1;
+                // the access now in the stage is the beat that asked for it
+                stage_tag    <= beat_tag;
                 stage_cnt  <= 2'd2;
             end
             else if (stage_busy) begin
@@ -129,13 +136,14 @@ module tb_aq_rvv_lsu_seq;
             create_d1 <= 1'b0; create_d2 <= 1'b0;
         end
         else begin
-            create_d1 <= beat_disp;
+            create_d1 <= create_pulse;
             create_d2 <= create_d1;
         end
     end
     assign lsu_data_vld = create_d2;
 
     always @(posedge clk) begin
+        beat_create_q <= create_pulse;
         st_vld_d <= st_vld;
         beat_req_d <= beat_req;
         if (beat_req && !beat_req_d) n_req = n_req + 1;
@@ -198,7 +206,8 @@ module tb_aq_rvv_lsu_seq;
             lsu_data = 64'hAAAA_5555_0f0f_f0f0; lsu_bytes_vld = 8'hff;
             lsu_expt_vld = 1'b0;
             st_vld_d = 1'b0; rd_en_d = 1'b0; beat_req_d = 1'b0;
-            stage_busy = 1'b0; stage_cnt = 2'd0; take_q = 1'b0; beat_disp = 1'b0;
+            stage_busy = 1'b0; stage_cnt = 2'd0; take_q = 1'b0; create_pulse = 1'b0;
+            stage_tag = 8'hff;
             @(negedge clk); start = 1'b1;
             // The AG captures the instruction into its replay buffer on the cycle
             // seq_start is high, and every later beat is addressed out of that
@@ -295,7 +304,7 @@ module tb_aq_rvv_lsu_seq;
         lsu_data = 0; lsu_bytes_vld = 8'hff; lsu_expt_vld = 0;
         create_d1 = 0; create_d2 = 0;
         st_vld_d = 0; rd_en_d = 0; n_req = 0; beat_req_d = 0;
-        stage_busy = 0; stage_cnt = 0; take_q = 0; beat_disp = 0;
+        stage_busy = 0; stage_cnt = 0; take_q = 0; create_pulse = 0; stage_tag = 8'hff;
         repeat (3) @(negedge clk);
         rst_b = 1;
         repeat (2) @(negedge clk);

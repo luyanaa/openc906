@@ -198,7 +198,9 @@ module aq_lsu_top(
   lsu_vlsu_st_offset,
   lsu_vlsu_st_sew,
   lsu_vlsu_st_size,
-  lsu_vlsu_beat_disp,
+  vlsu_beat_tag,
+  vlsu_stage_tag,
+  vlsu_beat_create,
   lsu_vlsu_wdata_take,
   lsu_vlsu_stage_busy,
   lsu_vlsu_vl_update,
@@ -466,7 +468,9 @@ output           lsu_vlsu_st_expt;
 output  [3  :0]  lsu_vlsu_st_offset;          
 output  [1  :0]  lsu_vlsu_st_sew;             
 output  [1  :0]  lsu_vlsu_st_size;            
-output           lsu_vlsu_beat_disp;          
+input   [7  :0]  vlsu_beat_tag;              // this beat's identity
+output  [7  :0]  vlsu_stage_tag;             // identity of the access in the stage
+output           vlsu_beat_create;           // an access is being created this cycle
 output           lsu_vlsu_wdata_take;         
 output           lsu_vlsu_stage_busy;         
 output           lsu_vlsu_vl_update;          
@@ -678,7 +682,8 @@ wire    [3  :0]  dc_stb_hit_way;
 wire             dc_stb_lock;                 
 wire    [39 :0]  dc_stb_pa;                   
 wire    [1  :0]  dc_stb_priv_mode;            
-wire             dc_ag_create_vld;             
+wire    [7  :0]  dc_vlsu_stage_tag;
+wire             dc_vlsu_beat_create;
 wire             dc_vlsu_wdata_take;           
 wire             dc_stage_busy;                
 wire             dc_stb_req;                  
@@ -980,8 +985,8 @@ wire             lsu_vlsu_st_expt;
 wire    [3  :0]  lsu_vlsu_st_offset;          
 wire    [1  :0]  lsu_vlsu_st_sew;             
 wire    [1  :0]  lsu_vlsu_st_size;            
-wire             lsu_vlsu_beat_disp;          
-assign lsu_vlsu_beat_disp  = dc_ag_create_vld;
+assign vlsu_stage_tag      = dc_vlsu_stage_tag;
+assign vlsu_beat_create    = dc_vlsu_beat_create;
 assign lsu_vlsu_wdata_take = dc_vlsu_wdata_take;
 assign lsu_vlsu_stage_busy = dc_stage_busy;
 wire             lsu_vlsu_wdata_take;         
@@ -1435,7 +1440,9 @@ aq_lsu_dc  x_aq_lsu_dc (
   .dc_stb_lock                 (dc_stb_lock                ),
   .dc_stb_pa                   (dc_stb_pa                  ),
   .dc_stb_priv_mode            (dc_stb_priv_mode           ),
-  .dc_ag_create_vld            (dc_ag_create_vld           ),
+  .dc_vlsu_beat_tag            (vlsu_beat_tag              ),
+  .dc_vlsu_stage_tag           (dc_vlsu_stage_tag          ),
+  .dc_vlsu_beat_create         (dc_vlsu_beat_create        ),
   .dc_vlsu_wdata_take          (dc_vlsu_wdata_take         ),
   .dc_stage_busy               (dc_stage_busy              ),
   .dc_stb_req                  (dc_stb_req                 ),

@@ -417,8 +417,8 @@ always @(posedge clk) begin
   if (!`VSEQ.busy) dbg10_cnt <= 8'd0;
   else if (dbg10_cnt != 8'hff) dbg10_cnt <= dbg10_cnt + 8'd1;
   if ($test$plusargs("RVV_DBG10") && $time >= 18630 && $time <= 19000)
-    $display("%0t W st=%0h ele=%0h ds=%b dsn=%b pv=%b sacc=%b breq=%b | stagev=%b wdv=%b cr=%b | rwb=%b rwd=%b rden=%b evld=%b",
-      $time, `VSEQ.state, `VSEQ.ele, `VSEQ.disp_seen, `VSEQ.data_seen,
+    $display("%0t W st=%0h ele=%0h bcr=%b dsn=%b pv=%b sacc=%b breq=%b | stagev=%b wdv=%b cr=%b | rwb=%b rwd=%b rden=%b evld=%b",
+      $time, `VSEQ.state, `VSEQ.ele, `VSEQ.beat_created, `VSEQ.data_seen,
       `VSEQ.st_vld, `VSEQ.seq_ack, `VSEQ.beat_req,
       `VDC.dc_stage_vld, `VDC.dc_wdata_vld, `VDC.ag_dc_create_vld,
       `VSEQ.u_rw.busy, `VSEQ.u_rw.done, `VSEQ.rd_en, `VSEQ.rw_ele_vld);
@@ -514,9 +514,9 @@ always @(posedge clk) begin
   if (!`VSEQ.busy) dbg22_cnt <= 16'd0;
   else if (dbg22_cnt != 16'hffff) dbg22_cnt <= dbg22_cnt + 16'd1;
   if ($test$plusargs("RVV_DBG22") && `VSEQ.busy && dbg22_cnt < 16'd220)
-    $display("%0t A stt=%0h rw=%0h ele=%0h bn=%0h ds=%b dsn=%b ok=%b bi=%0h dcn=%0h hit=%b | breq=%b ack=%b stall=%b | addr=%0h asz=%0h | pa=%0h bv=%0h sv=%b cr=%b | lv=%b lbv=%0h ld=%h expt=%b stageb=%b",
+    $display("%0t A stt=%0h rw=%0h ele=%0h bn=%0h bcr=%b dsn=%b ok=%b bi=%0h dcn=%0h hit=%b | breq=%b ack=%b stall=%b | addr=%0h asz=%0h | pa=%0h bv=%0h sv=%b cr=%b | lv=%b lbv=%0h ld=%h expt=%b stageb=%b",
       $time, `VSEQ.state, `VSEQ.u_rw.state, `VSEQ.ele, `VSEQ.beat_no,
-      `VSEQ.disp_seen, `VSEQ.data_seen, `VSEQ.beat_ok_r, `VSEQ.beat_idx_r,
+      `VSEQ.beat_created, `VSEQ.data_seen, `VSEQ.beat_ok_r, `VSEQ.beat_idx_r,
       `VSEQ.deliv_cnt, `VSEQ.beat_hit,
       `VSEQ.beat_req, `VSEQ.seq_ack, `VSEQ.lsu_stall,
       `VAG.ag_addr[15:0], `VAG.vsplit_access_size,

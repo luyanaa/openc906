@@ -161,7 +161,9 @@ module aq_lsu_dc(
   dc_stb_lock,
   dc_stb_pa,
   dc_stb_priv_mode,
-  dc_ag_create_vld,
+  dc_vlsu_beat_tag,
+  dc_vlsu_stage_tag,
+  dc_vlsu_beat_create,
   dc_vlsu_wdata_take,
   dc_stage_busy,
   dc_stb_req,
@@ -536,7 +538,9 @@ output  [3  :0]  dc_stb_hit_way;
 output           dc_stb_lock;                
 output  [39 :0]  dc_stb_pa;                  
 output  [1  :0]  dc_stb_priv_mode;           
-output           dc_ag_create_vld;            
+input   [7  :0]  dc_vlsu_beat_tag;
+output  [7  :0]  dc_vlsu_stage_tag;
+output           dc_vlsu_beat_create;
 output           dc_vlsu_wdata_take;          
 output           dc_stage_busy;               
 output           dc_stb_req;                 
@@ -958,7 +962,8 @@ wire    [3  :0]  dc_stb_hit_way;
 wire             dc_stb_lock;                
 wire    [39 :0]  dc_stb_pa;                  
 wire    [1  :0]  dc_stb_priv_mode;           
-wire             dc_ag_create_vld;            
+reg     [7  :0]  dc_stage_tag;
+reg              dc_beat_create_q;
 wire             dc_vlsu_wdata_take;          
 wire             dc_stage_busy;               
 wire             dc_stb_req;                 
@@ -1447,10 +1452,13 @@ parameter FVLS   = 11;
 
 assign ag_dc_create_vld = dc_stage_pipedown & ag_ptw_vld_dp;
 
-// The three things the vector sequencer needs from this block.
+// The two things the vector sequencer needs from this block.
 //
-// dc_ag_create_vld  an access is being created this cycle.  A LEVEL: it is high
-//                   for every cycle the DC spends idle with a beat presented.
+// dc_vlsu_stage_tag the identity of the access occupying the stage.  The
+//                   sequencer's own create level was never a usable answer to
+//                   "is that my access?": it stayed high whenever the stage
+//                   was free with a beat presented, so it cannot tell the
+//                   previous beat's access from this one's.
 // dc_vlsu_wdata_take the vector store data was latched.  This -- not
 //                   lsu_vlsu_data_grant -- is the transfer: data_grant carries
 //                   dc_st_inst, and a vector store is marked by ag_vfls, so
@@ -1458,6 +1466,12 @@ assign ag_dc_create_vld = dc_stage_pipedown & ag_ptw_vld_dp;
 // dc_stage_busy     the stage is occupied, so no store data can be taken this
 //                   cycle: vlsu_create_wdata_en includes dc_stage_vld (:1526).
 assign dc_vlsu_wdata_take = vlsu_create_wdata_en;
+assign dc_vlsu_stage_tag  = dc_stage_tag;
+// An access is being created this cycle: the cycle in which dc_wdata_vld is
+// cleared, so the vector store must not offer its data in it.
+assign dc_vlsu_beat_create = dc_beat_create_q;
+always@(posedge dc_dp_clk)
+  dc_beat_create_q <= ag_dc_create_vld;
 assign dc_stage_busy      = dc_stage_vld;
 assign ag_st_inst       = !ag_ptw_func[6] &  ag_ptw_func[0];
 assign ag_vfls          = ag_ptw_func[FVLS] | ag_ptw_func[FFLS];
@@ -1471,7 +1485,12 @@ begin
     // XuanTie C906 errata: 与 dc_pa 同拍锁存 VA（ag_dc_addr 是 MMU 后的 PA，
     // ag_dc_va 是同一拍的 VA），供 LFB 生成 mtval/stval。
     dc_va[PADDR-1:0]          <= ag_dc_va[PADDR-1:0];
-    dc_virt_idx[1:0]          <= ag_ptw_virt_idx[1:0];
+    dc_virt_idx[1:0]        <= ag_ptw_virt_idx[1:0];
+    // The identity of the access now in the stage: the beat number from the
+    // vector sequencer, or a value no beat can hold for a warm-up access
+    // (beat numbers in flight are 0..254, one per element at most).
+    dc_stage_tag[7:0]       <= ag_dc_create_vld ? dc_vlsu_beat_tag[7:0]
+                                                : 8'hff;
     dc_func[3:0]              <= {ag_ptw_func[6:4], ag_ptw_func[ST]};
     dc_amo_func[4:0]          <= ag_ptw_amo_func[4:0];
     dc_sign_ext               <= ag_ptw_func[SIGN];

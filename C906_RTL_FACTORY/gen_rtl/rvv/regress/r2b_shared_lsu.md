@@ -1843,3 +1843,105 @@ What the block needs is the identity of the access it presented --
 the reply attribution all become comparisons against a tag instead of guesses
 about edges and levels.  That is the next piece of R2b, and it is a better use of
 the next round than another permutation of the handshake's boolean conditions.
+
+### Step 2ad: the beat handshake gets an identity (and what it does not fix)
+
+The guess above is gone.  The DC now carries the beat number that created the
+access it holds, and the sequencer asks "is the stage **mine**", not "is the
+stage busy":
+
+| signal | where | meaning |
+|---|---|---|
+| `vlsu_beat_tag[7:0]` | seq -> `aq_lsu_top` -> DC | this beat's identity (`beat_no`) |
+| `dc_stage_tag[7:0]` | DC register | the identity of the access in the stage, latched with `dc_pa` on `ag_dc_create_vld` (`8'hff` for a warm-up access, a value no beat in flight can hold) |
+| `vlsu_stage_tag[7:0]` | DC -> seq | ... read back |
+| `vlsu_beat_create` | DC -> seq | an access was created in the previous cycle |
+
+`dc_ag_create_vld` -- the level the sequencer used to watch, undriven since the
+block was written -- is deleted rather than resurrected: it cannot answer the
+question.  What replaced it in the sequencer:
+
+```
+beat_tag   = beat_no;
+stage_mine = stage_busy && (stage_tag == beat_no);
+beat_req   = busy && !beat_created && (!store_r || data_seen);
+st_vld     = store_r && data_seen && stage_mine && !beat_create;
+```
+
+Three of those conditions were measured, not guessed:
+
+* `beat_created` has to be *sticky*.  `stage_mine` is a condition, so if it were
+  used directly `beat_req` pulses again the cycle the stage empties and the same
+  beat is accessed twice (the sequencer's own unit test counts the requests:
+  101 requests for 2 beats).
+* `st_vld` may not fire in a create cycle.  `aq_lsu_dc.v:1592` clears
+  `dc_wdata_vld` on every create (`<= !ag_vfls`), so a vector store whose data is
+  taken in the same cycle it is created loses it; the access then sits in the
+  stage for ever (`wdv=0 wdvf=0 swr=0`, `dc_st_reply` looping through two states,
+  `pa=2000` unchanged).  Offering the data one cycle later is the DC's protocol.
+* `beat_create` has to be **registered**.  Taken combinationally from the DC it
+  closes `reply -> pipedown -> create -> st_vld -> vlsu_create_wdata_en ->
+  dc_wdata_vld_final -> reply`, and Verilator stops with "Active region did not
+  converge".
+
+Evidence:
+
+* `tb_aq_rvv_lsu_seq` (6997 checks) passes, and fails with 3787 errors when the
+  modelled DC labels its stage with the wrong tag -- the test does depend on the
+  identity, not just on the handshake's shape.
+* `RVV_R2b` still passes with the switch on: `dst 2000: 12 23 34 45`,
+  `sig 3000: 5a5a`, `RVV_R2b_PASS`.
+* The negative control -- `stage_mine = stage_busy`, i.e. the old occupancy test
+  compiled back in -- *also* passes `RVV_R2b`.  That is the honest measurement:
+  a single vector load never has to share the stage, so this test cannot tell the
+  two apart.  The identity is justified by the second-access case below and by the
+  unit test, not by R2b.
+
+#### Two accesses back to back still fail, for a different reason
+
+The smoke program was extended (kept outside the tree, `~/rvv_tmp/rvv_r2b_two.S`,
+`~/rvv_tmp/inst_r2b_two.pat`) to two source groups, two destinations and
+
+```
+    vsetvli zero, t0, e32, m1, ta, ma
+    vle32.v  v8, (a0)          # 0x1000
+    vle32.v  v9, (a3)          # 0x1010   back to back
+    vadd.vi  v8, v8, 1
+    vadd.vi  v9, v9, 1
+    vse32.v  v8, (a1)          # 0x2000
+    vse32.v  v9, (a4)          # 0x2010   back to back
+```
+
+The walker now gets the *first* group right end to end (both loads deliver
+`0x00000011` / `0x00000033`, both stores retire, `0x2000 = 12 23 34 45`), and the
+second group fails.  The trace names the reason, and it is not identity:
+
+```
+17365000 stt=3 bn=1 ... addr=2008  pa=2000  cr=1   <- last beat of the first store
+17375000 stt=3 bn=1 ... addr=0     pa=2008         <- buffer popped: the AG's
+                                                     address falls back to the
+                                                     (long gone) IDU slot
+17395000 stt=4 bn=1 ... addr=0     pa=2008         <- walked, done
+   ... 190 cycles of vadd.vi ...
+19295000 stt=1 bn=0 bcr=0 breq=0   pa=2010 bv=f sv=1 cr=0   <- an access at the
+                                                     *next* instruction's address,
+                                                     one element wide, already in
+                                                     the stage, created by nobody
+                                                     this walk asked for
+19335000 stt=3 bn=0 bcr=0 dsn=1 breq=1 ...   forever
+```
+
+So a stray access is created with a one-element mask at `0x2010` -- the address of
+the *second* store, i.e. the instruction sitting in the IDU slot -- during the
+window when the previous walk has finished and the next one has not started.  Its
+tag belongs to the previous walk's beat, so `stage_mine` is false for the new
+walk's beat 0, and the new walk waits for a stage that will never be free.
+
+That is Step 2 and Step 3 of the plan, not item 4.4: a vector access may not be
+created out of the IDU slot at all.  `ag_dc_inst_vld_dp` is still
+`ag_pipe_dp_sel && !vsplit_no_inst && (!(vsplit_busy || vec_rb) || vlsu_beat_req)`,
+so with `vsplit_busy` low between walks (and `vec_rb` the only thing left) an
+access can go out for an instruction the sequencer has not begun.  The fix is the
+one already written down: the vector side presents a beat only when the sequencer
+asks for one (`vlsu_beat_req`) *and* the AG's replay entry belongs to the walk in
+flight -- the IDU slot must not be able to create a vector access on its own.

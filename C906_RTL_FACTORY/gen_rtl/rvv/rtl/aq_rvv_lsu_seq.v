@@ -58,14 +58,17 @@ module aq_rvv_lsu_seq(
     output     [7:0]  seq_vl,
     output     [6:0]  seq_vstart,
     output reg        seq_ack,
-    // The beat handshake with the AG, and the two facts only the DC knows.
+    // The beat handshake with the AG and the DC.
     //   beat_req   this beat's access may be created now
-    //   beat_disp  dc_ag_create_vld: an access is being created this cycle (a
-    //              level -- see the note on stage_busy below)
-    //   stage_busy the DC stage is occupied, so no store data can be taken
+    //   beat_tag   this beat's identity; the DC latches it with the access
+    //   stage_busy the DC stage is occupied by some access
+    //   stage_tag  ... and this is which one it is
+    //   beat_create an access was created in the previous cycle
     output            beat_req,
     output            beat_store,
-    input             beat_disp,
+    output     [7:0]  beat_tag,
+    input      [7:0]  stage_tag,
+    input             beat_create,
     input             stage_busy,
     input      [63:0] lsu_data,
     input      [7:0]  lsu_bytes_vld,
@@ -105,9 +108,8 @@ module aq_rvv_lsu_seq(
     reg [1:0]  sew_r;
     reg        store_r;
     reg [4:0]  vd_r;
-    reg        disp_seen;    // this beat's access has been created
     reg        data_seen;    // this beat's doubleword is out of the RF
-    reg        stage_busy_q;
+    reg        beat_created; // this beat's access has been created (sticky)
     reg [63:0] pres_data;    // the beat's doubleword, for the store data path
     reg [7:0]  beat_no;      // beats acknowledged so far
 
@@ -150,8 +152,26 @@ module aq_rvv_lsu_seq(
     // store's data is only absorbed while its access is in the DC stage.  Data
     // presented before that is taken by the previous beat's access; data
     // presented after the stage has emptied is taken by nobody.
-    assign st_vld   = store_r && data_seen && (!stage_busy || disp_seen);
-    assign beat_req = busy && !disp_seen && (!store_r || data_seen);
+    // Occupancy is not identity.  Two vector accesses back to back hand the DC
+    // stage over without it ever emptying, so "the stage is busy" cannot say
+    // whether the access in it is this beat's: measured, the second vle32.v sat
+    // in the stage with pa unchanged, this walk never saw a free stage, and the
+    // store that followed never left.  The beat number travels into the DC with
+    // its access and comes back with the stage, so the question has an answer.
+    assign beat_tag   = beat_no;
+    wire   stage_mine = stage_busy && (stage_tag == beat_no);
+    // Store data is offered only while the stage holds *this beat's* access, and
+    // not in a create cycle: the DC clears dc_wdata_vld when it creates an access
+    // and takes a vector store's data afterwards (aq_lsu_dc.v:1592, :1551), so
+    // data offered in the create cycle is dropped on the floor -- measured, the
+    // access then sits in the stage for ever with wdv=0.  Offering it while the
+    // stage holds *another* access is the other half of the same mistake: that is
+    // how a beat's store data was absorbed by the previous beat's store.
+    assign st_vld     = store_r && data_seen && stage_mine && !beat_create;
+    // One create per beat: stage_mine is a condition, not an event, so the
+    // create has to be latched or beat_req pulses again the cycle the stage
+    // empties and the same beat is accessed a second time.
+    assign beat_req   = busy && !beat_created && (!store_r || data_seen);
     assign beat_store = store_r;
 
     // ---- one beat through the RF port ------------------------------------
@@ -201,7 +221,7 @@ module aq_rvv_lsu_seq(
             busy <= 1'b0; done <= 1'b0; trap <= 1'b0;
             ele <= 8'd0; vl_r <= 8'd0;
             sew_r <= 2'd0; store_r <= 1'b0; vd_r <= 5'd0;
-            pres_data <= 64'b0; disp_seen <= 1'b0; data_seen <= 1'b0;
+            pres_data <= 64'b0; data_seen <= 1'b0; beat_created <= 1'b0;
             beat_data_r <= 64'b0; beat_idx_r <= 8'b0;
             beat_ok_r <= 1'b0; deliv_cnt <= 8'b0; lsu_data_vld_q <= 1'b0;
             beat_no <= 8'b0;
@@ -209,7 +229,7 @@ module aq_rvv_lsu_seq(
         else if (flush) begin
             state <= S_IDLE; seq_ack <= 1'b0;
             busy <= 1'b0; done <= 1'b0; trap <= 1'b0;
-            disp_seen <= 1'b0; data_seen <= 1'b0;
+            data_seen <= 1'b0; beat_created <= 1'b0;
         end
         else begin
             seq_ack <= 1'b0;
@@ -221,8 +241,10 @@ module aq_rvv_lsu_seq(
                 state    <= S_IDLE;
             end
             else begin
-                stage_busy_q <= stage_busy;
                 lsu_data_vld_q <= lsu_data_vld;
+                // this beat's access exists from the cycle the stage is ours
+                if (stage_mine)
+                    beat_created <= 1'b1;
                 // a delivery is a pulse, one per access, in order
                 if (lsu_data_vld && !lsu_data_vld_q) begin
                     beat_data_r <= lsu_data;
@@ -230,11 +252,6 @@ module aq_rvv_lsu_seq(
                     beat_ok_r   <= 1'b1;
                     deliv_cnt   <= deliv_cnt + 8'd1;
                 end
-                // "This beat's access now exists" is the DC stage becoming
-                // occupied.  dc_ag_create_vld is a level, so latching the
-                // dispatch from it closes the request before an access exists.
-                if (stage_busy && !stage_busy_q)
-                    disp_seen <= 1'b1;
                 case (state)
                 S_IDLE: begin
                     done <= 1'b0; trap <= 1'b0;
@@ -248,8 +265,8 @@ module aq_rvv_lsu_seq(
                         beat_ok_r  <= 1'b0;
                         beat_no    <= 8'b0;
                         deliv_cnt  <= 8'b0;
-                        disp_seen <= 1'b0;
                         data_seen <= 1'b0;
+                        beat_created <= 1'b0;
                         // vl <= vstart is a vector access with nothing to do: it
                         // retires without a beat and never touches memory
                         if (vl > {1'b0, vstart}) begin
@@ -300,8 +317,8 @@ module aq_rvv_lsu_seq(
                 end
                 S_NEXT: begin
                     seq_ack   <= 1'b1;
-                    disp_seen <= 1'b0;
                     data_seen <= 1'b0;
+                    beat_created <= 1'b0;
                     beat_no   <= beat_no + 8'd1;
                     if ((ele + n_b) >= vl_r) begin
                         busy  <= 1'b0;

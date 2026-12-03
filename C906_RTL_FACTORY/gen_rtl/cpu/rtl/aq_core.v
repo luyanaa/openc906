@@ -1037,7 +1037,9 @@ wire    [1  :0]  lsu_vlsu_st_sew;
 wire    [1  :0]  lsu_vlsu_st_size;                
 wire             rvv_seq_beat_req;                 
 wire             rvv_seq_beat_store;               
-wire             rvv_seq_beat_disp;                
+wire    [7  :0]  rvv_seq_beat_tag;
+wire    [7  :0]  rvv_seq_stage_tag;
+wire             rvv_seq_beat_create;
 wire             rvv_seq_data_taken;               
 wire             rvv_seq_stage_busy;               
 wire             lsu_vlsu_vl_update;              
@@ -2009,7 +2011,9 @@ aq_lsu_top  x_aq_lsu_top (
   .lsu_vlsu_st_offset           (lsu_vlsu_st_offset          ),
   .lsu_vlsu_st_sew              (lsu_vlsu_st_sew             ),
   .lsu_vlsu_st_size             (lsu_vlsu_st_size            ),
-  .lsu_vlsu_beat_disp           (rvv_seq_beat_disp           ),
+  .vlsu_beat_tag                (rvv_seq_beat_tag            ),
+  .vlsu_stage_tag               (rvv_seq_stage_tag           ),
+  .vlsu_beat_create             (rvv_seq_beat_create         ),
   .lsu_vlsu_wdata_take          (rvv_seq_data_taken          ),
   .lsu_vlsu_stage_busy          (rvv_seq_stage_busy          ),
   .lsu_vlsu_vl_update           (lsu_vlsu_vl_update          ),
@@ -2863,7 +2867,9 @@ aq_rvv_lsu_seq x_aq_rvv_lsu_seq (
     .seq_vstart           (rvv_lsu_seq_vstart  ),
     .beat_req             (rvv_seq_beat_req    ),
     .beat_store           (rvv_seq_beat_store  ),
-    .beat_disp            (rvv_seq_beat_disp   ),
+    .beat_tag             (rvv_seq_beat_tag    ),
+    .stage_tag            (rvv_seq_stage_tag   ),
+    .beat_create          (rvv_seq_beat_create  ),
     .stage_busy           (rvv_seq_stage_busy  ),
     .seq_ack              (rvv_lsu_seq_ack     ),
     .lsu_data             (lsu_vlsu_data       ),
