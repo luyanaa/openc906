@@ -1571,3 +1571,24 @@ configuration:
 
 Both programs use vector memory instructions whose data did not have to be `56 67 78 89`-exact
 before; they are the next thing to look at, and they are the reason the switch stays 0 in the tree.
+
+### The sequencer's unit test follows the new protocol
+
+`tb_aq_rvv_lsu_seq` instantiated the module without `ag_idle`/`req_pend`, so `ag_idle` floated and
+the walk never fired -- `run_unit.sh` went from 44 to 43 passing testbenches with a `FAIL
+tb_aq_rvv_lsu_seq (no PASS line)`.  The test now drives the AG as *busy on the capture cycle* and
+idle afterwards, which is both the real case (two accesses back to back) and the only window in
+which the pending register is observable, and it checks the sequence of facts the protocol is made
+of:
+
+```
+capture cycle      seq_start = 0            the strobe is a capture, not a start
+while AG is busy   req_pend  = 1            the access is held, not lost
+                   seq_start = 0
+AG goes idle       seq_start = (nele != 0)  the walk starts from the captured fields
+cycle after        seq_start = 0            one cycle wide
+```
+
+`req_pend` is 1 for `vl <= vstart` as well: such an access still has to retire, and it retires from
+the captured fields with no beat.  With that, `run_unit.sh` is 45 passed, 0 failed, and
+`run_core_smoke.sh` is `RVV_R2_PASS` + `RVV_R3_PASS` with the switch at 0.

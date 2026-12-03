@@ -18,6 +18,12 @@
 //------------------------------------------------------------------------------
 module tb_aq_rvv_lsu_seq;
     reg clk, rst_b, flush, start, store, eng_idle;
+    // The AG's vector pipe has nothing of the previous access left in it.  This
+    // model has no separate pipe to hold anything, so it is always idle: what
+    // the sequencer needs from it is the guarantee that the walk it starts owns
+    // its request-buffer entry, which the model below provides by construction.
+    reg ag_idle;
+    wire req_pend;
     reg [1:0] sew;
     reg [7:0] vl;
     reg [6:0] vstart;
@@ -58,7 +64,8 @@ module tb_aq_rvv_lsu_seq;
 
     aq_rvv_lsu_seq dut (
         .rvv_clk (clk), .cpurst_b (rst_b), .flush (flush),
-        .start (start), .eng_idle (eng_idle),
+        .start (start), .eng_idle (eng_idle), .ag_idle (ag_idle),
+        .req_pend (req_pend),
         .store (store), .sew (sew), .vl (vl), .vstart (vstart),
         .vd (vd),
         .seq_start (seq_start), .seq_vl (seq_vl), .seq_vstart (seq_vstart),
@@ -80,6 +87,8 @@ module tb_aq_rvv_lsu_seq;
     );
 
     always #5 clk = ~clk;
+
+    initial begin ag_idle = 1'b1; end
 
     // One doubleword per AG request: the AG addresses a vector access at the
     // doubleword base and its byte-valid mask is that beat's lanes
@@ -208,24 +217,49 @@ module tb_aq_rvv_lsu_seq;
             st_vld_d = 1'b0; rd_en_d = 1'b0; beat_req_d = 1'b0;
             stage_busy = 1'b0; stage_cnt = 2'd0; take_q = 1'b0; create_pulse = 1'b0;
             stage_tag = 8'hff;
+            // The strobe is the IDU's accept: one cycle wide, and the access it
+            // carries exists only in that cycle, so the sequencer captures it and
+            // starts the walk when the AG's vector pipe is free.  The AG is held
+            // busy on the capture cycle here on purpose: that is the case the
+            // capture exists for (two accesses back to back), and it is the only
+            // cycle in which the pending register can be seen at all.
+            ag_idle = 1'b0;
             @(negedge clk); start = 1'b1;
-            // The AG captures the instruction into its replay buffer on the cycle
-            // seq_start is high, and every later beat is addressed out of that
-            // buffer.  A start one cycle later captures an IDU slot that has moved
-            // on -- base and offset come back as zero -- so the pulse has to be in
-            // this cycle, not the next one.
-            #1;
-            checks = checks + 1;
-            if (seq_start !== (nele != 0)) begin
-                $display("FAIL seq_start=%b on the launch cycle with %0d elements (sew=%0d vl=%0d vs=%0d store=%0d)",
-                         seq_start, nele, sew, vl, vstart, store);
-                errors = errors + 1;
-            end
-            @(negedge clk); start = 1'b0;
             #1;
             checks = checks + 1;
             if (seq_start !== 1'b0) begin
-                $display("FAIL seq_start still high the cycle after launch");
+                $display("FAIL seq_start=%b on the capture cycle (sew=%0d vl=%0d vs=%0d store=%0d)",
+                         seq_start, sew, vl, vstart, store);
+                errors = errors + 1;
+            end
+            @(negedge clk); #1;
+            checks = checks + 1;
+            // Every start is captured, including vl <= vstart: that access still
+            // has to retire, and it does so from the captured fields (done, no
+            // beat), so it is pending just like any other.
+            if (req_pend !== 1'b1) begin
+                $display("FAIL req_pend=%b while the captured access waits for the AG (%0d elements, sew=%0d vl=%0d vs=%0d store=%0d)",
+                         req_pend, nele, sew, vl, vstart, store);
+                errors = errors + 1;
+            end
+            checks = checks + 1;
+            if (seq_start !== 1'b0) begin
+                $display("FAIL seq_start=%b while the captured access waits for the AG");
+                errors = errors + 1;
+            end
+            // the AG finishes: the walk starts from the captured fields
+            start = 1'b0; ag_idle = 1'b1;
+            #1;
+            checks = checks + 1;
+            if (seq_start !== (nele != 0)) begin
+                $display("FAIL seq_start=%b when the AG went idle with %0d elements (sew=%0d vl=%0d vs=%0d store=%0d)",
+                         seq_start, nele, sew, vl, vstart, store);
+                errors = errors + 1;
+            end
+            @(negedge clk); #1;
+            checks = checks + 1;
+            if (seq_start !== 1'b0) begin
+                $display("FAIL seq_start still high the cycle after the walk started");
                 errors = errors + 1;
             end
             guard = 0;
