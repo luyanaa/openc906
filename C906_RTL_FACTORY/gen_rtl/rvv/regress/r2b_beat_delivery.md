@@ -1106,3 +1106,34 @@ buffer entry, or on the selection pulse rather than on `ag_vsplit_start`) and dr
 `!vsplit_first_beat` exception, so all beats take one path.
 
 All of these edits were reverted again; the tree is unchanged and the switch is off.
+
+## Step 2bi: three base variants, and the first beat of every access is still lost
+
+All three on top of the uncommitted back-pressure scaffold:
+
+| base for a beat | `dst 2000` | `dst 2010` | sig |
+|---|---|---|---|
+| request-buffer entry (today) | 00 00 00 00 | 12 23 78 89 | 0x222 only |
+| walk latch, all beats | 00 00 34 45 | 00 00 00 00 | 0x222 only |
+| walk latch, except the first beat | 00 00 34 45 | 12 23 00 00 | 0x222 only |
+| walk latch loaded once (`&& !vsplit_busy`) | 00 00 34 45 | 00 00 00 00 | 0x222 only |
+
+Two facts are stable across all four: the second beat of a store lands at its own address
+once the base comes from the walk, and the **first beat of every access is never written**.
+The second fact does not depend on which source the base is taken from, which says the
+problem with the first beat is not the base mux at all.
+
+`vlsu_vs_start` is a level (`ag_vsplit_start = vlsu_vs_start`, `aq_lsu_ag.v:1702`, driven by
+the core's `rvv_lsu_seq_req`), so "the first beat" is not a clean cycle to key anything on:
+on that cycle the AG's slot may already hold the next instruction and the entry may already be
+the staged one.  `ag_pipe_vls` is `vsplit_busy`, which is 0 before the walk's first beat, so
+the very first beat of an access always takes the old path regardless.
+
+That is the structural point the audit predicted: while the descriptor is assembled out of
+"whatever the AG happens to have this cycle" there is no way to get the first beat right.
+The agreed contract fixes it -- one beat descriptor, produced by the sequencer, latched with
+`first_element / element_count / mem_address / mem_byte_enable / rf_byte_enable / last` and
+consumed by the AG per beat.  That is the next piece of work; more mux surgery in the AG is
+not.
+
+Every experimental edit was reverted; the tree is unchanged and the switch is off.
