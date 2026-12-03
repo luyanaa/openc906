@@ -848,3 +848,39 @@ Next step: print every cycle with `sel=1` (not change-triggered) together with t
 `vd`/`rs1`, for the whole run, to see whether an `op=07` for the second load ever reaches the
 slot and is simply not qualified -- or whether it never arrives, which would put the bug in
 the IDU's dispatch of two consecutive vector loads.
+
+## Step 2bc: the second vector load is piped down as a vector unit op, without the LSU bit
+
+`+RVV_DBG53` prints every instruction as it is piped down to EX1, with the EU field the ID
+stage hands over (`ctrl_pipedown_eu_sel`) and the EX1 instruction bits.  `EU_VEC_SEL` is bit
+9 and `EU_VLSU_SEL`/`EU_LSU_SEL` is bit 5 (`idu/rtl/aq_idu_cfig.h:120,139`), so a vector
+load/store must arrive as `1000100000`.  The three vector memory instructions of the probe
+program arrive as
+
+```
+12925000 V3 eu=1000100000 ex1inst=...      <- vle32.v v8    VEC + LSU
+15105000 V3 eu=1000000000 ex1inst=0206e487 <- vle32.v v9    VEC only
+17385000 V3 eu=1000100000 ex1inst=0290b4d7 <- vse32.v v8    VEC + LSU
+```
+
+and the two vector ALU ops arrive as `1000000000` as they should.  `0x0206e487` is the
+program's second load: opcode 0x07, `rd` = 9.
+
+That closes the link from the earlier steps: `rvv_lsu_owns_ex1 = via_lsu && VEC && LSU`
+(`aq_idu_id_ctrl.v:641`) is false for the second load, so `idu_lsu_ex1_sel` is false
+(`:650`), so the LSU never sees it; `idu_vidu_ex1_vec_sel` is true (`:655`) and the vector
+unit retires it as a non-memory op.  The register therefore keeps its initial zero, the
+following `vadd.vi` makes it 1, and 0x2010 receives `01 01 01 01`.
+
+Where the bit is lost is now a narrow question.  The ID-stage mux that rewrites the EU field
+(`aq_idu_id_ctrl.v:566-580`) copies `dp_ctrl_dis_inst_eu[EU_VEC_SEL:EU_FP_SEL]` through and
+places `dp_ctrl_dis_inst_eu[EU_VLSU_SEL]` in the LSU position, so it cannot drop the bit by
+itself -- the input `dp_ctrl_dis_inst_eu` must already have VEC and no VLSU for that
+instruction.  The RVV decoder sets `eu_r = EU_VLSU` for both loads
+(`rvv/rtl/aq_rvv_decd.v:783`) from the instruction bits alone, and both instructions are
+ordinary `vle32.v`.  So the difference appears between the RVV decoder's output and the ID
+stage's attached EU field, for the second consecutive vector load.
+
+Next probe: print, for every pipedown, `dp_ctrl_dis_inst_eu` (before the mux) together with
+`ctrl_dis_inst_eu` (after it) and the ID-stage instruction word, so the loss is pinned to the
+decoder's own output or to whatever attaches it to the instruction.
