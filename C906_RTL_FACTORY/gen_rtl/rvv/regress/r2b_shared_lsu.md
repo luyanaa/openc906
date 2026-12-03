@@ -1945,3 +1945,49 @@ access can go out for an instruction the sequencer has not begun.  The fix is th
 one already written down: the vector side presents a beat only when the sequencer
 asks for one (`vlsu_beat_req`) *and* the AG's replay entry belongs to the walk in
 flight -- the IDU slot must not be able to create a vector access on its own.
+
+#### Step 2ae: what the stray create costs, and the two gates that are not it
+
+`DBG31` (a probe on `ag_dc_inst_vld_dp`) shows the stray create directly.  In the
+cycle the walk's last element is acknowledged, `vsplit_busy`, `vec_rb` and
+`vlsu_beat_req` are **all low** while the AG still presents the instruction in its
+pipe -- because the entry is popped in that same cycle:
+
+```
+17375000 B cr=0 pinst=1 rbv=0 pop=0 vls=1 brq=1 vbusy=1 vrb=0 | pipa=2010 pa=2008 stag=1
+17425000 B cr=1 pinst=1 rbv=0 pop=0 vls=0 brq=0 vbusy=0 vrb=0 | pipa=2000 pa=2008 stag=1 stt=0 bn=2
+```
+
+so the access is presented with `ag_pipe_vls = vsplit_busy = 0`, i.e. as a
+**scalar-looking** access: scalar address, scalar mask, scalar func.  For the
+first walk of a program that is benign by luck -- the next instruction's create
+overwrites the stage -- but the last vector instruction of a program has no next
+instruction to displace it, so it clogs the stage for good.
+
+Two gates were tried on top of the identity commit, both measured, neither kept:
+
+| attempt | what it did | measurement |
+|---|---|---|
+| `ag_dc_inst_vld` **and** `ag_dc_inst_vld_dp` gated on `(!vec_beat_owned \|\| vlsu_beat_req)` with `vec_beat_owned = vsplit_busy \| vec_rb \| vec_last_acked \| vlsu_vs_start` | no vector access created without the sequencer asking | the second group works, but the machine then re-presents the *scalar* signature store for ever (`cr=1 pipa=3000 pa=0` every cycle from 22605000 to the watchdog).  `ag_dc_inst_vld` also feeds `vec_pop_ok`, so gating it moves the request-buffer pop: nothing is popped, nothing retires |
+| same gate on `ag_dc_inst_vld_dp` **only** (its only consumer is `ag_dc_create_vld`, per the comment already in the file) | create timing only | the scalar side recovers and the program reaches its fail path again (`sig 3000: fbad`), but the first store now writes `12 23 12 23`: both beats present the first doubleword, so the beat-0 create/data pairing moved |
+
+Neither is in the tree.  What they establish is the shape of the real fix:
+
+* the create must be authorized by the sequencer for a vector access, and
+  `ag_dc_inst_vld_dp` is the only signal that can carry that authorization without
+  disturbing the pop;
+* but "is this presentation a vector access" cannot be answered from
+  `vsplit_busy`/`vec_rb`/`vec_last_acked` -- `vec_rb` is a per-beat pulse pair and
+  `vsplit_busy` falls before the entry is popped.  The AG needs one explicit
+  fact -- *this pipe slot holds a vector access, from its dispatch until its entry
+  is popped* -- and it needs to be a real state, not an OR of four windows;
+* and once the create is re-timed, the store-data pairing (`st_vld`) has to be
+  re-measured: with the create moved, the first store's second beat presented the
+  first beat's doubleword (`dst 2000 = 12 23 12 23`), which is the same
+  "occupancy is not identity" question one level down, now between `data_seen`
+  and the beat whose access is in the stage.
+
+So the next piece is a small, explicit "vector access in flight" state in the AG
+(set on `vlsu_vs_start`, cleared when the access's entry is popped and its last
+element was acknowledged) with `ag_pipe_vls` taking its value from it -- that, and
+not another permutation of the four OR terms above.
