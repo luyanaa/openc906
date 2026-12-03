@@ -489,3 +489,49 @@ the response.
   with the compare at bit 3 the 0x1010 access would miss, but the beat's access would still
   not be held, so the delivery would go to nobody and the walk would hang or take a later
   response.
+
+## Fix (step 2at): the beat may only adopt its own doubleword's LFB entry
+
+Committed as `lsu: a vector beat may only adopt an LFB entry of its own doubleword`
+(`1a9709b`), one comparison in `aq_lsu_lfb_entry.v`:
+
+```
+assign dc_hit_lfb_vreg_x = lfb_entry_vld & lfb_ld & lfb_vls & !lfb_pf
+                           & (dc_xx_pa[`D_TAG_INDEX_WIDTH+6-1:3]
+                              == lfb_pa[`D_TAG_INDEX_WIDTH+6-1:3]);   // was ...:6]
+```
+
+Measured A/B, same build path, switch `rvv_mem_via_lsu = 1`:
+
+| build | `R2B dst 2000` |
+|---|---|
+| without the change | `12 23 12 23` |
+| with the change | `12 23 34 45` |
+
+That is the vector path finally storing the right second doubleword: the beat at 0x1008 no
+longer adopts the entry created for 0x1000 (whose data is the low half of the refill word),
+so its own fill is used.
+
+`dc_hit_lfb_addr_x` deliberately stays on the 64-byte block.  Tightening it too was measured
+to hang the scalar loads that follow the vector stores -- the vector stall is the only place
+where the doubleword has to be part of the match, because it is the only place where a hit
+hands the DC a *specific* doubleword out of the entry's saved address.
+
+Gates with the change in the tree and the switch off (no vector traffic):
+
+```
+unit : 71 PASS / 0 FAIL      (run_unit.sh)
+lint : LINT_RC=0
+smoke: SMOKE_RC=0, RVV_R2_PASS, RVV_R3_PASS
+```
+
+## Still open
+
+The program does not finish: after the vector stores, the scalar `lw` that follows never
+returns, so neither the pass nor the fail signature is written (`sig 3000: 0000...`) and the
+tb fails on "scalar loads did not see the vector stores".  This is independent of the change
+above -- it is present in the baseline build too (where the dst assertion fires first and
+hides it).  The next thing to chase is therefore the scalar load behind a just-completed
+vector store: `vse32.v` writes 0x2000 correctly and the `lw` at 0x2000 then hangs, which
+points at the store's LFB entry not being released (or the scalar load matching it and
+waiting for a pop that never comes).
