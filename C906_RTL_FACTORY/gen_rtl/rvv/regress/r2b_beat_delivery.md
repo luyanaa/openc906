@@ -702,3 +702,24 @@ suspects are the burst/`wstrb` merge (0x1000..0x100C and 0x1010..0x101C are two 
 Note the address width used here is only `dc_pa[11:0]`, which is identical for 0x1000,
 0x2000 and 0x3000; the next probe must print `dc_pa[15:0]` and the store buffer's outgoing
 `awaddr`/`awlen`/`wstrb` so the two beats can be told apart.
+
+### Open question from the same run: which word the 0x222 marker lands in
+
+The probe program writes its markers with `sw t4,0(a2)` (0x111) and `sw t4,4(a2)` (0x222),
+with `sw t3,8(a2)` between them holding the word read back from the destination.  With the
+switch off the signature reads
+
+```
+R2B sig 3000: 0111 0000 0222 0000
+```
+
+i.e. 0x111 in the first printed word, zero in the second, 0x222 in the third.  Read
+literally that puts the marker written at offset 4 at offset 8, in the slot the read-back
+word is written to.  Read as bytes it says something else again.
+
+That ambiguity is not resolved here and it matters, because it is the same shape as the four
+lost stores: adjacent stores into one line, landing in the wrong place or not at all.  The
+next probe must therefore print the store buffer's outgoing `awaddr`, `awlen` and `wstrb`
+together with `dc_pa[15:0]` (the low 12 bits of 0x1000, 0x2000 and 0x3000 are identical, so
+the address as printed so far cannot separate the three regions), and the tb's own dump
+format must be pinned down before the marker positions are read as evidence.
