@@ -984,3 +984,45 @@ Next steps, in this order:
 2. only then the back-pressure change, and it must be re-measured against both stores;
 3. and the ownership release after a vector store, which is why the marker store 0x222
    appears in one configuration and not the other.
+
+## Step 2bf: the beats are addressed from the next access's offset, not their own
+
+With the back-pressure scaffold of the previous entry in place (uncommitted, since it is not a
+fix), `+RVV_DBG50` and `+RVV_DBG56` together show the whole walk of the first vector load:
+
+```
+12865000 st=1 ele=0 vd=8 ld                     <- walk starts, VL=4, per_beat=2
+12875000 st=2 ele=0 pa=1000   A6 rbv2=1 first=1 | addr=1000 off=0000 src0=1000
+15035000 st=2 ele=0 dvld=1                      <- beat 0 delivered
+15085000 st=1 ele=2 bp=1
+15095000 st=2 ele=2 pa=1010                     <- the slot now shows the SECOND access (a3)
+15105000 st=2 ele=2 pa=1018  A6 breq=1 first=0 | addr=1018 off=0008 src0=1010
+17215000 st=2 ele=2 dvld=1                      <- beat 1 delivered
+17265000 st=0 ele=4                             <- walk ends
+```
+
+The first load's beat 1 is supposed to be 0x1008; it is issued at **0x1018**, which is the
+second access's beat 1.  `src0` at that moment is 0x1010 (the second load's base) while the
+buffer entry's own offset is 0x0008, so the address is "the newest access's base plus the
+previous access's offset".  The same lag is visible in the plain scalar path, where the
+buffer entry's `src1` is one store behind:
+
+```
+11655000 addr=1004 off=0004 src0=1000 bufs1=0000
+11815000 addr=1008 off=0008 src0=1000 bufs1=0004
+12135000 addr=1010 off=0010 src0=1000 bufs1=000c
+```
+
+Consequences measured in the same run: `v8` ends up holding 11 22 77 88 (beat 0 from 0x1000,
+beat 1 from 0x1018), the first vector store writes 0x0000 instead of 0x2000, and the second
+store's data lands in 0x2010 as 12 23 78 89.  So no vector store writes the right address
+while the beat addresses are being taken from the wrong access.
+
+This is the thing to fix before anything else on this path, and it is one question: on the
+cycle a beat is created, `ag_pipe_src0_data` must belong to the access the beat belongs to.
+Today the AG's base comes from the pipe slot, which has already moved on to the next
+instruction, while the offset comes from the request-buffer entry of the *current* walk.  The
+two must come from the same place -- the buffer entry has to carry the base as well, or the
+slot must be held for the walk's duration.
+
+The scaffold was reverted again; the tree is unchanged and the switch is off.
