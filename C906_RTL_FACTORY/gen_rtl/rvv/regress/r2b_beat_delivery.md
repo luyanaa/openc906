@@ -88,3 +88,56 @@ Never: replace the response half select with the live `dc_pa[3]`.
   elements of a beat.
 - the store path and the store data shift.
 - `vadd.vi`/`vse32.v` given a correct operand.
+
+## Addendum (step 2aj): the LFB / DC side of the same failure
+
+`+RVV_DBG37` prints, every cycle the LFB or the DC is live, the AXI return, the
+responding entry, the entry's saved `ldbus`, and the DC's own stage.  One refill, one
+answer, and then the stage has already moved:
+
+```
+15015000 L arv=1 rv=0 ridf=01 cmpl=00 ldbus=002053fc88 dcpa=1000 hit=0 vls=1 ddv=0 | arblo=0000002200000011
+15025000 L arv=0 rv=1 ridf=01 cmpl=01 ldbus=002053fc88 dcpa=1000 hit=0 vls=1 ddv=1 | rlo=0000002200000011 rhi=0000004400000033
+15115000 L arv=0 rv=0 ridf=01 cmpl=00 ldbus=002043fc88 dcpa=1010 hit=0 vls=1 ddv=0 | rlo=0000002200000011 rhi=0000004400000033
+```
+
+Read this with the source buffer the program builds: four scalar stores put 0x11,
+0x22, 0x33, 0x44 at 0x1000..0x100F and 0x55..0x88 at 0x1010..0x101F.  So the refill
+word really is `[0x11 0x22 | 0x33 0x44]`, `lv` beat 0 takes the low half (right), and
+the high half of the very same word is 0x33 0x44 -- the data beat 1 must get.
+
+Three measured facts:
+
+1. `lfb_dc_data_vld` fires **once** (`ddv=1` at 15025) for this walk.  The second
+   beat's answer therefore does *not* come from a second LFB response; it comes through
+   the hit/wakeup side of `dc_ld_reply`, which is
+   `(dc_cache_hit | dc_expt_vld | dc_vec_nop) & lfb_dc_data_vld` -- i.e. it is matched
+   against **whatever the DC stage is holding at that moment**, and by 15115 the stage
+   is already on the next access (`dcpa=1010`).
+2. The entry's `ldbus` changes (`...53fc88` -> `...43fc88`) right after the first
+   response pops, so the entry is freed and reallocated for the following request
+   while the walk still needs the first line's other half.  That is normal for the
+   scalar path (pop on `bus_cmplt`), and it is exactly what a walk spanning two beats of
+   one line cannot survive: the line leaves the LFB before its second half is consumed.
+3. `dc_cache_hit=0` throughout and `dc_ld_reply=1` throughout -- the vector load is
+   parked on `lfb_dc_full`, not on a hit.
+
+So the identity confusion is confirmed and it is on the *consumer* side as well as the
+producer side: `lfb_dc_data_vld` is a one-cycle pulse carrying the responding entry's
+data, and the DC consumes it against the access it happens to be presenting.  For the
+scalar path "one access outstanding, one response" makes the two the same thing.  For a
+walk that reads two beats of one line they are not.
+
+### What this means for the fix
+
+- LFB0 (wait for the previous refill, then re-access the cache) is necessary but not
+  sufficient: the second beat must be able to consume the line *after* the entry is
+  freed, which the cache can serve only if the vector access presents the beat's own
+  address (0x1008) and the D-cache is looked up for it rather than the LFB.
+- The resp-owner must travel with the pulse.  The minimal version for one outstanding
+  vector access is a `vls_beat` tag on the response path, compared in the sequencer, so
+  that `data_vld` for beat N cannot be taken as beat N+1's answer.
+- Before changing RTL, print the AG's beat address for the load walk
+  (`vsplit`/`ag_pipe_addr` for element 2) -- if it is 0x1008, the AG is right and only
+  the answer path is wrong; if it is 0x1010, the walk's beat stride is 16 and the
+  response is being blamed for an addressing error.
