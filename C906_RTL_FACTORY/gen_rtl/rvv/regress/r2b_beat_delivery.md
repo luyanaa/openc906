@@ -1308,3 +1308,34 @@ which means `vec_acc_vld`/`vsplit_busy` do not describe the first store's walk o
 Next probe (the only one that can settle it): print `vs_base_r` itself, change-triggered,
 together with `vlsu_vs_start`, `vec_acc_vld`, `vsplit_busy` and `ag_src0_data`, so the load
 event of the latch is visible.
+
+## Step 2bo: gating delivery capture on `busy` changes nothing, and the LFB match already covers bit 4
+
+Two hypotheses were tested and both are closed.
+
+**(a) A delivery captured while idle poisons the next walk.**  The capture is
+`if (lsu_data_vld && !lsu_data_vld_q)` with `beat_idx_r <= deliv_cnt`, so a delivery that
+arrives after a walk has ended leaves `beat_ok_r`/`beat_idx_r` describing the previous walk's
+doubleword.  Gating it with `busy` was implemented and measured on top of the configuration that
+fixes the load addressing: the result is **byte-identical** (`dst 2000 = 0`,
+`dst 2010 = 12 23 34 45`, `sig` 0x222 only).  So that is not where v9's wrong content comes
+from.
+
+**(b) The second load claims the 0x1000 fill entry because the match ignores bit 4.**  Reading
+`aq_lsu_lfb_entry.v:519-521`, `dc_hit_lfb_vreg_x` compares
+`dc_xx_pa[`D_TAG_INDEX_WIDTH+6-1:3] == lfb_pa[...]`, i.e. down to bit 3 -- **bit 4 and bit 5 are
+included**.  0x1000 and 0x1010 differ at bit 4, so the second load cannot claim the first's
+entry.  That hypothesis is closed by reading, without a run.
+
+What the same run does pin down is the shape of the remaining error: `v9` ends up holding
+`11 22 33 44`, i.e. v8's content, and the second store writes it out as `12 23 34 45` to 0x2010
+-- which is that store's own, correct address (its `src0` is 0x2010 at its first beat).  So the
+store addressing from the previous entry's configuration is right, and what is wrong is the
+*data* the second load puts in v9: it is the first group's bytes, read through a path this probe
+cannot see (the beat data itself, not the address).
+
+Next instrument: print the beat data path for the second load -- `VSEQ.beat_data_r`,
+`VSEQ.beat_idx_r`, `VSEQ.beat_ok_r`, `VSEQ.rw_ele_data`/`rw_beat_dw` and `lsu_data`/`deliv_cnt`
+at each delivery -- so the doubleword that reaches v9 is visible.  That is a probe on the
+sequencer's response side, which is item 4 of the map (response identity); the address work of
+items 6/7 stands.
