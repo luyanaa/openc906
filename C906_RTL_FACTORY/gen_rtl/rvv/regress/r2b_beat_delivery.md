@@ -344,3 +344,38 @@ holds 0xfffffbad.  The same applies to `li t4, 0x5a5a` (the pass signature).  Th
 generator needs `lui+addi` for immediates above 0x7ff; until it does, the signature the
 program writes is not 0x5a5a and the tb's pass check cannot succeed even when the data is
 right.
+
+## Static finding (step 2ap): a hit promises 8 bytes and compares 64
+
+`aq_lsu_lfb_entry.v:506`:
+
+```
+assign dc_hit_lfb_addr_x = (dc_xx_pa[21:6] == lfb_pa[21:6]) & lfb_entry_vld;
+```
+
+The compare is on the 64-byte block, but the data a hit is good for is one doubleword:
+`lfb_dc_data` picks `rdata[127:64]` or `rdata[63:0]` by **the entry's own** saved
+`ldbus[LSU_LD_ADDR_3]`, i.e. by the address of the request that created the entry.  So a
+2nd request in the same 64-byte block but in the other doubleword hits, and is handed the
+first requester's half.  Tightening the compare to bit 3 is the structural fix, and it was
+built and run:
+
+- `dc_hit_lfb_addr_x = (dc_xx_pa[21:3] == lfb_pa[21:3]) & lfb_entry_vld` -- the two-access
+  program still gives `dst 2000 = 12 23 12 23`, byte-identical.
+
+So this latent bug is real but **not** what the R2b walk is hitting: either the beat's
+address really is 0x1000 by the time it reaches the DC (not 0x1008), or its data does not
+come through `lfb_dc_data` at all.  Both are still open, and the previous measurement
+(buffer `src0=1000 src1=8`, `dc_pa=1000` at the create cycle) points at the former.
+
+Reverted, so the tree keeps only changes that fix the failing program.
+
+### Where the address can still be lost
+
+`aq_lsu_ag.v:1834-1838` forms the DC's address from `ag_pipe_addr` (or `ag_pipe_pa`), and
+for a unit-stride access replaces the low four bits with `hint_addr_low`, which is
+`{ag_addr[3],3'b0}` for an 8-byte access -- bit 3 survives, so this is not obviously it.
+What has not been printed yet is `ag_dc_addr` / `ag_pipe_addr` **in the cycle the beat is
+created**, which is the value the DC actually takes.  That is the next probe, and it should
+be printed together with `ag_dc_bytes_vld` so the address and the lanes are seen as one
+pair.
