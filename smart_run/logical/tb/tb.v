@@ -797,6 +797,23 @@ always @(posedge clk) begin
       `VDP.ex1_vec_raw_inst, `VDP.dp_id_inst_data[`IDU_VEC_SPLIT_TYPE]);
 end
 
+// Which term of idu_lsu_ex1_sel is false while the second vector load sits in EX1.
+// Everything here is the term itself, not a proxy.  +RVV_DBG55
+wire [22:0] dbg55_sig = {`VCTRL.ex1_eu_sel, `VCTRL.lsu_idu_full,
+                         `VCTRL.rtu_idu_commit, `VCTRL.ctrl_ex1_internal_stall,
+                         `VCTRL.ctrl_ex1_eu_full, `VCTRL.rvv_lsu_owns_ex1,
+                         `VCTRL.idu_lsu_ex1_sel};
+reg [22:0] dbg55_q;
+always @(posedge clk) begin
+  dbg55_q <= dbg55_sig;
+  if ($test$plusargs("RVV_DBG55") && (dbg55_sig != dbg55_q))
+    $display("%0t V5 eu=%b full=%b cmt=%b istall=%b eufull=%b owns=%b | lsu_sel=%b fvls=%b",
+      $time, `VCTRL.ex1_eu_sel, `VCTRL.lsu_idu_full, `VCTRL.rtu_idu_commit,
+      `VCTRL.ctrl_ex1_internal_stall, `VCTRL.ctrl_ex1_eu_full,
+      `VCTRL.rvv_lsu_owns_ex1, `VCTRL.idu_lsu_ex1_sel,
+      `VCTRL.dp_ctrl_dis_inst_func[11]);
+end
+
 // Opt-in with +RVV_DBG.
 wire [18:0] dbg_v = {
   `SOC_TOP.x_axi_slave128.cur_state,

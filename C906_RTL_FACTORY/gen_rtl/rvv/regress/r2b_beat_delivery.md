@@ -928,3 +928,59 @@ Next step, and it is now a single question: in the cycle the second load is fina
 `ctrl_ex1_internal_stall`, `rtu_idu_commit`, `lsu_idu_full`, or `rvv_lsu_owns_ex1`
 (which needs `idu_lsu_ex1_func[11]`, FVLS, on the LSU's func word).  A change-triggered probe
 on exactly those five signals answers it.
+
+## Step 2be: the second load is selected by the LSU for one cycle and then dropped
+
+`+RVV_DBG55` prints the terms of `idu_lsu_ex1_sel` themselves, change-triggered.  For the
+vector-LSU accesses the trace is
+
+```
+12855000 eu=1000100000 full=0 cmt=1 istall=0 eufull=0 owns=1 | lsu_sel=1   <- vle32 v8 selected
+12935000 eu=1000100000 full=1 cmt=1 istall=0 eufull=1 owns=1 | lsu_sel=0   <- vle32 v9 held
+15105000 eu=1000100000 full=0 cmt=1 istall=0 eufull=0 owns=1 | lsu_sel=1   <- vle32 v9 SELECTED
+17395000 eu=1000100000 full=0 cmt=1 istall=0 eufull=0 owns=1 | lsu_sel=1   <- vse32 v8
+17855000 eu=1000100000 full=0 cmt=1 istall=0 eufull=0 owns=1 | lsu_sel=1   <- vse32 v9
+```
+
+`fvls` (bit 11 of the LSU func word) is 0 in every one of these lines, so it is not what
+distinguishes anything here -- the selection does not depend on it because `owns` already
+carries the qualification.
+
+So the second load *is* selected at 15105000, with `lsu_idu_full` already 0.  `+RVV_DBG52`
+shows what happened at that same cycle: `sel=1 owns=1 busy=1 req=0`.  The sequencer was still
+busy with the first walk (it runs until 17335000), `rvv_lsu_seq_req` was false for that reason
+alone, and the selection pulse is not repeated, so the access is lost.  `lsu_idu_full` is the
+LSU's own slot-occupancy flag and it says nothing about the sequencer: it dropped while the
+walk was still going.
+
+### The experiment that confirms the mechanism
+
+Made `lsu_idu_full` to the IDU include the sequencer's own busy
+(`lsu_idu_full = lsu_idu_full_raw | (rvv_mem_via_lsu && rvv_lsu_seq_busy)`), so the
+presentation is held until the sequencer can take it.  Result with the probe program:
+
+```
+R2B src 1000: 11 22 33 44 | 00 00 00 00
+R2B dst 2000: 00 00 00 00            <- the first vector STORE no longer writes
+R2B src 1010: 55 66 77 88
+R2B dst 2010: 12 23 78 89            <- the second load now walks and its data arrives
+R2B sig 3000: 0000 0000 0222 0000    <- marker 0x111 gone, 0x222 present
+```
+
+and `req` pulses: still two, for the first load and the first store.
+
+Two things follow.  First, the missing back-pressure is indeed why the second load vanished:
+with it held, the load performs its walk and 0x2010 receives real data instead of `01 01 01 01`.
+Second, the change is **not** a fix: the first vector store stops writing, and the second
+load's first beat reads 0x1000 instead of 0x1010 (`12 23` are the first group's elements),
+i.e. only its second beat gets the right address.  That is the stale-address presentation the
+AG comment at `aq_lsu_ag.v:1686` already described (`pa=0x1010` with `ag_pipe_addr=0`).
+
+The change was reverted, not committed: it cannot be shown to be a fix on its own.
+
+Next steps, in this order:
+1. the aggressive address presentation for a vector access whose beats come from the request
+   buffer (the `ag_pipe_addr = 0` fallback), so a walk's beats carry their own address;
+2. only then the back-pressure change, and it must be re-measured against both stores;
+3. and the ownership release after a vector store, which is why the marker store 0x222
+   appears in one configuration and not the other.
