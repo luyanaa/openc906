@@ -1204,3 +1204,35 @@ is created (`ag_req_buffer_create_vld && ag_vsplit_start`), where the entry is g
 hold the access that created it.
 
 Reverted again; tree unchanged, switch off.
+
+## Step 2bl: the load walk is now addressed beat by beat; the first store never asks for a beat
+
+Eighth configuration (uncommitted, on the back-pressure scaffold): the walk owns its base
+(`vs_base_r`, latched on the first cycle the slot owns a vector access, selected by
+`vec_acc_vld`), and the first-beat offset is selected by the same identity instead of
+`ag_pipe_vls`.  `+RVV_DBG56` then shows clean walk addresses for the first time:
+
+```
+12865000 breq=1 vsb=1 rbv2=1 first=1 | addr=1000 off=0000 src0=1000
+15095000 breq=1 vsb=1 rbv2=1 first=0 | addr=1008 off=0008 src0=1000
+15105000 breq=1 vsb=1 rbv2=0 first=0 | addr=0000 off=0000 src0=1000
+17605000 breq=1 vsb=1 rbv2=1 first=1 | addr=2010 off=0000 src0=2010
+17655000 breq=0 vsb=1 rbv2=1 first=0 | addr=2018 off=0008 src0=2010
+```
+
+* the first load's two beats are 0x1000 and 0x1008 -- **both right**, with the base coming from
+  the latch (0x1000) and the offset from the sequencer (0x0000 then 0x0008).  `v8` holds
+  11 22 33 44, so the load path is correct;
+* the first store's walk shows **no beat request** at all: `breq=0` on every cycle of its
+  window (17405000, 17445000), even though the address the mux produces there is 0x2000 with
+  `src0 = 0x2000`.  `beat_req` is gated by `!store_r || data_seen`, so the store's data never
+  arrives from the RF for that access -- a different bug, downstream of addressing;
+* the second store's beat does go to 0x2010 with `src0 = 0x2010`, i.e. its latch holds the
+  *second* store's base while the *first* store's walk is the one running, so the latch is
+  being reloaded during a walk even with the `!vec_acc_vld` qualification.
+
+Net: addressing for loads is settled by these two changes; the store path now needs (a) its
+first access to get RF data (`data_seen`) and (b) the base latch not to be reloaded while a walk
+is in progress.  Both are narrower questions than the one this step answered.
+
+Reverted again; tree unchanged, switch off.
