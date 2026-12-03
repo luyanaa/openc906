@@ -322,3 +322,22 @@ carries come from the same value.
 
 Reverted again: the AG gating is correct and proven at the buffer, but it does not fix the
 program on its own, so it stays out of the tree until it does.
+
+## Measurement (step 2ao): stalling the beat one more cycle does not change the address
+
+`lsu_stall` was extended to cover the cycle after the ack (`busy && (seq_ack ||
+ack_q)`), so the beat's create lands two cycles after the install and cannot possibly
+sample the old buffer value.  Unit test passes (6997 checks).  Result on the two-access
+program: **`dst 2000` is still `12 23 12 23`**, i.e. the beat still reads the line's low
+half; only the failure signature moved (`sig 3000: fbad ffff` instead of all zeros).
+
+Therefore the stale address is not a create/install skew in the AG's request buffer.  It
+is downstream: whatever the DC latches as `dc_pa` for the beat was computed before the
+install, and the extra cycle at the request does not reach it.  The next probe has to be
+taken there -- `ag_dc_hint_addr` / the DA stage's `hint_addr_low` / `dc_pa` in the cycle
+the beat's access is created -- rather than at the request buffer.
+
+Also noted, and separate: the fail path's `sw` of 0x0bad reads back as `fbad ffff` from
+the scalar side.  A stored 0x00000bad that reads back with the high bits set is a second,
+independent defect (scalar store data path or the reset value of the unused byte lanes);
+it is not the vector bug and has not been chased.
