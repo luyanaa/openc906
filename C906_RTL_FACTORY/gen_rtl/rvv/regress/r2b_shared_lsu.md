@@ -2089,3 +2089,65 @@ The second is the smaller change and does not touch the IDU, but it is only corr
 if the first beat's address really can come from `vsplit_start_off` in that cycle --
 that is the thing to verify first, and it is why this is written down rather than
 committed.
+
+#### Step 2ah: a vector access is presented only by the sequencer (committed)
+
+`aq_lsu_ag.v` now has one explicit fact about the pipe slot and uses it to decide
+who may present a vector access:
+
+```
+reg vec_acc_vld;                 // set by vlsu_vs_start
+    ... clear on flush
+      || (vsplit_done && !vsplit_busy && !ag_req_buffer_vld)   // walk over, entry gone
+      || (ag_inst_vld && !(ag_func[11] | ag_func[10]))         // a scalar op is here
+wire idu_vls_present  = ag_dp_sel && (ag_func[11] | ag_func[10]);   // FVLS|FFLS
+wire vector_beat_only = vec_acc_vld || vlsu_vs_start || idu_vls_present;
+
+assign ag_dc_inst_vld_dp = ag_pipe_dp_sel && !vsplit_no_inst
+                         && (!vector_beat_only || vlsu_beat_req);
+```
+
+`ag_dc_inst_vld` (the non-dp one) is deliberately left as it was: it also feeds
+`vec_pop_ok`, and gating it starved the pop (Step 2ae).  Nothing here can affect a
+scalar access -- `vector_beat_only` needs a vector marker -- which is why the gates
+with `rvv_mem_via_lsu = 1'b0` are unchanged.  The third clear term is measured, not
+decorative: with only the walk-end term the single-access `RVV_R2b` finished its
+store correctly and then hung with a missing signature, because `vec_acc_vld` was
+still set and every scalar create was blocked by its own request gate.
+
+What it fixes (measured, switch on):
+
+| case | before | after |
+|---|---|---|
+| stray access after the last beat of a walk | created at the *next* instruction's address as a scalar-looking access (`pa=0x1010`, `bv=f`, tag 2), clogging the DC stage | gone: `cr=0` in those cycles, no access is created without `vlsu_beat_req` |
+| beat address of the second beat | stuck at the base (`pa=0x2000` twice, `dst 2000 = 12 23 12 23`) | advances: `pa=0x2000` then `pa=0x2008` |
+| `RVV_R2b` (one vector load, one vector store) | PASS | still PASS (`dst 2000: 12 23 34 45`, `sig 3000: 5a5a`) |
+| two accesses back to back | first group correct, second group blocked for ever | first group's store writes `12 23 12 23` -- see below |
+
+Gates with the switch off, i.e. as committed: `run_unit.sh` 71 passed / 0 failed,
+`run_core_lint.sh` PASS (0 errors), `run_core_smoke.sh` `RVV_R2_PASS` +
+`RVV_R3_PASS` (rc=0).
+
+#### The next defect: beat 1's store data is beat 0's doubleword
+
+`DBG34` (state, `beat_ele`, `pres_data`, `rw_beat_dw`, `st_wdata`, `st_bytes`, the
+handshake and the DC's stage) on the two-access program:
+
+```
+17575000 R stt=3 bn=0 ele=0 bele=0 ... stv=1 stak=1 | sb=1 stag=0 dtag=0 pa=2000 | pres=0000...0012_0023 rwdw=...0012_0023
+17635000 R stt=3 bn=1 ele=2 bele=2 ... breq=1 dsn=1 | sb=0 stag=0 dtag=0 cr=1 pa=2000 | pres=0000...0012_0023 rwdw=...0012_0023
+17655000 R stt=3 bn=1 ele=2 bele=2 ... stv=1 stak=1 | sb=1 stag=1 dtag=1 pa=2008 | pres=0000...0012_0023 rwdw=...0012_0023
+```
+
+`beat_ele` is right (2), the beat's address is right (0x2008), the tag matches, the
+handshake is clean -- and `rw_beat_dw` never changed: the read for the second
+doubleword returned the first one.  With the *single-access* program the same beat
+reads the second bank correctly (`0x2008` gets `34 45`), so this is a timing
+interaction with the preceding vector access, not a static addressing error.
+
+Where to look next: `aq_rvv_lsu_rw`'s port cycle.  `rd_reg = vd + off[10:4]`,
+`rd_bank = off[3]` (`off = ele << sew`), so the second doubleword is bank 1 of the
+same register, and `rd_lat <= rd_dw` is taken in `S_RD`.  The probe to add is
+`rd_en/rd_reg/rd_bank/rd_dw` around 17605..17630, plus whether the engine is using
+the same port in that window -- the vector RF port is shared and the sequencer only
+waits for the engine at the *start* of a walk (`S_WAITENG`), not between beats.
