@@ -1137,3 +1137,38 @@ consumed by the AG per beat.  That is the next piece of work; more mux surgery i
 not.
 
 Every experimental edit was reverted; the tree is unchanged and the switch is off.
+
+## Step 2bj: with the walk's base covering the first beat, the first beat is right and the second is lost
+
+Fifth configuration, still on the uncommitted back-pressure scaffold:
+
+```
+wire vs_base_sel = vsplit_busy || vec_rb || ag_vsplit_start;
+assign ag_pipe_src0_data = vs_base_sel ? vs_base_r : (vld_rep1 ? entry : slot);
+```
+
+where `vs_base_r` is latched once (`ag_vsplit_start && !vsplit_busy`) from the slot.
+
+```
+R2B dst 2000: 12 23 00 00      <- the first beat of the first store is finally at 0x2000
+R2B dst 2010: 01 01 01 01
+R2B sig 3000: 0000 0000 0000 0000   <- the machine stops before the first marker
+```
+
+So the base was the whole story for the *first* beat: covering that cycle with the walk's own
+latch puts 12 23 at 0x2000 for the first time.  What changed hands is the *second* beat: 0x2008
+is now empty, and the program no longer reaches the 0x111 marker, so it stalls after the first
+store's first beat.
+
+That makes the picture complete and it is why the next step has to be systematic rather than
+one more variant: the two beats of a walk are now addressed from different sources on their
+create cycles, and which one is right moves with the condition.  The beats need one address,
+produced once, for the whole walk -- the descriptor -- instead of a mux that picks a source per
+cycle.  Concretely, what the AG needs is `(base, offset)` that both come from the walk and are
+both stable from the first beat to the last, and the sequencer already owns the offset
+(`vsplit_start_off` for the first beat, `offset_up` for the rest); the base is the missing half
+and the latch above is the right place for it -- the remaining work is to make the *second*
+beat see the same latch, which means the beat create must not depend on `vec_rb`/`vsplit_busy`
+having settled, but on "this beat belongs to the walk in progress" -- a tag, not a level.
+
+Reverted again; tree unchanged, switch off.
