@@ -722,6 +722,23 @@ always @(posedge clk) begin
       `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_stb.stb_full, `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_stb.stb_xx_idle);
 end
 
+// The vector walk, one line per change: which beat it asks for, at which address,
+// and whether a delivery actually arrived for that beat.  +RVV_DBG50
+wire [78:0] dbg50_sig = {`VSEQ.ele, `VSEQ.state, `VSEQ.beat_no, `VSEQ.deliv_cnt,
+                         `VSEQ.beat_ok_r, `VSEQ.beat_idx_r, `VSEQ.vd_r,
+                         `VSEQ.store_r, `VSEQ.lsu_data_vld, `VSEQ.data_seen,
+                         `VDC.dc_pa[15:0]};
+reg [78:0] dbg50_q;
+always @(posedge clk) begin
+  dbg50_q <= dbg50_sig;
+  if ($test$plusargs("RVV_DBG50") && (dbg50_sig != dbg50_q))
+    $display("%0t Z st=%0d ele=%0d bp=%0d deliv=%0d ok=%b idx=%0d vd=%0d %s pa=%h dvld=%b seen=%b",
+      $time, `VSEQ.state, `VSEQ.ele, `VSEQ.beat_no, `VSEQ.deliv_cnt,
+      `VSEQ.beat_ok_r, `VSEQ.beat_idx_r, `VSEQ.vd_r,
+      `VSEQ.store_r ? "st" : "ld", `VDC.dc_pa[15:0], `VSEQ.lsu_data_vld,
+      `VSEQ.data_seen);
+end
+
 // Opt-in with +RVV_DBG.
 wire [18:0] dbg_v = {
   `SOC_TOP.x_axi_slave128.cur_state,

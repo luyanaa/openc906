@@ -770,3 +770,48 @@ Points 2 and 3 are two different bugs and both are inside the work this branch i
 point 2 is data, point 3 is ownership/retire after a vector store.  The next probe is on the
 beat address the second load actually requests (AG's beat descriptor and the per-entry
 address bit 4, not just bit 3, since 0x1000 and 0x1010 differ exactly there).
+
+## Step 2ba: the second `vle32.v` never runs a walk at all
+
+`+RVV_DBG50` prints one line per change of the vector walk (`state`, `ele`, `beat_no`,
+`deliv_cnt`, `beat_ok_r`, `beat_idx_r`, `vd_r`, load/store, the DC's `dc_pa[15:0]`,
+`lsu_data_vld`, `data_seen`).  With the switch on and the two-access probe program, the whole
+sequence is 50 lines.  Read as a program, it contains **three** walks, not four:
+
+```
+12865000 st=1 ele=0 vd=8 ld      <- vle32.v v8, (a1=0x1000) starts
+15035000 st=2 ele=0 pa=1000 dvld=1  ... deliv=1 ok=1 idx=0
+15105000 st=2 ele=2 pa=1008 ...
+17215000 st=2 ele=2 pa=1010 dvld=1  ... deliv=2 ok=1 idx=1
+17335000 st=0 ele=4 bp=2 deliv=3 ok=1 idx=2      <- one delivery too many
+17405000 st=5 ele=0 vd=8 st       <- vse32.v v8, (a1=0x2000)
+17565000 st=3 ele=0 pa=2000 ...
+17645000 st=3 ele=2 pa=2008 ...
+17865000 st=1 ele=0 vd=9 st pa=3008   <- vse32.v v9, (a4=0x2010)
+19965000 st=3 ele=0 pa=2010 ...
+20045000 st=3 ele=2 pa=2018 ...
+20075000 st=0 ele=4 bp=2 vd=9 st
+20095000 st=0 ele=4 bp=2 vd=9 st pa=3010   <- and then nothing
+```
+
+There is no `vd=9 ld` walk between the first load and the first store: the program's second
+`vle32.v v9, (a3)` with a3 = 0x1010 never asks for a beat.  That is why v9 stays at its
+initial zero, why `vadd.vi` makes it 1 and why the destination's second group is
+`01 01 01 01` instead of `56 67 78 89`.  The earlier guess that the second load reads the
+wrong beat is refined: it issues no beat at all.
+
+Two more things are visible in the same trace:
+
+* the first load's walk sees `deliv=3` while it only has two beats (`per_beat` = 2 for e32,
+  `ele` goes 0 -> 2 -> 4), so one delivery is counted into a walk that has already ended
+  (`idx=2` with `ele=4`).  That is the `deliv_cnt`-based attribution the audit warned about,
+  and here it is not harmless bookkeeping: it is a delivery belonging to some other access;
+* after the second vector store completes (`20065000 st=4`, `20075000 st=0 ele=4`), the
+  machine issues nothing further: the scalar `sw` that writes marker 0x222 never runs, while
+  the same store before the second vector store did.  So the ownership/retire stall after a
+  vector store is real and separate from the missing walk.
+
+Next step: `start` for the second load.  Either the core never pulses it, or the sequencer is
+still `busy` with the first walk because of the third delivery, and the pulse is lost.  The
+distinguishing probe is `seq_start`/`seq_ack`/`busy` at the sequencer's own port, printed for
+every cycle of the second load's dispatch window rather than only on change.
