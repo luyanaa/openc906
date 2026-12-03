@@ -1065,3 +1065,44 @@ the AG with each beat request.  The second is the smaller change and it matches 
 the audit asked for -- one beat descriptor, produced once, consumed by the AG.
 
 Both experimental edits were reverted; the tree is unchanged and the switch is off.
+
+## Step 2bh: a walk-private base fixes the second beat and loses the first
+
+Two variants were built and measured, on top of the back-pressure scaffold (still
+uncommitted: it is what lets a second vector access run at all).
+
+**(a) every beat of a walk uses its own latched base** (`vs_base_r`, loaded on
+`ag_vsplit_start`):
+
+```
+R2B dst 2000: 00 00 34 45      <- beat 1 of the first store is right (offsets 8,12)
+R2B dst 2010: 00 00 00 00
+R2B sig 3000: 0000 0000 0222 0000
+```
+
+**(b) same, except the walk's first beat keeps the slot's base** (its create coincides with
+the start, so the latch still holds the previous walk's base on that cycle):
+
+```
+R2B dst 2000: 00 00 34 45
+R2B dst 2010: 12 23 00 00
+R2B sig 3000: 0000 0000 0222 0000
+```
+
+Read together: with the base taken from the walk's own register, the *second* beat of every
+store lands at its right address (0x2008 gets 34 45).  What is lost in both variants is the
+*first* beat of each store, and in (b) the first beat of the second store writes 0x2010 with
+the first store's data -- i.e. the first beat is addressed from the wrong place whichever way
+the base is chosen, because on that cycle the slot does not hold the access the beat belongs
+to (the scaffold lets the next instruction in while the walk starts).
+
+So the base latch is the right shape and is not yet enough: the walk's **first** beat needs
+the same treatment as the others, which means the descriptor has to be complete *before* the
+first beat is created -- i.e. latched at start together with the offset and the length, and
+selected by "this walk" rather than by "first beat".
+
+Cheaper next experiment: latch `vs_base_r` one cycle earlier (on the create of the request
+buffer entry, or on the selection pulse rather than on `ag_vsplit_start`) and drop the
+`!vsplit_first_beat` exception, so all beats take one path.
+
+All of these edits were reverted again; the tree is unchanged and the switch is off.
