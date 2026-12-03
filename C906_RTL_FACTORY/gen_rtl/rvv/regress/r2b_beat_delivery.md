@@ -884,3 +884,47 @@ stage's attached EU field, for the second consecutive vector load.
 Next probe: print, for every pipedown, `dp_ctrl_dis_inst_eu` (before the mux) together with
 `ctrl_dis_inst_eu` (after it) and the ID-stage instruction word, so the loss is pinned to the
 decoder's own output or to whatever attaches it to the instruction.
+
+## Step 2bd: correction -- the second load does reach EX1, with the LSU bit set
+
+The previous entry read the pipedown at 15105000 as "the second load without the LSU bit".
+`+RVV_DBG54` prints both ends of the EU field at every pipedown together with the raw vector
+instruction, and that reading was wrong: the VEC-only pipedowns are the two `vadd.vi`.  The
+six vector pipedowns of the probe program are
+
+```
+12765000 eupre=0000010000 (EU_CP0)      <- vsetvli
+12845000 eupre=1011100000 (EU_VLSU)     <- vle32.v v8
+12925000 eupre=1011100000 (EU_VLSU)     <- vle32.v v9     LSU bit PRESENT
+15105000 eupre=1001000010 (EU_VEC)      <- vadd.vi v8
+17265000 eupre=1001000010 (EU_VEC)      <- vadd.vi v9
+17385000 eupre=1011100000 (EU_VLSU)     <- vse32.v v8
+17755000 eupre=1011100000 (EU_VLSU)     <- vse32.v v9
+```
+
+and `dp_ctrl_dis_inst_eu` equals `ctrl_dis_inst_eu` for every one of them, so the ID-stage mux
+never drops anything.  What `+RVV_DBG53` had shown for the same cycle is the other half of
+the picture:
+
+```
+12925000 V3 eu=1000100000 ex1inst=... | vecfull=0 lsufull=1
+```
+
+The second load is piped down in the very cycle the LSU reports `lsu_idu_full = 1`.  Note
+that `ctrl_ex1_eu_full` (`aq_idu_id_ctrl.v:684-694`) is computed from the EU field of the
+instruction **already in** EX1 -- which at that cycle is the `vsetvli` (`EU_CP0`) -- so no
+stall is asserted, the second load is registered into EX1 with `EU_VLSU`, and from the next
+cycle on `ctrl_ex1_stall` holds it there (`ex1_eu_sel[EU_LSU_SEL] && lsu_idu_full`).
+
+So the second load reaches EX1 correctly and then waits for `lsu_idu_full` to drop, which
+only happens when the first load's vector access releases the LSU slot.  It never gets
+selected: after the first walk ends, the next thing that is piped down is the first `vadd.vi`
+(15105000), which means the second load left the slot without ever being issued, and no
+`req` pulse appears for it anywhere (`+RVV_DBG52`).
+
+Next step, and it is now a single question: in the cycle the second load is finally eligible
+(`ex1_eu_sel` = vector-LSU, `lsu_idu_full` = 0, `rtu_idu_commit` = 1), is
+`idu_lsu_ex1_sel` asserted?  If it is not, print which of its four terms is false --
+`ctrl_ex1_internal_stall`, `rtu_idu_commit`, `lsu_idu_full`, or `rvv_lsu_owns_ex1`
+(which needs `idu_lsu_ex1_func[11]`, FVLS, on the LSU's func word).  A change-triggered probe
+on exactly those five signals answers it.
