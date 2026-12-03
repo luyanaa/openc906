@@ -116,6 +116,7 @@ module aq_lsu_ag(
   ifu_lsu_warm_up,
   vlsu_lsu_vsew,
   vlsu_beat_req,
+  vlsu_owns_ex1,
   vlsu_beat_store,
   vlsu_vl,
   vlsu_vs_ack,
@@ -208,7 +209,17 @@ input           ifu_lsu_warm_up;
 // has from the instruction.  These four are tied low in aq_lsu_top until the
 // vector sequencer in the core drives them.
 input   [1 :0]  vlsu_lsu_vsew;                 
-input           vlsu_beat_req;                 
+input           vlsu_beat_req;
+
+// The RVV bridge owns the EX1 slot only for a vector memory instruction.  This is an
+// explicit signal from the core (rvv_mem_via_lsu && the slot holds a vector access)
+// instead of a re-derivation from the function bits: FUNC_FFLS shares bit 10 with
+// every scalar float load and store (FUNC_FLW/FLD/FSW/FSD/FLH/FSH and the C.* forms
+// are all 12'b0111_0000_xxxx, so bit 10 is 1 for all of them), which put scalar
+// FLD/FSD/FLW/FSW into the vector beat ownership domain.  There ag_dc_inst_vld_dp
+// requires vlsu_beat_req, so the access could never be issued -- and the gate was not
+// conditioned on the switch, so "RVV memory off" did not protect the float path.
+input           vlsu_owns_ex1;                 
 input           vlsu_beat_store;               
 input   [7 :0]  vlsu_vl;                       
 input           vlsu_vs_ack;                   
@@ -1676,11 +1687,11 @@ end
 // a scalar-looking mask (ag_pipe_vls = vsplit_busy = 0) -- which no beat of any
 // walk owns.  Measured (Step 2ag): pa=0x1010 with rbv2=0 and ag_pipe_addr=0
 // while vsplit_up_offset already carried the right 8/10.
-// The func bit says so: FVLS/FFLS are the vector load/store markers (:1136,
-// ag_pipe_fls is bit 10 in the same field).  A vector access is presented only
-// by the sequencer's request, i.e. from the replay entry.
-wire idu_vls_present = ag_dp_sel && (ag_func[11] | ag_func[10]);
-wire vector_beat_only = vec_acc_vld || vlsu_vs_start || idu_vls_present;
+// A vector access is presented only by the sequencer's own request; the slot may be
+// held to a beat only while the bridge owns it.  Both come from the core now
+// (vlsu_owns_ex1 = rvv_mem_via_lsu && EX1 holds a vector access), so a scalar float
+// load or store is never gated by the beat handshake.
+wire vector_beat_only = vec_acc_vld || vlsu_vs_start || vlsu_owns_ex1;
 assign vsplit_mmu_req_mask = 1'b0;
 assign vsplit_part_fwd     = 1'b0;
 assign vector_nop = 1'b0;

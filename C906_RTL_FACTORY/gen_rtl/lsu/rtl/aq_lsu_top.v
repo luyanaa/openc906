@@ -243,6 +243,7 @@ module aq_lsu_top(
   vlsu_vs_ack,
   vlsu_vs_start,
   vlsu_vs_stall,
+  vlsu_owns_ex1,
   vlsu_vstart,
   vlsu_xx_no_op
 );
@@ -343,7 +344,8 @@ input            vlsu_beat_store;
 input   [7  :0]  vlsu_vl;                     
 input            vlsu_vs_ack;                 
 input            vlsu_vs_start;               
-input            vlsu_vs_stall;               
+input            vlsu_vs_stall;
+input            vlsu_owns_ex1;              // the RVV bridge owns this EX1 slot               
 input   [6  :0]  vlsu_vstart;                 
 input            vlsu_xx_no_op;               
 output  [63 :0]  da_xx_fwd_data;              
@@ -1140,7 +1142,8 @@ wire             vlsu_beat_store;
 wire    [7  :0]  vlsu_vl;                     
 wire             vlsu_vs_ack;                 
 wire             vlsu_vs_start;               
-wire             vlsu_vs_stall;               
+wire             vlsu_vs_stall;
+wire             vlsu_owns_ex1;               
 wire    [6  :0]  vlsu_vstart;                 
 wire             vlsu_xx_no_op;               
 
@@ -1246,6 +1249,7 @@ aq_lsu_ag  x_aq_lsu_ag (
   // scalar paths are bit-identical to before this port existed.
   .vlsu_lsu_vsew               (vlsu_lsu_vsew              ),
   .vlsu_beat_req               (vlsu_beat_req              ),
+  .vlsu_owns_ex1               (vlsu_owns_ex1              ),
   .vlsu_beat_store             (vlsu_beat_store            ),
   .vlsu_vl                     (vlsu_vl                    ),
   .vlsu_vs_ack                 (vlsu_vs_ack                ),

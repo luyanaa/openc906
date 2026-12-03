@@ -1889,6 +1889,7 @@ aq_lsu_top  x_aq_lsu_top (
   .vlsu_vs_ack                  (rvv_lsu_seq_ack             ),
   .vlsu_vs_start                (rvv_lsu_seq_start           ),
   .vlsu_vs_stall                (rvv_seq_stall               ),
+  .vlsu_owns_ex1                (rvv_vlsu_owns_ex1           ),
   .vlsu_vstart                  (rvv_lsu_seq_vstart          ),
   .ifu_lsu_warm_up              (ifu_lsu_warm_up             ),
   .iu_lsu_ex1_cur_pc            (iu_lsu_ex1_cur_pc           ),
@@ -2739,6 +2740,12 @@ wire [3:0]           rvv_seq_st_shift;
 wire [4:0]           rvv_seq_st_reg;
 wire [7:0]           rvv_seq_st_bytes;
 wire                 rvv_seq_stall;
+// The bridge owns the EX1 slot only when the RVV memory path is on and the slot holds a
+// vector access.  Deriving this inside the AG from the function bits was wrong: every
+// scalar float load and store (FUNC_FLW/FLD/FSW/FSD/FLH/FSH, and the C.* forms) has the
+// same bit 10 set, so they were held to a vector beat request that never comes.
+wire                 rvv_vlsu_owns_ex1;
+assign rvv_vlsu_owns_ex1 = rvv_mem_via_lsu && rvv_lsu_ex1_vec;
 
 // what the legacy VPU drives when the sequencer does not own the port
 wire                 vpu_vlsu_data_vld;
