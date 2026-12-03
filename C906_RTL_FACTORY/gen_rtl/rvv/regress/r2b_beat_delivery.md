@@ -723,3 +723,50 @@ next probe must therefore print the store buffer's outgoing `awaddr`, `awlen` an
 together with `dc_pa[15:0]` (the low 12 bits of 0x1000, 0x2000 and 0x3000 are identical, so
 the address as printed so far cannot separate the three regions), and the tb's own dump
 format must be pinned down before the marker positions are read as evidence.
+
+## Step 2az: retraction -- nothing was lost; the dump only ever showed the first 16 bytes
+
+The two previous entries in this file claimed that four scalar stores (0x1010..0x101C) never
+reached memory and that this was a scalar store-path bug.  That was wrong, and the mistake
+was in the measuring instrument, not in the RTL.
+
+`RTL_MEM` is the 128-bit SRAM split into one array per byte lane (`ram0`, `ram1`, ...), and
+`ramN.mem[A]` is **byte N of the 128-bit word at address A**.  The R2b dump asked for
+`ram0/ram4/ram8/ram12` at index `0x100`, which is bytes 0, 4, 8 and 12 of the word at
+0x1000 -- that is addresses 0x1000..0x100C, and bytes 1, 2, 3, 5 of the same word are the
+zero bytes in between.  The program's second group lives at **index 0x101**, i.e. addresses
+0x1010..0x101C, which the dump never touched.  The same applies to the destination: index
+0x200 is 0x2000..0x200C only.
+
+The dump now prints both groups (`RTL_MEM.ram{0,4,8,12}.mem[19'h00101]` and `[19'h00201]`),
+and with that the picture is
+
+```
+switch off                                          switch on
+R2B src 1000: 11 22 33 44 | 00 00 00 00             same
+R2B dst 2000: 00 00 00 00   (sim array, expected)   R2B dst 2000: 12 23 34 45
+R2B src 1010: 55 66 77 88                           R2B src 1010: 55 66 77 88
+R2B dst 2010: 00 00 00 00                           R2B dst 2010: 01 01 01 01
+R2B sig 3000: 0111 0000 0222 0000                   R2B sig 3000: 0111 0000 0000 0000
+```
+
+So all eight scalar stores are in memory in both states.  There is no lost-store bug, and the
+"scalar store-path P0" raised in the previous two entries is withdrawn.
+
+### What the corrected dump does show
+
+1. With the switch on, **both** vector stores are correct: 0x2000 = 12 23 34 45 and
+   0x2010 = 01 01 01 01.  The second vector store does complete.
+2. The second vector **load** is wrong: `vle32.v v9, (a3)` with a3 = 0x1010 should have read
+   55 66 77 88 and therefore stored 56 67 78 89; it produced 01 01 01 01, i.e. it read
+   zeros.  0x1010 is the next 16-byte beat after the first group, in the same 64-byte line,
+   so the second consecutive vector load is not getting its own beat.
+3. The program then stops: the scalar `sw t4,4(a2)` that follows the second vector store
+   (marker 0x222) never happens, while the same store *before* the second vector store
+   (0x111) did.  So after the second vector store the machine stops issuing, and the
+   signature's word 1 stays zero.
+
+Points 2 and 3 are two different bugs and both are inside the work this branch is doing --
+point 2 is data, point 3 is ownership/retire after a vector store.  The next probe is on the
+beat address the second load actually requests (AG's beat descriptor and the per-entry
+address bit 4, not just bit 3, since 0x1000 and 0x1010 differ exactly there).

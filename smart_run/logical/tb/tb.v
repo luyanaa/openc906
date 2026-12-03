@@ -828,6 +828,15 @@ initial begin
     $display("R2B dst 2000: %h %h %h %h",
              `RTL_MEM.ram0.mem[19'h00200],  `RTL_MEM.ram4.mem[19'h00200],
              `RTL_MEM.ram8.mem[19'h00200],  `RTL_MEM.ram12.mem[19'h00200]);
+    // The dump above covers bytes 0..15 only -- that is the first 16 bytes of the
+    // region.  The program's second group lives in the *next* 128-bit word, so it
+    // has never been printed or checked.  Print it, same byte lanes.
+    $display("R2B src 1010: %h %h %h %h",
+             `RTL_MEM.ram0.mem[19'h00101],  `RTL_MEM.ram4.mem[19'h00101],
+             `RTL_MEM.ram8.mem[19'h00101],  `RTL_MEM.ram12.mem[19'h00101]);
+    $display("R2B dst 2010: %h %h %h %h",
+             `RTL_MEM.ram0.mem[19'h00201],  `RTL_MEM.ram4.mem[19'h00201],
+             `RTL_MEM.ram8.mem[19'h00201],  `RTL_MEM.ram12.mem[19'h00201]);
     $display("R2B sig 3000: %h%h %h%h %h%h %h%h vs=%b",
              `RTL_MEM.ram1.mem[19'h00300], `RTL_MEM.ram0.mem[19'h00300],
              `RTL_MEM.ram3.mem[19'h00300], `RTL_MEM.ram2.mem[19'h00300],
