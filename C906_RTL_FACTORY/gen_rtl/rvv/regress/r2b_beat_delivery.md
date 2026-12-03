@@ -1236,3 +1236,37 @@ first access to get RF data (`data_seen`) and (b) the base latch not to be reloa
 is in progress.  Both are narrower questions than the one this step answered.
 
 Reverted again; tree unchanged, switch off.
+
+## Step 2bm: the committed tree still passes the core smoke, and the store's RF read cannot hang
+
+Two checks, both on the committed tree (every probe in `tb.v`, switch off):
+
+```
+$ TMPDIR=/grid/tmp_compile OUT=/tmp/smoke_g2 bash .../rvv/regress/run_core_smoke.sh
+RVV_R3_PASS
+grep -c "RVV_R2_PASS\|RVV_R3_PASS" = 2
+```
+
+So the twenty-odd opt-in probes added across this investigation do not disturb the smoke flow,
+and `RVV_R2_PASS` + `RVV_R3_PASS` still hold there.  (The unit suite does not compile the tb, so
+it is unaffected by them; its last measurement was 71 PASS / 0 FAIL.)
+
+The second check narrows the store question from the previous entry.  `beat_req` is
+`busy && !beat_created && (!store_r || data_seen)`, and `data_seen` is set in `S_ELEM` when
+`rw_done` arrives.  Reading `aq_rvv_lsu_rw.v` for a store (`req_store = 1`):
+
+```
+S_IDLE -> S_RD (rd_en) -> S_RESP: store_r -> ele_data/ele_vld, done <= 1, state <= S_IDLE
+```
+
+Three cycles, `done` unconditional -- there is no path in which a store's RF read stalls.  So
+`data_seen` cannot be what is missing; for a store with no beat request, the gate that is false
+is `busy` or `!beat_created`.  `beat_created` is set by `stage_mine` (`stage_busy &&
+stage_tag == beat_no`) and cleared in `S_NEXT`, so a `beat_created` left over from the previous
+access's last beat blocks every beat of the next one -- and it is cleared only when that
+previous access reaches `S_NEXT`.
+
+That is now a single, checkable question: at the first store's `S_ELEM`, what do `busy`,
+`beat_created`, `stage_busy` and `stage_tag`/`beat_no` hold?  `+RVV_DBG50` prints `bp`
+(`beat_no`) and `seen`; the missing ones are `beat_created` and the stage tag, so the next probe
+adds exactly those two.
