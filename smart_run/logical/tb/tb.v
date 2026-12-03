@@ -377,6 +377,7 @@ end
 `define VLFB  `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_lfb
 `define VDC   `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_dc
 `define VAG   `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_ag
+`define VSTB  `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_stb
 `define VCORE `CPU_TOP.x_aq_top_0.x_aq_core
 always @(posedge clk) begin
   if ($test$plusargs("RVV_DBG8") &&
@@ -1100,6 +1101,48 @@ always @(posedge clk) begin
       `VDC.lfb_dc_hit_preg, `VDC.lfb_dc_data_vld, `VDC.lfb_dc_uncmplt_vreg,
       `VDC.stb_dc_hit_idx, `VDC.stb_dc_hit_not_ready,
       `VDC.stb_dc_multi_or_part_hit, `VLFB.lfb_xx_idle);
+end
+
+
+// Who committed last, and did the cache take the access.  A scalar load that
+// the AG presents and the cache never accepts retires with no data, which is
+// what a wait-for-operand branch behind it looks like from the IDU side.
+// +RVV_DBG73
+wire [26:0] dbg73_sig = {`VCORE.rtu_hpcp_retire_inst_vld, `VCORE.rtu_hpcp_retire_pc[15:0],
+                         `VDC.dc_inst_vld, `VDC.ag_dc_create_vld,
+                         `VAG.ag_dc_inst_vld_dp, `VAG.ag_pipe_dp_sel,
+                         `VAG.ag_req_buffer_vld,
+                         `VSTB.stb_xx_idle, `VSTB.stb_entry_vld[3:0]};
+reg [26:0] dbg73_q;
+reg [15:0] dbg73_cnt;
+always @(posedge clk) begin
+  dbg73_q <= dbg73_sig;
+  if (dbg73_cnt != 16'hffff) dbg73_cnt <= dbg73_cnt + 16'd1;
+  if ($test$plusargs("RVV_DBG73") && (dbg73_sig != dbg73_q) && dbg73_cnt < 16'd30000)
+    $display("%0t P3 retire=%b pc=%h | dcinst=%b create=%b | agdp=%b pdp=%b rbv=%b | stbidle=%b stbvld=%b",
+      $time, `VCORE.rtu_hpcp_retire_inst_vld, `VCORE.rtu_hpcp_retire_pc[15:0],
+      `VDC.dc_inst_vld, `VDC.ag_dc_create_vld, `VAG.ag_dc_inst_vld_dp,
+      `VAG.ag_pipe_dp_sel, `VAG.ag_req_buffer_vld, `VSTB.stb_xx_idle,
+      `VSTB.stb_entry_vld[3:0]);
+end
+
+
+// The AG's function bits for the access in the pipe, and the cache's decoded
+// load/store from the same bits.  +RVV_DBG74
+wire [31:0] dbg74_sig = {`VDC.ag_dc_create_vld, `VDC.ag_dc_addr[15:0],
+                         `VDC.dc_func[3:0], `VDC.dc_ld_inst, `VDC.dc_st_inst,
+                         `VDC.dc_vls, `VDC.dc_bytes_vld,
+                         `VAG.ag_dc_func[6:0], `VAG.ag_inst_store};
+reg [31:0] dbg74_q;
+reg [15:0] dbg74_cnt;
+always @(posedge clk) begin
+  dbg74_q <= dbg74_sig;
+  if (dbg74_cnt != 16'hffff) dbg74_cnt <= dbg74_cnt + 16'd1;
+  if ($test$plusargs("RVV_DBG74") && (dbg74_sig != dbg74_q) && dbg74_cnt < 16'd30000)
+    $display("%0t PA create=%b pa=%h func=%h ld=%b st=%b vls=%b be=%h | agfunc=%h agst=%b",
+      $time, `VDC.ag_dc_create_vld, `VDC.ag_dc_addr[15:0], `VDC.dc_func[3:0],
+      `VDC.dc_ld_inst, `VDC.dc_st_inst, `VDC.dc_vls, `VDC.dc_bytes_vld,
+      `VAG.ag_dc_func[6:0], `VAG.ag_inst_store);
 end
 
 

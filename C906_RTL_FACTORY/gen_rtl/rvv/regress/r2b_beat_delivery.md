@@ -1787,3 +1787,121 @@ neither one is a claim about the other, and the switch stays at 0 in the tree.
    beat have different boundaries.  The element fallback is the short-term answer.
 6. **The scalar FP regression proof** (`FLD/FSD/FLW/FSW` with the switch 0 and 1), since the AG's
    ownership gate is written as `ag_func[11] | ag_func[10]` and bit 10 is also `FFLS`.
+
+## Step 2bv: the instructions after the vector store, and what the core is doing when it stops
+
+This step turns the previous one's "a scalar load never writes back" into a list of instructions and a
+per-cycle state, and it retires one more reading of my own: the address left in the AG's registers
+when the pipe is empty is not an access.
+
+### The program's instructions, from `inst.pat`
+
+The test's image is 38 words; decoding the first 24 of them gives the map the traces are read
+against:
+
+| PC | word | instruction |
+| --- | --- | --- |
+| 0x00 .. 0x34 | | prologue: `li t0,0x200`, `csrs mstatus`, three `lui`, four `sw 0x11/0x22/0x33/0x44`, `li t0,4` |
+| 0x38 | `57f0020d` | `vsetvli zero, t0, e32, m1, ta, ma` |
+| 0x3c | `07640502` | `vle32.v v8, (a0)` |
+| 0x40 | `57b48002` | `vadd.vi v8, v8, 1` |
+| 0x44 | `27e40502` | `vse32.v v8, (a1)` |
+| 0x48 | `03ae0500` | `lw t3, 0(a1)` |
+| 0x4c | `930e2001` | `li t4, 0x12` |
+| 0x50 | `6310de01` | `bne t3, t4, fail` |
+| 0x54 | `03ae4500` | `lw t3, 4(a1)` |
+| 0x58 | `930e3002` | `li t4, 0x23` |
+| 0x5c | `6310de01` | `bne t3, t4, fail` |
+
+So the first scalar load after the vector store is at `0x48` and reads `0x2000`; the load at `0x54`
+reads `0x2004` -- the address that appeared in the AG's stale register in Step 2bu, and the one I had
+wrongly blamed on the DTLB.
+
+### Retirement stops right there
+
+`DBG73` (`P3`) prints the retire PC with the cache's accept strobe and the store buffer's occupancy:
+
+```
+10785000 P3 retire=1 pc=0000 | ... stbidle=1 stbvld=0000     (prologue, one per ~8 cycles)
+...
+12065000 P3 retire=1 pc=003c | dcinst=1 create=0 | ... stbidle=1 stbvld=0000
+16475000 P3 retire=1 pc=0040 | ... rbv=1   stbidle=1 stbvld=0000
+16485000 P3 retire=1 pc=0044 | ... rbv=0
+16595000 P3 retire=1 pc=0048 | ... rbv=1
+16765000 P3 retire=1 pc=004c | dcinst=0 create=0 | ... stbidle=0 stbvld=0100
+16775000 P3 retire=1 pc=0050 | ... rbv=0                              stbvld=0000
+16785000 P3 retire=1 pc=0054 | dcinst=1 create=0 | ... stbidle=0 stbvld=0000
+16795000 P3 retire=1 pc=0058 | dcinst=0 create=0 | ... stbidle=0 stbvld=1000
+16805000 P3 retire=0 pc=005c | dcinst=0 create=0 | agdp=0 pdp=0 rbv=0 | stbidle=0 stbvld=1000
+16815000 P3 retire=0 pc=005c | ...                                stbidle=0 stbvld=0000
+```
+
+`rtu_hpcp_retire_pc` is `dp_retire_ex2_cur_pc` (`aq_rtu_retire.v:1280`), the PC of the instruction
+that retires.  The last value it carries is `0x0058`, and nothing retires for the remaining 183 us.
+Which of the two remaining instructions is the unfinished one is *not* settled by this trace, and the
+trace itself says why: read as "the PC of the retiring instruction", the sequence would have
+`vle32.v` (`0x3c`) retiring at 12.065 us, which is before its own data arrives at 16.4 us, so at least
+part of the sequence must be the head pointer rather than the retiring instruction.  Both readings
+put the stop in the shadow of the two `lw`s -- either the load at `0x54` or the `bne` at `0x5c` that
+depends on it -- and neither reading gets the core past `0x2004`.  The cycle-level probe named at the
+end of this step is what separates them.
+
+Two things about the store buffer are read from the same columns:
+
+* its entries are created and **do** drain -- `0010` at 16.675 us, `0100` at 16.755 us, `1000` at
+  16.795 us, `0000` at 16.815 us -- so the vector store's bytes are not stuck in the store buffer
+  as an entry that never pops;
+* and `stb_xx_idle` is nevertheless **0 for the rest of the run** with no entry valid, which means
+  the store buffer's merge or burst state machine is still busy (`stb_xx_idle = ~|entry_vld &
+  merge_cur_idle & burst_cur_idle`, `aq_lsu_stb.v:599`).
+
+### The cache is never asked to accept a scalar access
+
+`DBG74` prints the AG's function bits for whatever is in the pipe together with the cache's own
+decode of the access it last accepted:
+
+```
+12075000 PA create=1 pa=1000 func=1 ld=0 st=1 vls=0 be=f0 | agfunc=08   <- vector load, create
+12085000 PA create=0 pa=1000 func=0 ld=1 st=0 vls=1 be=ff | agfunc=08   <- latched: ld, vls
+14295000 PA create=1 pa=1008 ... vls=1 be=ff                            <- second beat, create
+16485000 PA create=0 pa=0000 func=0 ld=1 st=0 vls=1 be=ff | agfunc=09
+16645000 PA create=0 pa=2000 func=1 ld=0 st=1 vls=1 be=ff | agfunc=09   <- vector store latched
+16685000 PA create=0 pa=2008 func=1 ld=0 st=1 vls=1 be=ff
+16775000 PA create=0 pa=2000 func=1 ld=0 st=1 vls=1 be=ff | agfunc=0a
+16795000 PA create=0 pa=0012 func=1 ld=0 st=1 vls=1 be=ff | agfunc=4c
+16805000 PA create=0 pa=2004 func=1 ld=0 st=1 vls=1 be=ff | agfunc=0a
+```
+
+`ag_dc_create_vld` -- the cache's accept -- fires only for the vector accesses, and the cache's
+latched state stays the vector store's (`ld=0 st=1 vls=1`) to the end.  No scalar access is ever
+accepted after that store.
+
+The `pa=0012 agfunc=4c` line is the correction this step owes: `0x4c` is the PC of `li t4, 0x12` and
+`0x12` is its immediate, so `ag_dc_addr` and `ag_dc_func` are simply showing the ALU instruction that
+happens to be in the pipe.  They carry no information on lines where `ag_dc_inst_vld` is low, which
+is why "the AG holds 0x2004" from Step 2bu was not evidence of anything.
+
+### What is left, stated as the next question
+
+The chain measured so far:
+
+```
+vse32.v retires, its beats go to the cache and its bytes reach memory
+        |
+        +-- two scalar loads read the same line back
+                |
+                +-- the first one retires, the second one never does
+                        |
+                        +-- the cache is never asked to accept either of them
+                                |
+                                +-- the IDU is held by iu_idu_bju_global_full
+```
+
+So the open question is narrower than "the LSU hangs": **why does the IDU present the scalar `lw` to
+the AG with `ag_dc_inst_vld_dp = 0` and then let the AG go idle?**  `ag_dc_create_vld` is
+`ag_ptw_vld_dp`, i.e. it needs `ag_pipe_dp_sel = ag_dp_sel || ag_req_buffer_vld`, and `ag_dp_sel` is
+the IDU's `idu_lsu_ex1_dp_sel`.  A cycle-by-cycle probe on that window -- `idu_lsu_ex1_sel`,
+`idu_lsu_ex1_dp_sel`, `idu_lsu_ex1_gateclk_sel`, `ag_pipe_dp_sel`, `ag_dc_inst_vld_dp`,
+`ag_dc_create_vld`, `ag_pipe_addr` -- is the next measurement, and it is one build and one run.  A
+missing `dp_sel` for a scalar load that the RVV claim has just released is the shape the sequencer's
+`pend_*`/`ag_idle` protocol was built around, so that is where to look first.
