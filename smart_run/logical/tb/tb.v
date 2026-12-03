@@ -622,6 +622,91 @@ always @(posedge clk) begin
       `VLFB.lfb_entry_wb_en, `VDC.dc_cur_state);
 end
 
+// What each fill-buffer entry is waiting for, once the vector walk has handed it
+// the beat.  The question this answers: an entry is valid but not asking for the
+// bus -- which state is it in, and does the bus pointer ever name it?
+// +RVV_DBG45
+reg [15:0] dbg45_cnt;
+always @(posedge clk) begin
+  if ($time < 15500) dbg45_cnt <= 16'd0;
+  else if (dbg45_cnt != 16'hffff) dbg45_cnt <= dbg45_cnt + 16'd1;
+  if ($test$plusargs("RVV_DBG45") && $time >= 15500 && dbg45_cnt < 16'd120 &&
+      (|`VLFB.lfb_entry_vld))
+    $display("%0t S bp=%0d cp=%0d pp=%0d arv=%b rdy=%b ard=%b refd=%b | st0..3=%0d%0d%0d%0d | evld=%b",
+      $time, `VLFB.lfb_bus_ptr, `VLFB.lfb_create_ptr, `VLFB.lfb_pop_ptr,
+      `VLFB.lfb_entry_arvalid, `VLFB.lfb_entry_bus_rdy, `VLFB.arready,
+      `VLFB.lfb_entry_ref_done,
+      `VLFB.x_aq_lsu_lfb_entry_0.lfb_cur_state,
+      `VLFB.x_aq_lsu_lfb_entry_1.lfb_cur_state,
+      `VLFB.x_aq_lsu_lfb_entry_2.lfb_cur_state,
+      `VLFB.x_aq_lsu_lfb_entry_3.lfb_cur_state,
+      `VLFB.lfb_entry_vld);
+end
+
+// Who the fill buffer thinks a bus response belongs to.  A refill that comes
+// back is routed by the rid FIFO, so a wrong owner silently drops it and the
+// entry waits in REF_1 for ever.  +RVV_DBG46
+reg [15:0] dbg46_cnt;
+always @(posedge clk) begin
+  if (dbg46_cnt != 16'hffff && ($time >= 15500)) dbg46_cnt <= dbg46_cnt + 16'd1;
+  if ($test$plusargs("RVV_DBG46") && $time >= 15500 && dbg46_cnt < 16'd300 &&
+      (`VLFB.arb_rvalid || `VLFB.rid_fifo_create_en || `VLFB.rid_fifo_pop_en ||
+       (|`VLFB.bus_cmplt)))
+    $display("%0t T rv=%b arbv=%b arbid=%h biuv=%b biurid=%h sel=%0d fin=%b cm=%b | bp=%0d cfp=%0d rfp=%0d fifo=%0d%0d%0d%0d%0d%0d%0d%0d | evld=%b st1=%0d",
+      $time, `VLFB.rvalid, `VLFB.arb_rvalid, `VLFB.arb_rid,
+      `VLFB.biu_lsu_rvalid, `VLFB.biu_lsu_rid, `VLFB.rid_sel, `VLFB.rid_final,
+      `VLFB.bus_cmplt, `VLFB.lfb_bus_ptr, `VLFB.rid_fifo_create_ptr,
+      `VLFB.rid_fifo_pop_ptr,
+      `VLFB.rid_fifo[0], `VLFB.rid_fifo[1], `VLFB.rid_fifo[2], `VLFB.rid_fifo[3],
+      `VLFB.rid_fifo[4], `VLFB.rid_fifo[5], `VLFB.rid_fifo[6], `VLFB.rid_fifo[7],
+      `VLFB.lfb_entry_vld, `VLFB.x_aq_lsu_lfb_entry_1.lfb_cur_state);
+end
+
+// The three rings of the fill buffer, once the machine has stopped: an entry
+// can only be served when the ring pointer names it, so a pointer that names an
+// entry with nothing to do freezes the whole buffer.  +RVV_DBG47
+reg [15:0] dbg47_cnt;
+always @(posedge clk) begin
+  if ($time < 17900000) dbg47_cnt <= 16'd0;
+  else if (dbg47_cnt != 16'hffff) dbg47_cnt <= dbg47_cnt + 16'd1;
+  if ($test$plusargs("RVV_DBG47") && $time >= 17900000 && dbg47_cnt < 16'd12)
+    $display("%0t U rdlp=%0d rdlreq=%b rgnt=%b rcpl=%b | bsp=%0d cp=%0d pp=%0d arv=%b | st=%0d%0d%0d%0d%0d%0d%0d%0d | evld=%b wbstall=%b",
+      $time, `VLFB.lfb_rdl_ptr, `VLFB.lfb_entry_rdl_req, `VLFB.rdl_lfb_grant,
+      `VLFB.rdl_lfb_cmplt, `VLFB.lfb_bus_ptr, `VLFB.lfb_create_ptr,
+      `VLFB.lfb_pop_ptr, `VLFB.lfb_entry_arvalid,
+      `VLFB.x_aq_lsu_lfb_entry_0.lfb_cur_state, `VLFB.x_aq_lsu_lfb_entry_1.lfb_cur_state,
+      `VLFB.x_aq_lsu_lfb_entry_2.lfb_cur_state, `VLFB.x_aq_lsu_lfb_entry_3.lfb_cur_state,
+      `VLFB.x_aq_lsu_lfb_entry_4.lfb_cur_state, `VLFB.x_aq_lsu_lfb_entry_5.lfb_cur_state,
+      `VLFB.x_aq_lsu_lfb_entry_6.lfb_cur_state, `VLFB.x_aq_lsu_lfb_entry_7.lfb_cur_state,
+      `VLFB.lfb_entry_vld, `VLFB.lfb_entry_ld_wo_stall);
+end
+
+// The three fill-buffer rings, printed whenever any of them moves.  A ring
+// pointer can only serve the entry it names, so a pointer that names an entry
+// with nothing to do freezes the buffer with everything else still in it.
+// +RVV_DBG48
+wire [36:0] dbg48_sig = {`VLFB.lfb_rdl_ptr, `VLFB.lfb_bus_ptr,
+                         `VLFB.lfb_create_ptr, `VLFB.lfb_pop_ptr,
+                         `VLFB.lfb_entry_rdl_req, `VLFB.lfb_entry_vld,
+                         `VLFB.x_aq_lsu_lfb_entry_3.lfb_cur_state,
+                         `VLFB.x_aq_lsu_lfb_entry_2.lfb_cur_state,
+                         `VLFB.x_aq_lsu_lfb_entry_1.lfb_cur_state};
+reg [36:0] dbg48_sig_q;
+reg [15:0] dbg48_cnt;
+always @(posedge clk) begin
+  dbg48_sig_q <= dbg48_sig;
+  if (dbg48_cnt != 16'hffff) dbg48_cnt <= dbg48_cnt + 16'd1;
+  if ($test$plusargs("RVV_DBG48") && (dbg48_sig != dbg48_sig_q) &&
+      dbg48_cnt < 16'hffff)
+    $display("%0t V rdlp=%0d bsp=%0d cp=%0d pp=%0d rdlreq=%b rgnt=%b rcpl=%b arv=%b evld=%b st1..3=%0d%0d%0d",
+      $time, `VLFB.lfb_rdl_ptr, `VLFB.lfb_bus_ptr, `VLFB.lfb_create_ptr,
+      `VLFB.lfb_pop_ptr, `VLFB.lfb_entry_rdl_req, `VLFB.rdl_lfb_grant,
+      `VLFB.rdl_lfb_cmplt, `VLFB.lfb_entry_arvalid, `VLFB.lfb_entry_vld,
+      `VLFB.x_aq_lsu_lfb_entry_1.lfb_cur_state,
+      `VLFB.x_aq_lsu_lfb_entry_2.lfb_cur_state,
+      `VLFB.x_aq_lsu_lfb_entry_3.lfb_cur_state);
+end
+
 // Opt-in with +RVV_DBG.
 wire [18:0] dbg_v = {
   `SOC_TOP.x_axi_slave128.cur_state,

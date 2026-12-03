@@ -594,3 +594,65 @@ Until then the P0 fix stands on a static argument only: every scalar float load/
 `ag_dc_inst_vld_dp` then required `vlsu_beat_req`, which they can never get.  What is
 measured is that the change is inert where it can be measured: unit 71 PASS / 0 FAIL, smoke
 RVV_R2_PASS + RVV_R3_PASS with the switch off, and `dst 2000 = 12 23 34 45` with it on.
+
+## Step 2aw: the fill buffer is not the thing that is stuck, and the lost writes are stores
+
+Four opt-in probes were added for this (`+RVV_DBG45` entry states, `+RVV_DBG46` who a bus
+response is attributed to, `+RVV_DBG47` the three rings at rest, `+RVV_DBG48` the rings
+printed whenever any of them moves), all off by default.
+
+### The fill buffer drains
+
+`+RVV_DBG48` with the switch on and the two-beat probe program prints every change of
+`{rdl_ptr, bus_ptr, create_ptr, pop_ptr, rdl_req, entry_vld, state1..3}`.  The last four
+lines, unabridged:
+
+```
+17855000 V rdlp=3 bsp=3 cp=4 pp=3 rdlreq=00001000 rgnt=1 rcpl=0 arv=00000000 evld=00001000 st1..3=001
+17865000 V rdlp=3 bsp=3 cp=4 pp=3 rdlreq=00000000 rgnt=0 rcpl=1 arv=00000000 evld=00001000 st1..3=002
+17875000 V rdlp=4 bsp=3 cp=4 pp=3 rdlreq=00000000 rgnt=1 rcpl=0 arv=00001000 evld=00001000 st1..3=003
+17885000 V rdlp=4 bsp=4 cp=4 pp=3 rdlreq=00000000 rgnt=1 rcpl=0 arv=00000000 evld=00001000 st1..3=004
+19955000 V rdlp=4 bsp=4 cp=4 pp=4 rdlreq=00000000 rgnt=1 rcpl=0 arv=00000000 evld=00000000 st1..3=000
+```
+
+Read it in order: entry 3 is created (`evld=00001000`, `cp=4`), takes its lookup
+(`st=001` WRDL, `rdlreq=00001000`, granted, `rcpl` next cycle, `rdlp=4`), moves to RBUS
+(`st=003`) with `arv=00001000`, is granted the bus (`bsp` 3 -> 4, `st=004` REF_1), its data
+comes back at 19.955M and it pops (`pp=4`, `evld=00000000`).
+
+So the buffer is **empty at the end of the run**, and every entry that was ever created was
+served, including the one the probe program's last scalar store was waiting on.  The
+earlier hypothesis that `lfb_bus_ptr` runs past the entry that still needs the bus and
+strands its refill (`busp=4`, `arv=00000000`, `pa=3008` unchanged) is **not** what stops
+this program: `bus_ptr` did sit on an invalid slot for a while, but the ring moved on as
+soon as the entry in front of it popped, and the refill was issued.
+
+The response attribution is also intact for these refills: `+RVV_DBG46` shows the read with
+`arid=4` (the load-weak-order ID) being routed to exactly the entry that asked
+(`sel=1 fin=00000010 cm=00000010` for entry 1, `sel=2 ... cm=00000100` for entry 2), with
+`rid_fifo` = `01000000` then `01200000`, i.e. the owner recorded at AR time and consumed at
+response time.  That part of the identity chain holds for one-outstanding traffic.
+
+### What is actually missing from memory
+
+The program stores 0x11..0x88 at 0x1000,0x1004,...,0x101C -- one cache line, first group
+then second group -- then does the vector work and writes progress markers at 0x3000.
+The frozen memory dump is
+
+```
+R2B src 1000: 11 22 33 44 | 00 00 00 00
+R2B dst 2000: 12 23 34 45
+R2B sig 3000: 0111 0000 0000 0000 vs=11
+```
+
+* the first four stores landed (0x11, 0x22, 0x33, 0x44), the second four (0x55, 0x66, 0x77,
+  0x88, same cache line, issued *earlier* than everything else) did **not**;
+* the vector load of the first group therefore read 0x11..0x44 and the destination is the
+  matching 0x12/0x23/0x34/0x45;
+* the progress marker 0x111 landed, so scalar stores *after* the first vector store do
+  drain, while the four earlier stores in the same line never did.
+
+A store that is issued after four other stores reaches memory while those four never do, so
+this is a store path -- merge/partial-hit into a line that also has fill-buffer activity --
+not the fill buffer and not the vector beat walk.  The next step is on the store buffer:
+whether the second group ever entered it, and if it did, which condition holds its drain.

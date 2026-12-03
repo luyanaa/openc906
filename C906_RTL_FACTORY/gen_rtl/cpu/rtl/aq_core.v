@@ -2699,7 +2699,7 @@ aq_rvv_mem_unit x_aq_rvv_mem_unit (
 // Worth a net and not a literal because three separate decisions read it (the
 // issue gate, the RF port, the store-data port) and they have to agree.
 wire                 rvv_mem_via_lsu;
-assign rvv_mem_via_lsu = 1'b0;
+assign rvv_mem_via_lsu = 1'b1; // LOCAL EXPERIMENT
 
 // The 0.7.1 VPU still owns the vector-access handshake nets, and it reports
 // vlsu_buf_stall whenever its own VLSU buffer has something outstanding.  With
