@@ -280,3 +280,45 @@ What address does beat 1's access actually carry to the DC?  Next probe, no cap:
   reach the address adder for the vector path.
 - `src1 = 16` -> the offset is installed twice and the edge-detected ack above is needed
   after all (then it must also be shown to fix this program before it is committed).
+
+## Measurement (step 2an): the buffer holds the right address, the DC does not see it
+
+`+RVV_DBG39` prints the AG's request buffer halves and `dc_pa` at every sequencer state
+change (`.ag_req_buffer_src0_data` / `src1_data`, `vsplit base_up/offset_up/up_offset`,
+`cons`).  Baseline, two-access program:
+
+```
+12855000 stt=0 | bu=0 ou=1 upo=0  cons=0  | src0=1000 src1=1c | pa=101c   <- start install
+12875000 stt=2 | bu=0 ou=0 upo=8  cons=0  | src0=1000 src1=0  | pa=1000   beat 0
+15085000 stt=1 | bu=1 ou=1 upo=8  cons=0  | src0=1000 src1=0  | pa=1000   beat 1 requested
+15095000 stt=2 | bu=0 ou=0 upo=10 cons=8  | src0=1000 src1=8  | pa=1000   beat 1 in flight
+17255000 stt=4 | bu=0 ou=0 upo=10 cons=8  | src0=1010 src1=0  | pa=1010   ...
+```
+
+Two defects are visible at once, and both were fixed in the AG and verified to disappear:
+
+- the offset install and the beat's own create are one cycle apart (the sequencer's ack
+  stalls the create cycle), and the create branch then overwrote `src1` with
+  `ag_create_offset` (0) -- so beat 1 carried `src1=0`;
+- a create from the *next* vector instruction (0x1010) reloaded both halves during the
+  walk -- so beat 1's base became `0x1010`.
+
+With the create branches gated by the walk (`src0` only on `vsplit_first_beat`, `src1`
+never while `vsplit_busy`), the buffer is right and stays right:
+
+```
+15095000 stt=2 | src0=1000 src1=8 | pa=1000
+17255000 stt=4 | src0=1000 src1=8 | pa=1010
+```
+
+**And the program still fails byte-identically** (`dst 2000 = 12 23 12 23`).  The reason is
+the last column: at the cycle the beat is created, `dc_pa` is still `0x1000`, i.e. the
+address the DC receives is the one computed *before* the install landed.  The buffer is
+correct one cycle too late for the create that uses it.  So the remaining fix is not in
+the buffer at all: the beat's request must be held one more cycle after the install
+(`lsu_stall` today covers only the ack cycle), or the AG must present the beat's address
+from a register that is updated by the install, so that the create and the address it
+carries come from the same value.
+
+Reverted again: the AG gating is correct and proven at the buffer, but it does not fix the
+program on its own, so it stays out of the tree until it does.
