@@ -141,3 +141,46 @@ walk that reads two beats of one line they are not.
   (`vsplit`/`ag_pipe_addr` for element 2) -- if it is 0x1008, the AG is right and only
   the answer path is wrong; if it is 0x1010, the walk's beat stride is 16 and the
   response is being blamed for an addressing error.
+
+## Correction (step 2ak): the load walk is re-armed before it issues its second beat
+
+The addendum above blames the answer path.  `+RVV_DBG22` (committed probe, sequencer and
+AG per cycle) says something simpler and more upstream: **the vector load never presents
+its second beat**.  State codes are `0..5 = IDLE, REQ, ELEM, HOLD, NEXT, WAITENG`.
+
+The load walk, compressed (`ele`, `bn` = element and beat number, `rw` = the rw block):
+
+```
+stt=1 rw=0 ele=0 bn=0 | pa=101c bv=f0 sv=1   <- S_REQ, first beat
+stt=2 rw=1..3 ele=0 bn=0 | pa=1000 bv=ff     <- S_ELEM for 212 cycles, beat 0 at 0x1000
+stt=2 rw=4        ele=0 bn=0 | pa=1000       <- the beat's RF write
+stt=5 rw=0 ele=0 bn=0 | pa=1010 bv=ff        <- S_WAITENG, ele back to 0
+stt=1 rw=0 ele=0 bn=0 | pa=1010              <- S_REQ for the *next* instruction
+stt=2 rw=1..3 ele=0 bn=0 | pa=1010
+```
+
+`ele=2 bn=1` never appears on the load side.  Every one of the eight `ele=2 bn=1` lines in
+the whole run is the store walk (`pa=2000`, then `pa=2008` -- correct there).  And the
+state after beat 0 is `S_WAITENG`, which the sequencer only enters from `S_IDLE` on
+`start`, with `ele <= vstart`.  So the walk was not advanced by `S_NEXT`; it was re-armed
+by the following vector instruction while `v8` still needed its second doubleword, and the
+beat-1 write that does appear later (`ele=2`, 17245) is fed by whatever delivery arrives
+next -- the answer to the *next* access.
+
+That is one defect, not two: the load walk does not survive its own first beat.  The LFB
+response observation above still holds (one response, entry freed, pulse matched against
+the DC stage), but it is a consequence here, not the cause.
+
+### Consequences for the doc and the fix
+
+- The `S_NEXT` path is exercised by the store walk and works there (`ele 0 -> 2`,
+  `pa 2000 -> 2008`).  Whatever ends the load walk early is load-specific: either
+  `(ele + n_b) >= vl_r` is true for the load (`vl_r` too small, or `n_b` too big -- for
+  e32 `perb` must be 2, `n_b` = 2), or `start` is asserted again for the next instruction
+  before `S_NEXT` completes, which the `stt=5` + `ele=0` pair suggests.
+- Next probe must print, in one window covering 12800..17400 with the 220-line cap
+  removed: `VSEQ.state ele beat_no n_b vl_r ele+ n_b`, `start`, `seq_vl`, `seq_vstart`,
+  and `S_NEXT` ever being entered.  That splits "walk ended early" from "walk was
+  restarted".
+- Do not change the LFB for this.  LFB0 remains the right eventual structure, but it
+  cannot fix a walk that asks for one beat.
