@@ -1991,3 +1991,42 @@ So the next piece is a small, explicit "vector access in flight" state in the AG
 (set on `vlsu_vs_start`, cleared when the access's entry is popped and its last
 element was acknowledged) with `ag_pipe_vls` taking its value from it -- that, and
 not another permutation of the four OR terms above.
+
+#### Step 2af: the explicit state is the right shape, and it exposes the offset race
+
+Two more runs, both with the same `vec_acc_vld` state (`vlsu_vs_start` sets it,
+`vsplit_done && !vsplit_busy && !ag_req_buffer_vld` or flush clears it) gating the
+create only:
+
+| # | create gate | first store (`0x2000`) | second store (`0x2010`) | program |
+|---|---|---|---|---|
+| C | `(!vec_acc_vld \|\| vlsu_beat_req)` | `12 23 34 45` correct | stray access at `pa=0x2010 bv=f` was still there, tag 2, walk stuck in `stt=1 breq=0 cr=0` | no signature, watchdog |
+| D | `(!(vec_acc_vld \|\| vlsu_vs_start) \|\| vlsu_beat_req)` | `12 23 12 23` -- both beats at `pa=0x2000` | -- | no signature, watchdog |
+
+**C** shows the state is the right shape: with it, the first group's store is
+correct again (attempt B's `12 23 12 23` is gone), because `vec_rb` and
+`vec_last_acked` no longer disturb mid-walk creates.  What C missed is the cycle
+`vlsu_vs_start` itself: `vec_acc_vld` rises *at* that edge, so the dispatch cycle
+is still ungated and that is where the stray access at `0x2010` came from.
+
+**D** closes that window and the stray is gone -- but now the *first* store loses
+its second beat: both beats are created at `pa=0x2000`.  That is the offset race
+the sequencer already knows about (`lsu_stall = busy && seq_ack`, "the ack is what
+installs the next beat's offset and an AG create in that same cycle samples it
+before it lands"), only now it is the create *after* the ack that samples the
+address the AG installed for the *previous* beat: with the create no longer
+level-driven, `beat_req` rises in the first cycle of `S_REQ`, which is exactly the
+cycle the entry still carries the old address.
+
+So the remaining work is the beat descriptor contract (item 4.2), and it now has a
+precise, minimal form:
+
+* the sequencer's `beat_req` must mean "this beat's address is installed and ready
+  to be created", not merely "I want a beat".  Either `aq_lsu_vsplit` reports
+  `addr_ready` (its `offset_up`/`base_up` landed) and the sequencer waits for it
+  before raising `beat_req`, or the AG latches the beat address into the entry one
+  cycle earlier than the create.
+* the create gate from C/D is the right authorization and is kept for that next
+  round: `ag_dc_inst_vld_dp && (!(vec_acc_vld || vlsu_vs_start) || vlsu_beat_req)`.
+
+Both C and D are outside the tree; the RTL is at `9adabca`'s state.
