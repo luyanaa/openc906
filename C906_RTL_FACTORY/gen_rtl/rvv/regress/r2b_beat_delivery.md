@@ -1379,3 +1379,138 @@ the second store's RF read, compared with `rvv_idu_ex1_inst[11:7]` in the same c
 `vd_r` is 8 there, the store data path is reading v8 and the fix belongs to the ownership
 handshake -- the access must be sampled (instruction bits included) before the pipe slot can
 advance, which is the same requirement as the back-pressure item of the map, not a new one.
+
+## Step 2bq: the second consecutive access now walks -- and what is left
+
+The instrument first, because it changes the reading of the old evidence.  The vector EX1
+payload register (`aq_rvv_idu_ex1_pack`, `ex1_vec_inst_data`) advances on `!ctrl_dp_ex1_stall`,
+while the LSU's accept (`idu_lsu_ex1_sel`) is a one-cycle strobe qualified by `lsu_idu_full`;
+the AG takes its instruction from that strobe (`ag_inst_vld = idu_lsu_ex1_sel`,
+`ag_src0_data = idu_lsu_ex1_src0_data`, aq_lsu_ag.v:731-736).  So there is no state anywhere that
+holds a vector access "presented but not yet started": either the strobe is consumed the cycle it
+appears, or the access is gone.  Every earlier attempt to hold it by raising `lsu_idu_full` also
+raised `ctrl_ex1_eu_full` and so froze the pipeline, which deadlocks against `rvv_unit_busy` (the
+walker waits in S_WAITENG for the engine to go idle and the engine cannot retire because the pipe
+is held) -- measured, `engidle=0` for ever.
+
+### What was changed (patch: `rvv/regress/patches/r2b_second_access_v1.patch`)
+
+1. `aq_rvv_lsu_seq`: the accept strobe is *captured* (`pend_vd/store/sew/vl/vstart`) and the walk
+   fires from the capture when the AG's vector pipe says it is idle.  One access outstanding.
+2. `aq_lsu_ag`: `vlsu_vs_idle = !vsplit_busy && !vec_last_acked` -- "the previous access is gone".
+   `vsplit` ignores a start pulse in the cycle its own `busy` is still high, and that is exactly
+   the cycle the next access's pulse used to arrive in.
+3. `aq_lsu_ag`: the request-buffer entry is created at the cycle the IDU hands the access over
+   (`ag_vsplit_start && !ag_req_buffer_vld`, instead of `!vsplit_on`), and it is popped by one fact
+   only, `vec_last_acked` (the walk's last element acknowledged), instead of by the timing
+   conditions around `ag_pipe_last_inst`.
+4. `aq_core`: `lsu_idu_full` also covers `rvv_lsu_seq_busy | rvv_lsu_seq_pend`, so the IDU cannot
+   hand a second vector access to a sequencer that still owes beats.  Only the IDU-side net is
+   gated; the LSU's own `lsu_idu_full` keeps its own value.
+
+Measured with the patch and the switch on (`+RVV_DBG58`, `+RVV_DBG52`):
+
+```
+12855000 S8 START inst=02056407 vdin=8 store=0    load v8 <- 0x1000
+15035000 S8 DELIV data=0000002200000011 cnt=0
+17215000 S8 DELIV data=0000004400000033 cnt=1     v8 = 11 22 33 44
+17285000 S8 START inst=0206e487 vdin=9 store=0    load v9 <- 0x1010   <- used to be lost
+17325000 S8 DELIV data=0000004400000033 cnt=0     (stale: load1's last beat, replayed)
+17435000 S8 DELIV data=0000004400000033 cnt=1     (stale again)
+19555000 S8 DELIV data=0000006600000055 cnt=2     (the real reply for 0x1010)
+19575000 S8 START inst=0205e427 vdin=8 store=1
+19685000 S8 TAKE  vd_r=8 data=0000002300000012 beat=0 dcpa=2000
+19765000 S8 TAKE  vd_r=8 data=0000004500000034 beat=1 dcpa=2008
+23635000 S8 START inst=020764a7 vdin=9 store=1
+23815000 S8 TAKE  vd_r=9 data=0000000100000001 beat=0 dcpa=2010
+23895000 S8 TAKE  vd_r=9 data=0000004500000034 beat=1 dcpa=2018
+```
+
+All four accesses now start, in order, each with the right addresses, and `dst 2000` is right:
+
+```
+R2B dst 2000: 12 23 34 45        <- was empty
+R2B dst 2010: 0a 0a 34 45
+R2B sig 3000: 0111 0000 0222 0000
+```
+
+### What is still wrong, and it is two separate things
+
+**(a) Response attribution.**  `beat_ok_r/beat_idx_r` are filled from `deliv_cnt`
+(aq_rvv_lsu_seq.v: `if (lsu_data_vld && !lsu_data_vld_q) beat_idx_r <= deliv_cnt`), i.e. the Nth
+delivery belongs to the Nth beat.  The second load's walk saw *three* deliveries: two replays of
+the previous access's last beat before its own reply arrived.  Counted by order, beats 0 and 1 of
+`v9` were given the stale doubleword and the real one was dropped, so `v9` is never written at all
+-- it keeps the value `vadd.vi` left in it.  `ld_bytes`/`beat_hit` cannot repair that: the identity
+has to come from the DC.  This is the `resp-identity` item of the map, and it is now the first
+blocker, not a nicety.
+
+**(b) The program runs again and again.**  `+RVV_DBG52` shows `vle32 v8 <- 0x1000` starting at
+12.855, 29.355, 47.865 us ..., and `v9`'s store data counting 01 01, then 02 02, ... `dst 2010`
+holds 0a 0a because ten passes have run by the time the tb checks at 200 us.  So something near
+the end of the program traps or replays and the code is executed from the top again.  The
+sequencer's own trap output (`rvv_lsu_seq_trap`, `rvv_lsu_seq_vl_upval`) is still not connected to
+the architectural exception path (map item 3), and `rvv_mem_trap` is still the 0.7.1 memory
+unit's -- which the core interprets as an illegal instruction.  That is the next thing to measure:
+which instruction traps, and on which pass.
+
+### Correction to Step 2bp
+
+Step 2bp read `dst 2010 = 12 23 34 45` as the second store writing v8's data to v9's
+address.  The traces above supersede that: the second store's data take is
+`vd_r=9`, i.e. the right register, and what actually happened is that the store's two
+beats were written at the addresses of the *next* access while the first store's own
+area stayed empty (that was the pre-fix state, before the pop gate and the walk idle
+handshake).  Register identity on the store side is not a defect; delivery identity on the
+load side is.
+
+### Two smaller things this run pinned down
+
+* The AG creates the entry at the presentation cycle with the instruction's own address
+  (`C0 vsstart=0 create=1 dp=1 instvld=1 src0=2000`) and the *fire* cycle shows
+  `dp=0 instvld=0 src0=0` -- proof that anything the sequencer needs after the strobe cycle must be
+  captured at the strobe cycle, exactly as `pend_*` now does.
+* `+RVV_DBG61/62` printed nothing with a `$time` window: `$time` in this tb does not compare against
+  the `%0t` values that are printed.  Counter-gated or condition-gated windows work (DBG62's
+  `VSEQ.state == S_WAITENG` counter is the pattern to reuse).
+## Step 2br: the reply that reaches the second load is the wrong doubleword of the line
+
+`lsu_vlsu_data_vld` (aq_lsu_dc.v:2480) is `da_inst_vld & da_vfls` -- a *level* that is high while
+the access sits in the DA stage, with no tag on it.  `dc_data_grant` (:1642) is a store-side
+signal (`dc_st_inst & dc_vfls & !dc_wdata_vld`), so the load reply has no handshake at all: the
+consumer can only sample the level and hope.  The sequencer samples it on its rising edge and
+names the beat by delivery count, which is why the previous step saw stale data in beats.
+
+Filtering by the DC's own stage tag (`stage_tag == beat_no`) does not fix it, and the run shows
+why the tag is not the problem:
+
+```
+17285000 S8 START vdin=9                        load v9 <- 0x1010
+17325000 S8 DELIV data=0000004400000033 cnt=0   <- 0x33,0x44, the doubleword at line offset 8
+17435000 S8 DELIV data=0000004400000033 cnt=0   (same again)
+19555000 S8 DELIV data=0000006600000055 cnt=1   <- 0x55,0x66, offset 0x10 (the one it wanted)
+...
+23815000 S8 TAKE  vd_r=9 data=0000004500000034 beat=0 dcpa=2010
+23895000 S8 TAKE  vd_r=9 data=0000006700000056 beat=1 dcpa=2018
+R2B dst 2010: 34 45 56 67
+```
+
+`v9` ends up as `34 45 56 67`: beat 0 got the stale +1 (34,45) and beat 1 got the right one
+(56,67).  So the reply for a *hit on a line the previous access already brought in* is presented
+as the doubleword at the previous beat's offset, not at this beat's.  That is the same family as
+the very first defect of this round (`lfb_dc_data` choosing the 128-bit half by the request's own
+address, aq_lsu_lfb.v:1210-1218): the line's identity and the beat's identity are still not
+separated in the data path.  `dc_vlsu_stage_tag` correctly says *which access*; what is wrong is
+the doubleword taken out of that access's line.
+
+So, with the start fixed, the next two items are exactly the two the map already names:
+
+* `resp-identity`: give the reply a tag (the DC's stage tag travels with the access already) and
+  hand it back with the data, so the sequencer stops counting deliveries.
+* the line/beat separation in the data path (`lfb_dc_data` / beat rotate), which is now measured
+  from the other side: a second access to the same line gets the first access's doubleword.
+
+The v1 patch in `patches/` stops at the start fix plus the tag filter (the file as measured here);
+`vlsu_vs_idle`, the capture in the sequencer and the pop gate are what took `dst 2000` from empty
+to `12 23 34 45`.
+

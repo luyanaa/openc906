@@ -1,0 +1,366 @@
+diff --git a/C906_RTL_FACTORY/gen_rtl/cpu/rtl/aq_core.v b/C906_RTL_FACTORY/gen_rtl/cpu/rtl/aq_core.v
+index 7be341c..c8cc589 100644
+--- a/C906_RTL_FACTORY/gen_rtl/cpu/rtl/aq_core.v
++++ b/C906_RTL_FACTORY/gen_rtl/cpu/rtl/aq_core.v
+@@ -972,6 +972,20 @@ wire             lsu_hpcp_cache_write_miss;
+ wire             lsu_hpcp_inst_store;             
+ wire             lsu_hpcp_unalign_inst;           
+ wire             lsu_idu_full;                    
++wire             lsu_idu_full_lsu;                // the LSU's own answer
++// LOCAL EXPERIMENT: the vector sequencer is a second client of the same slot.
++// It generates every beat of one access and cannot start a second one until the
++// walk is done, but the IDU's accept (idu_lsu_ex1_sel, aq_idu_id_ctrl.v:650) is
++// a one-cycle strobe qualified by lsu_idu_full -- and the LSU is empty at that
++// moment because the walk has nothing to do with the slot.  Measured: the second
++// consecutive vle32.v was selected for exactly one cycle while the first walk
++// was still running, the sequencer's req (which includes !busy) was therefore
++// false in that cycle, and no later cycle ever presented the access again.  Its
++// v9 kept the value it had.  A vector access must not be accepted while the
++// sequencer still owes beats, so the sequencer's busy stalls the slot the same
++// way occupancy does.
++assign lsu_idu_full = lsu_idu_full_lsu
++                      | (rvv_mem_via_lsu & (rvv_lsu_seq_busy | rvv_lsu_seq_pend));
+ wire             lsu_idu_global_full;             
+ wire    [63 :0]  lsu_iu_ex2_data;                 
+ wire             lsu_iu_ex2_data_vld;             
+@@ -1948,7 +1962,8 @@ aq_lsu_top  x_aq_lsu_top (
+   .lsu_hpcp_cache_write_miss    (lsu_hpcp_cache_write_miss   ),
+   .lsu_hpcp_inst_store          (lsu_hpcp_inst_store         ),
+   .lsu_hpcp_unalign_inst        (lsu_hpcp_unalign_inst       ),
+-  .lsu_idu_full                 (lsu_idu_full                ),
++  .vlsu_vs_idle                 (rvv_vs_idle                 ),
++  .lsu_idu_full                 (lsu_idu_full_lsu            ),
+   .lsu_idu_global_full          (lsu_idu_global_full         ),
+   .lsu_iu_ex2_data              (lsu_iu_ex2_data             ),
+   .lsu_iu_ex2_data_vld          (lsu_iu_ex2_data_vld         ),
+@@ -2542,6 +2557,8 @@ wire [7:0]           rvv_lsu_seq_vl;
+ wire [6:0]           rvv_lsu_seq_vstart;
+ wire                 rvv_lsu_seq_ack;
+ wire                 rvv_lsu_seq_busy;
++wire                 rvv_lsu_seq_pend;
++wire                 rvv_vs_idle;
+ wire                 rvv_lsu_seq_done;
+ wire                 rvv_lsu_seq_trap;
+ wire [7:0]           rvv_lsu_seq_vl_upval;
+@@ -2699,7 +2716,7 @@ aq_rvv_mem_unit x_aq_rvv_mem_unit (
+ // Worth a net and not a literal because three separate decisions read it (the
+ // issue gate, the RF port, the store-data port) and they have to agree.
+ wire                 rvv_mem_via_lsu;
+-assign rvv_mem_via_lsu = 1'b0;
++assign rvv_mem_via_lsu = 1'b1; // LOCAL EXPERIMENT
+ 
+ // The 0.7.1 VPU still owns the vector-access handshake nets, and it reports
+ // vlsu_buf_stall whenever its own VLSU buffer has something outstanding.  With
+@@ -2850,7 +2867,12 @@ wire rvv_lsu_ex1_vec  = idu_lsu_ex1_sel && idu_lsu_ex1_func[11]
+ // all (req=0 iss=0 ready=1 for 200us), because the wait has to be inside the
+ // sequencer, which takes the instruction and then holds its first RF read until
+ // the engine is idle (eng_idle).
+-assign rvv_lsu_seq_req = rvv_lsu_ex1_vec && !rvv_lsu_seq_busy && rvv_vec_score_ok;
++// ... and it is a one-cycle strobe, so it must not also carry the "can start
++// now" condition: the sequencer captures it and starts the walk when the AG's
++// vector pipe is free (ag_idle).  Measured with the busy term here: the second
++// consecutive vle32.v's strobe arrived while the first walk was running and was
++// dropped, taking the access with it.
++assign rvv_lsu_seq_req = rvv_lsu_ex1_vec && rvv_vec_score_ok;
+ // The direction is the vector instruction's own.  func[0] in this slot is the
+ // last *scalar* instruction's store bit -- measured: vse32.v reached the
+ // sequencer as a load, so no store data was ever presented and every element
+@@ -2863,6 +2885,7 @@ aq_rvv_lsu_seq x_aq_rvv_lsu_seq (
+     .cpurst_b             (cpurst_b            ),
+     .flush                (rtu_yy_xx_flush     ),
+     .start                (rvv_lsu_seq_req     ),
++    .ag_idle              (rvv_vs_idle         ),
+     .eng_idle             (!rvv_unit_busy      ),
+     .store                (rvv_lsu_seq_store   ),
+     .sew                  (cp0_idu_vsew[1:0]   ),
+@@ -2899,6 +2922,7 @@ aq_rvv_lsu_seq x_aq_rvv_lsu_seq (
+     .st_reg               (rvv_seq_st_reg      ),
+     .st_bytes             (rvv_seq_st_bytes    ),
+     .st_ack               (rvv_seq_data_taken),
++    .req_pend             (rvv_lsu_seq_pend    ),
+     .busy                 (rvv_lsu_seq_busy    ),
+     .done                 (rvv_lsu_seq_done    ),
+     .trap                 (rvv_lsu_seq_trap    ),
+diff --git a/C906_RTL_FACTORY/gen_rtl/lsu/rtl/aq_lsu_ag.v b/C906_RTL_FACTORY/gen_rtl/lsu/rtl/aq_lsu_ag.v
+index 08a7bdf..d6f1396 100644
+--- a/C906_RTL_FACTORY/gen_rtl/lsu/rtl/aq_lsu_ag.v
++++ b/C906_RTL_FACTORY/gen_rtl/lsu/rtl/aq_lsu_ag.v
+@@ -123,6 +123,7 @@ module aq_lsu_ag(
+   vlsu_vs_stall,
+   vlsu_vs_start,
+   vlsu_vstart,
++  vlsu_vs_idle,
+   iu_lsu_ex1_cur_pc,
+   lsu_idu_full,
+   lsu_idu_global_full,
+@@ -226,6 +227,7 @@ input           vlsu_vs_ack;
+ input           vlsu_vs_stall;                 
+ input           vlsu_vs_start;                 
+ input   [6 :0]  vlsu_vstart;                   
++output          vlsu_vs_idle;                  
+ input   [15:0]  iu_lsu_ex1_cur_pc;             
+ input           mcic_ag_stall;                 
+ input           mmu_lsu_access_fault;          
+@@ -599,6 +601,7 @@ wire            vlsu_vs_ack;
+ wire            vlsu_vs_stall;                 
+ wire            vlsu_vs_start;                 
+ wire    [6 :0]  vlsu_vstart;                   
++wire            vlsu_vs_idle;                  
+ wire            vsplit_busy;                   
+ wire            vsplit_done;                   
+ wire    [7 :0]  vsplit_first_ele;              
+@@ -870,7 +873,17 @@ assign ag_req_buffer_create_vld = ag_inst_vld
+                                      && !unalign_cur_state 
+                                   || ag_vsplit_start
+                                      && !vsplit_finish_once
+-                                     && !vsplit_on; 
++                                     && !ag_req_buffer_vld; // LOCAL EXPERIMENT
++// The third term used to be qualified by !vsplit_on (= !vsplit_busy), which is
++// the walk's own notion of being in flight -- and it is still high in the cycle
++// the *next* access's start pulse arrives, because the walker only falls back to
++// idle in the cycle after its last beat.  Measured with the sequencer's busy
++// holding the slot: the second vle32.v's start pulse landed in exactly that
++// cycle, the entry was never created, the beats were then run out of the dead
++// IDU slot and addressed at 0, the DC's load never came back, and the walk sat
++// in S_ELEM for ever.  What the term has to exclude is an entry that already
++// exists (the walk runs out of it, and it is popped after the last beat), which
++// is ag_req_buffer_vld itself. 
+ 
+ assign ag_req_buffer_create_dp  = ag_dp_sel;
+ 
+@@ -918,8 +931,18 @@ assign vec_pop_ok = !(vsplit_busy || vec_rb) || (ag_dc_inst_vld && vlsu_beat_req
+ assign ag_req_buffer_pop_vld = ag_req_buffer_vld
+                                && !ag_stall
+                                && (dt_fsm_idle || dt_cmplt_ready) 
+-                               && ag_pipe_last_inst
+-                               && vec_pop_ok;
++                               && (vec_acc_vld ? vec_last_acked
++                                               : (ag_pipe_last_inst && vec_pop_ok)); // LOCAL EXPERIMENT
++// A vector entry is popped by one fact and one only: the walk's last element was
++// acknowledged (vec_last_acked).  Every other route to ag_pipe_last_inst is a
++// guess about timing -- vsplit_last is combinational off the walker's element
++// counter, ag_pipe_vls falls a cycle before the beat's create pulse, and for a
++// store the sequencer reads the VRF before it asks for the beat, so there are
++// whole cycles in which the entry exists and nothing is presenting it.  Popped
++// in one of those, the walk had no entry left: measured, the vse32.v's beats
++// were addressed from the dead IDU slot (addr 0, func 60420) and the store's
++// access sat in the DC stage waiting for data that never came.  The scalar path
++// does not have vec_acc_vld set, so it keeps the old condition unchanged.
+ 
+ //for expt flush,should mask cmplt until flush
+ always@(posedge ag_pipe_clk or negedge cpurst_b)
+@@ -1648,6 +1671,20 @@ assign vsplit_no_op   = !vsplit_busy;
+ //   vsplit_stall     throttles the pipe (ag_self_stall :1105-1113) while the
+ //                    consumer cannot take another beat.
+ assign vsplit_on      = vsplit_busy;
++// Nothing of a vector access is left in this pipe: the element sequencer is
++// idle AND the request-buffer entry its beats are addressed from is gone.  The
++// core's sequencer may only start a new walk on this, because vsplit ignores a
++// start pulse in the cycle its own busy is still high -- one cycle after the
++// last ack -- and that pulse is gone by then.  Measured: the second vle32.v's
++// start landed in exactly that cycle, its walk was never initialised,
++// vsplit_last stayed 0, and the walker had nothing to run the beats out of.
++// It is *not* "and no request-buffer entry": the access that is waiting to
++// start has one already (it is created at the cycle the IDU hands it over, so
++// that its address is the instruction's own), and asking for it to be gone
++// deadlocks against the pop gate that waits for the walk.  What has to be gone
++// is the *previous* access's, and that is exactly vec_last_acked: it latches at
++// the previous walk's last ack and clears when its entry is popped.
++assign vlsu_vs_idle = !vsplit_busy && !vec_last_acked;
+ assign vsplit_stall   = vlsu_vs_stall;
+ reg  vec_rb;
+ always @(posedge ag_pipe_clk or negedge cpurst_b) begin
+@@ -1670,6 +1707,14 @@ always @(posedge ag_pipe_clk or negedge cpurst_b) begin
+         vec_acc_vld <= 1'b0;
+     else if (vlsu_vs_start)
+         vec_acc_vld <= 1'b1;
++    // ... and it starts at the cycle the IDU hands the access over, which is a
++    // cycle (or more) before the sequencer can start the walk: a store has to
++    // read the VRF first, and the sequencer only fires when the pipe is free.
++    // Its request-buffer entry is created at that presentation cycle and must
++    // live until the walk's last beat is acknowledged, so the pop gate below
++    // needs the same window.
++    else if (ag_inst_vld && vlsu_owns_ex1)
++        vec_acc_vld <= 1'b1;
+     // ... and it ends when the walk has finished and its entry is gone, or on
+     // flush, or as soon as a scalar instruction arrives in the IDU slot: that
+     // one is proof the pipe does not hold a vector access any more, and it does
+diff --git a/C906_RTL_FACTORY/gen_rtl/lsu/rtl/aq_lsu_top.v b/C906_RTL_FACTORY/gen_rtl/lsu/rtl/aq_lsu_top.v
+index ba0e911..c5ffd7a 100644
+--- a/C906_RTL_FACTORY/gen_rtl/lsu/rtl/aq_lsu_top.v
++++ b/C906_RTL_FACTORY/gen_rtl/lsu/rtl/aq_lsu_top.v
+@@ -243,6 +243,7 @@ module aq_lsu_top(
+   vlsu_vs_ack,
+   vlsu_vs_start,
+   vlsu_vs_stall,
++  vlsu_vs_idle,
+   vlsu_owns_ex1,
+   vlsu_vstart,
+   vlsu_xx_no_op
+@@ -345,6 +346,7 @@ input   [7  :0]  vlsu_vl;
+ input            vlsu_vs_ack;                 
+ input            vlsu_vs_start;               
+ input            vlsu_vs_stall;
++output           vlsu_vs_idle;                 
+ input            vlsu_owns_ex1;              // the RVV bridge owns this EX1 slot               
+ input   [6  :0]  vlsu_vstart;                 
+ input            vlsu_xx_no_op;               
+@@ -1143,6 +1145,7 @@ wire    [7  :0]  vlsu_vl;
+ wire             vlsu_vs_ack;                 
+ wire             vlsu_vs_start;               
+ wire             vlsu_vs_stall;
++wire             vlsu_vs_idle;                 
+ wire             vlsu_owns_ex1;               
+ wire    [6  :0]  vlsu_vstart;                 
+ wire             vlsu_xx_no_op;               
+@@ -1255,6 +1258,7 @@ aq_lsu_ag  x_aq_lsu_ag (
+   .vlsu_vs_ack                 (vlsu_vs_ack                ),
+   .vlsu_vs_start               (vlsu_vs_start              ),
+   .vlsu_vs_stall               (vlsu_vs_stall              ),
++  .vlsu_vs_idle                (vlsu_vs_idle               ),
+   .vlsu_vstart                 (vlsu_vstart                ),
+   .ifu_lsu_warm_up             (ifu_lsu_warm_up            ),
+   .iu_lsu_ex1_cur_pc           (iu_lsu_ex1_cur_pc          ),
+diff --git a/C906_RTL_FACTORY/gen_rtl/rvv/rtl/aq_rvv_lsu_seq.v b/C906_RTL_FACTORY/gen_rtl/rvv/rtl/aq_rvv_lsu_seq.v
+index b304492..f977067 100644
+--- a/C906_RTL_FACTORY/gen_rtl/rvv/rtl/aq_rvv_lsu_seq.v
++++ b/C906_RTL_FACTORY/gen_rtl/rvv/rtl/aq_rvv_lsu_seq.v
+@@ -43,6 +43,13 @@ module aq_rvv_lsu_seq(
+     input             flush,
+     // issue
+     input             start,
++    // Nothing of the previous access is left in the AG's vector pipe.  The start
++    // above is one cycle wide and comes from the IDU's EX1 accept, so it cannot
++    // be retried: an access whose pulse arrives while the AG is still finishing
++    // the one before it would be silently dropped (measured: the second
++    // consecutive vle32.v).  So the access is captured here and the walk fires on
++    // this instead.
++    input             ag_idle,
+     // The vector engine has no writeback in flight.  The RF port is shared, and
+     // this access reads it from the LSU's EX1 slot, so nothing else orders the
+     // read against the engine's writes (measured: vse32.v read v8[0] before
+@@ -93,11 +100,20 @@ module aq_rvv_lsu_seq(
+     output     [7:0]  st_bytes,
+     input             st_ack,
+     // status
++    output            req_pend,
+     output reg        busy,
+     output reg        done,
+     output reg        trap,
+     output     [7:0]  vl_upval
+ );
++    // ---- the captured access --------------------------------------------
++    reg        pend_vld;
++    reg [4:0]  pend_vd;
++    reg        pend_store;
++    reg [1:0]  pend_sew;
++    reg [7:0]  pend_vl;
++    reg [6:0]  pend_vstart;
++    assign req_pend = pend_vld;
+     localparam [2:0] S_IDLE = 3'd0, S_REQ = 3'd1, S_ELEM = 3'd2,
+                      S_HOLD = 3'd3, S_NEXT = 3'd4, S_WAITENG = 3'd5;
+ 
+@@ -141,10 +157,13 @@ module aq_rvv_lsu_seq(
+     // cycle this pulse is high, so it has to be the cycle the access is
+     // dispatched, not a cycle later: a cycle later the IDU has moved on and
+     // every beat is addressed at 0.
+-    assign seq_start  = start && (state == S_IDLE) && (vl > {1'b0, vstart});
++    // Capture on the accept strobe, fire when the AG is free.  One access at a
++    // time: the core also holds the IDU off while this is pending or running.
++    wire fire = pend_vld && (state == S_IDLE) && !busy && ag_idle;
++    assign seq_start  = fire && (pend_vl > {1'b0, pend_vstart});
+ 
+-    assign seq_vl     = vl;
+-    assign seq_vstart = vstart;
++    assign seq_vl     = pend_vl;
++    assign seq_vstart = pend_vstart;
+     assign vl_upval   = ele;
+ 
+     // ---- the beat handshake ----------------------------------------------
+@@ -183,6 +202,9 @@ module aq_rvv_lsu_seq(
+     reg  [7:0]  deliv_cnt;        // deliveries seen since the walk started
+     reg         lsu_data_vld_q;   // the previous cycle's delivery level
+     wire        beat_hit = beat_ok_r && (beat_idx_r == beat_no);
++    // The stage's tag is the tag this walk wrote into the access when it created
++    // it, so it names the beat the reply belongs to.
++    wire        trial_ok = !stage_busy || (stage_tag == beat_no);
+ 
+     wire        rw_busy, rw_done, rw_ele_vld;
+     wire [63:0] rw_ele_data;
+@@ -219,6 +241,8 @@ module aq_rvv_lsu_seq(
+         if (!cpurst_b) begin
+             state <= S_IDLE; seq_ack <= 1'b0;
+             busy <= 1'b0; done <= 1'b0; trap <= 1'b0;
++            pend_vld <= 1'b0; pend_vd <= 5'd0; pend_store <= 1'b0;
++            pend_sew <= 2'd0; pend_vl <= 8'd0; pend_vstart <= 7'd0;
+             ele <= 8'd0; vl_r <= 8'd0;
+             sew_r <= 2'd0; store_r <= 1'b0; vd_r <= 5'd0;
+             pres_data <= 64'b0; data_seen <= 1'b0; beat_created <= 1'b0;
+@@ -229,6 +253,7 @@ module aq_rvv_lsu_seq(
+         else if (flush) begin
+             state <= S_IDLE; seq_ack <= 1'b0;
+             busy <= 1'b0; done <= 1'b0; trap <= 1'b0;
++            pend_vld <= 1'b0;
+             data_seen <= 1'b0; beat_created <= 1'b0;
+         end
+         else begin
+@@ -241,12 +266,28 @@ module aq_rvv_lsu_seq(
+                 state    <= S_IDLE;
+             end
+             else begin
++                // the access's own fields, at the cycle the IDU is giving it to
++                // the LSU -- they name the instruction only then
++                if (start && !pend_vld && !busy && (state == S_IDLE)) begin
++                    pend_vld     <= 1'b1;
++                    pend_vd      <= vd;
++                    pend_store   <= store;
++                    pend_sew     <= sew;
++                    pend_vl      <= vl;
++                    pend_vstart  <= vstart;
++                end
+                 lsu_data_vld_q <= lsu_data_vld;
+                 // this beat's access exists from the cycle the stage is ours
+                 if (stage_mine)
+                     beat_created <= 1'b1;
+                 // a delivery is a pulse, one per access, in order
+-                if (lsu_data_vld && !lsu_data_vld_q) begin
++                // A delivery is only this walk's when the access it comes from is
++                // the one this beat created.  Order ("the Nth delivery is the Nth
++                // beat") was measured wrong: the second load's walk saw two
++                // replays of the *previous* access's last beat before its own
++                // reply, and counting them gave v9 the stale doubleword twice.
++                // trial_ok is the same question asked of the DC's own tag.
++                if (lsu_data_vld && !lsu_data_vld_q && trial_ok) begin
+                     beat_data_r <= lsu_data;
+                     beat_idx_r  <= deliv_cnt;
+                     beat_ok_r   <= 1'b1;
+@@ -255,13 +296,14 @@ module aq_rvv_lsu_seq(
+                 case (state)
+                 S_IDLE: begin
+                     done <= 1'b0; trap <= 1'b0;
+-                    if (start) begin
+-                        sew_r    <= sew;
+-                        store_r  <= store;
+-                        vd_r     <= vd;
+-                        vl_r     <= vl;
++                    if (fire) begin
++                        pend_vld <= 1'b0;
++                        sew_r    <= pend_sew;
++                        store_r  <= pend_store;
++                        vd_r     <= pend_vd;
++                        vl_r     <= pend_vl;
+ 
+-                        ele      <= {1'b0, vstart};
++                        ele      <= {1'b0, pend_vstart};
+                         beat_ok_r  <= 1'b0;
+                         beat_no    <= 8'b0;
+                         deliv_cnt  <= 8'b0;
+@@ -269,7 +311,7 @@ module aq_rvv_lsu_seq(
+                         beat_created <= 1'b0;
+                         // vl <= vstart is a vector access with nothing to do: it
+                         // retires without a beat and never touches memory
+-                        if (vl > {1'b0, vstart}) begin
++                        if (pend_vl > {1'b0, pend_vstart}) begin
+                             busy      <= 1'b1;
+                             state     <= eng_idle ? S_REQ : S_WAITENG;
+                         end

@@ -848,6 +848,102 @@ always @(posedge clk) begin
       `VSEQ.stage_tag, `VSEQ.stage_mine);
 end
 
+// What the sequencer is looking at the cycle it starts.  The vector EX1 payload
+// register (`aq_rvv_idu_ex1_pack`) advances on !ctrl_dp_ex1_stall, while the LSU
+// EX1 slot is held until the access is accepted -- so the two can name different
+// instructions.  Every start, plus every store-data take, with both sides.
+// +RVV_DBG58
+reg [15:0] dbg58_cnt;
+always @(posedge clk) begin
+  if (dbg58_cnt != 16'hffff) dbg58_cnt <= dbg58_cnt + 16'd1;
+  if ($test$plusargs("RVV_DBG58") && dbg58_cnt < 16'd30000) begin
+    if (`VSEQ.start && (`VSEQ.state == 3'd0))
+      $display("%0t S8 START inst=%h vdin=%0d store=%b sew=%0d vl=%0d vst=%0d | ex1sel=%b owns=%b raw=%h",
+        $time, `VCORE.rvv_idu_ex1_inst, `VCORE.rvv_idu_ex1_inst[11:7],
+        `VCORE.rvv_lsu_seq_store, `VCORE.cp0_idu_vsew, `VCORE.cp0_idu_vl,
+        `VCORE.cp0_idu_vstart, `VCORE.idu_lsu_ex1_sel,
+        `VCORE.idu_rvv_lsu_owns_ex1, `VDP.ex1_vec_raw_inst);
+    if (`VSEQ.st_vld && `VSEQ.st_ack)
+      $display("%0t S8 TAKE  vd_r=%0d data=%h bytes=%b beat=%0d dcpa=%h inst=%h",
+        $time, `VSEQ.vd_r, `VSEQ.pres_data, `VSEQ.st_bytes, `VSEQ.beat_no,
+        `VDC.dc_pa, `VCORE.rvv_idu_ex1_inst);
+    // the load side: what came back and which beat it was attributed to
+    if (`VSEQ.lsu_data_vld && !`VSEQ.lsu_data_vld_q)
+      $display("%0t S8 DELIV data=%h bytes=%b cnt=%0d vd_r=%0d beat=%0d",
+        $time, `VSEQ.lsu_data, `VSEQ.lsu_bytes_vld, `VSEQ.deliv_cnt,
+        `VSEQ.vd_r, `VSEQ.beat_no);
+  end
+end
+
+
+// What the DC hands to the STB for a vector store, and when.  The data take is
+// printed by +RVV_DBG58 with the store's own pa; this is the other end of the
+// same beat, so an address that changes in between is visible.  +RVV_DBG59
+reg [15:0] dbg59_cnt;
+wire [68:0] dbg59_sig = {`VDC.dc_stb_req, `VDC.dc_stb_data, `VDC.dc_stb_pa[15:0],
+                          `VDC.dc_stb_bytes_vld, `VDC.dc_stb_data_shift};
+reg [68:0] dbg59_q;
+always @(posedge clk) begin
+  dbg59_q <= dbg59_sig;
+  if (dbg59_cnt != 16'hffff) dbg59_cnt <= dbg59_cnt + 16'd1;
+  if ($test$plusargs("RVV_DBG59") && dbg59_cnt < 16'd2000 &&
+      (dbg59_sig != dbg59_q))
+    $display("%0t S9 STB req=%b pa=%h data=%h bytes=%b shift=%0d | dcpa=%h stagev=%b vfls=%b wdv=%b",
+      $time, `VDC.dc_stb_req, `VDC.dc_stb_pa[15:0], `VDC.dc_stb_data,
+      `VDC.dc_stb_bytes_vld, `VDC.dc_stb_data_shift,
+      `VDC.dc_pa[15:0], `VDC.dc_stage_vld, `VDC.dc_vfls, `VDC.dc_wdata_vld);
+end
+
+
+// The creation of a vector access's request-buffer entry, at the cycle the
+// sequencer starts the walk.  +RVV_DBG60
+reg [15:0] dbg60_cnt;
+always @(posedge clk) begin
+  if (dbg60_cnt != 16'hffff) dbg60_cnt <= dbg60_cnt + 16'd1;
+  if ($test$plusargs("RVV_DBG60") && (`VAG.ag_vsplit_start || `VAG.ag_req_buffer_create_vld)
+      && dbg60_cnt < 16'd2000)
+    $display("%0t C0 vsstart=%b create=%b rbv=%b vsb=%b fin1=%b dp=%b instvld=%b src0=%h func=%h addr=%h",
+      $time, `VAG.ag_vsplit_start, `VAG.ag_req_buffer_create_vld,
+      `VAG.ag_req_buffer_vld, `VAG.vsplit_busy, `VAG.vsplit_finish_once,
+      `VAG.ag_dp_sel, `VAG.ag_inst_vld, `VAG.ag_src0_data, `VAG.ag_func,
+      `VAG.ag_pipe_addr[15:0]);
+end
+
+
+// Why a vector load's beat never replies: every term of dc_ld_reply for the
+// access in the DC stage, per cycle, in the window where the second beat of the
+// second vle32.v sits and never returns.  +RVV_DBG61
+always @(posedge clk) begin
+  if ($test$plusargs("RVV_DBG61") && $time >= 17300000 && $time <= 20000000 &&
+      `VDC.dc_stage_vld)
+    $display("%0t R1 pa=%h vls=%b vfls=%b cachehit=%b miss=%b reply=%b | lfb full=%b hitidx=%b uncvreg=%b datavld=%b | stb hit=%b notrdy=%b part=%b | vb=%b expt=%b",
+      $time, `VDC.dc_pa[15:0], `VDC.dc_vls, `VDC.dc_vfls, `VDC.dc_cache_hit,
+      `VDC.dc_cache_miss, `VDC.dc_ld_reply,
+      `VDC.lfb_dc_full, `VDC.lfb_dc_hit_idx, `VDC.lfb_dc_uncmplt_vreg,
+      `VDC.lfb_dc_data_vld, `VDC.stb_dc_hit_idx, `VDC.stb_dc_hit_not_ready,
+      `VDC.stb_dc_multi_or_part_hit, `VDC.vb_dc_hit_idx, `VDC.dc_expt_vld);
+end
+
+
+// The store's walk waits in S_WAITENG for the vector engine to go idle and the
+// engine never does.  Per-cycle, both ends of that handshake.  +RVV_DBG62
+// A $time window prints nothing in this tb (the plusarg-gated windows of
+// +RVV_DBG47/51 were silent for the same reason), so the window here is
+// "the first cycles the sequencer spends in S_WAITENG".
+reg [9:0] dbg62_cnt;
+always @(posedge clk) begin
+  if (`VSEQ.state == 3'd5) begin
+    if (dbg62_cnt != 10'h3ff) dbg62_cnt <= dbg62_cnt + 10'd1;
+    if ($test$plusargs("RVV_DBG62") && dbg62_cnt < 10'd400)
+      $display("%0t W6 n=%0d engidle=%b ubusy=%b membusy=%b instready=%b | iss=%b ready=%b lsusel=%b istall=%b commit=%b ex1inst=%h",
+        $time, dbg62_cnt, `VSEQ.eng_idle, `VCORE.rvv_unit_busy,
+        `VCORE.rvv_mem_busy, `VCORE.rvv_unit_inst_ready, `VCORE.idu_rvv_issue,
+        `VCORE.idu_rvv_ready, `VCORE.idu_lsu_ex1_sel, `VCTRL.ctrl_ex1_internal_stall,
+        `VCTRL.rtu_idu_commit, `VCORE.rvv_idu_ex1_inst);
+  end
+end
+
+
 // Opt-in with +RVV_DBG.
 wire [18:0] dbg_v = {
   `SOC_TOP.x_axi_slave128.cur_state,
