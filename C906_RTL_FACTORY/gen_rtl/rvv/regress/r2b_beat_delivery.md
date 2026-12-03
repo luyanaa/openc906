@@ -1339,3 +1339,43 @@ Next instrument: print the beat data path for the second load -- `VSEQ.beat_data
 at each delivery -- so the doubleword that reaches v9 is visible.  That is a probe on the
 sequencer's response side, which is item 4 of the map (response identity); the address work of
 items 6/7 stands.
+
+## Step 2bp: the data arithmetic says the second store READ THE WRONG VECTOR REGISTER
+
+From the fixed-addressing configuration the memory is
+
+```
+src 1000: 11 22 33 44      src 1010: 55 66 77 88
+dst 2000: 00 00 00 00
+dst 2010: 12 23 34 45
+```
+
+and the program is `vle32 v8 <- 0x1000; vle32 v9 <- 0x1010; vadd.vi v8 += 1;
+vadd.vi v9 += 1; vse32 v8 -> 0x2000; ...; vse32 v9 -> 0x2010`.
+
+`12 23 34 45` is `(11 22 33 44) + 1`, i.e. **the first group's bytes, incremented**.  The only way
+that lands at 0x2010 -- the address of the *second* store, which the probe shows is correct -- is
+that the second store read the register holding the first group, i.e. `v8`, while writing at
+`v9`'s address.
+
+That also explains 0x2000 staying empty without any addressing error: if the *first* store also
+read v8 (correctly) but its beats were consumed by the second store's walk (both walks address
+0x2000/0x2010 from their own base now), the 16 bytes of v8's data end up written once, at
+whichever store reached the DC first.
+
+The sequencer takes the register from the core at start:
+
+```
+.vd (rvv_idu_ex1_inst[11:7])
+```
+
+and latches it once (`vd_r <= vd` on `start`).  `+RVV_DBG52` showed the second store being
+started with `vd=8` and `vd_r` only becoming 9 afterwards, which is the same symptom from the
+other side: at the cycle the sequencer samples `vd`, `rvv_idu_ex1_inst[11:7]` still carries the
+*previous* access's instruction.
+
+So the next instrument is one signal at one moment: `VSEQ.vd_r` (and `u_rw`'s `wr_reg`) during
+the second store's RF read, compared with `rvv_idu_ex1_inst[11:7]` in the same cycle.  If
+`vd_r` is 8 there, the store data path is reading v8 and the fix belongs to the ownership
+handshake -- the access must be sampled (instruction bits included) before the pipe slot can
+advance, which is the same requirement as the back-pressure item of the map, not a new one.
