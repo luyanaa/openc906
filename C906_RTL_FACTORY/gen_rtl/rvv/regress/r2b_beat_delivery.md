@@ -413,3 +413,41 @@ and the DC's data in the two cycles after 15105.  If `dc_cache_hit` is 1 the dat
 the cache array and the vector beat's mux/shift is the suspect; if it is 0 the beat is
 taking an LFB entry of the same 64-byte block and the half select by the entry's own
 address is the suspect (the latent bug recorded at `aq_lsu_lfb_entry.v:506`).
+
+## Measurement (step 2ar): the beat's own access gets no hit and the stage moves on
+
+`+RVV_DBG41`, every cycle around the create:
+
+```
+15105000 A2 pa=1008 hit=0 unv=0 ha=0 ddv=0 | rv=0 ldb=002043fc88 rlo=11 22 | vld=0
+15115000 A2 pa=1010 hit=0 unv=1 ha=1 ddv=0 | rv=0 ldb=002043fc88 rlo=11 22 | vld=0
+15125000 ... identical ...
+```
+
+At the single cycle the DC holds the beat's address **0x1008**, there is **no cache hit and
+no LFB hit** (`hit=0, unv=0, ha=0`), so that access can only be answered by allocating an
+LFB entry.  One cycle later the stage holds the *next instruction's* 0x1010, which does hit
+(`unv=1, ha=1`) because 0x1010 lies in the same 64-byte block as 0x1000, and stays parked
+on that entry for the rest of the window.
+
+So the second beat's access is presented for one cycle and then replaced by the following
+instruction's access before anything was allocated for it.  Nothing that follows can be a
+response *to the beat*: the only pending entry belongs to a different request, and when it
+completes the sequencer takes it in order -- which is exactly the `11 22` it writes into
+`v8` beat 1.
+
+Two candidate mechanisms, both consistent with what is now measured:
+
+1. `lfb_dc_full`: the LFB was full for the whole walk (`dc_ld_reply` was permanently 1
+   through `dc_cache_miss & (lfb_dc_full | ...)` in the earlier trace), so the beat could
+   not allocate, its create was dropped, and the walk ended up waiting on someone else's
+   fill.
+2. The DC stage advances on the following instruction's request even though the vector
+   beat's access was not accepted -- `ag_dc_inst_vld` is a level that the DC took at 15105
+   while the AG had already moved to 0x1010, so "taken by the DC" and "this beat's access"
+   may be two different requests.
+
+Next: print `lfb_dc_full`, `lfb_create_vld`, `lfb_create_ptr`, the entry valid bits and the
+`dc_lfb_*` create side at 15105, which separates 1 from 2 directly.  If it is 1 the fix is
+back-pressure (a vector walk must not start a beat it cannot allocate for), not data
+selection.
