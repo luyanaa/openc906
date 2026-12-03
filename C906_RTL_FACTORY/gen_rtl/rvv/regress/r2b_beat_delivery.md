@@ -1270,3 +1270,41 @@ That is now a single, checkable question: at the first store's `S_ELEM`, what do
 `beat_created`, `stage_busy` and `stage_tag`/`beat_no` hold?  `+RVV_DBG50` prints `bp`
 (`beat_no`) and `seen`; the missing ones are `beat_created` and the stage tag, so the next probe
 adds exactly those two.
+
+## Step 2bn: `beat_created` is not the blocker either, and the base latch is reloaded mid-walk
+
+`+RVV_DBG57` prints the two gates `beat_req` depends on that nothing else printed
+(`beat_created` and the DC stage's tag), change-triggered.  The first store's walk is healthy:
+
+```
+17405000 busy=1 st=5 st created=0 bp=0 | stage=0 tag=1 mine=0     S_WAITENG
+17615000 busy=1 st=3 st seen=1 created=0 bp=0 | stage=1 tag=0 mine=1   S_HOLD, beat 0 presented
+17645000 busy=1 st=1 st bp=1 ...                                  next beat
+17695000 busy=1 st=3 st seen=1 created=0 bp=1 | stage=1 tag=1 mine=1   beat 1 presented
+17725000 busy=0 st=0 st bp=2 ...                                  walk finished
+```
+
+but afterwards, while the sequencer is idle:
+
+```
+17765000 busy=0 st=0 st created=0 bp=2 | stage=0 tag=2 mine=0
+17775000 busy=0 st=0 st created=1 bp=2 | stage=0 tag=2 mine=0
+17845000 busy=0 st=0 st created=1 bp=2 | stage=1 tag=2 mine=1
+```
+
+`stage_mine` is `stage_tag == beat_no`, and the DC stage happens to hold tag 2 while
+`beat_no` is 2, so `beat_created` becomes 1 with no walk running.  Guarding that set with
+`busy` was implemented and measured: **the result is byte-identical** (`dst 2000 = 0`,
+`dst 2010 = 12 23 34 45`), because `S_IDLE`'s `start` clears `beat_created` anyway, so the
+leftover never blocked anything.  That hypothesis is closed as wrong.
+
+What the same run does confirm is the remaining item: the walk's base is 0x2010 while the first
+store (base 0x2000) is still walking (`src0=2010` at 17605000 with `busy=1`, from `+RVV_DBG56`),
+so `vs_base_r` was reloaded during a walk despite `vlsu_vs_start && !vec_acc_vld`.  Both
+`!vsplit_busy` and `!vec_acc_vld` qualifications were tried and both leave 0x2010 in place, so
+the reload happens on a cycle where `vlsu_vs_start` is high and both of those are already 0 --
+which means `vec_acc_vld`/`vsplit_busy` do not describe the first store's walk on that cycle.
+
+Next probe (the only one that can settle it): print `vs_base_r` itself, change-triggered,
+together with `vlsu_vs_start`, `vec_acc_vld`, `vsplit_busy` and `ag_src0_data`, so the load
+event of the latch is visible.

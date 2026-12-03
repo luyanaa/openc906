@@ -833,6 +833,21 @@ always @(posedge clk) begin
       `VAG.ag_req_buffer_src1_data[15:0], `VAG.vsplit_start_off[15:0]);
 end
 
+// The two gates beat_req depends on that nothing else prints: beat_created and the
+// DC stage's tag.  Change-triggered.  +RVV_DBG57
+wire [15:0] dbg57_sig = {`VSEQ.busy, `VSEQ.state, `VSEQ.store_r, `VSEQ.data_seen,
+                         `VSEQ.beat_created, `VSEQ.beat_no, `VSEQ.stage_busy,
+                         `VSEQ.stage_tag};
+reg [15:0] dbg57_q;
+always @(posedge clk) begin
+  dbg57_q <= dbg57_sig;
+  if ($test$plusargs("RVV_DBG57") && (dbg57_sig != dbg57_q))
+    $display("%0t B7 busy=%b st=%0d %s seen=%b created=%b bp=%0d | stage=%b tag=%0d mine=%b",
+      $time, `VSEQ.busy, `VSEQ.state, `VSEQ.store_r ? "st" : "ld",
+      `VSEQ.data_seen, `VSEQ.beat_created, `VSEQ.beat_no, `VSEQ.stage_busy,
+      `VSEQ.stage_tag, `VSEQ.stage_mine);
+end
+
 // Opt-in with +RVV_DBG.
 wire [18:0] dbg_v = {
   `SOC_TOP.x_axi_slave128.cur_state,
