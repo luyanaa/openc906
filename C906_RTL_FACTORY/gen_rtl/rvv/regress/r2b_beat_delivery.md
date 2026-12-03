@@ -566,3 +566,31 @@ things -- but on the grant side rather than on the match side.
 Next: read how `lfb_bus_ptr` advances (what enables it, and whether it can advance on an
 `arready` that belongs to another entry's grant) and make the grant strictly "the entry the
 pointer names, and only advance when that entry's AR was actually accepted".
+
+## Attempt (step 2av): the scalar FP regression program cannot run in this harness yet
+
+The P0 fixed in `9ba7cfa` needs an FP program to prove it (`fld/fld/fadd.d/fsd/ld`, run with
+the switch at 0 and at 1).  A generator for it exists (`~/rvv_tmp/mk_fp.py`,
+`inst_fp.pat`), but it cannot be exercised yet, and the reason is the harness, not the RTL:
+
+- the tb's own guard requires an RVV `vset` retirement, so a bare FP program fails that
+  assert before the memory dump ("RVV smoke missed immediate vset Dirty retirement");
+- with a `vsetvli` inserted the guard passes, but the frozen memory dump shows
+  `src 1000: 00 ...`, `dst 2000: 00 ...`, i.e. **not one store of the program reached
+  memory**;
+- stripping the program down to the two stores, no FP instructions and no `mstatus.FS`
+  write (`NOFP=1 NOFS=1`) still leaves the whole 0x1000 region untouched, and moving the
+  `vsetvli` after the stores (the order the working R2b program uses) changes nothing.
+
+So the obstacle is in how this tb expects a program to be shaped/loaded, not in the float
+path.  The next step for the FP gate is to diff the generated pattern against the working
+R2b one field by field (both start with the identical `addi`/`csrrs` prefix, then diverge),
+and to check whether the loader wants a minimum length or an alignment the R2b pattern
+happens to satisfy.
+
+Until then the P0 fix stands on a static argument only: every scalar float load/store shares
+`ag_func[10]` with FVLS (`FUNC_FLH/FLW/FLD/FSH/FSW/FSD` and the `C.*` forms are all
+`12'b0111_0000_xxxx`, `aq_idu_cfig.h:490-522`), so `vector_beat_only` claimed them, and
+`ag_dc_inst_vld_dp` then required `vlsu_beat_req`, which they can never get.  What is
+measured is that the change is inert where it can be measured: unit 71 PASS / 0 FAIL, smoke
+RVV_R2_PASS + RVV_R3_PASS with the switch off, and `dst 2000 = 12 23 34 45` with it on.
