@@ -184,3 +184,50 @@ the DC stage), but it is a consequence here, not the cause.
   restarted".
 - Do not change the LFB for this.  LFB0 remains the right eventual structure, but it
   cannot fix a walk that asks for one beat.
+
+## Root cause (step 2al): `start` is a level, so the walk can only ever run one segment
+
+`aq_core.v:2846`:
+
+```
+assign rvv_lsu_seq_req = rvv_lsu_ex1_vec && !rvv_lsu_seq_busy && rvv_vec_score_ok;
+```
+
+`start` is therefore not "this instruction was issued", it is "the EX1 slot currently
+holds a vector memory instruction, no walk is running, and the scoreboard allows".  Three
+consequences, all of them visible in the measurements above:
+
+1. A walk that ends -- for any reason -- is restarted by the *same* instruction while it
+   is still in EX1, and `S_IDLE`'s arm branch reloads `ele <= vstart`.  The walk has no
+   memory of the beats it already completed; progress lives only inside `busy`.
+2. `.flush (rtu_yy_xx_flush)` clears `state`, `busy`, and `ele`, and the seq has no way to
+   distinguish "the instruction is gone" from "the instruction is being replayed".  With a
+   level `start`, the same cycle can both flush the walk and immediately re-arm it at
+   `vstart`.
+3. Nothing in the core holds the instruction in EX1 until the walk's `done`: the EX1 slot
+   is released on the LSU handshake, which is the *beat's* handshake.  So the instruction
+   leaves after beat 0 and beats 1..n are never presented -- measured: `pa` goes 0x1000 to
+   the next instruction's 0x1010 with `ele` back at 0, and no `ele=2 bn=1` line exists for
+   any load in the run.
+
+The store walk looks healthy (`ele 0 -> 2`, `pa 0x2000 -> 0x2008`) because the store's
+`S_HOLD` waits for `st_vld && st_ack`, i.e. the beat's own take, which keeps `busy`
+asserted long enough for the walk to advance once.  The load has no such wait: its beat
+completes when the RF write issues, and the slot is free one cycle later.
+
+### The fix, in the order it has to be done
+
+1. `start` becomes a one-shot: a pulse registered on the issue of a vector memory
+   instruction, and a walk in progress must not be re-armable.  (A `started` bit in the
+   sequencer, cleared by `done` or `flush`, is enough.)
+2. The walk keeps ownership of the instruction until `done`: `rvv_lsu_seq_busy` (or a new
+   `rvv_lsu_seq_hold`) must gate the EX1 release / scoreboard clear for the vector memory
+   instruction, so the slot cannot be handed to the next instruction mid-walk.
+3. `flush` keeps clearing the walk, but the re-arm after a flush must be a *new* start
+   pulse, not the level.
+4. Only then does the LFB question become relevant, and for the current walk shape -- two
+   beats, one line -- the second beat can then consume the line's high half through the
+   DC's own lookup, because the entry may be freed by the time the beat is presented.
+
+Do not touch `aq_lsu_lfb.v` before 1..3 are in: the measured failure is a walk that asks
+for one beat out of four.
