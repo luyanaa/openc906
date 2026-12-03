@@ -1026,3 +1026,42 @@ two must come from the same place -- the buffer entry has to carry the base as w
 slot must be held for the walk's duration.
 
 The scaffold was reverted again; the tree is unchanged and the switch is off.
+
+## Step 2bg: the wrong base is a shared buffer entry, not a stage off-by-one
+
+The obvious fix for the previous entry was tried and measured: make the base come from the
+request-buffer entry whenever the *offset* does
+
+```
+assign ag_pipe_src0_data = (ag_req_buffer_vld_rep1
+                            || (ag_pipe_vls && ag_req_buffer_vld_rep2))
+                           ? ag_req_buffer_src0_data : ag_src0_data;
+```
+
+and the result is byte-identical to before: beat 1 of the first vector load is still issued at
+0x1018, `dst 2010` is still `12 23 78 89`, `dst 2000` is still zero.  So the base was already
+coming from the buffer, and **the buffer entry itself holds 0x1010** -- the second access's
+base.
+
+`ag_req_buffer_create_vld` (`aq_lsu_ag.v:867-873`) has three sources:
+
+```
+assign ag_req_buffer_create_vld = ag_inst_vld && ag_stall
+                               || ag_pipe_unalign_req && !unalign_cur_state
+                               || ag_vsplit_start && !vsplit_finish_once && !vsplit_on;
+```
+
+The vector-walk source is gated by `!vsplit_on`, but the first one is not: whenever the AG is
+stalled it writes the entry from the instruction in its slot, and `ag_stall` is exactly the
+"LSU full" condition that a second vector access sits in.  That is how the entry ends up
+carrying the second load's `src0 = 0x1010` while the first walk is still reading its `src1`
+(offset 0x0008, maintained by the sequencer's `offset_up`): **one entry is serving both the
+instruction being staged and the walk in progress.**
+
+So this is not an off-by-one in the mux, and no mux change can fix it.  The walk needs its
+descriptor (base + offset + length) to be private to the walk: either a second request-buffer
+entry for the staged instruction, or the descriptor latched in the sequencer and handed to
+the AG with each beat request.  The second is the smaller change and it matches the contract
+the audit asked for -- one beat descriptor, produced once, consumed by the AG.
+
+Both experimental edits were reverted; the tree is unchanged and the switch is off.
