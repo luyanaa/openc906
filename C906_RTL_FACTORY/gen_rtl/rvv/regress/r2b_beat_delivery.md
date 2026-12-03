@@ -535,3 +535,34 @@ hides it).  The next thing to chase is therefore the scalar load behind a just-c
 vector store: `vse32.v` writes 0x2000 correctly and the `lw` at 0x2000 then hangs, which
 points at the store's LFB entry not being released (or the scalar load matching it and
 waiting for a pop that never comes).
+
+## Measurement (step 2au): the LFB's AR pointer stops addressing the pending entry
+
+`+RVV_DBG44`, from the moment the scalar store at 0x3008 is stuck:
+
+```
+18005000 G pa=3008 | arv=00000000 popen=00000000 wben=00001111 refd=00000000 cmpl=00000000 refv=0 | evld=00001000 pop=3 crt=4 busp=4 ardy=0 rv=0
+18695000 G pa=3008 | arv=00000000 popen=00000000 wben=00001111 refd=00000000 cmpl=00000000 refv=0 | evld=00001000 pop=3 crt=4 busp=4 ardy=0 rv=0
+```
+
+Read together with the previous probe (`+RVV_DBG43`: `pa=3008`, `rep=1`, `full=0`,
+`evld=00001000`, `pop=3`, `crt=4`), the whole deadlock is:
+
+- entry 3 is the only valid entry, it has `wb_en` set and no refill done (`refd=0`);
+- it never asserts its own AR (`arv=00000000`), because the arbitration pointer sits on
+  **`lfb_bus_ptr=4`** while the entry that needs the bus is 3 -- the pointer has already
+  moved past it;
+- `arready` is 0 for the whole window, so nothing advances;
+- `lfb_pop_ptr=3` cannot advance because entry 3 never completes;
+- and the scalar store at 0x3008 waits on `lfb_dc_hit_addr` (the 64-byte compare matching
+  entry 3, which holds 0x3000) exactly like the vector beats did.
+
+So the failure behind the whole run is in the LFB's AR arbitration pointer: it can end up
+pointing past the only entry that still needs the bus, and then the entry's refill is never
+issued and every later access to that 64-byte block waits forever.  This is the same class
+of bug as everything else found today -- one piece of state answering for two different
+things -- but on the grant side rather than on the match side.
+
+Next: read how `lfb_bus_ptr` advances (what enables it, and whether it can advance on an
+`arready` that belongs to another entry's grant) and make the grant strictly "the entry the
+pointer names, and only advance when that entry's AR was actually accepted".
