@@ -656,3 +656,49 @@ A store that is issued after four other stores reaches memory while those four n
 this is a store path -- merge/partial-hit into a line that also has fill-buffer activity --
 not the fill buffer and not the vector beat walk.  The next step is on the store buffer:
 whether the second group ever entered it, and if it did, which condition holds its drain.
+
+## Step 2ax: the missing stores are a scalar store-path bug, and they predate the vector path
+
+`+RVV_DBG49` prints the store buffer whenever its occupancy, its pointers or the DC
+handover change (`stb_entry_vld`, `stb_create_ptr`, `stb_pop_ptr`, `dc_stb_req`,
+`dc_pa[11:0]`, `lfb_stb_done`, `stb_full`, `stb_xx_idle`).
+
+The probe program's eight scalar stores (0x11..0x88 at 0x1000,0x1004,...,0x101C) each walk
+through the buffer and each is popped:
+
+```
+11605000 Y evld=0000 cp=0 pp=0 dcreq=1 pa=000 ...
+11615000 Y evld=0001 cp=1 pp=0 dcreq=0 pa=000 ...
+11635000 Y evld=0000 cp=1 pp=1 dcreq=0 pa=000 ...
+... one create and one pop per store, pa = 000 004 008 00c 010 014 018 01c
+12625000 Y evld=0000 cp=3 pp=3 dcreq=1 pa=01c ...
+```
+
+So all eight reach the store buffer and leave it.  The buffer is empty at rest
+(`evld=0000`, `stb_xx_idle=1` between stores), and the four stores that memory is missing
+are in that list.
+
+The decisive part is what the same program does with `rvv_mem_via_lsu` at 0 -- i.e. with
+every change this branch made switched off:
+
+```
+R2B src 1000: 11 22 33 44 | 00 00 00 00
+R2B dst 2000: 00 00 00 00
+R2B sig 3000: 0111 0000 0222 0000 vs=11
+```
+
+Both progress markers are there (0x111 after the first vector store, 0x222 after the
+second), so the program **runs to its end** -- and 0x1010..0x101C is still all zero.  The
+destination being zero is expected on that path (the vector access goes to the private
+simulation array, not to this memory), but the four missing scalar stores are not: they are
+lost with the vector path entirely disabled.
+
+Therefore the leftover R2b verdict is contaminated by a **scalar store-path bug that exists
+independently of this branch's work**: the stores are accepted by the store buffer and
+popped, and their data does not arrive.  Between the store buffer and memory the natural
+suspects are the burst/`wstrb` merge (0x1000..0x100C and 0x1010..0x101C are two different
+16-byte beats of one 64-byte line) and the write transaction built from them.
+
+Note the address width used here is only `dc_pa[11:0]`, which is identical for 0x1000,
+0x2000 and 0x3000; the next probe must print `dc_pa[15:0]` and the store buffer's outgoing
+`awaddr`/`awlen`/`wstrb` so the two beats can be told apart.

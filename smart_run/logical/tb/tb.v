@@ -707,6 +707,21 @@ always @(posedge clk) begin
       `VLFB.x_aq_lsu_lfb_entry_3.lfb_cur_state);
 end
 
+// Does a scalar store that never reaches memory get as far as the store buffer?
+// Printed whenever the buffer's occupancy or the handover changes.  +RVV_DBG49
+wire [22:0] dbg49_sig = {`CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_stb.stb_entry_vld, `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_stb.stb_create_ptr,
+                         `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_stb.stb_pop_ptr, `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_stb.lfb_stb_done,
+                         `VDC.dc_stb_req, `VDC.dc_pa[11:0]};
+reg [22:0] dbg49_sig_q;
+always @(posedge clk) begin
+  dbg49_sig_q <= dbg49_sig;
+  if ($test$plusargs("RVV_DBG49") && (dbg49_sig != dbg49_sig_q))
+    $display("%0t Y evld=%b cp=%0d pp=%0d dcreq=%b pa=%h lfbdone=%b full=%b idle=%b",
+      $time, `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_stb.stb_entry_vld, `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_stb.stb_create_ptr, `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_stb.stb_pop_ptr,
+      `VDC.dc_stb_req, `VDC.dc_pa[11:0], `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_stb.lfb_stb_done,
+      `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_stb.stb_full, `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_stb.stb_xx_idle);
+end
+
 // Opt-in with +RVV_DBG.
 wire [18:0] dbg_v = {
   `SOC_TOP.x_axi_slave128.cur_state,
