@@ -2445,3 +2445,33 @@ instrumentation.
 * e8/m4 (`vtype` immediate 0xC2) crawls rather than hangs: the run had retired only
   up to pc 0x34 when the testbench's window closed, where the e32/m1 program
   finishes in a fraction of it.  Not investigated.
+
+### The probe that works, and the first trace it gives
+
+The rule from above, applied: trigger on `rtu_hpcp_retire_pc` alone and put the
+branch unit's target in the payload.  It prints, and on `mk_brskip.py` (whose target
+block sits at 0x80) it gives:
+
+```
+17215000 P5 ret=0070 tarvld=0 tar=0084 chg=0 chgpc=0074
+19305000 P5 ret=0074 tarvld=0 tar=0086 chg=0 chgpc=0078
+19445000 P5 ret=0084 tarvld=0 tar=0088 chg=0 chgpc=0088
+19545000 P5 ret=0088 tarvld=0 tar=008e chg=0 chgpc=008c
+19605000 P5 ret=008c tarvld=0 tar=0092 chg=0 chgpc=0090
+19685000 P5 ret=0090 tarvld=0 tar=0096 chg=0 chgpc=0094
+19765000 P5 ret=0094 tarvld=0 tar=0096 chg=0 chgpc=0094
+```
+
+Two things are worth reading here and one is not:
+
+* The first PC that shows up inside the block is 0x84, not 0x80, so the block does
+  not take effect from its first instruction (0x80 is `lui t4,0x0056`, 0x88 is the
+  marker store, 0x94 the signature store -- and both stores did happen).
+* `chg` is zero at every one of these, and `iu_ifu_tar_pc_vld` is zero: the branch
+  unit's target port is *not* what redirects this branch, so a taken branch is
+  redirected elsewhere (`ifu_iu_chgflw_*` / the RTU's changeflow) and the next probe
+  has to look there, not at this port.
+* What is *not* readable here: `ret` skips 0x78 and 0x7c -- including the branch
+  itself -- so the trace is lossy at retire granularity.  The next step is a
+  per-cycle dump around the branch instead of change detection, and these values
+  should not be used to argue "+4" versus "+8".

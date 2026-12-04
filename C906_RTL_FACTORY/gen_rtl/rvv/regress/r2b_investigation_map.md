@@ -226,6 +226,11 @@ Status after Step 2ca (the vl=8 program was measuring the wrong thing):
   effect at all) and `mk_brskip.py` (the block's third instruction runs, and its
   store carries the register value the branch left behind).  Where the two go is
   still open.
+* First working trace (trigger on the retiring PC, target in the payload): the first
+  PC inside the branch target block is its *second* instruction, `iu_ifu_tar_pc_vld`
+  is never asserted for this branch, and the retiring-PC trace is lossy (it misses the
+  branch itself), so the next probe has to be a per-cycle dump and has to watch
+  `ifu_iu_chgflw_*`/the RTU changeflow rather than the branch unit's target port.
 * Tooling: a probe whose signature contains a signal that is undriven in some cycles
   (store data, IFU target) never prints, because the `!=` trigger is unknown for
   ever -- three probes died that way.  Trigger on an always-driven signal and put the

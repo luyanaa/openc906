@@ -1239,6 +1239,58 @@ always @(posedge clk) begin
 end
 
 
+// Core-level vector-memory arming state and the vl the LSU is told.  +RVV_DBG80
+wire [16:0] dbg80_sig = {`VCORE.rvv_mem_via_lsu, `VCORE.rvv_lsu_seq_busy,
+                         `VCORE.rvv_lsu_seq_pend, `VSEQ.busy, `VSEQ.state,
+                         `VCORE.cp0_idu_vl, `VCORE.cp0_idu_vsew};
+reg  [16:0] dbg80_q;
+reg  [15:0] dbg80_cnt;
+reg         dbg80_on;
+initial begin
+  dbg80_cnt = 16'd0;
+  dbg80_on  = 1'b0;
+end
+always @(posedge clk) begin
+  if (`VCORE.rtu_hpcp_retire_pc[15:0] >= 16'h0060)
+    dbg80_on <= 1'b1;
+  dbg80_q <= dbg80_sig;
+  if ($test$plusargs("RVV_DBG80") && dbg80_on && dbg80_sig != dbg80_q
+      && dbg80_cnt != 16'hffff) begin
+    dbg80_cnt = dbg80_cnt + 16'd1;
+    $display("%0t P4 via=%b seqbusy=%b seqpend=%b vb=%b vst=%0d vl=%0d sew=%0d",
+      $time, `VCORE.rvv_mem_via_lsu, `VCORE.rvv_lsu_seq_busy,
+      `VCORE.rvv_lsu_seq_pend, `VSEQ.busy, `VSEQ.state,
+      `VCORE.cp0_idu_vl, `VCORE.cp0_idu_vsew);
+  end
+end
+
+
+
+// Retiring PC as the trigger, the branch unit's target beside it.  +RVV_DBG81
+reg  [15:0] dbg81_pc_q;
+reg  [15:0] dbg81_cnt;
+reg         dbg81_on;
+initial begin
+  dbg81_pc_q = 16'hffff;
+  dbg81_cnt  = 16'd0;
+  dbg81_on   = 1'b0;
+end
+always @(posedge clk) begin
+  if (`VCORE.rtu_hpcp_retire_pc[15:0] >= 16'h0020)
+    dbg81_on <= 1'b1;
+  dbg81_pc_q <= `VCORE.rtu_hpcp_retire_pc[15:0];
+  if ($test$plusargs("RVV_DBG81") && dbg81_on
+      && `VCORE.rtu_hpcp_retire_pc[15:0] != dbg81_pc_q
+      && dbg81_cnt != 16'hffff) begin
+    dbg81_cnt = dbg81_cnt + 16'd1;
+    $display("%0t P5 ret=%h tarvld=%b tar=%h chg=%b chgpc=%h", $time,
+      `VCORE.rtu_hpcp_retire_pc[15:0], `VCORE.iu_ifu_tar_pc_vld,
+      `VCORE.iu_ifu_tar_pc[15:0], `VCORE.rtu_ifu_chgflw_vld,
+      `VCORE.rtu_ifu_chgflw_pc[15:0]);
+  end
+end
+
+
 // Opt-in with +RVV_DBG.
 wire [18:0] dbg_v = {
   `SOC_TOP.x_axi_slave128.cur_state,
