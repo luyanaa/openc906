@@ -301,3 +301,20 @@ Status after Step 2cb (the lost pair is a wrong branch target, and it needs a ve
   must come from the DP side (`iu_rtu_ex1_cur_pc` / `rtu_iu_ex2_cur_pc`).
 * Verification set (unchanged): landing pad 0x0010,
 
+### Status after Step 2ce
+
+- `mk_drift.py` (branch preceded by a vector store, no dependency) is **fixed** and stays green:
+  landing area `0x0010`, with `0x000f` on the unpatched build of the same tree.  The cause was
+  the AG adder's base, not the value muxed into `iu_ifu_tar_pc`: `bju_pcgen_pc` had already
+  advanced by the time the branch was judged.  See `r2b_beat_delivery.md`, Step 2ce.
+- Same fix, no other movement: 17 further cases unchanged, `r2` still `RVV_R2b_PASS`.
+- `mk_brskip.py` still loses the first instruction of its taken block.  Its branch depends on a
+  load, so it runs the `bju_depend_lsu_cmplt` path rather than `bju_ex1_inst_no_depd`.  Next.
+- Open, in order: `mk_brskip.py` (dependent branch) -> `vsetvli rd!=x0` hang -> trap path
+  (`rvv_lsu_seq_trap` / `vl_upval` not wired to architectural exceptions, `mtval`/`vstart`) ->
+  `STORE_ACCEPTED`/`DRAINED` and mid-walk flush -> `sync` ordering and a usable `fence` ->
+  cross-RF-beat unaligned alignment buffer -> Scalar FP load/store regression proof.
+- Two audit items that are now cheaper: (a) the `bju_pcgen_pc` skew also feeds
+  `iu_cp0_ex1_cur_pc` / `iu_lsu_ex1_cur_pc`, so any exception raised in that window reports
+  PC+len; when the trap path is wired up, verify `mtval`/`EPC` against this step's tables.
+  (b) `ab.sh` gives hash-tagged A/B for every case; use it instead of ad-hoc copies.

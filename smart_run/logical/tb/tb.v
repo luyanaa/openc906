@@ -1473,6 +1473,108 @@ always @(posedge clk) begin
 end
 
 
+// Every input of the pcgen counter, one line per cycle, across the branch.  +RVV_DBG89
+reg        dbg89_armed;
+reg [15:0] dbg89_n;
+initial begin
+  dbg89_armed = 1'b0;
+  dbg89_n     = 16'd0;
+end
+always @(posedge clk) begin
+  if (`VCORE.x_aq_iu_top.x_aq_iu_bju.bju_pcgen_pc[15:0] >= 16'h00d0
+      && `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_pcgen_pc[15:0] <= 16'h0100)
+    dbg89_armed <= 1'b1;
+  if ($test$plusargs("RVV_DBG89") && dbg89_armed && dbg89_n != 16'd60) begin
+    dbg89_n = dbg89_n + 16'd1;
+    $display("%0t PC89 n=%0d pcg=%h agcur=%h agpc=%h nxt=%h inc=%h | cmpl=%b splt=%b sel=%b cond=%b tar=%b | chg=%b chgp=%h nechg=%b netar=%h | ifu_chg=%b ifu_pc=%h",
+      $time, dbg89_n,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_pcgen_pc[15:0],
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_ag_cur_pc[15:0],
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.ag_bju_pc[15:0],
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_next_pc[15:0],
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_inc_pc_ext[15:0],
+      `VCORE.rtu_iu_ex1_cmplt,
+      `VCORE.rtu_iu_ex1_inst_split,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.idu_iu_ex1_bju_sel,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_cond_sel_ex1,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_tar_pc_vld,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_not_ex1_chgflw,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_not_ex1_tar_pc[15:0],
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_bht_mispred_entry,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_not_pred_pc[15:0],
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.ifu_iu_chgflw_vld,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.ifu_iu_chgflw_pc[15:0]);
+  end
+end
+
+
+// A rolling window, dumped when the redirect fires, so the cycles *before* it are visible.  +RVV_DBG90
+reg [15:0] d90_pcg  [0:15];
+reg [15:0] d90_agpc [0:15];
+reg [15:0] d90_nxt  [0:15];
+reg [15:0] d90_inc  [0:15];
+reg [15:0] d90_net  [0:15];
+reg [15:0] d90_ifp  [0:15];
+reg  [7:0] d90_flg  [0:15];
+reg  [3:0] d90_wp;
+reg  [3:0] d90_n_dump;
+reg        d90_on;
+integer    d90_k;
+initial begin
+  d90_wp     = 4'd0;
+  d90_n_dump = 4'd0;
+  d90_on     = 1'b0;
+end
+always @(posedge clk) begin
+  d90_pcg [d90_wp] <= `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_pcgen_pc[15:0];
+  d90_agpc[d90_wp] <= `VCORE.x_aq_iu_top.x_aq_iu_bju.ag_bju_pc[15:0];
+  d90_nxt [d90_wp] <= `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_next_pc[15:0];
+  d90_inc [d90_wp] <= `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_inc_pc_ext[15:0];
+  d90_net [d90_wp] <= `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_not_ex1_tar_pc[15:0];
+  d90_ifp [d90_wp] <= `VCORE.x_aq_iu_top.x_aq_iu_bju.ifu_iu_chgflw_pc[15:0];
+  d90_flg [d90_wp] <= {`VCORE.rtu_iu_ex1_cmplt,
+                       `VCORE.rtu_iu_ex1_inst_split,
+                       `VCORE.x_aq_iu_top.x_aq_iu_bju.idu_iu_ex1_bju_sel,
+                       `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_cond_sel_ex1,
+                       `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_tar_pc_vld,
+                       `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_not_ex1_chgflw,
+                       `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_entry_vld,
+                       `VCORE.x_aq_iu_top.x_aq_iu_bju.ifu_iu_chgflw_vld};
+  d90_wp <= d90_wp + 4'd1;
+  if ($test$plusargs("RVV_DBG90") && `VCORE.iu_ifu_tar_pc_vld && d90_n_dump != 4'd2) begin
+    d90_n_dump = d90_n_dump + 4'd1;
+    $display("%0t PC90 dump=%0d (oldest first; cols pcg agpc nxt inc netarpc ifupc | cmpl splt sel cond tarv nechg evld ifuchg)",
+      $time, d90_n_dump);
+    for (d90_k = 0; d90_k < 16; d90_k = d90_k + 1)
+      $display("  PC90 [%0d] pcg=%h agpc=%h nxt=%h inc=%h net=%h ifp=%h | %b",
+        d90_k,
+        d90_pcg [(d90_wp + d90_k) % 16],
+        d90_agpc[(d90_wp + d90_k) % 16],
+        d90_nxt [(d90_wp + d90_k) % 16],
+        d90_inc [(d90_wp + d90_k) % 16],
+        d90_net [(d90_wp + d90_k) % 16],
+        d90_ifp [(d90_wp + d90_k) % 16],
+        d90_flg [(d90_wp + d90_k) % 16]);
+    $display("  PC90L live pcg=%h agpc=%h nxt=%h inc=%h | cmpl=%b splt=%b sel=%b cond=%b tarv=%b brsel=%b | dep=%b depcmpl=%b nodepd=%b dpsel=%b | ex2pc=%h",
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_pcgen_pc[15:0],
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.ag_bju_pc[15:0],
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_next_pc[15:0],
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_inc_pc_ext[15:0],
+      `VCORE.rtu_iu_ex1_cmplt,
+      `VCORE.rtu_iu_ex1_inst_split,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.idu_iu_ex1_bju_sel,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_cond_sel_ex1,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_tar_pc_vld,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.idu_iu_ex1_bju_br_sel,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_depend_lsu,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_depend_lsu_cmplt,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_ex1_inst_no_depd,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.idu_iu_ex1_bju_dp_sel,
+      `VCORE.rtu_iu_ex2_cur_pc[15:0]);
+  end
+end
+
+
 // Opt-in with +RVV_DBG.
 wire [18:0] dbg_v = {
   `SOC_TOP.x_axi_slave128.cur_state,

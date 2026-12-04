@@ -2813,3 +2813,102 @@ suggests.  The measurement to expect is a single cycle in which `pcg` still read
 branch's 0xe8 and `cmplt` is high; if no such cycle exists, the base has to come from the
 DP side (`iu_rtu_ex1_cur_pc` / `rtu_iu_ex2_cur_pc`), where the instruction's own PC is
 pipelined by construction.
+
+## Step 2ce: the branch target was computed from a PC counter that had already advanced
+
+The three candidates of 2cb/2cc/2cd all tried to capture `bju_next_pc` and all changed nothing.
+The reason is that the value was never the problem: the **base** was.  This step measures the
+cycle the redirect is issued in, instead of reading it off the RTL.
+
+### Measurement
+
+`+RVV_DBG90` keeps a 16-deep rolling window of `bju_pcgen_pc`, `ag_bju_pc`, `bju_next_pc`,
+`bju_inc_pc_ext`, `bju_not_ex1_tar_pc`, `ifu_iu_chgflw_pc` plus the flag byte
+`{rtu_iu_ex1_cmplt, rtu_iu_ex1_inst_split, idu_iu_ex1_bju_sel, bju_cond_sel_ex1,
+bju_tar_pc_vld, bju_not_ex1_chgflw, bju_entry_vld, ifu_iu_chgflw_vld}`, and dumps it on
+`iu_ifu_tar_pc_vld`.  `PC90L` prints the same fields live, with `dep`, `depcmpl`, `nodepd`,
+`dpsel` and `rtu_iu_ex2_cur_pc` added.  A fixed window does not work here: arming on
+`bju_pcgen_pc` alone lands on the first pass through the block, which an IFU changeflow to PC 0
+(`ifu_chg=1 ifu_pc=0000`) cuts short before the branch.
+
+`mk_br2.py` -- correct, marker 0x0056.  The redirect cycle *is* the completion cycle:
+
+```
+[1150..1154] pcg=0020 ex2=001c cmpl=0 sel=0 cond=0 tarv=0
+[1155]       pcg=0020 ex2=001c cmpl=1 sel=1 cond=1 tarv=1   <- base 0x20 = the branch
+[1156]       pcg=0034 ex2=0020
+```
+
+`mk_drift.py` -- broken, landing area 0x000f.  Completion and judgement are two cycles apart:
+
+```
+[1974] pcg=00e8 ex2=00e4 cmpl=0 sel=0 cond=0 tarv=0
+[1975] pcg=00e8 ex2=00e8 cmpl=0 sel=0 cond=0 tarv=0   EX1 and EX2 both hold the branch
+[1976] pcg=00e8 ex2=00e8 cmpl=1 sel=0 cond=0 tarv=0   counter advances, branch not yet judged
+[1977] pcg=00ec ex2=00e8 cmpl=1 sel=1 cond=1 tarv=1   base 0xec -> target 0xf4, wanted 0xf0
+[1978] pcg=00f4 ex2=00ec                            stuck on the wrong block
+```
+
+`bju_pcgen_pc` advances on `rtu_iu_ex1_cmplt && !rtu_iu_ex1_inst_split`
+(`aq_iu_bju.v:696`).  When EX2 stalls, the branch keeps EX1 for an extra cycle, the counter
+advances as soon as completion is signalled, and `bju_cond_sel_ex1` / `bju_tar_pc_vld` only rise
+in the following cycle.  The AG adder therefore takes PC+len as the base and lands one
+instruction past the true target.  In both cases the branch's own PC is the counter's value in
+the cycle *before* the redirect, which is what the fix uses.
+
+This also means the same skew reaches every other consumer of the counter:
+`iu_rtu_ex1_cur_pc` (811), `iu_cp0_ex1_cur_pc` (828) and `iu_lsu_ex1_cur_pc` (833) are all
+`bju_pcgen_pc`, so `mtval` / `EPC` for an instruction in that window would be PC+len as well.
+That is why this is worth fixing in the branch unit rather than in the target mux.
+
+### Fix
+
+`aq_iu_bju.v`, one expression plus a one-deep history of the counter:
+
+    reg [39:0] bju_pcgen_pc_q;                       // on forever_cpuclk
+    bju_pcgen_pc_q <= bju_pcgen_pc;
+
+    assign bju_ag_cur_pc = (bju_cond_sel_ex1 && !bju_entry_vld && bju_tar_pc_vld)
+                         ? bju_pcgen_pc_q : bju_pcgen_pc;
+
+The override is disabled on the unconditional and entry paths, so `bju_pc_cmp_fail`
+(`jalr x1`), which reads `bju_ag_tar_pc` and feeds back through `bju_ras_mispred_vld`, cannot
+form a loop; `bju_ag_cur_pc` has a single consumer, the AG.  `iu_rtu_ex1_bju_data` (809) and the
+counter's own update (696) see the corrected base, so both the redirect and the
+`rtu_iu_ex1_cmplt` advance agree.
+
+### A/B, switch on, every number with the binary hash it came from
+
+| case | base `8b51f66c` | fix `14245b06` |
+| --- | --- | --- |
+| `dr_2` | `0x000f` | **`0x0010`** |
+| `brskip` | `0bad` | `0bad` |
+| `br2` | `0x0056` | `0x0056` |
+| `v8b` | `5a5a` | `5a5a` |
+| `r2` (vl=4) | `RVV_R2b_PASS` | `RVV_R2b_PASS` |
+| `gap` | `5a5a` | `5a5a` |
+| `fgap` | `0x0056` | `0x0056` |
+| `fence` | `0x0056` | `0x0056` |
+| `fence2` | `5a5a` | `5a5a` |
+| `branch` | `5a5a` | `5a5a` |
+| `dr_cd_ld` | `0x0010` | `0x0010` |
+| `dr_novec` | `0x0010` | `0x0010` |
+| `r2t`, `vl_all8`, `vl_c2`, `vl_d0`, `fmark`, `dr_st` | unchanged | unchanged |
+
+`+RVV_R2_SMOKE` and `+RVV_R3_SMOKE` fail identically on both binaries (`out0/out1 = 0`,
+`RVV_R3_FAIL beat=0 expected=00000003ffffffff`); that is a pre-existing state of the
+`r2case` program set, not a regression of this change.
+
+Method note: the first baseline table of this step was wrong.  It reported `0x0010` for the
+*unpatched* build because each case directory still held the previous experiment's binary and
+`cp` was not checked.  Every result above names the md5 of the binary that produced it, and
+`ab.sh` copies to a hash-named file per case.  Treat any earlier table without a hash as
+unverified.
+
+### Still open: `mk_brskip.py`
+
+`brskip` still loses the first instruction of the taken block (its store reads back the `0bad`
+sentinel while the block's third instruction runs).  Its branch is a `bne` against a **load**
+result, so it takes the `bju_depend_lsu` / `bju_depend_lsu_cmplt` path (424-480) instead of the
+`bju_ex1_inst_no_depd` path this step fixed.  That is a second, separate mechanism and it is the
+next target; the two should not be folded into one patch.

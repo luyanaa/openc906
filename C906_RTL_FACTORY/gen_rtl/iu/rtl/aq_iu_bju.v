@@ -468,7 +468,20 @@ assign bju_entry_no_vld     = !bju_entry_vld;
 assign bju_cond_sel_ex1         = bju_func[6];
 assign bju_uncond_sel           = bju_func[5];
 assign bju_auipc_sel            = bju_func[7];
-assign bju_ag_cur_pc[39:0]      = bju_pcgen_pc[39:0];
+// The conditional-branch redirect can be issued one cycle after the instruction completed,
+// when EX2 stalls and the branch is still held in EX1.  By then `bju_pcgen_pc` has already
+// advanced to the next instruction, so the adder would take PC+len as the base and land one
+// instruction past the real target.  In both the same-cycle and the late case the branch's
+// own PC is the counter's value in the cycle before the redirect.
+reg  [39:0] bju_pcgen_pc_q;
+always @ (posedge forever_cpuclk)
+begin
+  bju_pcgen_pc_q[39:0] <= bju_pcgen_pc[39:0];
+end
+
+assign bju_ag_cur_pc[39:0]      = (bju_cond_sel_ex1 && !bju_entry_vld && bju_tar_pc_vld)
+                                ? bju_pcgen_pc_q[39:0]
+                                : bju_pcgen_pc[39:0];
 
 // entry inst calculate jump tar pc
 assign bju_ag_offset[63:0]      = {{51{bju_branch_imm_flop[11]}}, bju_branch_imm_flop[11:0], 1'b0};
