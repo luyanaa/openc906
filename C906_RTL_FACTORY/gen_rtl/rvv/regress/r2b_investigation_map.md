@@ -184,3 +184,23 @@ Status after Step 2bx (fence test programs, `rvv/regress/programs/mk_fence*.py`)
 Still open, in order: (1) the trap path; (2) store ACCEPTED/DRAINED and the mid-walk flush;
 (3) `sync` ordering (`lsu_cp0_sync_ack`) *and* a functioning `fence`; (4) the spurious address-0
 accesses above; (5) the cross-RF-beat alignment buffer; (6) the scalar FP regression proof.
+
+Status after Step 2by (the vl=8 anomaly, bounded by two controls):
+
+* Not a taken branch: `programs/mk_branch.py` (scalar only, branch taken into a
+  `lui`/`addi`/`sw` block) writes its signature correctly (`sig 5a5a`).
+* Not RVV owning EX1: `owns=0` throughout the failing window (`DBG68`).
+* Not spurious address-0 accesses: every one of those lines has `vld=0` and is the pipe's
+  stale address register (the same reading error Step 2bv corrected).
+* What it is: in the failing window the store at pc 0x0e4 runs at the right address (0x3000) with
+  `t4 = 0x56` -- the value the last check left there -- so the `lui`/`addi` of the fail block
+  never reached `t4`.  The shape needs both a preceding vector store and a taken branch: with the
+  store but no taken branch (`mk_fence2.py`, vl=4) it passes, with a taken branch but no vector
+  store (`mk_branch.py`) it passes.
+* Next probe: `VDC.dc_st_data` at that store's create plus the IU's writeback valid/register
+  for those two instructions -- that separates "the writebacks were dropped" from "the store data
+  path captured t4 too early".
+
+Still open, in order: (1) the trap path; (2) store ACCEPTED/DRAINED and the mid-walk flush;
+(3) `sync` ordering (`lsu_cp0_sync_ack`) and a functioning `fence`; (4) the writeback anomaly
+above; (5) the cross-RF-beat alignment buffer; (6) the scalar FP regression proof.

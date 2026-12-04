@@ -2208,3 +2208,74 @@ verified yet".
   `sync`-after-vector-store test, which does not exist yet, and this step's job was to find out which
   signal such a test has to watch.  Now it is known: `fence_top_cur_state` for `sync`, and
   `rvv_lsu_seq_busy`/`_pend` at the moment `lsu_cp0_sync_ack` is taken.
+
+## Step 2by: the vl=8 program's signature is a real anomaly, and it needs the vector store
+
+Step 2bx left the vl=8 program's ending unexplained: the signature word holds `0x0056` instead of
+either the pass value or the fail program's `0x0bad`.  Two controls now bound it.
+
+### It is not the taken branch
+
+`programs/mk_branch.py` is the same shape with no vector memory instruction at all:
+
+```
+four scalar sw   -> 0x2000 = 12 00 23 34 45
+li t3,0 / li t4,1 / bne -> taken  (a branch nothing can avoid)
+  (not reached)   lui t4,0xf / sw t4,0(a2)
+lag:
+  lui t4,0x6 / addi t4,t4,-0x5a6 / sw t4,0(a2)
+```
+
+```
+R2B dst 2000: 12 23 34 45
+R2B sig 3000: 5a5a 0000 0000 0000
+```
+
+The two instructions after a taken branch reach `t4` and the store writes what they computed.  (The
+program carries a `vsetvli` only because the testbench waits for VS to go Dirty before it dumps
+memory; nothing in it executes a vector memory instruction.)  So a taken branch into a `lui`/`addi`/
+`sw` block is fine on its own.
+
+### It is not the RVV unit claiming EX1 either
+
+`DBG68` on the failing run shows the ownership bit at zero for the whole window, and the IDU issuing
+exactly one LSU instruction in it:
+
+```
+21935000 P8 ... | commit=1 lsusel=1 owns=0 lsufull=0 ...
+22175000 P8 ... | commit=1 lsusel=1 owns=0 lsufull=0 ...      <- lw t3,16(a1)
+22435000 P8 ... | commit=1 lsusel=1 owns=0 lsufull=0 ...      <- the store
+22515000 P8 ... | commit=1 lsusel=0 owns=0 lsufull=1 istall=1 ...
+```
+
+### What the trace does say
+
+With `DBG72`, the accesses that are real (`vld=1 dp=1`) in the failing window are:
+
+| time | address | pc printed |
+| --- | --- | --- |
+| 21.935 | `0x200c` | `0x098` |
+| 22.175 | `0x2010` | `0x0a4` |
+| 22.525 | `0x3000` | `0x0e4` |
+
+`0x98` is the fourth check's `lw t3,12(a1)`, `0xa4` is the fifth check's `bne`, `0xe4` is the *fail*
+program's `sw t4,0(a2)` -- and `0xdc`/`0xe0` before it are `lui t4,0x1` and `addi t4,t4,-0x453`.
+The store runs, at the right address, with `t4 = 0x56`: the value the last check put there, not
+`0x0bad`.  Every other line in that window with `addr=0000` also carries `vld=0`, i.e. it is the
+pipe's stale address register, the same reading error Step 2bv had to correct.  So the anomaly is not
+"spurious accesses to address 0": it is that **the two ALU results that the fail block computes never
+reach `t4`**, while the store behind them still executes with the old value.
+
+Taken together: the shape needs *both* a preceding vector store and a taken branch.  With the vector
+store but no taken branch (`mk_fence2.py`, vl=4) the program passes; with a taken branch but no
+vector store (`mk_branch.py`) it passes.
+
+### The next probe has to watch the store data and the writeback
+
+The two candidates are (a) the `lui`/`addi` writebacks are dropped in the IU after a changeflow that
+follows a vector access, and (b) the store's own data path captured `t4` before those writebacks
+were visible.  They are distinguishable in one cycle-level trace: `DC.dc_st_data` at the store's
+create, plus the IU's writeback valid/register for those two instructions.  That trace is the next
+step; this one's conclusion is only that the anomaly is real, reproducible, and requires the vector
+store -- and that the two readings which would have explained it away (spurious address-0 accesses,
+RVV owning EX1) are both wrong.
