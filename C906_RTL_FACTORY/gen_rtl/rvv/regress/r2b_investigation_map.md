@@ -156,3 +156,31 @@ Still open, in order: (1) the trap path (`rvv_lsu_seq_trap`/`vl_upval` not in th
 exception path); (2) store ACCEPTED/DRAINED, and the mid-walk flush; (3) the FENCE proposal above,
 with a test that can fail without it; (4) the cross-RF-beat alignment buffer; (5) the scalar FP
 regression proof (`FLD/FSD/FLW/FSW` at switch 0 and 1).
+
+Status after Step 2bx (fence test programs, `rvv/regress/programs/mk_fence*.py`):
+
+* A plain `fence` between a vector store and the scalar read-back of the same line is harmless:
+  the vl=4 program (`mk_fence2.py`) is `RVV_R2b_PASS` with `sig 3000 = 5a5a`.  The vl=8 variant
+  fails because VLMAX is 4 with VLEN=128/e32, so it branches to its own `fail` -- my test's error.
+* `lsu_cp0_fence_ack` is a *level* ("the LSU is quiet, a fence may be acknowledged"), not the
+  fence's acknowledgement: it rises in every idle window, including between two scalar stores.
+* A plain `fence` never starts the cp0 fence state machine at all: `fence_inst_vld` has
+  `iui_special_fence` **commented out** (`aq_cp0_fence_inst.v:110`), and nothing else reaches the
+  `else` branch of `FNC_FENC`, which is the only consumer of `lsu_cp0_fence_ack`.  So that ack,
+  and the `ag_xx_no_op` term inside it, is unreachable logic -- the proposal in Step 2bw's
+  addendum is withdrawn, not merely unverified.
+* Re-scoped: `sync`/`synci` are the waiting instructions, and they wait on `lsu_cp0_sync_ack`
+  (`lfb/icc/stb/vb idle & biu_lsu_no_op`), which has no AG, DC or RVV-sequencer term.  The same two
+  windows apply there, and a test for them needs `fence_top_cur_state` plus
+  `rvv_lsu_seq_busy/_pend`, not the `fence` instruction.
+* A plain `fence` is therefore a **no-op** in this core, which matters for the RVWMO/RVA22 goal
+  independently of vector memory: nothing but retire order and the store buffer orders a store
+  against a later access today.
+* Left for its own step: the vl=8 program's anomaly -- two accesses to address `0` at
+  22.435/22.445 us, and a signature word of `0x0056` instead of the fail program's `0x0bad`
+  after the taken branch.  Accesses that are not in the program need explaining before any of the
+  ordering work can be trusted.
+
+Still open, in order: (1) the trap path; (2) store ACCEPTED/DRAINED and the mid-walk flush;
+(3) `sync` ordering (`lsu_cp0_sync_ack`) *and* a functioning `fence`; (4) the spurious address-0
+accesses above; (5) the cross-RF-beat alignment buffer; (6) the scalar FP regression proof.
