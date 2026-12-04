@@ -2785,3 +2785,31 @@ capture has to happen while the counter still names the branch, and that window 
 the next probe must locate (`idu_iu_ex1_bju_br_sel` together with `bju_pcgen_pc` over the
 branch's EX1 occupancy).  Alternatively the adder can be fed the branch's own PC from the
 DP side, which is where the instruction's PC is pipelined, rather than the live counter.
+
+### Third candidate: capturing at the completion edge also does nothing
+
+The reading above says the target must be captured while the counter still names the
+branch, and `bju_pcgen_pc` advances on `rtu_iu_ex1_cmplt`, so the completion edge is the
+last moment at which `bju_next_pc` is the branch's own target.  A third candidate latched
+exactly that, for conditional branches only, and redirected to it:
+
+| program | before | candidate 3 |
+| ------- | ------ | ----------- |
+| `mk_drift.py` | 0x000f | 0x000f |
+| `mk_brskip.py` | 0bad | 0bad |
+| `mk_br2.py` | 0x0056 | 0x0056 |
+| vl=4 acceptance | `RVV_PASS` | `RVV_R2b_PASS` |
+
+No change, so it is reverted too.  The value still reaching `iu_ifu_tar_pc` is the live
+`bju_next_pc`, which means the latch never presents: either `rtu_iu_ex1_cmplt` does not
+assert while the branch is the EX1 instruction, or `bju_cond_sel_ex1` does not, or the
+mux's earlier terms (`bju_entry_vld`, `bju_ras_mispred_vld`) are the ones that are high --
+and DBG88's line said `ev=0`, `rg=0`, so it is one of the two capture conditions.
+
+The next build therefore carries the probe *with* the patch rather than after it: the two
+capture conditions and the latch itself, printed per cycle across the branch, so the fix
+can be fitted to the cycle that actually exists instead of the one the RTL reading
+suggests.  The measurement to expect is a single cycle in which `pcg` still reads the
+branch's 0xe8 and `cmplt` is high; if no such cycle exists, the base has to come from the
+DP side (`iu_rtu_ex1_cur_pc` / `rtu_iu_ex2_cur_pc`), where the instruction's own PC is
+pipelined by construction.

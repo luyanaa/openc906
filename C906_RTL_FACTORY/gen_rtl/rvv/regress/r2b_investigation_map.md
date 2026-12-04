@@ -292,6 +292,12 @@ Status after Step 2cb (the lost pair is a wrong branch target, and it needs a ve
   `bju_next_pc` could not work because that value is already wrong at every cycle they
   could see; the capture point has to be located with `idu_iu_ex1_bju_br_sel` plus
   `bju_pcgen_pc` over the branch's EX1 occupancy.
-* Verification set (unchanged): landing pad 0x0010, `mk_brskip.py` marker 0x0056, scalar
-  `mk_br2.py` 0x0056, vl=4 acceptance `RVV_R2b_PASS`, switch-off smoke gate.
+* A third candidate (capture at `rtu_iu_ex1_cmplt` for conditional branches, hold until
+  the redirect) also changed nothing: 0x000f / 0bad / 0x0056 / `RVV_R2b_PASS` unchanged,
+  reverted.  So the latch never presents, and the next build carries the probe *with* the
+  patch -- `rtu_iu_ex1_cmplt`, `bju_cond_sel_ex1`, `bju_tar_pc_vld` and the latch, per
+  cycle across the branch -- because the capture cycle has to be measured, not inferred.
+  If no cycle exists in which the counter still names the branch at completion, the base
+  must come from the DP side (`iu_rtu_ex1_cur_pc` / `rtu_iu_ex2_cur_pc`).
+* Verification set (unchanged): landing pad 0x0010,
 
