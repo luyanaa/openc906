@@ -318,3 +318,22 @@ Status after Step 2cb (the lost pair is a wrong branch target, and it needs a ve
   `iu_cp0_ex1_cur_pc` / `iu_lsu_ex1_cur_pc`, so any exception raised in that window reports
   PC+len; when the trap path is wired up, verify `mtval`/`EPC` against this step's tables.
   (b) `ab.sh` gives hash-tagged A/B for every case; use it instead of ad-hoc copies.
+
+### Status after Step 2cj
+
+- `dr_2` green with the 2ce fix committed (`8049fda`); 17 other cases unchanged.
+- `brskip` root cause localised, not yet fixed: the redirect lands at 0x084 instead of the block
+  start 0x07c because `bju_not_pred_pc_flop` is saved in the cycle `idu_iu_ex1_bju_sel` finally
+  names the branch, by which time `bju_pcgen_pc` is 0x70 instead of 0x68 (2ch, 2ci).  Two counter
+  advances behind, so neither the 2ce one-deep history nor a mux change reaches it.
+- Preferred repair shape: stop `bju_pcgen_pc` advancing past an instruction the BJU has not
+  finished with, rather than compensating at each sampling point (2ci option (b)).  That also
+  covers the `iu_cp0_ex1_cur_pc` / `iu_lsu_ex1_cur_pc` skew that would put PC+len in
+  `mtval`/`EPC`.
+- Blocker for calling any such fix verified: **no passing case exercises the entry path** (2cj).
+  `PC90E` shows `dr_cd_ld` never raises `bju_entry_vld`.  Add an entry-path program first
+  (`mk_brskip` sibling, one with the BHT direction right, one with a longer wait), then patch.
+- Still open afterwards, in order: `vsetvli rd!=x0` hang -> trap path
+  (`rvv_lsu_seq_trap` / `vl_upval`, `mtval`/`vstart`) -> `STORE_ACCEPTED`/`DRAINED` and mid-walk
+  flush -> `sync` ordering and a usable `fence` -> cross-RF-beat unaligned alignment buffer ->
+  Scalar FP load/store regression proof.

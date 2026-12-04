@@ -2980,3 +2980,126 @@ one after it.
 Lesson for this branch of the investigation: `tarv`/`sel`/`cond` alone do not identify which of
 the four `iu_ifu_tar_pc` sources fired (`entry`, `ras`, `next_pc`, and the entry-pop `not_pred`
 flop).  Always print the source signals with the redirect.
+
+## Step 2ch: `brskip` lands 0x84 instead of 0x7c -- the entry save captures a stale counter
+
+2cg stopped at "the target is a candidate for being correct".  It is not.  The `.pat` files
+settle it without another simulation, because `data.pat` holds **zero** at 0x3000 and 0x3004, so
+both `0bad` words in the signature were written by the program.
+
+The block, decoded from `inst.pat` (file bytes are little-endian per word):
+
+```
+0x064  li   reg, 0x0bad      <- compare operand, just before the branch
+0x068  bne  t3, reg, +0x14   -> 0x07c   (imm decoded from 0x01de1a63 = 0x14)
+0x070  li   reg, 0x5a5a      (pass path, never taken)
+0x07c  lui  reg, 0           \
+0x080  addi reg, reg, 0x056   >  builds 0x056
+0x084  sw   reg, 4(a2)        -> 0x3004 = 0x056   expected
+0x088  lui  reg, 0           \
+0x08c  addi reg, reg, 0xbad   >  builds 0xbad
+0x090  sw   reg, 0(a2)        -> 0x3000 = 0xbad
+0x094  jal  x0, 0
+```
+
+Observed: `0x3000 = 0bad` and `0x3004 = 0bad`.  0x3000 = 0bad is the 0x090 store, so the stream
+reaches 0x090.  0x3004 = 0bad can only be the 0x084 store writing the **stale** `0bad` left in
+that register by the 0x064 compare setup, which is what happens if the stream starts at 0x084
+with 0x07c/0x080 skipped.  So the redirect landed at **0x084**, two instructions past the block
+start at 0x07c.
+
+That is the measured value directly: the `PC90` window reads `npf=0084 imm=000a` (imm x2 = 0x14)
+constant across all sixteen cycles before the redirect, with the live counter at `0x0070`.
+0x70 + 0x14 = 0x84, i.e. `bju_not_pred_pc_flop` was captured with **0x70 as the base instead of
+the branch's 0x68** -- two counter advances too late, not one, so the one-deep `pcgen_pc_q` trick
+of 2ce does not reach this case either.
+
+Where it is captured (`aq_iu_bju.v:505-512`):
+
+```verilog
+if (bju_depend_lsu && !bju_entry_vld && idu_iu_ex1_bju_sel || ifu_iu_warm_up) begin
+  bju_not_pred_pc_flop[63:0] <= bju_not_pred_pc[63:0];   // base = live bju_pcgen_pc
+  bju_branch_imm_flop[11:0]  <= bju_src2_raw[12:1];
+```
+
+`bju_not_pred_pc = bju_bht_pred[1] ? bju_inc_pc_ext : bju_ag_tar_pc`, and `bju_ag_tar_pc` is the
+AG output from the live `bju_ag_cur_pc`.  The imm is right (0x14); only the base is late.  The
+entry path therefore shares the 2ce root cause, but it samples the counter *after* it has moved,
+so the fix belongs at the sampling point, not in the mux.
+
+Next measurement (not taken): a rolling window of `bju_depend_lsu`, `idu_iu_ex1_bju_sel`,
+`bju_entry_vld`, `bju_pcgen_pc` and `bju_not_pred_pc` dumped on the **rising edge of
+`bju_entry_vld`**, to find the cycle in which the save actually fires and why the counter was
+already two instructions ahead.  The candidate fixes are then either (a) capture at the branch's
+own EX1 occupancy (the `idu_iu_ex1_bju_sel` cycle, where the counter still is 0x68), or (b) stop
+`bju_pcgen_pc` advancing while the completing instruction is still the IDU's EX1 instruction --
+the latter addresses the whole family at once, including the `mtval`/`EPC` exposure noted in 2ce.
+
+## Step 2ci: the counter and the IDU's EX1 identification are two cycles apart in `brskip`
+
+`PC90E` dumps the same window on the rising edge of `bju_entry_vld`, and it shows why capturing
+the branch PC at the entry save is not a one-cycle problem:
+
+```
+[11] pcg=0060 f=10000000   cmpl=1
+[12] pcg=0064 f=10000000   cmpl=1
+[13] pcg=0068 f=10000000   cmpl=1            <- counter IS at the branch, sel=0
+[14] pcg=006c f=10000000   cmpl=1
+[15] pcg=0070 f=00110000   sel=1 cond=1      <- branch identified, counter two instructions on
+     (entry_vld rises in the next cycle)
+```
+
+Flags are `{cmpl, splt, sel, cond, tarv, nechg, evld, ifuchg}`.
+
+So `bju_pcgen_pc` walks 0x60 -> 0x64 -> 0x68 -> 0x6c -> 0x70 on four completions while
+`bju_depend_lsu` / `idu_iu_ex1_bju_sel` only name the 0x68 branch at the end, i.e. the counter and
+the IDU's EX1 identification are **two** cycles apart here (one cycle in `dr_2`).  Neither signal
+alone is usable:
+
+- at `[13]` the counter is right and `sel=0`, so nothing knows the instruction is the branch;
+- at `[15]` `sel=1 cond=1` and the counter is 0x70, so the save at `aq_iu_bju.v:505` captures
+  `bju_not_pred_pc` = 0x70 + 0x14 = 0x84.
+
+That reproduces the measured `npf=0084 imm=000a` and the observed landing at 0x084 (2ch).  The
+one-deep `pcgen_pc_q` of 2ce is therefore also insufficient: it would give 0x6c, still wrong.
+
+Two candidate directions, both needing one more decision before code:
+
+(a) **Capture at identification, with a saved PC per EX1 occupancy.**  Hold the counter value in
+    a flop that is only loaded when the EX1 instruction is *new* (`sel` rising), and let the entry
+    save take that.  This assumes the 0x68-cycle is reliably observable as an EX1 occupancy
+    boundary, which the flags above do not yet prove.
+
+(b) **Stop the counter from advancing past an unresolved dependent branch.**  `bju_pcgen_pc`
+    advances on `rtu_iu_ex1_cmplt` (`:696`) regardless of whether the BJU has finished with that
+    instruction.  A gate such as "do not advance while the completing instruction is a branch
+    still waiting on `bju_depend_lsu_cmplt`" fixes the whole family -- the 2ce redirect base, this
+    entry save, and the `iu_cp0_ex1_cur_pc` / `iu_lsu_ex1_cur_pc` values used for `mtval`/`EPC` --
+    instead of patching each sampling point.
+
+(b) is the better shape: it removes the skew rather than compensating for it twice with
+different depths.  It is also the riskier change, because `bju_clk` is gated by `bju_clk_en`
+(`:713`) and the counter feeds the AG, `iu_rtu_ex1_cur_pc`, `iu_lsu_ex1_cur_pc` and
+`iu_cp0_ex1_cur_pc`, so it needs the full 18-case A/B plus both smoke gates before it is kept.
+
+Before implementing either: confirm that `[13]`-style occupancy (`sel=0, cmpl=1, counter at the
+branch`) is the norm for dependent branches and not an artifact of this program, by running
+`PC90E` on `dr_cd_ld`, whose branch also consumes a load result and which currently *passes* at
+0x0010.
+
+## Step 2cj: the saved-branch entry path is not exercised by any passing case
+
+The check 2ci asked for: `PC90E` on `dr_cd_ld`, which also branches on a load result and passes
+(0x0010).  It produces **no** `bju_entry_vld` rising edge at all -- the whole run never enters the
+saved-branch path.
+
+So of the eighteen cases in the A/B set, the only one that reaches the entry save is `brskip`,
+and that is the only one that fails on the branch-target side.  The path is effectively
+uncovered: it needs a passing test of its own before any fix to it can be called verified,
+otherwise a patch there is again a change no case can contradict.
+
+Concretely, the set to add: a dependent branch (`bne` on a `lw` result) taken into a block whose
+first two instructions are distinguishable, with the load issued far enough ahead that the branch
+waits in EX1 -- `mk_brskip.py` is this shape, so the missing piece is a *sibling* that does not
+mis-predict the BHT direction (so the entry path pops without a redirect) and one that does with
+a longer wait.  Until those exist, `brskip` remains the only evidence and it is a failing one.

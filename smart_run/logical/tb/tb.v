@@ -1515,6 +1515,8 @@ reg [15:0] d90_nxt  [0:15];
 reg [15:0] d90_inc  [0:15];
 reg [15:0] d90_net  [0:15];
 reg [15:0] d90_ifp  [0:15];
+reg [15:0] d90_npf  [0:15];
+reg [15:0] d90_imm  [0:15];
 reg  [7:0] d90_flg  [0:15];
 reg  [3:0] d90_wp;
 reg  [3:0] d90_n_dump;
@@ -1532,6 +1534,8 @@ always @(posedge clk) begin
   d90_inc [d90_wp] <= `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_inc_pc_ext[15:0];
   d90_net [d90_wp] <= `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_not_ex1_tar_pc[15:0];
   d90_ifp [d90_wp] <= `VCORE.x_aq_iu_top.x_aq_iu_bju.ifu_iu_chgflw_pc[15:0];
+  d90_npf [d90_wp] <= `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_not_pred_pc_flop[15:0];
+  d90_imm [d90_wp] <= {4'b0, `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_branch_imm_flop[11:0]};
   d90_flg [d90_wp] <= {`VCORE.rtu_iu_ex1_cmplt,
                        `VCORE.rtu_iu_ex1_inst_split,
                        `VCORE.x_aq_iu_top.x_aq_iu_bju.idu_iu_ex1_bju_sel,
@@ -1546,7 +1550,7 @@ always @(posedge clk) begin
     $display("%0t PC90 dump=%0d (oldest first; cols pcg agpc nxt inc netarpc ifupc | cmpl splt sel cond tarv nechg evld ifuchg)",
       $time, d90_n_dump);
     for (d90_k = 0; d90_k < 16; d90_k = d90_k + 1)
-      $display("  PC90 [%0d] pcg=%h agpc=%h nxt=%h inc=%h net=%h ifp=%h | %b",
+      $display("  PC90 [%0d] pcg=%h agpc=%h nxt=%h inc=%h net=%h ifp=%h | npf=%h imm=%h | %b",
         d90_k,
         d90_pcg [(d90_wp + d90_k) % 16],
         d90_agpc[(d90_wp + d90_k) % 16],
@@ -1554,6 +1558,8 @@ always @(posedge clk) begin
         d90_inc [(d90_wp + d90_k) % 16],
         d90_net [(d90_wp + d90_k) % 16],
         d90_ifp [(d90_wp + d90_k) % 16],
+        d90_npf [(d90_wp + d90_k) % 16],
+        d90_imm [(d90_wp + d90_k) % 16],
         d90_flg [(d90_wp + d90_k) % 16]);
     $display("  PC90L live pcg=%h agpc=%h nxt=%h inc=%h | cmpl=%b splt=%b sel=%b cond=%b tarv=%b brsel=%b | dep=%b depcmpl=%b nodepd=%b dpsel=%b | ex2pc=%h",
       `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_pcgen_pc[15:0],
@@ -1582,6 +1588,37 @@ always @(posedge clk) begin
       `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_ras_pc_mispred_set,
       `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_entry_pop,
       `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_entry_vld);
+  end
+end
+
+
+// Same window, dumped when the saved-branch entry is set.  +RVV_DBG90
+reg  [3:0] d90_n_ev;
+reg        d90_evld_q;
+integer    d90_j;
+initial begin
+  d90_n_ev   = 4'd0;
+  d90_evld_q = 1'b0;
+end
+always @(posedge clk) begin
+  d90_evld_q <= `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_entry_vld;
+  if ($test$plusargs("RVV_DBG90")
+      && `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_entry_vld && !d90_evld_q
+      && d90_n_ev != 4'd2) begin
+    d90_n_ev = d90_n_ev + 4'd1;
+    $display("%0t PC90E entry-set dump=%0d dep=%b bjsel=%b evld=%b epop=%b",
+      $time, d90_n_ev,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_depend_lsu,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.idu_iu_ex1_bju_sel,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_entry_vld,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_entry_pop);
+    for (d90_j = 0; d90_j < 16; d90_j = d90_j + 1)
+      $display("  PC90E [%0d] pcg=%h npf=%h imm=%h | %b",
+        d90_j,
+        d90_pcg [(d90_wp + d90_j) % 16],
+        d90_npf [(d90_wp + d90_j) % 16],
+        d90_imm [(d90_wp + d90_j) % 16],
+        d90_flg [(d90_wp + d90_j) % 16]);
   end
 end
 
