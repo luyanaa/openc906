@@ -3103,3 +3103,76 @@ first two instructions are distinguishable, with the load issued far enough ahea
 waits in EX1 -- `mk_brskip.py` is this shape, so the missing piece is a *sibling* that does not
 mis-predict the BHT direction (so the entry path pops without a redirect) and one that does with
 a longer wait.  Until those exist, `brskip` remains the only evidence and it is a failing one.
+
+## Step 2ck: a passing entry-path case exists, and entering it is about the wait, not the gap
+
+2cj's blocker was that no passing case reaches the saved-branch path.  `mk_brent.py` is that
+case, with two knobs: the number of independent instructions between the load and the dependent
+branch (`gap`), and whether a loop runs the branch first so the BHT has learned the direction
+(`warm`).  It checks two things: the success marker at 0x3000 must read `0x5a5a`, and 0x3004 must
+stay zero, which only holds if the taken block's **head** (`addi t0,t0,-1`) executed -- if the
+head is skipped the loop cannot terminate.
+
+All runs use `data.pat` copied from `brskip` (so 0x3000/0x3004 start at zero) and the switch-on
+binary `Vtb_r436`; entry sets and redirects are counted from `PC90E` and `PC90`.
+
+| case | gap | warm | signature | entry sets | redirects |
+| --- | --- | --- | --- | --- | --- |
+| `brent` | 0 | 1 | `5a5a 0000 0000 0000` | 2 | 2 |
+| `brent2` | 3 | 0 | `5a5a 0000 0000 0000` | 0 | 1 |
+| `brent3` | 2 | 0 | `5a5a 0000 0000 0000` | 0 | 1 |
+
+Every variant passes its own check, and the harness still ends in `RVV_R2B_FAIL dest=00 ...`
+because these programs do no vector store and the R2B comparison always expects a filled vector
+destination -- the same reason `br2` is read by its signature word rather than by that assertion.
+
+Two things follow.
+
+`brent` is the guard 2cj asked for: it enters the entry path twice and the block head still runs.
+So the entry save is not broken in general, and a repair does not have to invent its own coverage.
+
+But it also shows that entry-ing is not driven by the gap.  `brent` enters with gap 0, and
+`brent3` does not enter with gap 2 even though `brskip` enters at gap 2.  The difference is the
+*wait*: `brskip`'s branch sits behind a vector store, and `brent`'s behind a loop-carried
+re-execution, while a plain gap of two or three instructions lets the load come back before the
+branch needs it.  In the passing `brent` the entry-set cycle has `pcg=0038`, i.e. the counter is
+on the branch, and `npf=0048 imm=0008` is consistent with a base of 0x38; in `brskip` the same
+cycle has the counter two instructions past the branch (2ci).  So the skew is a property of a
+long wait, not of the path.
+
+The minimal failing case is therefore still missing: it needs `brskip`'s wait (vector traffic
+ahead of the branch) with `brent`'s compactness (no vector store in the checked block), so that
+the landing address is observable through a marker instead of through vector data.  That is the
+next program, and it is the last piece before an RTL change to the entry save can be falsified.
+
+## Step 2cl: the knobs do not reproduce brskip's entry, only the warmed loop enters
+
+`mk_brent.py` grew two more knobs to try to reproduce `brskip`'s wait: `vec` (vector traffic before
+the branch) and `ld` (the dependent load reads the vector *destination* at 0x2000, as `brskip`
+does).  Measurements, all switch-on `Vtb_r436`, `PC90E` counting entry sets:
+
+| case | gap | warm | vec | ld | signature | entry sets | redirects |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `brent` | 0 | 1 | 0 | 0 | `5a5a ...` | 2 | 2 |
+| `brent2` | 3 | 0 | 0 | 0 | `5a5a ...` | 0 | 1 |
+| `brent3` | 2 | 0 | 0 | 0 | `5a5a ...` | 0 | 1 |
+| `brent4` | 2 | 0 | 1 | 0 | `5a5a ...` | 0 | 1 |
+| `brent5` | 2 | 0 | 1 | 1 | `5a5a ...` | 0 | 1 |
+
+`brent5` is the closest shape to `brskip` available from this generator -- vector traffic, a
+dependent load off the vector destination, two instructions of gap, a taken branch into a block
+whose head is the loop decrement -- and it still does **not** enter the entry path: zero
+`bju_entry_vld` rising edges, one ordinary redirect, and the marker lands correctly (0x5a5a, and
+the vector destination is filled, so its `RVV_R2B_FAIL` is only the usual missing-compare
+artifact).
+
+Only the warmed variant enters, and when it does the entry-set cycle has the counter on the
+branch (`pcg=0038`, 2ck), so it enters *without* the skew.  So the skew is not produced by any
+combination of wait length, load target or gap that this generator can express; `brskip` remains
+the only observed instance of an entry whose saved target is two instructions late.
+
+That is the state of the blocker: the failure is real and its mechanism is measured (2ch, 2ci),
+but there is no second, smaller instance to falsify a repair against, and the one instance that
+exists is the one being repaired.  Building that instance is the next program (`brskip` itself,
+reduced step by step -- drop the vector compare, drop the vector store, keep the entry), not an
+RTL change.
