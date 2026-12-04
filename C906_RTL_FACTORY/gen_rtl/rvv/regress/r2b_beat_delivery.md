@@ -2354,3 +2354,94 @@ it is older than all of them.
 Next: `iu_ifu_chgflw_pc` (the branch unit's own target) and the flush/redirect handshake at the cycle
 the branch resolves, on this program, with the switch off first -- the configuration in which the
 defect is oldest and least entangled with the vector work.
+
+## Step 2ca: the vl=8 program asked for four elements, and a two-beat store is fine
+
+Steps 2by and 2bz both rest on one number: the vl=8 program's store was assumed to
+be four beats covering 0x2000..0x201f, so the zeros at 0x2010 looked like two lost
+beats.  That assumption is wrong, and it takes the "second beat" defect with it.
+
+### `vl` clamps at four, and the program checked elements that never existed
+
+VLEN here is 128 and the program asks for e32/m1 (`vsetvli zero,t0,e32,m1,ta,ma`
+with `t0 = 8`), so VLMAX is `VLEN/SEW` = 4.  A vsetvli never returns more than
+VLMAX, so `vl` became 4 and the store covers elements 0..3 -- sixteen bytes, two
+beats.  The program then compared elements 4..7, which by the architecture are still
+zero, and took its fail branch.  The signature was reporting the program's own
+mistake.
+
+Measured, not inferred (`+RVV_DBG80`, on the core's own `cp0_idu_vl`/`cp0_idu_vsew`):
+
+```
+17145000 P4 via=1 seqbusy=1 seqpend=0 vb=1 vst=5 vl=4 sew=2
+17235000 P4 via=1 seqbusy=1 seqpend=0 vb=1 vst=1 vl=4 sew=2     <- S_REQ   beat 0
+17245000 P4 via=1 seqbusy=1 seqpend=0 vb=1 vst=2 vl=4 sew=2     <- S_ELEM  beat 0
+17275000 P4 via=1 seqbusy=1 seqpend=0 vb=1 vst=3 vl=4 sew=2     <- S_HOLD  beat 0
+17305000 P4 via=1 seqbusy=1 seqpend=0 vb=1 vst=4 vl=4 sew=2     <- S_NEXT  beat 0
+17315000 P4 via=1 seqbusy=1 seqpend=0 vb=1 vst=1 vl=4 sew=2     <- S_REQ   beat 1
+...  two beats, then idle, and `dst 2000 = 12 23 34 45`, `dst 2010 = 00 ...`
+```
+
+So the shared LSU walked exactly two beats and the sequencer's `sew` was 2 (e32).
+`programs/mk_fence.py`, `mk_fence_mark.py`, `mk_fence_gap.py` and `mk_fence2.py` are
+all invalid tests of a beat boundary; only the last one, which asked for four
+elements and got four, was ever meaningful.  Nothing in Steps 2by/2bz is evidence
+about beats, and the "second beat is lost" P0 is closed as a bad test.
+
+### A two-beat store, unclamped, moves sixteen bytes correctly
+
+`programs/mk_v8b.py` asks the same question with nothing to clamp: e8/m1 with an AVL
+of 16 gives `vl = 16` (VLMAX = 16), `vle8.v`/`vse8.v` move sixteen bytes = two
+doubleword beats, and the program compares all sixteen bytes back as four words.
+
+```
+R2B src 1000: 01 05 09 0d | 02 03 04 06      <- the seeding stores, byte lanes
+R2B dst 2000: 02 06 0a 0e                    <- 0x2000/04/08/0c = 02, 06, 0a, 0e
+R2B sig 3000: 5a5a 0000 0000 0000            <- all four word compares passed
+```
+
+Two beats in, two beats out, wrong bytes nowhere.  With the vl=4 acceptance program
+still passing (`RVV_R2b_PASS`, `dst 2000 = 12 23 34 45`, `dst 2010 = 56 67 78 89`),
+the beat ladder has no known defect left, and the cross-RF-beat alignment buffer is
+the remaining beat-level item rather than a repair.
+
+### The lost pair of instructions is real, and now has two witnesses
+
+The one genuine anomaly the vl=8 program exposed survives, and a clean program makes
+it independent of the fail branch's reason for being taken:
+
+* `mk_fence_mark.py`: the target block is `addi t4,x0,-0x56`, `sw t4,4(a2)` (marker),
+  `lui`, `addi`, `sw` (signature).  The marker store leaves 0x3004 at zero while the
+  signature lands -- the block's first two instructions have no effect.
+* `programs/mk_brskip.py`: the same vector traffic, then a compare that is wrong on
+  purpose, into a block that is `lui t4,0x0056`, `addi`, `sw t4,4(a2)` (marker),
+  `lui`, `addi`, `sw` (signature).  Result: `sig 3000: 0bad 0000 0bad 0000` -- the
+  marker store *does* run, and it stores 0x0bad, the value `t4` held when the branch
+  was taken.  So the two instructions that vanish are the `lui`/`addi` that would
+  have set `t4` to 0x0056, and the third instruction executes with the register the
+  branch left behind.
+
+That is the same rule as the first program (the block begins at its third
+instruction), and it also rules out "the store was dropped": the store ran.
+
+What is still open is only *where* the two instructions go.  `iu_ifu_tar_pc` (the
+branch unit's target) versus the retiring PCs would separate "target + 8" from
+"fetch/IB drops the first two", but three probes in a row (`DBG77`, `DBG79`,
+`DBG81`) printed nothing at all, and the reason is the probe style rather than the
+DUT: a signature that includes a bus which is undriven in some cycles (store data,
+the IFU target) compares as unknown for ever, so the `!=` trigger never fires.
+`DBG80`, built only from always-driven signals, printed on the first run.  The trace
+to write is therefore a trigger on `rtu_hpcp_retire_pc` alone with the target in the
+*payload*, and `DBG79` is removed from the tree rather than left as dead
+instrumentation.
+
+### Two new leads, measured but not diagnosed
+
+* `vsetvli rd, rs1, e32, m1, ta, ma` with `rd != x0` stalls the machine: two
+  programs that only wanted `vl` in a register never reached the next instruction,
+  while the same program with `rd = x0` passes.  `aq_rvv_cp0_vset_exec` produces
+  `rd_value` and `aq_cp0_top.v:845` routes it to `special_iui_vsetvl_wdata`, so the
+  gap is in the IDU-side writeback routing for the vset read, not in the vset exec.
+* e8/m4 (`vtype` immediate 0xC2) crawls rather than hangs: the run had retired only
+  up to pc 0x34 when the testbench's window closed, where the e32/m1 program
+  finishes in a fraction of it.  Not investigated.

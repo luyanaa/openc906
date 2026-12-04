@@ -213,22 +213,27 @@ run silently gives you the wrong configuration -- measured during Step 2bx: the 
 `dst 2000 = 00 00 00 00` and looked like a second, unrelated defect.  Keep the switch-on binary
 somewhere else (`~/rvv_tmp/vtb_on/Vtb`) and copy from there.
 
-Status after Step 2bz (a taken branch loses the first two instructions of its target block):
+Status after Step 2ca (the vl=8 program was measuring the wrong thing):
 
-* A marker store at the top of the fail block never lands while the rest of the block runs, so the
-  target's first two instructions have no effect; a nop between the ALU result and its store
-  (`mk_fence_gap.py`) changes nothing, so it is not a forwarding window.  Whether the machine starts
-  at the third instruction or executes the first two and then flushes them is not yet separated.
-* My own `DBG78` reading is withdrawn: `rtu_ifu_chgflw_pc` is `dp_retire_ex2_next_pc` (pc + 4) for an
-  ordinary redirect (`aq_rtu_retire.v:1028-1037`), not the branch target.  A taken branch's target
-  comes from the branch unit; the next probe is `iu_ifu_chgflw_pc` plus the flush handshake.
-* **Pre-existing, not a regression**: the same program on a switch-off build (vector unit back on
-  `x_rvv_mem`) also enters the block off its first instruction and never writes its signature
-  (`dst 2000 = 00 00 00 00`, `sig = 0000`).  So a taken branch entered while a vector memory operation
-  is in flight loses two instructions of its target in both configurations.
-* Next: `iu_ifu_chgflw_pc` and the flush/redirect handshake at the cycle the branch resolves, on the
-  switch-off build first.
+* `vl` clamps at VLMAX, and with VLEN=128 and e32/m1 that is 4: the vl=8 programs
+  stored four elements and then compared eight, so their fail branch was the
+  program's own arithmetic.  Measured `cp0_idu_vl = 4`, `cp0_idu_vsew = 2`, and the
+  sequencer walking exactly two beats.  The "second beat is lost" P0 is closed as a
+  bad test; `mk_v8b.py` (e8/m1, vl = 16, two beats) passes with all sixteen bytes
+  read back, so the beat ladder has no known defect.
+* What survives from 2by/2bz is the lost instruction pair after a taken branch, now
+  with two witnesses: `mk_fence_mark.py` (the block's first two instructions have no
+  effect at all) and `mk_brskip.py` (the block's third instruction runs, and its
+  store carries the register value the branch left behind).  Where the two go is
+  still open.
+* Tooling: a probe whose signature contains a signal that is undriven in some cycles
+  (store data, IFU target) never prints, because the `!=` trigger is unknown for
+  ever -- three probes died that way.  Trigger on an always-driven signal and put the
+  interesting ones in the payload.  `DBG79` is removed for that reason.
 
-Still open, in order: (1) this lost instruction pair after a taken branch; (2) the trap path;
-(3) store ACCEPTED/DRAINED and the mid-walk flush; (4) `sync` ordering and a functioning `fence`;
-(5) the cross-RF-beat alignment buffer; (6) the scalar FP regression proof.
+Still open, in order: (1) this lost instruction pair after a taken branch;
+(2) `vsetvli rd != x0` stalls, so a program cannot even read `vl` back;
+(3) the trap path (`rvv_lsu_seq_trap`/`vl_upval` still feed nothing architectural);
+(4) store ACCEPTED/DRAINED and the mid-walk flush; (5) `sync` ordering
+(`lsu_cp0_sync_ack`) and a functioning `fence`; (6) the cross-RF-beat alignment
+buffer for unaligned vector accesses; (7) the scalar FP regression proof.
