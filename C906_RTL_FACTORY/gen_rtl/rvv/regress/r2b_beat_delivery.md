@@ -2912,3 +2912,35 @@ sentinel while the block's third instruction runs).  Its branch is a `bne` again
 result, so it takes the `bju_depend_lsu` / `bju_depend_lsu_cmplt` path (424-480) instead of the
 `bju_ex1_inst_no_depd` path this step fixed.  That is a second, separate mechanism and it is the
 next target; the two should not be folded into one patch.
+
+## Step 2cf: `brskip` redirects through the RAS, not through the branch target
+
+First look at `mk_brskip.py` after 2ce, with `+RVV_DBG90` on the switch-on binary that carries
+the 2ce fix.  The whole run contains exactly **one** `iu_ifu_tar_pc_vld`, and it is not a
+conditional-branch mispredict:
+
+```
+[0..14] pcg=0070 nxt=0074 flags=00000010   (evld=1, cmpl=0)
+[15]    pcg=0070 nxt=0074 flags=10000010   (cmpl=1 -- PC 0x70 completes)
+LIVE    pcg=0074 agpc=0088 inc=0078 tarv=1 brsel=0 sel=0 cond=0 dep=0 depcmpl=0 nodepd=0
+```
+
+`tarv=1` with `sel=0 cond=0 brsel=0` means `bju_tar_pc_vld` comes from `bju_ras_mispred_vld`
+only, so `iu_ifu_tar_pc` selects `bju_src0_flop` (`aq_iu_bju.v:806`) and the AG output on
+`agpc` is irrelevant to the mux.  The taken `bne` that `mk_brskip.py` builds never produces a
+redirect of its own in this run.
+
+Two consequences:
+
+1. The 2ce fix cannot help here, and did not: `brskip` reads `0bad` before and after it.
+2. The one-cycle skew of 2ce is present again -- completion at `pcg=0x0070`, redirect at
+   `pcg=0x0074` -- but on a path that is *inherently* registered
+   (`bju_ras_pc_mispred_set -> bju_ras_mispred_vld`, lines 676-687), so the fix pattern does
+   not transfer.  The RAS redirect's own base is `bju_src0_flop`, which is the captured source
+   register, not the counter.
+
+Next measurement, not yet taken: print `bju_src0_flop`, `ifu_iu_ex1_pc_pred`,
+`bju_pc_cmp_fail`, `bju_ras_mispred_vld` and `bju_inst_jalr` in the live line, to decide whether
+the RAS target itself is wrong or whether the correct target is being computed and then lost in
+the I-Buf (the 2ca observation that a wrong-path packet is still written into the I-Buf and
+canceled by `pcgen_ibuf_chgflw_vld`).  Do not patch the RAS before that line exists.
