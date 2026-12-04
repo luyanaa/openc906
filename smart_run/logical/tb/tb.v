@@ -1635,7 +1635,7 @@ always @(posedge clk) begin
     d93_on <= 1'b1;
   if ($test$plusargs("RVV_DBG93") && d93_on && d93_n != 16'd500) begin
     d93_n = d93_n + 16'd1;
-    $display("%0t F93 n=%0d ifp=%h fpc=%h | ichg=%b icpc=%h | ibchg=%b | pkv=%b pk=%h | pop=%b num=%d | pcg=%h ret=%h tarv=%b tar=%h",
+    $display("%0t F93 n=%0d ifp=%h fpc=%h | ichg=%b icpc=%h | ibchg=%b | pkv=%b pk=%h | pop=%b num=%d | pcg=%h ret=%h tarv=%b tar=%h bjcmpl=%b icmpl=%b",
       $time, d93_n,
       `VCORE.x_aq_ifu_top.x_aq_ifu_pcgen.pcgen_ifpc[15:0],
       `VCORE.x_aq_ifu_top.x_aq_ifu_pcgen.pcgen_fetch_pc[15:0],
@@ -1649,7 +1649,9 @@ always @(posedge clk) begin
       `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_pcgen_pc[15:0],
       `VCORE.rtu_hpcp_retire_pc[15:0],
       `VCORE.iu_ifu_tar_pc_vld,
-      `VCORE.iu_ifu_tar_pc[15:0]);
+      `VCORE.iu_ifu_tar_pc[15:0],
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_inst_cmplt,
+      `VCORE.rtu_iu_ex1_cmplt);
   end
 end
 

@@ -3306,3 +3306,58 @@ Tooling note for the next session: on this mount an edit does not reliably bump 
 verilator compares, so `b.sh` silently no-ops after a `tb.v` change.  `touch smart_run/logical/tb/tb.v`
 before building, and check `strings obj_dir/Vtb | grep <new probe name>` to confirm the probe is
 really in the binary.
+
+## Step 2cp: the counter advances on RTU completion while the IDU identification is two behind
+
+`+RVV_DBG93` gained `bju_inst_cmplt` and `rtu_iu_ex1_cmplt`, so the counter's advance can be
+attributed.  For `bdly_v` (branch at 0x054 -> 0x068), columns `ifp/pcg/ret/bju_cmplt/rtu_cmplt`:
+
+```
+ n=1  ifp=0054 pcg=004c ret=0048 bjc=0 ic=1
+ n=2  ifp=0054 pcg=0050 ret=004c bjc=0 ic=1
+ n=3  ifp=0054 pcg=0054 ret=0050 bjc=0 ic=1      <- EX1 PC is the branch, RTU says completed
+ n=4  ifp=0054 pcg=0058 ret=0054 bjc=0 ic=0      <- counter moves on, branch not yet judged
+ n=8  ifp=0058 pcg=0058 ret=0054 bjc=0 ic=1
+ n=9  ifp=0058 pcg=005c ret=0058 bjc=0 ic=0
+ n=16 ifp=005c pcg=005c ret=0058 bjc=1 ic=1  tarv=1 tar=0070
+```
+
+The branch reaches the counter's EX1 position at `n=3` and `rtu_iu_ex1_cmplt` is already high
+there, but `bju_inst_cmplt` is low: the IDU has not told the BJU that the EX1 instruction is a
+branch (`idu_iu_ex1_bju_sel = 0`), which is the same statement as 2ci's `sel=0` at the branch's own
+PC.  It is identified -- and judged -- only at `n=16`, thirteen cycles later, when the counter
+stands at `0x05c`.  The AG therefore takes `0x05c` as the base and emits `0x070`.
+
+Between `n=4` and `n=15` the pipeline is stalled (`ret` frozen at `0x54` then `0x58`), which is the
+vector store's back-pressure.  So the two sides disagree on what "the EX1 instruction" is: the
+counter advances on the RTU completion handshake, while the IDU's EX1 controls -- and with them
+`bju_cond_sel_ex1`, `bju_tar_pc_vld` and the BJU's judgement -- are held two instructions behind by
+the vector stall.
+
+That is the root cause of 2co's `0x070`, and it explains every observation collected so far:
+
+- the skew depth varies (one instruction in `dr_2`, two here) because it is however far the IDU's
+  EX1 view has been held back at that moment, not a fixed pipeline depth -- which is why a
+  one-deep `bju_pcgen_pc_q` (2ce) worked for `dr_2` only;
+- `vec=0` shows no loss because without the vector store there is no back-pressure to hold the IDU
+  back;
+- `twice` re-enters through a backward branch after the stall has drained, so the counter and the
+  IDU agree again;
+- `bju_pcgen_pc` also feeds `iu_rtu_ex1_cur_pc`, `iu_cp0_ex1_cur_pc` and `iu_lsu_ex1_cur_pc`, so an
+  exception in this window would report a PC two instructions past the instruction that faulted.
+
+So the repair is not in the target mux and not in the entry save: it is to make the counter and the
+IDU's EX1 view advance under the same condition.  Candidates, in order of preference:
+
+1. gate the `bju_pcgen_pc` update with the same hold that keeps the IDU's EX1 controls in place
+   (the vector stall), so the counter cannot run ahead of the identification;
+2. if no such signal reaches the BJU, derive one from arrival of `idu_iu_ex1_bju_sel` for the
+   instruction that is being completed, which is what `rtu_iu_ex1_cmplt` should have implied.
+
+Verification set unchanged: `bdly_v` must read `0x000f`, `dr_2` `0x0010`, the 17 other cases
+unchanged, `r2` `RVV_R2b_PASS`.
+
+Build note: the last two builds were made with `rvv_mem_via_lsu = 0`, so the vector program stopped
+making progress (`sig 0000`, no probe lines at all).  Check the switch before reading a null result
+as a finding, and use `rm -rf smart_run/vwork/obj_dir` when the mtime ordering has been disturbed;
+a partial rebuild can print `BUILD_OK` with a stale or mixed model.
