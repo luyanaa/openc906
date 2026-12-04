@@ -231,6 +231,10 @@ Status after Step 2ca (the vl=8 program was measuring the wrong thing):
   is never asserted for this branch, and the retiring-PC trace is lossy (it misses the
   branch itself), so the next probe has to be a per-cycle dump and has to watch
   `ifu_iu_chgflw_*`/the RTU changeflow rather than the branch unit's target port.
+  A per-cycle window then shows the redirect pulses on *none* of those ports: the
+  front end is moved to the block's third instruction without `rtu_yy_xx_flush`, so
+  the next probe belongs on the IDU's accepted-instruction PC and the instruction
+  buffer, not on any changeflow port.
 * Tooling: a probe whose signature contains a signal that is undriven in some cycles
   (store data, IFU target) never prints, because the `!=` trigger is unknown for
   ever -- three probes died that way.  Trigger on an always-driven signal and put the

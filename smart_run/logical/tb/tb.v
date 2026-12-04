@@ -1291,6 +1291,28 @@ always @(posedge clk) begin
 end
 
 
+// One line per cycle across the taken branch.  +RVV_DBG82
+reg        dbg82_armed;
+reg [15:0] dbg82_n;
+initial begin
+  dbg82_armed = 1'b0;
+  dbg82_n     = 16'd0;
+end
+always @(posedge clk) begin
+  if (`VCORE.rtu_hpcp_retire_pc[15:0] >= 16'h0070
+      && `VCORE.rtu_hpcp_retire_pc[15:0] <= 16'h007c)
+    dbg82_armed <= 1'b1;
+  if ($test$plusargs("RVV_DBG82") && dbg82_armed && dbg82_n != 16'd1200) begin
+    dbg82_n = dbg82_n + 16'd1;
+    $display("%0t P6 n=%0d ret=%h fl=%b chgv=%b chgp=%h tar=%h ifc=%b ifp=%h",
+      $time, dbg82_n, `VCORE.rtu_hpcp_retire_pc[15:0], `VCORE.rtu_yy_xx_flush,
+      `VCORE.rtu_ifu_chgflw_vld, `VCORE.rtu_ifu_chgflw_pc[15:0],
+      `VCORE.iu_ifu_tar_pc[15:0],
+      `VCORE.ifu_iu_chgflw_vld, `VCORE.ifu_iu_chgflw_pc[15:0]);
+  end
+end
+
+
 // Opt-in with +RVV_DBG.
 wire [18:0] dbg_v = {
   `SOC_TOP.x_axi_slave128.cur_state,

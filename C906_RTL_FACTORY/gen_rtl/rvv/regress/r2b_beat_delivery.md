@@ -2475,3 +2475,35 @@ Two things are worth reading here and one is not:
   itself -- so the trace is lossy at retire granularity.  The next step is a
   per-cycle dump around the branch instead of change detection, and these values
   should not be used to argue "+4" versus "+8".
+
+### A per-cycle window: no redirect port pulses at all
+
+`+RVV_DBG82` prints one line per cycle (no comparisons in the gate, so nothing can be
+unknown) once the retiring PC reaches the compare at 0x70, for 1200 cycles.  The
+transition, in full:
+
+```
+n=1    ret=0070 fl=0 chgv=0 chgp=0074 tar=0084 ifc=0 ifp=0000
+n=209  ret=0074 fl=0 chgv=0 chgp=0078 tar=0086 ifc=0 ifp=0000
+n=223  ret=0084 fl=0 chgv=0 chgp=0088 tar=0088 ifc=0 ifp=0000
+n=233  ret=0088 fl=0 chgv=0 chgp=008c tar=008e ifc=0 ifp=0000
+n=239  ret=008c fl=0 chgv=0 chgp=0090 tar=0092 ifc=0 ifp=0000
+n=247  ret=0090 fl=0 chgv=0 chgp=0094 tar=0096 ifc=0 ifp=0000
+n=255  ret=0094 fl=0 chgv=0 chgp=0094 tar=0096 ifc=0 ifp=0000
+```
+
+Three facts, and they contradict each other in a useful way:
+
+* Over the whole window `rtu_yy_xx_flush`, `rtu_ifu_chgflw_vld`, `ifu_iu_chgflw_vld`
+  and `iu_ifu_tar_pc_vld` are all zero -- not one pulse.  Whatever redirects the front
+  end to the block does it without any of the ports this testbench knows about, so a
+  taken branch here is not the RTU changeflow path and not the branch unit's target
+  port.
+* `iu_ifu_tar_pc` never shows the block's own address 0x80; it shows 0x84, 0x86, 0x88,
+  0x8e ... -- values that track the *sequential* stream, one word further on.
+* The retiring PC list is still not faithful: 0x78 and 0x7c (the `lui`/`addi` of the
+  compare constant and the branch itself) never appear, yet the branch was taken.  So
+  this probe cannot decide where the two instructions go either; what it does decide
+  is that the redirect is invisible on the three ports above, which is why the next
+  probe has to sit on the IDU's accepted-instruction side (the PC of what the front
+  end hands over) and on the instruction buffer, not on any changeflow port.
