@@ -366,3 +366,33 @@ loss with no entry set.
 Open after that, in order: `vsetvli rd!=x0` hang -> trap path (`rvv_lsu_seq_trap` / `vl_upval`,
 `mtval`/`vstart`) -> `STORE_ACCEPTED`/`DRAINED` and mid-walk flush -> `sync` ordering and a usable
 `fence` -> cross-RF-beat unaligned alignment buffer -> Scalar FP load/store regression proof.
+
+### Status after Step 2cp
+
+The branch-target line is now explained end to end; what remains is one RTL change and its proof.
+
+- **Fixed and verified (`8049fda`).** `bju_ag_cur_pc` took the live counter instead of the branch's
+  own PC.  `dr_2` 0x000f -> 0x0010, 17 other cases unchanged, `r2` `RVV_R2b_PASS`.  It is a
+  one-instruction compensation, so it covers only the depth it was measured at (2ce).
+- **Root cause, measured (2co, 2cp).** For a taken branch behind a vector store, the IDU's EX1
+  controls lag the counter by however long the stall lasted: in `bdly_v` the branch is at 0x054, the
+  counter is 0x054 while `rtu_iu_ex1_cmplt` is already high, and it is identified and judged only
+  at counter 0x05c -- so the AG emits 0x070 instead of 0x068.  Three measurements agree (head
+  accumulator `0x000c`, retire stream `0x54 0x58 | 0x68`, `iu_ifu_tar_pc = 0x070`).  Not the entry
+  path (`evld=0`), not the fetch, not a fixed pipeline depth: `rtu_iu_ex1_cmplt` and
+  `idu_iu_ex1_bju_sel` do not describe the same instruction.
+- **Next, one change:** gate the `bju_pcgen_pc` update on the same hold that keeps the IDU's EX1
+  controls in place (2cp candidate 1), or derive that hold from `idu_iu_ex1_bju_sel` (candidate 2).
+  Acceptance: `bdly_v` -> `0x000f`, `dr_2` -> `0x0010`, the 17 other cases unchanged, `r2`
+  `RVV_R2b_PASS`; and `+RVV_R2_SMOKE` / `+RVV_R3_SMOKE` no worse than the identical failure they
+  show on both current binaries.
+- Same counter feeds `iu_cp0_ex1_cur_pc` / `iu_lsu_ex1_cur_pc`, so this fix also removes the
+  PC+len-in-`mtval`/`EPC` hazard before the trap path is wired up.
+- Build hygiene, learned the hard way this session: `sw.py` state decides whether the vector
+  programs progress at all; an edit may not bump the mtime verilator compares, so `touch` it; after
+  that, `rm -rf smart_run/vwork/obj_dir` if a build still looks stale; and confirm a probe is in the
+  binary with `strings obj_dir/Vtb | grep <probe>` before trusting a silent run.
+
+Open after this: `vsetvli rd!=x0` hang -> trap path (`rvv_lsu_seq_trap` / `vl_upval`, `mtval`,
+`vstart`) -> `STORE_ACCEPTED`/`DRAINED` and mid-walk flush -> `sync` ordering and a usable `fence`
+-> cross-RF-beat unaligned alignment buffer -> Scalar FP load/store regression proof.
