@@ -1356,6 +1356,35 @@ always @(posedge clk) begin
 end
 
 
+// The two next-PC sources at the RTU changeflow.  +RVV_DBG85
+reg        dbg85_armed;
+reg [15:0] dbg85_n;
+initial begin
+  dbg85_armed = 1'b0;
+  dbg85_n     = 16'd0;
+end
+always @(posedge clk) begin
+  if (`VCORE.rtu_hpcp_retire_pc[15:0] >= 16'h0050)
+    dbg85_armed <= 1'b1;
+  if ($test$plusargs("RVV_DBG85") && dbg85_armed && `VCORE.rtu_ifu_chgflw_vld
+      && dbg85_n != 16'd200) begin
+    dbg85_n = dbg85_n + 16'd1;
+    $display("%0t P9 n=%0d chgp=%h dpex2=%h flop=%h npc=%h pcg=%h evld=%b epop=%b me=%b ex2=%h ret=%h",
+      $time, dbg85_n,
+      `VCORE.rtu_ifu_chgflw_pc[15:0],
+      `VCORE.x_aq_rtu_top.x_aq_rtu_dp.dp_ex2_next_pc[15:0],
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_not_pred_pc_flop[15:0],
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_not_pred_pc[15:0],
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_pcgen_pc[15:0],
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_entry_vld,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_entry_pop,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_bht_mispred_entry,
+      `VCORE.rtu_iu_ex2_cur_pc[15:0],
+      `VCORE.rtu_hpcp_retire_pc[15:0]);
+  end
+end
+
+
 // Opt-in with +RVV_DBG.
 wire [18:0] dbg_v = {
   `SOC_TOP.x_axi_slave128.cur_state,

@@ -259,13 +259,18 @@ Status after Step 2cb (the lost pair is a wrong branch target, and it needs a ve
 * Cause: `bju_ag_cur_pc = bju_pcgen_pc` (live) when the redirect pulse comes out, one or
   two cycles after the branch completed, so the adder's base has already moved on.  A
   vector store stretches EX1, which is what widens that window.
-* First fix candidate (latch `bju_next_pc` in `aq_iu_bju.v` at EX1 and redirect to it)
-  changed nothing -- drift, marker and acceptance all identical -- so it was reverted, and
-  the run localises the acting path: `rtu_ifu_chgflw_pc` carries the same wrong value
-  (0x84 for a 0x7c target) and `rtu_yy_xx_flush` pulses one cycle later, so the redirect
-  is `dp_retire_ex2_next_pc` through the RTU changeflow, not the branch unit's target.
-* Fix direction: next probe is the DP's next-PC (`dp_retire_ex2_next_pc`,
-  `dp_retire_ex2_cur_pc`, its immediate and `inst_split` inputs) on the cycle
-  `rtu_ifu_chgflw_vld` is high.  An earlier note here said to latch the branch unit's
-  target; that is now known to be the wrong port.
+* Two fix candidates were built and both changed nothing, so both are reverted: latching
+  `bju_next_pc` at every EX1 cycle, and latching it once (frozen) on the branch's first
+  EX1 cycle.  Drift 0x000f, marker 0bad, the two 0x0010 controls, the scalar 0x0056 and
+  `RVV_R2b_PASS` are all identical before and after.
+* The "it is the RTU changeflow" reading was falsified the same turn: `+RVV_DBG85` shows
+  `rtu_ifu_chgflw_vld` **never asserts** in these programs, so the landing is the IFU's
+  own path (`pcgen_delay_chgflw_*`), fed either by `iu_ifu_tar_pc_vld` or by the
+  predictor, with `rtu_yy_xx_flush` only killing the fetched wrong-path instructions.
+* Next probes, in this order: (a) `pcgen_ifpc`, `pcgen_pred_flush_vld`,
+  `ipack_pcgen_reissue` -- to see whether the block's first two instructions were never
+  fetched or fetched and prediction-flushed; (b) the entry path, since
+  `bju_entry_vld_set = bju_depend_lsu` makes a load-dependent branch redirect with
+  `bju_not_pred_pc_flop`, a value neither candidate touched (mk_brskip's branch compares
+  a loaded register; mk_drift's `beq x0,x0` does not).
 

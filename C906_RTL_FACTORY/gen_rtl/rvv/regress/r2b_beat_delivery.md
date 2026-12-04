@@ -2645,3 +2645,43 @@ That moves the next probe to the DP's own next-PC: `dp_retire_ex2_next_pc`,
 cycle `rtu_ifu_chgflw_vld` is high.  The wrong amount (+8 in `mk_brskip.py`, +4 in
 `mk_drift.py`) is again consistent with "the PC the DP adds to is already past the
 branch", but that has to be shown on those signals rather than assumed.
+
+### The RTU changeflow reading was wrong too, and a second candidate changes nothing
+
+`+RVV_DBG85` prints both next-PC sources at the cycle `rtu_ifu_chgflw_vld` is high:
+`rtu_ifu_chgflw_pc`, `dp_ex2_next_pc`, `bju_not_pred_pc_flop`, `bju_not_pred_pc`,
+`bju_pcgen_pc`, the entry flags, and `rtu_iu_ex2_cur_pc`.  It printed **nothing** --
+`rtu_ifu_chgflw_vld` never asserts in these programs at all, in either the drift or the
+brskip run.  So the previous paragraph's conclusion ("the RTU changeflow lands the
+block") is falsified by measurement: `rtu_ifu_chgflw_pc` merely carried a coincidentally
+identical value while `rtu_yy_xx_flush` pulsed once.  The redirect has to be the IFU's
+own path (`pcgen_delay_chgflw_*`, fed by `iu_ifu_tar_pc_vld` or by the predictor), and
+the flush is the IDU telling the front end that the fetched instructions are dead.
+
+A second candidate was built on that: capture `bju_next_pc` on the branch's *first* EX1
+cycle and freeze it (the first attempt re-captured every cycle of the occupancy, which
+includes the cycles after `rtu_iu_ex1_cmplt`, so it stored the same wrong value).  It
+also changes nothing:
+
+| program | before | candidate 2 |
+| ------- | ------ | ----------- |
+| `mk_drift.py` | 0x000f | 0x000f |
+| `mk_brskip.py` | 0bad | 0bad |
+| `mk_drift_load.py` / `_novec.py` | 0x0010 | 0x0010 |
+| `mk_br2.py` | 0x0056 | 0x0056 |
+| vl=4 acceptance | `RVV_R2b_PASS` | `RVV_R2b_PASS` |
+
+Reverted as well, so the tree again carries no unproven change.
+
+Two candidate explanations remain, and they are separable by one probe each:
+
+* `iu_ifu_tar_pc` is not the source that moves the fetch here -- `pcgen` also accepts
+  `pred_pcgen_chgflw_*` (the predictor) and `pcgen_pred_flush_vld`, so the block's first
+  two instructions may be fetched on the predicted path and then killed by a prediction
+  flush rather than never fetched.  DBG83 cannot see the difference; a probe of
+  `pcgen_ifpc`, `pcgen_pred_flush_vld` and `ipack_pcgen_reissue` can.
+* The entry path: `bju_entry_vld_set = bju_depend_lsu`, so a branch whose operand comes
+  from a load waits in the BJU entry and its redirect value is
+  `bju_not_pred_pc_flop` -- which neither candidate touched.  `mk_brskip.py`'s branch
+  compares against a loaded register, so it is that case; `mk_drift.py`'s
+  `beq x0,x0` is not.
