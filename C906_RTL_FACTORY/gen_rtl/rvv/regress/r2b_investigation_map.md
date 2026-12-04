@@ -137,3 +137,22 @@ Still open, in order: (1) the trap path; (2) the store's `DATA_TAKEN/ACCEPTED/DR
 the vector store still retires before its beats are created; (3) `stb_xx_idle` stuck after the
 last entry drains, so `lsu_cp0_fence_ack` is not an exact in-flight count; (4) the cross-RF-beat
 alignment buffer; (5) the scalar FP regression proof.
+
+Re-measured after Step 2bw's fix (both on the passing run, `RVV_R2b_PASS`):
+
+* `stb_xx_idle` is **not** stuck: it returns to 1 (330 cycles after the last entry drains, and again
+  for the whole spin loop).  Step 2bv's reading of it was the deadlock's signature.
+* The vector store's `done` follows both of its beats into the cache (creates at 16.635/16.715 us,
+  `done` at 16.755 us), so `DATA_TAKEN` holds; the phases that are still unproven are ACCEPTED vs
+  DRAINED and a flush or trap arriving mid-walk.
+* FENCE: `ag_xx_no_op = !vsplit_on` still leaves two covered-by-neither windows (dispatched-but-not-
+  walking, and after the entry pops), plus the sequencer's `pend` window that the LSU cannot see.
+  Proposed: `ag_xx_no_op = !vsplit_on && !ag_req_buffer_vld && !vec_acc_vld` and gating
+  `lsu_cp0_fence_ack` with `!(rvv_mem_via_lsu & (rvv_lsu_seq_busy | rvv_lsu_seq_pend))`.
+  **Not in the tree**: no test here has a fence between a vector store and a later access, so the
+  change cannot be shown to matter yet.
+
+Still open, in order: (1) the trap path (`rvv_lsu_seq_trap`/`vl_upval` not in the architectural
+exception path); (2) store ACCEPTED/DRAINED, and the mid-walk flush; (3) the FENCE proposal above,
+with a test that can fail without it; (4) the cross-RF-beat alignment buffer; (5) the scalar FP
+regression proof (`FLD/FSD/FLW/FSW` at switch 0 and 1).

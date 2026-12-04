@@ -2037,3 +2037,82 @@ audit that this investigation owes:
   boundaries;
 * the scalar FP regression proof (`FLD/FSD/FLW/FSW` at switch 0 and 1), given the ownership gate is
   written as `ag_func[11] | ag_func[10]` and bit 10 is also `FFLS`.
+
+### Addendum: two of the audit lines, measured on the passing run
+
+The three lines above were written while the machine was deadlocked, so two of them are re-measured
+here on the run that passes.
+
+**`stb_xx_idle` is not stuck.**  It is 1 again 330 cycles after the last entry drained
+(`17145000 ... stbidle=1 stbvld=0000`, `DBG73`), and on the passing run the core ends in its `j pass`
+spin loop at `pc=0x90` with `stbidle=1`.  The `stb_xx_idle=0` of Step 2bv was the *deadlock's*
+signature, not a second defect: an entry was still allocated when the machine stopped, so the store
+buffer's own merge/burst state machine was still running and had nothing to do.
+
+**The vector store's data is taken before it is reported done.**  Cross-referencing `DBG68` (`P8`)
+with `DBG73`'s create pulse on the passing run:
+
+| time | event |
+| --- | --- |
+| 14.285 / 14.305 us | `create=1` twice -- `vle32.v` beats 0 and 1 |
+| 16.465 us | `done=1 seqdone=1 cmplt=1` -- the load is done, after both beats |
+| 16.635 / 16.715 us | `create=1` twice -- `vse32.v` beats 0 and 1 |
+| 16.755 us | `done=1 seqdone=1 cmplt=1` -- the store is done, after both beats |
+| 16.775 us | the first scalar `lw` is issued **and created** (this is the Step 2bw fix) |
+
+So `rvv_mem_done` for the store follows both of its beats into the cache, and `DATA_TAKEN` holds at
+that granularity.  What remains open about the store is not the ordering of *its* beats but the two
+later phases: nothing here distinguishes "the STB accepted the bytes" from "they reached memory", and
+a flush or trap arriving mid-walk is not covered by any of this.  `retire_pc` read as "the PC of the
+retiring instruction" would have made the store look retired at 16.595 us; it is the retire stage's
+head pointer (`rtu_hpcp_retire_inst_vld` is a level, `rtu_hpcp_retire_pc` is
+`dp_retire_ex2_cur_pc`), and the head can only pass an instruction once `done` has been seen, which
+is what the table above shows.
+
+### FENCE: the two windows `ag_xx_no_op` still does not cover
+
+`lsu_cp0_fence_ack` is `lsu_fence_quiet & lsu_fence_quiet_q`, with
+
+```verilog
+wire lsu_fence_quiet = lfb_xx_idle & icc_xx_idle & stb_xx_idle & vb_xx_idle
+                     & dc_xx_no_op & ag_xx_no_op & biu_lsu_no_op;      // aq_lsu_top.v:2393
+assign ag_xx_no_op = !vsplit_on;                                       // aq_lsu_ag.v:2120
+```
+
+`ag_xx_no_op = !vsplit_busy` is the walker's own notion of "not walking", and a vector access is in
+the LSU before and after that window:
+
+| window | what is in the AG | covered by `!vsplit_busy` |
+| --- | --- | --- |
+| the IDU has handed the access over, the sequencer has not fired | `vec_acc_vld=1`, `ag_req_buffer_vld=1`, `vsplit_busy=0` | **no** |
+| the walk is running, beats going out | `vsplit_busy=1` | yes |
+| the last beat is acked, the buffer entry has not popped | `vec_last_acked=1` | yes (busy is still 1) |
+| after the pop, before `vec_acc_vld` falls | `vec_acc_vld=1` | **no** |
+
+The first row is not a corner case: on this program the store is dispatched at 16.485 us and its
+first beat is created at 16.635 us -- 150 cycles in which a fence would have been acknowledged with
+the store's data still in the VRF.  There is a fourth window the LSU cannot see at all: the
+sequencer's captured-but-not-yet-started request (`rvv_lsu_seq_pend`), which lives in `aq_core`, not
+in the LSU.
+
+`ag_xx_no_op` is only used for `lsu_rtu_no_op` and `lsu_fence_quiet`, and both uses are "nothing is
+in flight", so tightening it can only delay a fence or a no-op indication:
+
+```verilog
+assign ag_xx_no_op = !vsplit_on && !ag_req_buffer_vld && !vec_acc_vld;
+```
+
+and the core-side window closes with the ack itself:
+
+```verilog
+assign lsu_cp0_fence_ack_g = lsu_cp0_fence_ack
+                             & !(rvv_mem_via_lsu & (rvv_lsu_seq_busy | rvv_lsu_seq_pend));
+```
+
+**Neither of those two lines is in the tree.**  They are the proposed change, not a verified one: the
+tests in this repository contain no fence between a vector store and a later access, so there is
+nothing here that would fail without them or pass with them, and a change to a fence ack that cannot
+be shown to matter is exactly what this investigation has been refusing to commit.  What a test for
+them has to look like: `vse32.v` followed by `fence` and then a scalar `sw`/`lw` to the same line,
+with the fence's acknowledgement cycle compared against the store's last beat's create pulse, at
+switch 1.
