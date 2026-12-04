@@ -1441,6 +1441,38 @@ always @(posedge clk) begin
 end
 
 
+// The branch unit's verdict at the redirect.  +RVV_DBG88
+reg        dbg88_armed;
+reg [15:0] dbg88_n;
+initial begin
+  dbg88_armed = 1'b0;
+  dbg88_n     = 16'd0;
+end
+always @(posedge clk) begin
+  if (`VCORE.rtu_hpcp_retire_pc[15:0] >= 16'h0050)
+    dbg88_armed <= 1'b1;
+  if ($test$plusargs("RVV_DBG88") && dbg88_armed && `VCORE.iu_ifu_tar_pc_vld
+      && dbg88_n != 16'd200) begin
+    dbg88_n = dbg88_n + 16'd1;
+    $display("%0t PC n=%0d tar=%h npred=%h agt=%h inc=%h pcg=%h pred=%b tkn=%b ne=%b ee=%b rg=%b ev=%b ep=%b ex1=%b",
+      $time, dbg88_n,
+      `VCORE.iu_ifu_tar_pc[15:0],
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_not_pred_pc[15:0],
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_ag_tar_pc[15:0],
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_inc_pc_ext[15:0],
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_pcgen_pc[15:0],
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_bht_pred,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_cond_br_taken,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_bht_mispred_no_entry,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_bht_mispred_entry,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_pc_reg_mispred,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_entry_vld,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_entry_pop,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_cond_sel_ex1);
+  end
+end
+
+
 // Opt-in with +RVV_DBG.
 wire [18:0] dbg_v = {
   `SOC_TOP.x_axi_slave128.cur_state,

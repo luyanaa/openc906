@@ -2754,3 +2754,34 @@ I-Buf holds for 0xf0..0xf7 after the cancel, whether `icache_pcgen_grant` re-fet
 or continues at 0xf4, and whether the cancel should carry the target with it (the
 `pcgen_ibuf_chgflw_vld` expression is the first place to look, since it is the only
 changeflow term that does not include `pred_pcgen_chgflw_vld`).
+
+### One line names the wrong value: the AG adder's base PC
+
+`+RVV_DBG88` fires on `iu_ifu_tar_pc_vld` and prints the branch unit's whole verdict.  On
+`mk_drift.py` it fires exactly once, at the redirect that costs the instruction:
+
+```
+n=1 tar=00f4 npred=00f4 agt=00f4 inc=00f0 pcg=00ec pred=00 tkn=1 ne=1 ee=0 rg=0 ev=0 ep=0 ex1=1
+```
+
+Reading right to left:
+
+* `ex1=1`, `ev=0`, `ep=0` -- the redirect is the no-entry, EX1 path;
+* `pred=00`, `tkn=1`, `ne=1` -- the branch was predicted not-taken and was taken, so this
+  is a **real** mispredict, not a spurious redirect;
+* `pcg=00ec` -- `bju_pcgen_pc` is already one instruction past the branch at 0xe8;
+* `agt=00f4` -- the AG adder produced 0xf4 from that base and the immediate;
+* `inc=00f0` -- `pc + 4` of the *same* stale base is 0xf0, which happens to be the correct
+  target: 0xe8 + 8.
+
+So the only thing wrong is the base of the branch-target addition: it is `bju_pcgen_pc`,
+a counter that has already advanced, instead of the branch's own PC.  `pred[1]=0` selects
+`ag_tar_pc` (`bju_not_pred_pc`, `aq_iu_bju.v:633`), so the stale value goes straight to
+`iu_ifu_tar_pc` and from there to `pcgen_ifpc`.
+
+Why the two earlier patches could not help is now also clear: they latched
+`bju_next_pc`, which is *already* the wrong number at every cycle they could see; the
+capture has to happen while the counter still names the branch, and that window is what
+the next probe must locate (`idu_iu_ex1_bju_br_sel` together with `bju_pcgen_pc` over the
+branch's EX1 occupancy).  Alternatively the adder can be fed the branch's own PC from the
+DP side, which is where the instruction's PC is pipelined, rather than the live counter.

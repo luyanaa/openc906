@@ -280,7 +280,18 @@ Status after Step 2cb (the lost pair is a wrong branch target, and it needs a ve
   term without the predictor), delivery stops at n=726, and the pad resumes from its
   second word.  So the cancel throws away what was fetched at the target and the refetch
   continues past it: one instruction lost with one in flight, two with two.
-* Repair site and next probe: the refetch side of that cancel -- which parcels the I-Buf
-  holds for the target after the cancel, whether `icache_pcgen_grant` re-fetches the
-  target or continues past it, and whether the cancel has to carry the target with it.
+* `+RVV_DBG88` names the wrong value in one line, at the redirect that costs the
+  instruction: `tar=00f4 npred=00f4 agt=00f4 inc=00f0 pcg=00ec pred=00 tkn=1 ne=1 ev=0
+  ep=0 ex1=1`.  It is a real mispredict (predicted not-taken, taken), the no-entry EX1
+  path, and the value is the AG adder output computed from `bju_pcgen_pc = 0xec` while
+  the branch is at 0xe8.  `inc=0x00f0` from the same stale base equals the correct
+  target, which pins the error to the adder's base PC and to nothing else.
+* Fix direction: feed the branch-target adder the branch's own PC (latched while the
+  counter still names it, or taken from the DP side where the instruction's PC is
+  pipelined) instead of the live `bju_pcgen_pc`.  The two patches that latched
+  `bju_next_pc` could not work because that value is already wrong at every cycle they
+  could see; the capture point has to be located with `idu_iu_ex1_bju_br_sel` plus
+  `bju_pcgen_pc` over the branch's EX1 occupancy.
+* Verification set (unchanged): landing pad 0x0010, `mk_brskip.py` marker 0x0056, scalar
+  `mk_br2.py` 0x0056, vl=4 acceptance `RVV_R2b_PASS`, switch-off smoke gate.
 
