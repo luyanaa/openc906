@@ -246,3 +246,21 @@ Still open, in order: (1) this lost instruction pair after a taken branch;
 (4) store ACCEPTED/DRAINED and the mid-walk flush; (5) `sync` ordering
 (`lsu_cp0_sync_ack`) and a functioning `fence`; (6) the cross-RF-beat alignment
 buffer for unaligned vector accesses; (7) the scalar FP regression proof.
+
+Status after Step 2cb (the lost pair is a wrong branch target, and it needs a vector store):
+
+* The two instructions are never fetched: the IFU's instruction stream across the branch
+  goes straight from the pass path to the block's third word (`+RVV_DBG83`).
+* The target is `pc + immediate + k*4`, k = 1 or 2: `iu_ifu_tar_pc` = 0x84 for a branch
+  whose target is 0x7c, and 0xf4 for one whose target is 0xf0.  Measured
+  architecturally with a sixteen-`addi` landing pad: no vector memory or a vector load
+  alone skips nothing, a vector load+store skips one, and the scalar control lands
+  correctly.
+* Cause: `bju_ag_cur_pc = bju_pcgen_pc` (live) when the redirect pulse comes out, one or
+  two cycles after the branch completed, so the adder's base has already moved on.  A
+  vector store stretches EX1, which is what widens that window.
+* Fix direction: base the redirect on the branch's own PC (latch the target in the cycle
+  the branch resolves, or use `bju_bht_cur_pc`/`rtu_iu_ex2_cur_pc`), verified by the
+  landing pad reading 0x0010 in every variant plus the vl=4 acceptance program, the
+  switch-off gate and the scalar control.
+

@@ -1299,16 +1299,59 @@ initial begin
   dbg82_n     = 16'd0;
 end
 always @(posedge clk) begin
-  if (`VCORE.rtu_hpcp_retire_pc[15:0] >= 16'h0070
-      && `VCORE.rtu_hpcp_retire_pc[15:0] <= 16'h007c)
+  if (`VCORE.rtu_hpcp_retire_pc[15:0] >= 16'h0050)
     dbg82_armed <= 1'b1;
-  if ($test$plusargs("RVV_DBG82") && dbg82_armed && dbg82_n != 16'd1200) begin
+  if ($test$plusargs("RVV_DBG82") && dbg82_armed && dbg82_n != 16'd2000) begin
     dbg82_n = dbg82_n + 16'd1;
-    $display("%0t P6 n=%0d ret=%h fl=%b chgv=%b chgp=%h tar=%h ifc=%b ifp=%h",
+    $display("%0t P6 n=%0d ret=%h fl=%b chgv=%b chgp=%h tarv=%b tar=%h ifc=%b ifp=%h",
       $time, dbg82_n, `VCORE.rtu_hpcp_retire_pc[15:0], `VCORE.rtu_yy_xx_flush,
       `VCORE.rtu_ifu_chgflw_vld, `VCORE.rtu_ifu_chgflw_pc[15:0],
-      `VCORE.iu_ifu_tar_pc[15:0],
+      `VCORE.iu_ifu_tar_pc_vld, `VCORE.iu_ifu_tar_pc[15:0],
       `VCORE.ifu_iu_chgflw_vld, `VCORE.ifu_iu_chgflw_pc[15:0]);
+  end
+end
+
+
+// Instruction words handed from the IFU to the decoder, across the taken branch.  +RVV_DBG83
+reg        dbg83_armed;
+reg [15:0] dbg83_n;
+initial begin
+  dbg83_armed = 1'b0;
+  dbg83_n     = 16'd0;
+end
+always @(posedge clk) begin
+  if (`VCORE.rtu_hpcp_retire_pc[15:0] >= 16'h0070
+      && `VCORE.rtu_hpcp_retire_pc[15:0] <= 16'h007c)
+    dbg83_armed <= 1'b1;
+  if ($test$plusargs("RVV_DBG83") && dbg83_armed && `VCORE.ifu_idu_id_inst_vld
+      && dbg83_n != 16'd400) begin
+    dbg83_n = dbg83_n + 16'd1;
+    $display("%0t P7 n=%0d inst=%h ret=%h bht=%b", $time, dbg83_n,
+      `VCORE.ifu_idu_id_inst, `VCORE.rtu_hpcp_retire_pc[15:0],
+      `VCORE.ifu_idu_id_bht_pred);
+  end
+end
+
+
+// The IU's PC counter per cycle across the vector store and the branch.  +RVV_DBG84
+reg        dbg84_armed;
+reg [15:0] dbg84_n;
+initial begin
+  dbg84_armed = 1'b0;
+  dbg84_n     = 16'd0;
+end
+always @(posedge clk) begin
+  if (`VCORE.rtu_hpcp_retire_pc[15:0] >= 16'h0090)
+    dbg84_armed <= 1'b1;
+  if ($test$plusargs("RVV_DBG84") && dbg84_armed && dbg84_n != 16'd800) begin
+    dbg84_n = dbg84_n + 16'd1;
+    $display("%0t P8 n=%0d pc=%h inst=%h cmp=%b spl=%b fl=%b ret=%h",
+      $time, dbg84_n,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_pcgen_pc[15:0],
+      `VCORE.ifu_idu_id_inst,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.rtu_iu_ex1_cmplt,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.rtu_iu_ex1_inst_split,
+      `VCORE.rtu_yy_xx_flush, `VCORE.rtu_hpcp_retire_pc[15:0]);
   end
 end
 

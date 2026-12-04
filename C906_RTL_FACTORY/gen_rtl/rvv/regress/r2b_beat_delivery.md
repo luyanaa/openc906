@@ -2507,3 +2507,105 @@ Three facts, and they contradict each other in a useful way:
   is that the redirect is invisible on the three ports above, which is why the next
   probe has to sit on the IDU's accepted-instruction side (the PC of what the front
   end hands over) and on the instruction buffer, not on any changeflow port.
+
+## Step 2cb: the lost pair is not lost, it is never fetched -- the branch target is computed from an advanced PC
+
+Step 2ca left one question: the branch target block begins at its third instruction and
+no changeflow port pulses.  This step answers both halves.
+
+### The instructions never reach the decoder
+
+`+RVV_DBG83` prints the instruction parcel the IFU hands the decoder
+(`ifu_idu_id_inst`, 16 bits, so a 32-bit word shows as two duplicated halves) across
+the branch in `mk_brskip.py`, whose block is `lui/addi/sw(marker)/...` at 0x7c:
+
+```
+205 x a5ae8e93   <- 0x070, the pass path, held while the front end stalls
+  1 x 01d62223   <- 0x084 = sw  x29,4(x12)   the marker store -- the *third* word of the block
+  1 x 00001eb7   <- 0x088
+  1 x bade8e93   <- 0x08c
+  1 x 01d62023   <- 0x090 = sw  x29,0(x12)   the signature store
+191 x 0000006f   <- 0x094 = j .
+```
+
+`0x7c` (`00000eb7`, `lui x29,0`) and `0x80` (`056e8e93`, `addi x29,x29,0x56`) are never
+handed over.  Nothing is dropped after decode: they are never fetched.
+
+### The target itself is wrong, by a varying amount
+
+`+RVV_DBG82` now arms before the branch and carries `iu_ifu_tar_pc_vld`, which is the
+port that fired:
+
+```
+mk_brskip.py      branch 0x68, immediate +20 -> target 0x7c   iu_ifu_tar_pc = 0x84   (+8)
+mk_drift.py e8/m1 branch 0xe8, immediate  +8 -> target 0xf0   iu_ifu_tar_pc = 0xf4   (+4)
+```
+
+### The drift is measurable, and only a vector *store* produces it
+
+`mk_drift.py` measures it architecturally instead of by probe: an always-taken branch
+jumps over a landing pad of sixteen `addi t4,t4,1`, and the value left at 0x3004 is
+`16 - skipped`.
+
+| program in front of the branch | 0x3004 |
+| ------------------------------ | ------ |
+| nothing (`mk_drift_novec.py`)  | 0x0010 -> 16 executed, nothing skipped |
+| `vle8.v` only (`mk_drift_load.py`) | 0x0010 -> nothing skipped |
+| `vle8.v` + `vse8.v` (`mk_drift.py`) | 0x000f -> one instruction skipped |
+
+and the scalar straight-line control (`mk_br2.py`, no vector memory at all) lands its
+block correctly (`0x3004 = 0x0056`).  So a taken branch is fine on this core until a
+vector store is in front of it, and then the target is `pc + immediate + k*4` with
+`k` = 1 or 2.
+
+### Where that comes from
+
+`+RVV_DBG84` watches the IU's own PC counter (`bju_pcgen_pc`) next to the retiring PC
+and the completion pulse, on `mk_drift.py`:
+
+```
+n=592 pc=00e0 cmp=1 ret=00dc   <- vse8.v completes (it sat in EX1 for ~20 cycles)
+n=593 pc=00e4 cmp=1 ret=00e0   <- addi t4,x0,0 completes
+n=596 pc=00e8 cmp=1 ret=00e8   <- beq completes; pcgen_pc still names the branch
+n=597 pc=00ec cmp=1 ret=00e8   <- the *fall-through* jal, squashed, never retires
+n=611 pc=00f4 cmp=1 ret=00ec   <- the first padded instruction executed is 0xf4
+```
+
+The redirect takes effect with `bju_pcgen_pc` already past the branch -- 0xec when the
+branch was at 0xe8 -- and the target is formed as
+
+```verilog
+// aq_iu_bju.v
+assign bju_ag_cur_pc[39:0] = bju_pcgen_pc[39:0];          // live, not the branch's own PC
+assign iu_ifu_tar_pc[63:0] = bju_entry_vld ? bju_not_pred_pc_flop[63:0] : ... bju_next_pc[63:0];
+assign bju_not_pred_pc[63:0] = bju_bht_pred[1] ? bju_inc_pc_ext[63:0] : bju_ag_tar_pc[63:0];
+assign bju_ag_tar_pc[63:0] = ag_bju_pc[63:0];             // ag = bju_ag_cur_pc + own offset
+```
+
+`bju_pcgen_pc` advances on `rtu_iu_ex1_cmplt`, and the redirect (`bju_tar_pc_vld`)
+arrives one or two cycles later, so the base of the addition has moved on by one or
+two instructions.  A vector store is what stretches that window: it holds EX1 for its
+beats, so the branch resolution and the PC advance fall out of step in a way an
+ordinary instruction never does.
+
+That also explains why the failing count varies (8 bytes in `mk_brskip.py`, 4 in
+`mk_drift.py`): it is the number of instructions completed between the branch and its
+redirect, not a constant.
+
+### What is already ruled out
+
+* Not a decode drop and not a lost writeback (DBG83: the words never arrive).
+* Not the branch unit's target port being unused (it pulses; `iu_ifu_tar_pc_vld = 1`).
+* Not scalar: `mk_br2.py` lands correctly, and the no-vector and load-only drift
+  programs skip nothing.
+* Not VLMAX, not a missing beat (Step 2ca).
+
+### The fix this points at, and how it will be verified
+
+The redirect must be based on the branch's own PC, not on whatever `bju_pcgen_pc`
+holds when the pulse comes out -- either by latching the target in the cycle the
+branch resolves, or by feeding the adder `rtu_iu_ex2_cur_pc`/`bju_bht_cur_pc` (the
+existing "the branch's own PC" notion) instead of the live counter.  Verification is
+the drift program itself: `0x3004` must read `0x0010` for every variant, with the
+three regression controls (vl=4 acceptance `RVV_R2b_PASS`, the switch-off smoke gate,
+and the scalar `mk_br2.py`) unchanged.
