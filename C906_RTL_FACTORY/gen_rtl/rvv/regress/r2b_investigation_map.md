@@ -273,9 +273,14 @@ Status after Step 2cb (the lost pair is a wrong branch target, and it needs a ve
   `iu_ifu_tar_pc_vld = 0`, `pcgen_pred_flush_vld = 0`).  The fetch pointer then moves on
   to 0xf4 and the instruction at 0xf0 is never delivered.  So the target arithmetic was
   never the fault, which is exactly why all three target-side patches did nothing.
-* What is left is the ordering between that predictor redirect and the flush the IDU/RTU
-  sends one cycle later (`rtu_yy_xx_flush`): the fetch in flight is dropped and the
-  refetch resumes from target+4 (or +8 with two instructions in flight) instead of the
-  target.  Next probe: `ipack_pcgen_reissue`, `icache_pcgen_*` and the IB write/valid
-  around the flush; the repair site is the flush/redirect ordering.
+* `+RVV_DBG87` names the mechanism: the predictor redirects the fetch to the correct
+  target at cycle n=721 (and the wrong-path `jal` parcels are still entering the I-Buf),
+  the IDU's own redirect arrives only at n=725 and *that* is what cancels the I-Buf
+  (`pcgen_ibuf_chgflw_vld = rtu_ifu_chgflw_vld || iu_ifu_tar_pc_vld`, the one changeflow
+  term without the predictor), delivery stops at n=726, and the pad resumes from its
+  second word.  So the cancel throws away what was fetched at the target and the refetch
+  continues past it: one instruction lost with one in flight, two with two.
+* Repair site and next probe: the refetch side of that cancel -- which parcels the I-Buf
+  holds for the target after the cancel, whether `icache_pcgen_grant` re-fetches the
+  target or continues past it, and whether the cancel has to carry the target with it.
 

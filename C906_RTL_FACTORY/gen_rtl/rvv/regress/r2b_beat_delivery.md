@@ -2718,3 +2718,39 @@ resumes from 0xf4 rather than from the target.  The same race with two instructi
 flight gives `mk_brskip.py`'s +8.  The next probe is that handshake: `ipack_pcgen_reissue`,
 `icache_pcgen_*` and the IB write/valid around the flush, and the repair site is then the
 flush/redirect ordering, not the target arithmetic.
+
+### The I-Buf is cancelled four cycles late, and the cancel does not rewind the fetch
+
+`+RVV_DBG87` prints what the I-Buf is told to create (`ibuf_create0/1/2_en` and their
+parcels), the I-Buf changeflow (`pcgen_ibuf_chgflw_vld`), the predictor/IDU redirect, and
+the delivery to the decoder, on `mk_drift.py` across the branch at 0xe8:
+
+```
+n=721 c0=1/006f c1=1/0000 iiv=1 ibc=0 fl=0 ivld=1     <- the wrong-path `jal` parcels enter
+n=725 c0=0 ...          iiv=0 ibc=1 fl=0 ivld=1     <- the I-Buf is cancelled, 4 cycles late
+n=726 ...                                ivld=0     <- delivery stops
+n=738 c0=0/8e93 ...      iiv=1 ibc=0 fl=0 ivld=1     <- the landing pad flows again, from its *second* word
+```
+
+and `pcgen_ibuf_chgflw_vld = rtu_ifu_chgflw_vld || iu_ifu_tar_pc_vld`
+(`aq_ifu_pcgen.v:304`), while `pcgen_ctrl_chgflw_vld` and `pcgen_icache_chgflw_vld` on the
+lines above also include the predictor's changeflow.  So the sequence across a taken
+branch behind a vector store is:
+
+1. the predictor redirects the fetch to the correct target (DBG86: `ifpc = 0xf0`);
+2. the wrong-path parcels are still being written into the I-Buf for a few cycles;
+3. the IDU's own redirect (`iu_ifu_tar_pc_vld`) finally arrives, and *that* is what
+   cancels the I-Buf -- the predictor's redirect alone does not;
+4. the cancel throws away what had been fetched at the target, and the refetch resumes
+   from the fetch pointer, which has already advanced past it.
+
+One instruction is lost with one in flight (`mk_drift.py`, +4) and two with two
+(`mk_brskip.py`, +8) -- which is the "k*4" measured in Step 2cb, now with a cause that is
+an ordering problem rather than an arithmetic one.  Nothing in the target path is wrong,
+which is why all three target-side patches changed nothing.
+
+The next probe (and the repair site) is the refetch side of step 4: which parcels the
+I-Buf holds for 0xf0..0xf7 after the cancel, whether `icache_pcgen_grant` re-fetches 0xf0
+or continues at 0xf4, and whether the cancel should carry the target with it (the
+`pcgen_ibuf_chgflw_vld` expression is the first place to look, since it is the only
+changeflow term that does not include `pred_pcgen_chgflw_vld`).

@@ -1412,6 +1412,35 @@ always @(posedge clk) begin
 end
 
 
+// I-Buf creation next to the flush, across the taken branch.  +RVV_DBG87
+reg        dbg87_armed;
+reg [15:0] dbg87_n;
+initial begin
+  dbg87_armed = 1'b0;
+  dbg87_n     = 16'd0;
+end
+always @(posedge clk) begin
+  if (`VCORE.rtu_hpcp_retire_pc[15:0] >= 16'h0050)
+    dbg87_armed <= 1'b1;
+  if ($test$plusargs("RVV_DBG87") && dbg87_armed && dbg87_n != 16'd1200) begin
+    dbg87_n = dbg87_n + 16'd1;
+    $display("%0t PB n=%0d c0=%b/%h c1=%b/%h c2=%b/%h iiv=%b ibc=%b fl=%b ifc=%b ivld=%b",
+      $time, dbg87_n,
+      `VCORE.x_aq_ifu_top.x_aq_ifu_ibuf.ibuf_create0_en,
+      `VCORE.x_aq_ifu_top.x_aq_ifu_ibuf.ibuf_create0_inst,
+      `VCORE.x_aq_ifu_top.x_aq_ifu_ibuf.ibuf_create1_en,
+      `VCORE.x_aq_ifu_top.x_aq_ifu_ibuf.ibuf_create1_inst,
+      `VCORE.x_aq_ifu_top.x_aq_ifu_ibuf.ibuf_create2_en,
+      `VCORE.x_aq_ifu_top.x_aq_ifu_ibuf.ibuf_create2_inst,
+      `VCORE.x_aq_ifu_top.x_aq_ifu_ipack.ipack_ibuf_inst_vld,
+      `VCORE.x_aq_ifu_top.x_aq_ifu_pcgen.pcgen_ibuf_chgflw_vld,
+      `VCORE.rtu_yy_xx_flush,
+      `VCORE.ifu_iu_chgflw_vld,
+      `VCORE.ifu_idu_id_inst_vld);
+  end
+end
+
+
 // Opt-in with +RVV_DBG.
 wire [18:0] dbg_v = {
   `SOC_TOP.x_axi_slave128.cur_state,
