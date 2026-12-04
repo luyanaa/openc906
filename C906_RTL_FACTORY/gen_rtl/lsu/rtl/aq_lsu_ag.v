@@ -1736,7 +1736,24 @@ end
 // held to a beat only while the bridge owns it.  Both come from the core now
 // (vlsu_owns_ex1 = rvv_mem_via_lsu && EX1 holds a vector access), so a scalar float
 // load or store is never gated by the beat handshake.
-wire vector_beat_only = vec_acc_vld || vlsu_vs_start || vlsu_owns_ex1;
+// vec_acc_vld clears one cycle late: its clear arm needs `ag_inst_vld &&
+// !(ag_func[11]|ag_func[10])`, which is true in the same cycle the scalar
+// instruction is presented.  With the stale flag still set the presentation is
+// gated by `(!vector_beat_only || vlsu_beat_req)` in ag_dc_inst_vld_dp
+// (:1925-1930), while ag_dc_inst_vld (:1886) uses another gate and stays up, so
+// the access is valid for one cycle, is never created, and completes anyway.
+// Measured (Step 2bw): pad=0x2000, ag_pipe_dp_sel=1, vec_acc_vld=1,
+// vlsu_beat_req=0, ag_dc_create_vld=0 -- the first scalar load after a vector
+// store retired with the cache never asked to run it.
+//
+// A scalar instruction in the slot is proof the pipe holds no vector access, so
+// the sticky flag must not gate it.  The buffer-entry test keeps a replayed beat
+// out of this: with the walk's entry still valid the address comes from the
+// buffer (:1074), and presenting it as the scalar's access would mix two
+// accesses' address and function bits.
+wire vec_acc_scalar_now = ag_inst_vld && !vlsu_owns_ex1 && !ag_req_buffer_vld;
+wire vector_beat_only   = vec_acc_vld && !vec_acc_scalar_now
+                          || vlsu_vs_start || vlsu_owns_ex1;
 assign vsplit_mmu_req_mask = 1'b0;
 assign vsplit_part_fwd     = 1'b0;
 assign vector_nop = 1'b0;

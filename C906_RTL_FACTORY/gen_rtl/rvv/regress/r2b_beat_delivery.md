@@ -1905,3 +1905,135 @@ the IDU's `idu_lsu_ex1_dp_sel`.  A cycle-by-cycle probe on that window -- `idu_l
 `ag_dc_create_vld`, `ag_pipe_addr` -- is the next measurement, and it is one build and one run.  A
 missing `dp_sel` for a scalar load that the RVV claim has just released is the shape the sequencer's
 `pend_*`/`ag_idle` protocol was built around, so that is where to look first.
+
+## Step 2bw: the first scalar access after a vector access was swallowed, and that was the hang
+
+Step 2bv ended on one question: why the IDU presents the scalar `lw` and the data cache is never
+asked to accept it.  A cycle-level probe answers it, and the answer is a defect in this fork's own
+vector-ownership gate.
+
+### The cycle
+
+`DBG75` (`P5`) arms once and prints every cycle from then on, so the handshake is visible beat by
+beat instead of on change:
+
+```
+16495000 P5 sel=0 dp=0 gck=1 | psel=1 pdp=1 piv=1 addr=2000 | dcinst=0 create=0 | st=1 bjug=0 ...
+16635000 P5 sel=0 dp=0 gck=1 | psel=1 pdp=1 piv=1 addr=2000 | dcinst=0 create=1 | st=0 bjug=0 ...   <- beat 0 created
+16645000 P5 sel=0 dp=0 gck=1 | psel=1 pdp=1 piv=1 addr=2000 | dcinst=1 create=0 | st=1 bjug=0 ...
+16715000 P5 sel=0 dp=0 gck=1 | psel=1 pdp=1 piv=1 addr=2008 | dcinst=0 create=1 | st=0 bjug=0 ...   <- beat 1 created
+16755000 P5 sel=0 dp=0 gck=1 | psel=1 pdp=1 piv=1 addr=2008 | dcinst=0 create=0 | st=0 bjug=0 ...
+16765000 P5 sel=0 dp=0 gck=1 | psel=1 pdp=1 piv=1 addr=2008 | dcinst=0 create=0 | st=0 bjug=0 lsug=1
+16775000 P5 sel=1 dp=1 gck=1 | psel=1 pdp=1 piv=1 addr=2000 | dcinst=0 create=0 | st=0 bjug=0 ...   <- lw t3,0(a1) ISSUES
+16785000 P5 sel=0 dp=0 gck=0 | psel=0 pdp=0 piv=0 addr=0000 | dcinst=1 create=0 | st=1 bjug=0 ...   <- AG empty
+16805000 P5 sel=0 dp=0 gck=1 | psel=1 pdp=0 piv=0 addr=2004 | dcinst=0 create=0 | st=1 bjug=1 ...   <- stuck for the rest of the run
+```
+
+Read line by line:
+
+* the vector store's two beats are created normally (`create=1` with `addr=2000` and `addr=2008`);
+* the scalar `lw t3, 0(a1)` is issued by the IDU -- `sel=1 dp=1 gck=1`, address `0x2000`, `pdp=1` --
+  and **the cache is still not asked to create an access** (`create=0`);
+* one cycle later the AG is empty, and from `0x2004` on, the pipe shows the *next* `lw` with
+  `sel=dp=0` and `bjug=1`: the IDU is holding it, not the LSU.
+
+`addr=2004` is the IDU's EX1 datapath address (`ag_pipe_addr` follows `ag_addr`), which is also the
+`lw t3, 4(a1)` at `0x54` of Step 2bv's instruction map -- the second scalar load, waiting behind the
+first one's missing data.
+
+### Why the access is never created
+
+Two different gates decide "this presentation is an access":
+
+```verilog
+assign ag_dc_inst_vld    = ag_pipe_inst_vld && !ag_self_stall && !vsplit_no_inst && !ag_dc_pipe_mask
+                           && (!(vsplit_busy || vec_rb) || vlsu_beat_req);      // :1886
+assign ag_dc_inst_vld_dp = ag_pipe_dp_sel && !vsplit_no_inst
+                           && (!vector_beat_only || vlsu_beat_req);              // :1925
+wire   vector_beat_only  = vec_acc_vld || vlsu_vs_start || vlsu_owns_ex1;       // :1740
+```
+
+`ag_dc_inst_vld_dp` is the one the cache uses as `ag_dc_create_vld`.  In the cycle above it is 0 while
+`ag_pipe_dp_sel = 1`, so `vector_beat_only` must be 1, and the only term that can be is the sticky
+`vec_acc_vld`: `vlsu_vs_start` is a one-cycle pulse long gone and `vlsu_owns_ex1` is the core's
+"EX1 holds a *vector* access", false for a scalar load.
+
+`vec_acc_vld` clears in the same cycle it should:
+
+```verilog
+else if (rtu_yy_xx_flush
+         || (vsplit_done && !vsplit_busy && !ag_req_buffer_vld)
+         || (ag_inst_vld && !(ag_func[11] | ag_func[10])))     // <- a scalar is in the slot
+    vec_acc_vld <= 1'b0;
+```
+
+but a register updates at the end of the cycle, so the flag is **still 1 in the very cycle the scalar
+instruction is presented**.  The pair of gates then produces the worst combination: the cache is told
+the access is valid (`ag_dc_inst_vld` uses `vsplit_busy || vec_rb`, both 0) while it is never created,
+and the AG's own completion path (`ag_pipe_cmplt_req`, `!ag_stall` only) fires as well.  The load
+retires without ever being executed, `t3` gets no value from it, and the `bne t3, t4` behind it parks
+an entry in the branch unit -- which is exactly the `iu_idu_bju_global_full` that Step 2bu measured as
+the IDU's stall.
+
+### The change (patch: `rvv/regress/patches/r2b_scalar_after_vector.patch`)
+
+```verilog
+wire vec_acc_scalar_now = ag_inst_vld && !vlsu_owns_ex1 && !ag_req_buffer_vld;
+wire vector_beat_only   = vec_acc_vld && !vec_acc_scalar_now
+                          || vlsu_vs_start || vlsu_owns_ex1;
+```
+
+The gate has two jobs, and only one of them needs the sticky flag: holding a *replayed* beat to
+`vlsu_beat_req` (a cycle with `ag_inst_vld = 0` and the walk's buffer entry re-running), and letting
+a vector instruction's own presentation through.  A scalar instruction in the slot is proof the pipe
+holds no vector access, so the sticky flag must not gate it.  `!ag_req_buffer_vld` is what keeps that
+from over-reaching: while the walk's entry is still valid the presented address comes from the buffer
+(`ag_pipe_addr_offset = ag_req_buffer_vld_rep2 ? ag_req_buffer_src1_data : ...`, `:1074`), and
+creating that cycle as the scalar's access would mix the buffer's address with the instruction's
+function bits.  In the measured cycle the entry was already gone (`rbv=0`), and the sequencer's
+`rvv_lsu_seq_busy | _pend` term in `lsu_idu_full` is what keeps a scalar instruction from being
+dispatched while a walk is still running.
+
+At switch 0 `vec_acc_vld` can never be set (`vlsu_vs_start` and `vlsu_owns_ex1` are both 0), so
+`vector_beat_only` is 0 for every scalar access exactly as before -- this is not a behaviour change
+for the scalar core.
+
+### What it buys: the tree's own R2b passes with the switch on
+
+```
+before (Step 2bv):  R2B dst 2000: 12 23 34 45 | R2B dst 2010: 00 00 00 00
+                    R2B sig 3000: 0000 ...       200 us, RVV_R2B_FAIL
+after:              R2B dst 2000: 12 23 34 45 | R2B dst 2010: 00 00 00 00   (untouched by the program)
+                    R2B sig 3000: 5a5a ...       RVV_R2b_PASS
+```
+
+`sig 3000 = 5a5a` is written only after all four `lw`/`bne` pairs pass, so the scalar side now reads
+back what the vector store wrote: the first scalar load after a vector access runs.
+
+The acceptance program from Step 2bs is unchanged by this and still passes:
+
+```
+~/rvv_tmp/r2/inst.pat   RVV_R2b_PASS   dst 2000 = 12 23 34 45   dst 2010 = 56 67 78 89
+                                       sig 3000 = 5a5a
+```
+
+and the switch-0 gate is `RVV_R2_PASS` + `RVV_R3_PASS` with `run_unit.sh` unchanged
+(`/tmp/smoke_g8`, `/tmp/unit_g9`).
+
+### What this does and does not close
+
+It closes the tree's own R2b confusion: with the switch on, a program that mixes scalar and vector
+memory operations on one address space now runs to its own pass signature.  It does **not** close the
+audit that this investigation owes:
+
+* the trap path -- the sequencer's `trap`/`vl_upval` are still not in the architectural exception
+  path;
+* the store's three completion events -- the vector store still retires while its beats are being
+  created (`vse32.v` retired at 16.595 us, its beats created at 16.635 and 16.715 us), which is only
+  safe while the store buffer holds the data;
+* `stb_xx_idle` stays 0 after the last entry drains (Step 2bv), so `ag_xx_no_op`/`lsu_cp0_fence_ack`
+  are still not an exact in-flight count;
+* the cross-RF-beat alignment buffer for `vstart`/base combinations with different memory and RF beat
+  boundaries;
+* the scalar FP regression proof (`FLD/FSD/FLW/FSW` at switch 0 and 1), given the ownership gate is
+  written as `ag_func[11] | ag_func[10]` and bit 10 is also `FFLS`.

@@ -119,3 +119,21 @@ AG/DC handoff (probe `dc_inst_vld`/`dc_xx_idle` + retire PC); (2) the store's th
 because the STB entry that blocks that load is a store that was taken but never finished; (3) the
 trap path; (4) `ag_xx_no_op` as an exact in-flight count for FENCE; (5) the cross-RF-beat alignment
 buffer; (6) the scalar FP regression proof.
+
+Status after Step 2bw (`r2b_beat_delivery.md`, same step number):
+
+* The hang with the switch on was the `vec_acc_vld` term of `vector_beat_only`
+  (`aq_lsu_ag.v:1740`) still being set in the cycle the IDU presents the *first scalar*
+  access after a vector one.  `ag_dc_inst_vld_dp` was gated away while `ag_dc_inst_vld`
+  (another gate) stayed up, so the access looked valid, was never created, and completed
+  without the cache running it.  Fix: `vec_acc_scalar_now = ag_inst_vld && !vlsu_owns_ex1
+  && !ag_req_buffer_vld` un-gates it (`patches/r2b_scalar_after_vector.patch`).
+* With the switch on, the tree's own `RVV_R2b` now passes (`sig 3000 = 5a5a`, all four
+  `lw`/`bne` pairs) and the acceptance program still passes (`dst 2010 = 56 67 78 89`).
+* Switch 0: `RVV_R2_PASS` + `RVV_R3_PASS` (/tmp/smoke_g8), `run_unit.sh` 71 passed,
+  0 failed (/tmp/unit_g9).
+
+Still open, in order: (1) the trap path; (2) the store's `DATA_TAKEN/ACCEPTED/DRAINED` split --
+the vector store still retires before its beats are created; (3) `stb_xx_idle` stuck after the
+last entry drains, so `lsu_cp0_fence_ack` is not an exact in-flight count; (4) the cross-RF-beat
+alignment buffer; (5) the scalar FP regression proof.

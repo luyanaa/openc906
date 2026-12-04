@@ -1146,6 +1146,29 @@ always @(posedge clk) begin
 end
 
 
+// The IDU-to-AG handshake, cycle by cycle, from the moment the scalar read-back
+// starts to the moment the core stops.  +RVV_DBG75
+reg        dbg75_on;
+reg [7:0]  dbg75_n;
+always @(posedge clk) begin
+  if (!dbg75_on) begin
+    if ($test$plusargs("RVV_DBG75")
+        && ((`VAG.ag_pipe_addr[15:0] == 16'h2000 && `VAG.ag_pipe_inst_vld)
+            || `VCORE.iu_idu_bju_global_full)) begin
+      dbg75_on <= 1'b1;
+      dbg75_n  <= 8'd0;
+    end
+  end else if (dbg75_n != 8'hff) begin
+    dbg75_n <= dbg75_n + 8'd1;
+    $display("%0t P5 sel=%b dp=%b gck=%b | psel=%b pdp=%b piv=%b addr=%h | dcinst=%b create=%b | st=%b bjug=%b lsug=%b stbidle=%b",
+      $time, `VAG.idu_lsu_ex1_sel, `VAG.idu_lsu_ex1_dp_sel, `VAG.idu_lsu_ex1_gateclk_sel,
+      `VAG.ag_pipe_sel, `VAG.ag_pipe_dp_sel, `VAG.ag_pipe_inst_vld, `VAG.ag_pipe_addr[15:0],
+      `VDC.dc_inst_vld, `VDC.ag_dc_create_vld, `VAG.ag_stall,
+      `VCORE.iu_idu_bju_global_full, `VCORE.lsu_idu_global_full, `VSTB.stb_xx_idle);
+  end
+end
+
+
 // Opt-in with +RVV_DBG.
 wire [18:0] dbg_v = {
   `SOC_TOP.x_axi_slave128.cur_state,
