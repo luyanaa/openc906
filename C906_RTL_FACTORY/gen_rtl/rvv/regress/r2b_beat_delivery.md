@@ -2609,3 +2609,39 @@ existing "the branch's own PC" notion) instead of the live counter.  Verificatio
 the drift program itself: `0x3004` must read `0x0010` for every variant, with the
 three regression controls (vl=4 acceptance `RVV_R2b_PASS`, the switch-off smoke gate,
 and the scalar `mk_br2.py`) unchanged.
+
+### The first fix candidate does nothing, and it says where the redirect really comes from
+
+The obvious change -- latch `bju_next_pc` while the branch is the EX1 instruction and
+redirect to that instead of to the live adder result -- was built and run, and changed
+nothing:
+
+| program | before | with the latch |
+| ------- | ------ | -------------- |
+| `mk_drift.py` (load + store) | 0x000f | 0x000f |
+| `mk_brskip.py` marker | 0bad | 0bad |
+| `mk_drift_novec.py` | 0x0010 | 0x0010 |
+| `mk_drift_load.py` | 0x0010 | 0x0010 |
+| `mk_br2.py` (scalar) | 0x0056 | 0x0056 |
+| vl=4 acceptance | `RVV_R2b_PASS` | `RVV_R2b_PASS` |
+
+So it was reverted: an unproven change does not stay in the tree.  What the run says is
+worth more than the patch would have been.  Going back to the `+RVV_DBG82` cycle that
+actually redirects,
+
+```
+19295000 P6 n=250 ret=0070 fl=0 chgv=0 chgp=0084 tarv=1 tar=0084 ifc=0 ifp=0084
+19315000 P6 n=252 ret=0074 fl=1 chgv=0 chgp=0078 ...
+```
+
+`rtu_ifu_chgflw_pc` carries the *same* wrong value as `iu_ifu_tar_pc` (0x84 for a target
+of 0x7c) and `rtu_yy_xx_flush` pulses one cycle later.  `rtu_ifu_chgflw_pc` is
+`dp_retire_ex2_next_pc` (`aq_rtu_retire.v:1028-1037`), so the redirect that lands the
+block is the **RTU changeflow**, not the branch unit's target port -- which is why
+feeding the branch unit a latched target could not move anything.
+
+That moves the next probe to the DP's own next-PC: `dp_retire_ex2_next_pc`,
+`dp_retire_ex2_cur_pc`, and the branch immediate / `inst_split` inputs it uses, on the
+cycle `rtu_ifu_chgflw_vld` is high.  The wrong amount (+8 in `mk_brskip.py`, +4 in
+`mk_drift.py`) is again consistent with "the PC the DP adds to is already past the
+branch", but that has to be shown on those signals rather than assumed.

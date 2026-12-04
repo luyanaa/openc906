@@ -259,8 +259,13 @@ Status after Step 2cb (the lost pair is a wrong branch target, and it needs a ve
 * Cause: `bju_ag_cur_pc = bju_pcgen_pc` (live) when the redirect pulse comes out, one or
   two cycles after the branch completed, so the adder's base has already moved on.  A
   vector store stretches EX1, which is what widens that window.
-* Fix direction: base the redirect on the branch's own PC (latch the target in the cycle
-  the branch resolves, or use `bju_bht_cur_pc`/`rtu_iu_ex2_cur_pc`), verified by the
-  landing pad reading 0x0010 in every variant plus the vl=4 acceptance program, the
-  switch-off gate and the scalar control.
+* First fix candidate (latch `bju_next_pc` in `aq_iu_bju.v` at EX1 and redirect to it)
+  changed nothing -- drift, marker and acceptance all identical -- so it was reverted, and
+  the run localises the acting path: `rtu_ifu_chgflw_pc` carries the same wrong value
+  (0x84 for a 0x7c target) and `rtu_yy_xx_flush` pulses one cycle later, so the redirect
+  is `dp_retire_ex2_next_pc` through the RTU changeflow, not the branch unit's target.
+* Fix direction: next probe is the DP's next-PC (`dp_retire_ex2_next_pc`,
+  `dp_retire_ex2_cur_pc`, its immediate and `inst_split` inputs) on the cycle
+  `rtu_ifu_chgflw_vld` is high.  An earlier note here said to latch the branch unit's
+  target; that is now known to be the wrong port.
 
