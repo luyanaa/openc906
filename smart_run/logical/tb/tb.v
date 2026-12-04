@@ -1385,6 +1385,33 @@ always @(posedge clk) begin
 end
 
 
+// The IFU's fetch PC per cycle around the taken branch.  +RVV_DBG86
+reg        dbg86_armed;
+reg [15:0] dbg86_n;
+initial begin
+  dbg86_armed = 1'b0;
+  dbg86_n     = 16'd0;
+end
+always @(posedge clk) begin
+  if (`VCORE.rtu_hpcp_retire_pc[15:0] >= 16'h0050)
+    dbg86_armed <= 1'b1;
+  if ($test$plusargs("RVV_DBG86") && dbg86_armed && dbg86_n != 16'd1200) begin
+    dbg86_n = dbg86_n + 16'd1;
+    $display("%0t PA n=%0d ifpc=%h fpc=%h dcv=%b bcv=%b pfl=%b tarv=%b prdv=%b tpc=%h ret=%h",
+      $time, dbg86_n,
+      `VCORE.x_aq_ifu_top.x_aq_ifu_pcgen.pcgen_ifpc[15:0],
+      `VCORE.x_aq_ifu_top.x_aq_ifu_pcgen.pcgen_fetch_pc[15:0],
+      `VCORE.x_aq_ifu_top.x_aq_ifu_pcgen.pcgen_delay_chgflw_vld,
+      `VCORE.x_aq_ifu_top.x_aq_ifu_pcgen.pcgen_br_chgflw_vld,
+      `VCORE.x_aq_ifu_top.x_aq_ifu_pcgen.pcgen_pred_flush_vld,
+      `VCORE.iu_ifu_tar_pc_vld,
+      `VCORE.x_aq_ifu_top.x_aq_ifu_pcgen.pred_pcgen_chgflw_vld,
+      `VCORE.iu_ifu_tar_pc[15:0],
+      `VCORE.rtu_hpcp_retire_pc[15:0]);
+  end
+end
+
+
 // Opt-in with +RVV_DBG.
 wire [18:0] dbg_v = {
   `SOC_TOP.x_axi_slave128.cur_state,

@@ -2685,3 +2685,36 @@ Two candidate explanations remain, and they are separable by one probe each:
   `bju_not_pred_pc_flop` -- which neither candidate touched.  `mk_brskip.py`'s branch
   compares against a loaded register, so it is that case; `mk_drift.py`'s
   `beq x0,x0` is not.
+
+### The fetch does start at the right address -- and that is why three target fixes did nothing
+
+`+RVV_DBG86` watches the IFU's own fetch PC (`pcgen_ifpc`) with the three ways it can be
+moved: the delayed changeflow (`dcv`), the branch changeflow (`bcv`) and the predictor
+(`prdv`).  On `mk_drift.py` around the branch at 0xe8 (target 0xf0):
+
+```
+n=721 ifpc=00f0 dcv=1 bcv=1 pfl=0 tarv=0 prdv=1 tpc=00e8 ret=00e0
+n=722 ifpc=00ec dcv=0 bcv=0 pfl=0 tarv=0 prdv=0 tpc=00ec ret=00e4
+n=723 ifpc=00f0 dcv=0 bcv=0 pfl=0 tarv=0 prdv=0 tpc=00ec ret=00e8
+n=726 ifpc=00f4 dcv=0 bcv=0 pfl=0 tarv=0 prdv=0 tpc=00f6 ret=00ec
+n=731 ifpc=00f8 ...                                             ret=00ec
+```
+
+The fetch PC reaches **0xf0, the correct target**, and it is the *predictor* that put it
+there (`prdv=1`, `tarv=0`).  So the branch target was never the problem: the address is
+right, the fetch happens, and the instruction is then lost between the fetch and the
+decoder -- the fetch pointer simply moves on to 0xf4, one instruction later, and
+`pcgen_pred_flush_vld` is zero throughout.
+
+That accounts for all three negative results at once: patching `iu_ifu_tar_pc`, whether
+by latching at every EX1 cycle or by freezing the first capture, cannot matter because
+the redirect that moves the fetch here is `pred_pcgen_chgflw_*`, and when `iu_ifu_tar_pc_vld`
+does assert the value it carries is not what the front end used.
+
+What remains is the ordering between that predictor redirect and the flush the IDU/RTU
+sends afterwards (`rtu_yy_xx_flush` pulses one cycle after the redirect, seen in DBG82):
+the fetch to 0xf0 is in flight when the flush arrives, is dropped, and the refetch
+resumes from 0xf4 rather than from the target.  The same race with two instructions in
+flight gives `mk_brskip.py`'s +8.  The next probe is that handshake: `ipack_pcgen_reissue`,
+`icache_pcgen_*` and the IB write/valid around the flush, and the repair site is then the
+flush/redirect ordering, not the target arithmetic.

@@ -267,10 +267,15 @@ Status after Step 2cb (the lost pair is a wrong branch target, and it needs a ve
   `rtu_ifu_chgflw_vld` **never asserts** in these programs, so the landing is the IFU's
   own path (`pcgen_delay_chgflw_*`), fed either by `iu_ifu_tar_pc_vld` or by the
   predictor, with `rtu_yy_xx_flush` only killing the fetched wrong-path instructions.
-* Next probes, in this order: (a) `pcgen_ifpc`, `pcgen_pred_flush_vld`,
-  `ipack_pcgen_reissue` -- to see whether the block's first two instructions were never
-  fetched or fetched and prediction-flushed; (b) the entry path, since
-  `bju_entry_vld_set = bju_depend_lsu` makes a load-dependent branch redirect with
-  `bju_not_pred_pc_flop`, a value neither candidate touched (mk_brskip's branch compares
-  a loaded register; mk_drift's `beq x0,x0` does not).
+* The decisive trace (`+RVV_DBG86`): the fetch PC *does* reach the correct target
+  (`pcgen_ifpc = 0x00f0` for a branch at 0xe8 whose target is 0xf0) and it is the
+  **predictor** that put it there (`pred_pcgen_chgflw_vld = 1`,
+  `iu_ifu_tar_pc_vld = 0`, `pcgen_pred_flush_vld = 0`).  The fetch pointer then moves on
+  to 0xf4 and the instruction at 0xf0 is never delivered.  So the target arithmetic was
+  never the fault, which is exactly why all three target-side patches did nothing.
+* What is left is the ordering between that predictor redirect and the flush the IDU/RTU
+  sends one cycle later (`rtu_yy_xx_flush`): the fetch in flight is dropped and the
+  refetch resumes from target+4 (or +8 with two instructions in flight) instead of the
+  target.  Next probe: `ipack_pcgen_reissue`, `icache_pcgen_*` and the IB write/valid
+  around the flush; the repair site is the flush/redirect ordering.
 
