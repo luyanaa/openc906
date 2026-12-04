@@ -337,3 +337,32 @@ Status after Step 2cb (the lost pair is a wrong branch target, and it needs a ve
   (`rvv_lsu_seq_trap` / `vl_upval`, `mtval`/`vstart`) -> `STORE_ACCEPTED`/`DRAINED` and mid-walk
   flush -> `sync` ordering and a usable `fence` -> cross-RF-beat unaligned alignment buffer ->
   Scalar FP load/store regression proof.
+
+### Status after Step 2cn
+
+Supersedes the branch-target reading in `Status after Step 2cj`.  Two separate bugs are in play:
+
+- **Redirect base (fixed, `8049fda`).** `bju_ag_cur_pc` took the live counter, which had already
+  advanced past the branch, so the target was PC+len.  `dr_2` 0x000f -> 0x0010; 17 other cases
+  unchanged; `r2` still `RVV_R2b_PASS`.  Evidence: 2ce.
+- **Lost block head (open).** A taken branch's target loses its first **two** instructions.
+  Minimal case `mk_brdly.py 2 1 0` -> signature word `0x000c` (bits 1 and 2 of the head
+  accumulator missing), retire stream `0x54 0x58 | 0x68 0x6c ...` for branch 0x58 -> 0x60.
+  Measured properties: needs the vector traffic before the branch (`vec=0` -> `000f`); independent
+  of the distance from the dependent load to the branch (gap 0/2/4 all `000c`); independent of the
+  redirect-base fix; and only the **first** fetch of the block after the redirect is affected
+  (`twice=1` -> `001b` = 12 + 15).  Evidence: 2cm, 2cn.
+
+So the next work is on the fetch path, not the branch unit and not the entry save: instrument
+`pcgen_ifpc`, `pcgen_ibuf_chgflw_vld`, `ipack_ibuf_inst_vld` and `ibuf_create*` across the
+redirect in `mk_brdly.py 2 1 0`, and check whether the two head instructions are fetched and then
+dropped, or never fetched.  `brent5`'s clean single entry (2cl) is the one observation that does
+not fit and should be accounted for by the same probe.
+
+The `brskip` narrative in 2ch/2ci stands as measurement but is no longer the leading explanation:
+`npf=0084` is only consulted when `bju_entry_vld`, and `bdly2/3/4` produce the same two-instruction
+loss with no entry set.
+
+Open after that, in order: `vsetvli rd!=x0` hang -> trap path (`rvv_lsu_seq_trap` / `vl_upval`,
+`mtval`/`vstart`) -> `STORE_ACCEPTED`/`DRAINED` and mid-walk flush -> `sync` ordering and a usable
+`fence` -> cross-RF-beat unaligned alignment buffer -> Scalar FP load/store regression proof.
