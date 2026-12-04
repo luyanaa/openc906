@@ -212,3 +212,23 @@ run at switch 0 overwrites the switch-on binary.  Copying that path to a case di
 run silently gives you the wrong configuration -- measured during Step 2bx: the vl=8 program reported
 `dst 2000 = 00 00 00 00` and looked like a second, unrelated defect.  Keep the switch-on binary
 somewhere else (`~/rvv_tmp/vtb_on/Vtb`) and copy from there.
+
+Status after Step 2bz (a taken branch loses the first two instructions of its target block):
+
+* A marker store at the top of the fail block never lands while the rest of the block runs, so the
+  target's first two instructions have no effect; a nop between the ALU result and its store
+  (`mk_fence_gap.py`) changes nothing, so it is not a forwarding window.  Whether the machine starts
+  at the third instruction or executes the first two and then flushes them is not yet separated.
+* My own `DBG78` reading is withdrawn: `rtu_ifu_chgflw_pc` is `dp_retire_ex2_next_pc` (pc + 4) for an
+  ordinary redirect (`aq_rtu_retire.v:1028-1037`), not the branch target.  A taken branch's target
+  comes from the branch unit; the next probe is `iu_ifu_chgflw_pc` plus the flush handshake.
+* **Pre-existing, not a regression**: the same program on a switch-off build (vector unit back on
+  `x_rvv_mem`) also enters the block off its first instruction and never writes its signature
+  (`dst 2000 = 00 00 00 00`, `sig = 0000`).  So a taken branch entered while a vector memory operation
+  is in flight loses two instructions of its target in both configurations.
+* Next: `iu_ifu_chgflw_pc` and the flush/redirect handshake at the cycle the branch resolves, on the
+  switch-off build first.
+
+Still open, in order: (1) this lost instruction pair after a taken branch; (2) the trap path;
+(3) store ACCEPTED/DRAINED and the mid-walk flush; (4) `sync` ordering and a functioning `fence`;
+(5) the cross-RF-beat alignment buffer; (6) the scalar FP regression proof.

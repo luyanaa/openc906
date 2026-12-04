@@ -2279,3 +2279,78 @@ create, plus the IU's writeback valid/register for those two instructions.  That
 step; this one's conclusion is only that the anomaly is real, reproducible, and requires the vector
 store -- and that the two readings which would have explained it away (spurious address-0 accesses,
 RVV owning EX1) are both wrong.
+
+
+## Step 2bz: a taken branch loses the first two instructions of its target, and it is not the shared-LSU path
+
+Step 2by ended with two candidate explanations for the vl=8 program's signature: the two ALU
+instructions of the fail block either never issue, or their writebacks are lost.  A marker store
+decides the first question, and a control decides whether the shared-LSU work is involved.
+
+### A marker at the top of the block never lands
+
+`programs/mk_fence_mark.py` puts a marker at the top of the fail block:
+
+```
+fail (0xdc):  addi t4, x0, -0x56      # 0xffff_ffaa
+              sw   t4, 4(a2)          # marker -> 0x3004
+              lui  t4, 0x1
+              addi t4, t4, -0x453     # 0x0bad
+              sw   t4, 0(a2)          # signature
+```
+
+```
+R2B sig 3000: 0bad 0000 0000 0000        <- the signature store ran, with the fail value
+                                          bytes 4..7 are zero: the marker store never landed
+```
+
+So the block's third instruction onwards runs and its first two effects are absent.  A nop between the
+ALU result and its store (`mk_fence_gap.py`) changes nothing, so it is not a forwarding window.
+
+Two readings fit that evidence and this step does **not** separate them: the machine starts executing
+at the block's third instruction, or it executes the first two and then discards them (a flush that
+takes the instructions it was flushing for with it).  Both are "two instructions of the program are
+silently lost", and both are visible only because the marker store left no trace.
+
+### My own probe reading was wrong, again
+
+`DBG78` printed `rtu_ifu_chgflw_pc`, which I read as the branch target.  It is not:
+
+```verilog
+// aq_rtu_retire.v:1028-1037
+  if (retire_exit_debug)        retire_chgflw_pc = dtu_rtu_dpc;
+  else if (retire_trap_chgflw_vld) retire_chgflw_pc = cp0_rtu_trap_pc;
+  else                          retire_chgflw_pc = dp_retire_ex2_next_pc;   // pc + 4
+```
+
+The values it prints (`0x0a4`, `0x0a8`, `0x0ac`, then `0x0e4`) are `pc + 4` of whatever is retiring,
+so the "the target is 0x0e4, eight bytes too high" conclusion this step first drew is **withdrawn**.
+The branch target for a taken branch is produced by the branch unit, not here, and the next probe has
+to watch that (`iu_ifu_chgflw_pc`) together with the flush handshake.
+
+### It is not the shared-LSU path
+
+The same program against a **switch-off** build (the vector unit back on `x_rvv_mem`, so the vector
+store's data goes somewhere else entirely) still loses its way: `dst 2000 = 00 00 00 00` and
+`sig 3000 = 0000 ...`, with the redirect value `0x00d8` where the branch's next PC would be `0x00d8`
+for a branch at `0x00d4` -- i.e. the block is entered off its first instruction here too, and the
+signature is never written at all.
+
+So this is **pre-existing**: a taken branch whose target block is entered while a vector memory
+operation is in flight loses the first two instructions of that block, in the vector unit's own
+memory configuration as well as in the shared-LSU one.  It is not a regression of Steps 2bq..2bw, and
+it is older than all of them.
+
+### Why this matters more than the signature it was found through
+
+* Any program with a vector memory instruction followed by a taken branch can silently skip two
+  instructions of its target.  The RVV smoke programs pass because their branches are in the
+  prologue before the vector instructions, and because a skipped instruction there would usually be a
+  comparison that then passes by accident.
+* It is the same class of defect as Step 2bw's swallowed scalar access (an architecturally required
+  instruction not executing) and it must be closed before the trap path or any ordering work is
+  trusted: a trap return is itself a changeflow.
+
+Next: `iu_ifu_chgflw_pc` (the branch unit's own target) and the flush/redirect handshake at the cycle
+the branch resolves, on this program, with the switch off first -- the configuration in which the
+defect is oldest and least entangled with the vector work.

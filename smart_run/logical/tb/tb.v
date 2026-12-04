@@ -1197,6 +1197,48 @@ always @(posedge clk) begin
 end
 
 
+// The fail block, instruction by instruction.  +RVV_DBG77
+reg        dbg77_on;
+reg [15:0] dbg77_cnt;
+wire [46:0] dbg77_sig = {`VCORE.idu_iu_ex1_alu_sel, `VCORE.idu_lsu_ex1_sel,
+                         `VCORE.rtu_hpcp_retire_pc[11:0],
+                         `VAG.ag_pipe_addr[15:0], `VDC.ag_dc_create_vld,
+                         `VDC.ag_dc_st_data[7:0], `VAG.ag_pipe_src2_data[7:0]};
+reg [46:0] dbg77_q;
+initial begin
+  dbg77_on  = 1'b0;
+  dbg77_cnt = 16'd0;
+end
+always @(posedge clk) begin
+  if (!dbg77_on && `VCORE.rtu_hpcp_retire_pc[11:0] >= 12'h0dc)
+    dbg77_on <= 1'b1;
+  dbg77_q <= dbg77_sig;
+  if ($test$plusargs("RVV_DBG77") && dbg77_on && dbg77_sig != dbg77_q
+      && dbg77_cnt != 16'hffff) begin
+    dbg77_cnt = dbg77_cnt + 16'd1;
+    $display("%0t P2 iu=%b lsu=%b pc=%h | addr=%h create=%b std=%h src2=%h",
+      $time, `VCORE.idu_iu_ex1_alu_sel, `VCORE.idu_lsu_ex1_sel,
+      `VCORE.rtu_hpcp_retire_pc[11:0], `VAG.ag_pipe_addr[15:0],
+      `VDC.ag_dc_create_vld, `VDC.ag_dc_st_data[7:0], `VAG.ag_pipe_src2_data[7:0]);
+  end
+end
+
+
+// Every changeflow target the RTU hands the IFU.  +RVV_DBG78
+wire [16:0] dbg78_sig = {`VCORE.rtu_yy_xx_flush, `VCORE.rtu_ifu_chgflw_pc[15:0]};
+reg [16:0] dbg78_q;
+reg [15:0] dbg78_cnt;
+initial dbg78_cnt = 16'd0;
+always @(posedge clk) begin
+  dbg78_q <= dbg78_sig;
+  if ($test$plusargs("RVV_DBG78") && dbg78_sig != dbg78_q && dbg78_cnt != 16'hffff) begin
+    dbg78_cnt = dbg78_cnt + 16'd1;
+    $display("%0t P1 chgflw_pc=%h flush=%b", $time,
+      `VCORE.rtu_ifu_chgflw_pc[15:0], `VCORE.rtu_yy_xx_flush);
+  end
+end
+
+
 // Opt-in with +RVV_DBG.
 wire [18:0] dbg_v = {
   `SOC_TOP.x_axi_slave128.cur_state,
