@@ -1623,6 +1623,37 @@ always @(posedge clk) begin
 end
 
 
+// Fetch side, one line per cycle across a redirect.  +RVV_DBG93
+reg        d93_on;
+reg [15:0] d93_n;
+initial begin
+  d93_on = 1'b0;
+  d93_n  = 16'd0;
+end
+always @(posedge clk) begin
+  if (`VCORE.rtu_hpcp_retire_pc[15:0] >= 16'h0044)
+    d93_on <= 1'b1;
+  if ($test$plusargs("RVV_DBG93") && d93_on && d93_n != 16'd500) begin
+    d93_n = d93_n + 16'd1;
+    $display("%0t F93 n=%0d ifp=%h fpc=%h | ichg=%b icpc=%h | ibchg=%b | pkv=%b pk=%h | pop=%b num=%d | pcg=%h ret=%h tarv=%b tar=%h",
+      $time, d93_n,
+      `VCORE.x_aq_ifu_top.x_aq_ifu_pcgen.pcgen_ifpc[15:0],
+      `VCORE.x_aq_ifu_top.x_aq_ifu_pcgen.pcgen_fetch_pc[15:0],
+      `VCORE.x_aq_ifu_top.x_aq_ifu_pcgen.pcgen_icache_chgflw_vld,
+      `VCORE.x_aq_ifu_top.x_aq_ifu_pcgen.pcgen_btb_ifpc[15:0],
+      `VCORE.x_aq_ifu_top.x_aq_ifu_pcgen.pcgen_ibuf_chgflw_vld,
+      `VCORE.x_aq_ifu_top.x_aq_ifu_ipack.ipack_ibuf_inst_vld,
+      `VCORE.x_aq_ifu_top.x_aq_ifu_ipack.ipack_ibuf_inst[47:0],
+      `VCORE.x_aq_ifu_top.x_aq_ifu_ibuf.ibuf_top_pop_entry_vld,
+      `VCORE.x_aq_ifu_top.x_aq_ifu_ibuf.ibuf_top_vld_num,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_pcgen_pc[15:0],
+      `VCORE.rtu_hpcp_retire_pc[15:0],
+      `VCORE.iu_ifu_tar_pc_vld,
+      `VCORE.iu_ifu_tar_pc[15:0]);
+  end
+end
+
+
 // Opt-in with +RVV_DBG.
 wire [18:0] dbg_v = {
   `SOC_TOP.x_axi_slave128.cur_state,

@@ -3257,3 +3257,52 @@ run, so "it passed" and "the head ran" are still the same statement -- meaning t
 in what precedes the branch (the loop's own earlier iteration, which primes the fetch side), not
 in the block.  That is the next thing to measure, and it is the last piece of the picture before
 the fetch path itself is instrumented.
+
+## Step 2co: the redirect target itself is two instructions late, with no entry path
+
+`+RVV_DBG93` prints the fetch side every cycle (`pcgen_ifpc`, `pcgen_fetch_pc`,
+`pcgen_ibuf_chgflw_vld`, `ipack_ibuf_inst_vld` + packet, `ibuf_top_pop_entry_vld` /
+`ibuf_top_vld_num`, beside `bju_pcgen_pc`, the retiring PC and `iu_ifu_tar_pc`), armed at retire
+0x44 so the window covers the branch and the target block.  For `bdly_v` (gap 2, vec 1):
+
+```
+n=12..15 ifp=0058 ... pop=0 num=0 pcg=005c ret=0058 tarv=0
+n=15     ifp=0058 ... pkv=1 pk=01de01de1a63      <- the bne packet
+n=16     ifp=005c ichg=1 icpc=005c ibchg=1 ... pcg=005c ret=0058 tarv=1 tar=0070
+n=17     ifp=0070 ichg=1 icpc=0070 ...           <- fetch resumes at 0x70
+```
+
+The layout for this build is `FAIL = 0x068` (from the generator), and the packet at `n=15` is
+`0x01de1a63` = `bne t3,t4,+0x14`, so the branch is at `0x054` and its correct target is
+`0x068`.  The redirect carries `iu_ifu_tar_pc = 0x070`, i.e. `0x068 + 8`: the adder's base was
+`0x05c`, two instructions past the branch, not `0x054`.
+
+That closes the question 2cn left open, with three independent measurements now agreeing:
+
+| measurement | says |
+| --- | --- |
+| head-accumulator signature | `0x000c` -- the block's first two instructions did not run |
+| retired PCs (`+RVV_DBG81`) | `... 0x54 0x58 | 0x68 0x6c ...` (gap-0 build: `0x58` then `0x68`) |
+| `iu_ifu_tar_pc` (`+RVV_DBG93`) | `0x070` where the block starts at `0x068` |
+
+and it also explains the two things 2cm/2cn recorded as constraints:
+
+- the fetch is not at fault and nothing is "fetched and dropped": the IFU fetches exactly what it
+  is told, from `0x070`;
+- `vec=0` shows no loss because there the skew is absent or smaller, and `twice` re-enters through
+  a backward branch whose target is computed from a quiet counter.
+
+Most importantly, this is **not** the entry path (`epop=0`, `evld=0`), so 2ch/2ci's entry-save
+reading is now fully superseded: the defect is the same live-counter base as 2ce, but with the
+counter **two** instructions ahead rather than one, which is exactly why the one-deep
+`bju_pcgen_pc_q` fix left `bdly_v`, `bdly2/3/4` and `brskip` unchanged and fixed only `dr_2`.
+
+So 2ci option (b) is the right shape after all: stop `bju_pcgen_pc` advancing past an instruction
+the BJU has not finished with, instead of compensating at each sampling point with a fixed depth.
+`bdly_v` is the case to falsify it against -- it must read `0x000f` -- alongside `dr_2` at
+`0x0010`, the 17 unchanged cases and `r2` `RVV_R2b_PASS`.
+
+Tooling note for the next session: on this mount an edit does not reliably bump the mtime that
+verilator compares, so `b.sh` silently no-ops after a `tb.v` change.  `touch smart_run/logical/tb/tb.v`
+before building, and check `strings obj_dir/Vtb | grep <new probe name>` to confirm the probe is
+really in the binary.
