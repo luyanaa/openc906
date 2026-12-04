@@ -3228,3 +3228,32 @@ does **not** skip -- it terminates its loop, which requires the head to run.  It
 head that is also the target of a backward branch, while `bdly`'s is straight-line code, so the
 difference is probably I-Buf reuse of the block.  That contrast is the cheapest next probe: it
 separates "fetch drops the head after a redirect" from "the I-Buf hands out the wrong entry".
+
+## Step 2cn: only the first entry into the block loses its head
+
+`mk_brdly.py` takes a third knob, `twice`, which runs the target block twice: once straight after
+the redirect, then again after the block's own decrementing backward branch.  The accumulator is
+not reset, so the signature word reports the sum of both passes:
+
+| case | gap | vec | twice | signature word 3 |
+| --- | --- | --- | --- | --- |
+| `bdly_v` | 2 | 1 | 0 | `000c` = 12 |
+| `bdly_tw` | 2 | 1 | 1 | `001b` = 27 |
+
+27 = 12 + 15.  The first pass contributes 12 (bits 1 and 2 missing, as before) and the second
+contributes the full 15, i.e. the block head ran completely when the block was re-entered through
+a taken backward branch.  So the loss is not a property of the block, its alignment or its
+contents; it belongs to the **first fetch of that block after the redirect**, and a later entry
+to the same address is fine.
+
+That narrows the mechanism to the redirect's own fetch path, which is consistent with 2cm's
+requirement that vector traffic come first: the vector store is what leaves the fetch side in the
+state where the post-redirect pair is dropped.
+
+It does not yet explain `brent5` (2cl), whose single entry through a redirect does *not* skip even
+though it has the same vec=1, ld=1, gap=2.  With the `twice` result in hand, one honest
+possibility is that a skipped head there would have left the loop counter untouched and hung the
+run, so "it passed" and "the head ran" are still the same statement -- meaning the difference is
+in what precedes the branch (the loop's own earlier iteration, which primes the fetch side), not
+in the block.  That is the next thing to measure, and it is the last piece of the picture before
+the fetch path itself is instrumented.

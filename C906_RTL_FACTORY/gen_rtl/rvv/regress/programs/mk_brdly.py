@@ -56,7 +56,7 @@ def li(p, rd, val):
     p.append(addi(rd, rd, lo))
 
 
-def program(gap, vec):
+def program(gap, vec, twice):
     p = []
     emit = p.append
     emit(addi(t0, x0, 0x200))       # VS Initial
@@ -75,14 +75,16 @@ def program(gap, vec):
         emit(vse8(8, a1))
         emit(FENCE_IORW)
     emit(addi(t2, x0, 0))           # accumulator
+    if twice:
+        emit(addi(t0, x0, 2))       # two passes through the block
     li(p, t4, 0x00000dead)          # never equal, so the branch is always taken
 
-    emit(lw(t3, a1 if vec else a0, 0))   # vector destination, or the plain source without vec
+    emit(lw(t3, a1 if vec else a0, 0))   # vector destination, or the plain source
     for _ in range(gap):
         emit(addi(t5, t5, 1))
     f1 = len(p)
     emit(0)                         # bne t3,t4 -> FAIL
-    li(p, t1, 0x0000bad0)           # not-taken path marker (0x3004 stays clean)
+    li(p, t1, 0x0000bad0)           # not-taken path marker
     emit(sw(t1, a2, 4))
     emit(jal(x0, 0))
 
@@ -94,14 +96,25 @@ def program(gap, vec):
     emit(sw(t2, a2, 4))             # 0x3004 = bitmask of head instructions that ran
     li(p, t1, 0x00005a5a)
     emit(sw(t1, a2, 0))             # 0x3000 = 0x5a5a if the block was entered
+    f3 = None
+    if twice:
+        emit(addi(t0, t0, -1))      # 2 -> 1 -> 0
+        f3 = len(p)
+        emit(0)                     # bne t0, x0 -> FAIL: taken on the first pass only
     emit(jal(x0, 0))
 
     p[f1] = bne(t3, t4, (fail - f1) * 4)
+    if twice and f3 is not None:
+        p[f3] = bne(t0, x0, (fail - f3) * 4)
     return p, fail
 
 
-words, fail = program(int(sys.argv[2]) if len(sys.argv) > 2 else 2,
-                      int(sys.argv[3]) if len(sys.argv) > 3 else 1)
+def arg(i, dflt):
+    return int(sys.argv[i]) if len(sys.argv) > i else dflt
+
+
+words, fail = program(arg(2, 2), arg(3, 1), arg(4, 0))
 out = sys.argv[1]
 io.open(out, "w").write("\n".join("".join("%02x" % b for b in w.to_bytes(4, "little")) for w in words) + "\n")
-print("wrote %s: %d words, FAIL=0x%03x gap=%s" % (out, len(words), fail * 4, sys.argv[2] if len(sys.argv) > 2 else 2))
+print("wrote %s: %d words, FAIL=0x%03x gap=%d vec=%d twice=%d"
+      % (out, len(words), fail * 4, arg(2, 2), arg(3, 1), arg(4, 0)))
