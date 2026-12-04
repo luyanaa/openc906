@@ -3176,3 +3176,55 @@ but there is no second, smaller instance to falsify a repair against, and the on
 exists is the one being repaired.  Building that instance is the next program (`brskip` itself,
 reduced step by step -- drop the vector compare, drop the vector store, keep the entry), not an
 RTL change.
+
+## Step 2cm: the skipped block head is a second bug, reproduced in a scalar program
+
+2ch/2ci read `brskip`'s loss as an entry-save base problem.  `mk_brdly.py` shows that reading was
+too narrow: the same two-instruction loss reproduces with no entry at all.
+
+The generator keeps `mk_brskip.py`'s prologue (vector traffic, then a load of the vector
+destination, then the dependent branch) but replaces the target block with an accumulator, so one
+signature word says how many of the block's head instructions ran:
+
+```
+FAIL+0x00 addi t2,t2,1     FAIL+0x04 addi t2,t2,2
+FAIL+0x08 addi t2,t2,4     FAIL+0x0c addi t2,t2,8
+FAIL+0x10 sw t2,4(a2)      -> 0x3004 = the bitmask, 15 when nothing is skipped
+FAIL+0x14 li t1,0x5a5a ; sw t1,0(a2)   -> 0x3000 = 0x5a5a if the block was entered
+```
+
+Switch-on, both binaries, `R2B sig 3000:` word 3 is the bitmask:
+
+| case | gap | vec | base `8b51f66c` | fix `14245b06` |
+| --- | --- | --- | --- | --- |
+| `bdly_nv` | 0 | 0 | `000f` | `000f` |
+| `bdly_v` | 0 | 1 | `000c` | `000c` |
+| `bdly2` | 2 | 1 | `000c` | `000c` |
+| `bdly4` | 4 | 1 | `000c` | `000c` |
+
+`0x000c` is bits 4 and 8, i.e. the first two head instructions (`+1`, `+2`) never ran.  So:
+
+- the loss needs the **vector traffic** before the branch (`vec=0` reads `000f`);
+- it does not depend on the gap between the load and the branch;
+- it is **unaffected by the 2ce fix**, so it is a separate bug from the redirect base.
+
+The retire stream agrees, from `+RVV_DBG81`, for `bdly_v` (branch at 0x58, target 0x60):
+
+```
+0024 0028 002c 0030 0034 0038 003a 003c 0040 0044 0048 004c 0050 0054 0058 | 0068 006c 0070 0074 0078 007c 0080
+```
+
+0x60 and 0x64 never retire.  Two independent measurements (accumulator bitmask and retired PCs)
+give the same two instructions.
+
+This also re-reads `brskip`: its landing at 0x084 (2ch) is two instructions past 0x07c, the same
+amount, so the entry save's late base is at most *one* of the mechanisms at work and may be
+neither -- the `npf=0084` value is only used when `bju_entry_vld`, and `bdly2/3/4` show the skip
+happens without any entry set.  The 2ci characterisation of the counter/EX1 skew stands as a
+measurement, but it is no longer the leading explanation for the lost instructions.
+
+Open discrepancy to settle before any fix: `brent5` (2cl) has the same `vec=1, ld=1, gap=2` and
+does **not** skip -- it terminates its loop, which requires the head to run.  Its block is a loop
+head that is also the target of a backward branch, while `bdly`'s is straight-line code, so the
+difference is probably I-Buf reuse of the block.  That contrast is the cheapest next probe: it
+separates "fetch drops the head after a redirect" from "the I-Buf hands out the wrong entry".
