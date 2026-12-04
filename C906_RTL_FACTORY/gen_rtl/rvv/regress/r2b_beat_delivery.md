@@ -2944,3 +2944,39 @@ Next measurement, not yet taken: print `bju_src0_flop`, `ifu_iu_ex1_pc_pred`,
 the RAS target itself is wrong or whether the correct target is being computed and then lost in
 the I-Buf (the 2ca observation that a wrong-path packet is still written into the I-Buf and
 canceled by `pcgen_ibuf_chgflw_vld`).  Do not patch the RAS before that line exists.
+
+## Step 2cg: correction -- `brskip` redirects on the entry (dependent-branch) path, not the RAS
+
+2cf attributed `mk_brskip.py`'s single redirect to `bju_ras_mispred_vld` because the live line
+showed `sel=0 cond=0 brsel=0 tarv=1`.  That was wrong: `sel`/`cond`/`brsel` are all EX1-side
+signals, and the redirect's own inputs were not in the line.  Adding them (`PC90R`) gives, in
+the redirect cycle:
+
+```
+PC90R ras src0f=0302 predpc=0000 agtar=0088 npred=0088 | jalr=0 cmpfail=0 rasvld=0 rasset=0 | epop=1 evld=1
+```
+
+`jalr=0`, `cmpfail=0`, `rasvld=0` -- the RAS is not involved.  `evld=1` and `epop=1` identify
+the redirect as `bju_bht_mispred_entry`, the saved-branch (entry) path for a branch whose
+operand comes from the LSU.  `iu_ifu_tar_pc` therefore selects `bju_not_pred_pc_flop`
+(`aq_iu_bju.v:805`), i.e. a value flopped when the branch entered the entry, not the live
+counter.  So:
+
+- The 2ce mechanism (live counter as AG base) cannot cause this one, and the entry path is
+  already immune to it by construction -- which is also why the 2ce override is disabled when
+  `bju_entry_vld`, and why `brskip` reads `0bad` both before and after that fix.
+- `agtar=npred=0x0088` was computed at entry time from the counter as it stood then, so the
+  target itself is a candidate for being correct.  The lost instruction is then not a BJU
+  target error.
+
+Next: attribute the loss on the fetch side.  The 2ca probe already showed a wrong-path `jal`
+packet still being written into the I-Buf and canceled by `pcgen_ibuf_chgflw_vld`
+(`aq_ifu_pcgen.v:304`), so the question is whether the *entry* redirect re-fetches the target
+block's first instruction or resumes from a I-Buf entry that the entry-pop branch already
+consumed.  Concretely, trace `pcgen_ifpc`, `ibuf_create*` and `ipack_ibuf_inst_vld` across the
+`epop` cycle, and check whether the first packet after the redirect carries the target PC or the
+one after it.
+
+Lesson for this branch of the investigation: `tarv`/`sel`/`cond` alone do not identify which of
+the four `iu_ifu_tar_pc` sources fired (`entry`, `ras`, `next_pc`, and the entry-pop `not_pred`
+flop).  Always print the source signals with the redirect.

@@ -1571,6 +1571,17 @@ always @(posedge clk) begin
       `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_ex1_inst_no_depd,
       `VCORE.x_aq_iu_top.x_aq_iu_bju.idu_iu_ex1_bju_dp_sel,
       `VCORE.rtu_iu_ex2_cur_pc[15:0]);
+    $display("  PC90R ras src0f=%h predpc=%h agtar=%h npred=%h | jalr=%b cmpfail=%b rasvld=%b rasset=%b | epop=%b evld=%b",
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_src0_flop[15:0],
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.ifu_iu_ex1_pc_pred[15:0],
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_ag_tar_pc[15:0],
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_not_pred_pc[15:0],
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_inst_jalr,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_pc_cmp_fail,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_ras_mispred_vld,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_ras_pc_mispred_set,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_entry_pop,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_entry_vld);
   end
 end
 
