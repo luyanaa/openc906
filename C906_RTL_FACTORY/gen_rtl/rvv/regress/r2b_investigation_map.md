@@ -204,3 +204,11 @@ Status after Step 2by (the vl=8 anomaly, bounded by two controls):
 Still open, in order: (1) the trap path; (2) store ACCEPTED/DRAINED and the mid-walk flush;
 (3) `sync` ordering (`lsu_cp0_sync_ack`) and a functioning `fence`; (4) the writeback anomaly
 above; (5) the cross-RF-beat alignment buffer; (6) the scalar FP regression proof.
+
+### Tools note: `smart_run/vwork/obj_dir/Vtb` is shared
+
+`run_core_smoke.sh` builds into `$ROOT/smart_run/vwork`, the same directory `b.sh` uses, so a gate
+run at switch 0 overwrites the switch-on binary.  Copying that path to a case directory after a gate
+run silently gives you the wrong configuration -- measured during Step 2bx: the vl=8 program reported
+`dst 2000 = 00 00 00 00` and looked like a second, unrelated defect.  Keep the switch-on binary
+somewhere else (`~/rvv_tmp/vtb_on/Vtb`) and copy from there.
