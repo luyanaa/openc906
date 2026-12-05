@@ -4177,3 +4177,43 @@ that FS=Off is illegal is present; what is missing is a way to observe the resul
 Any future trap work (including the `vsetvli rd != x0` and `mtval`/`vstart` items) needs either a
 tb-side probe on the trap signals or a handler-visible harness first, otherwise it will keep
 producing this same uninformative `0`.
+
+## 2dh. The scalar/vector ownership mix works: a vector store, a scalar float load, a scalar float store and a vector load in one program
+
+`mk_fpseq.py` also builds the mix family (`mixv`, `mixl`, `mix`, plus the bring-up shapes `mixbase`,
+`mixbasealu`, `mix2400`) so the scalar FP path and the vector path can be exercised on the same bytes.
+Every one of them carries a `0xbad` marker in `0x3000` when the program reaches its end, so a missing
+marker means the sequence never finished.
+
+Switch on (`73224788`):
+
+| case | sequence | `0x3000` / `0x3004` expected | got |
+| --- | --- | --- | --- |
+| `mixbase` | `vle8` 0x1000 -> `vse8` 0x2000 (the bring-up shape) | `0bad` / `04030201` | `0bad` / `04030201` |
+| `mixbasealu` | the same with `vadd.vi` between them | `0bad` / `05040302` | `0bad` / `05040302` |
+| `mix2400` | the same copy inside the 0x2400 region | `0bad` / `04030201` | `0bad` / `04030201` |
+| `mixv` | `vle8` 0x2400 -> `vse8` 0x2408, then `lb` of the store's target | `0bad` / `00000015` | `0bad` / `00000015` |
+| `mixl` | the same through `vadd.vi v8, v8, 1` | `0bad` / `00000016` | `0bad` / `00000016` |
+| `mix` | `vse8` -> `fld` -> `fsd` -> `vle8` -> `vse8`, all on the same bytes | `15151515` / `15151515` | `15151515` / `15151515` |
+
+`mix` is the case the P0 list asked for: the vector store's bytes are read by a scalar float load, the
+scalar float store's bytes are read back by a vector load, and both halves of the doubleword agree with
+the seed.  So on the shared-LSU path a scalar FP access and a vector access can be interleaved through
+memory without losing either side, at least for aligned `e8` traffic of one beat.
+
+Switch off (`4d81d26a`) every one of these reads `0000` / `00000000`, including the `0xbad` marker:
+with `rvv_mem_via_lsu = 0` the first vector memory instruction never retires, which is the same state
+`vl_d0` documented (`0000` off, `0056` on).
+
+Two generator mistakes cost most of the time in this step and are recorded so they are not repeated:
+
+* Vector unit-stride loads and stores keep `bits 31:26 = 000000` (only `nf`, `mew` and `mop` live
+  there) and put the width in `funct3`; writing `0b000110 << 26` for a store, as if it were the load's
+  `funct6`, produces an instruction the core never retires, which looks exactly like a hang.  The
+  bring-up helpers in `mk_brskip.py` (`vle8`, `vse8`, `vadd_vi`) are the reference to copy.
+* `vse8(vs3, rs1)` has no immediate field: `vse8(8, a0 + 8)` encodes `rs1 = x18`, not "a0 plus 8".
+  Every address needs its own base register (`a3`, `a4`, `a5` here).
+
+`mixf` (a float pair with no vector instruction at all) is not usable as a case: the harness asserts
+that a `vsetvli` retired, so any program without one ends with "RVV smoke missed immediate vset Dirty
+retirement" and prints no signature.  Every case therefore keeps a `vsetvli`.
