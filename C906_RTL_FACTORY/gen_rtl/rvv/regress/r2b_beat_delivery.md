@@ -4133,17 +4133,29 @@ Each program is run against the F0 build in both ownership modes: `4d81d26a` is 
 | `fmvdx` | `fmv.d.x f4, t1` (`0x12345678`) then `fsd f4` | `00000000` / `12345678` | same | same |
 | `fadd` | `fld`, `fadd.d`, `fsd` | `40000000` / `00000000` | same | same |
 | `f0case` | `fld f0` then `fsd f0` | `3ff00000` / `00000000` | same | same |
-| `twowrites` | `fld f0` from `0x2400`, `fld f0` from `0x2408`, `fsd f0` | `40000000` / `40000000` | same | same |
+| `twowrites` | `fld f0` from `0x2400` (1.0), `fld f0` from `0x2408` (2.0), `fsd f0` | `40000000` / `00000000` | same | same |
+| `fmadd` | `fld`, `fld`, `fmadd.d` (1.0*2.0+1.0), `fsd` | `40080000` / `00000000` | same | same |
+| `fmadd2` | the same with `deadbeef`/`cafebabe` seeded at `0x2410` first | `40080000` / `00000000` | same | same |
+| `fsw32` | `flw` of `3.5f` then `fsw` | `00000000` / `40600000` | same | same |
 
-The fifth row reads `0x3000 = 0x40000000` and `0x3004 = 0x40000000`, which is `2.0`: the later
-producer wins, so the second `fld` is not lost behind the first.  The first row is the NaN-boxing
+The fifth row reads `0x3000 = 0x40000000`, which is the high word of `2.0` and not the `3ff00000`
+of `1.0`: the later producer wins, so the second `fld` is not lost behind the first.  `fmadd2`
+seeds `0x2410` with `deadbeef`/`cafebabe` first, so it also proves that the double store writes
+both halves and not just the word its upper lane happens to touch.  `fsw32` is the 32-bit case:
+`fsw` of a `flw` value leaves `0x2414` untouched and writes exactly `40600000` into `0x2410`.  The first row is the NaN-boxing
 check: `flw` of `3.5f` stores `ffffffff_40600000`, so the upper 32 bits are all ones and not the
 stale low half that sat at `0x2434`.  `f0case` rules out any confusion of `f0` with a zero register:
 `fsd f0` after `fld f0` writes `1.0`, not zero.
 
 Together with the F0 result (`cec151b`: the 18-case integer baseline plus `g_fld`/`g_fsd`/`g_flw`/
-`g_fsw`/`g_fadd*` are unchanged under both settings) these five close the "scalar FP load/store must
-not regress" item of the P0 list, and the switch makes no difference to any of them.
+`g_fsw`/`g_fadd*` are unchanged under both settings) these eight close the "scalar FP load/store
+must not regress" item of the P0 list, and the switch makes no difference to any of them.
+
+One false alarm is worth recording: the first `fmadd` run read `40000000` in the low word of
+`0x2410`, which looked like a store that had written the wrong half.  The cause was the program:
+it stored `0x40000000` into both halves of `0x2408`, so the `fld` fed `2.0000000596` into the
+`fmadd` and the result was not exactly `3.0`.  With the low half cleared the same program gives
+`40080000` / `00000000`.  Programs that seed doubles have to clear both halves.
 
 ## 2dg. A negative result: this harness cannot observe an exception, so the illegal-instruction cases stay unproven
 

@@ -12,6 +12,9 @@ sequence, copies the words at 0x2410 into the signature (0x3000 = the word at
   fadd       fld, fadd.d, fsd              -> 40000000 / 00000000
   f0case     fld f0 then fsd f0            -> 3ff00000 / 00000000
   twowrites  fld f0 twice, then fsd f0     -> 40000000 / 40000000
+  fmadd      fld, fld, fmadd.d, fsd        -> 40080000 / 00000000  (3.0)
+  fmadd2     the same with deadbeef/cafebabe seeded at 0x2410 first
+  fsw32      flw then fsw                  -> 00000000 / 40600000
 
 The trap skeleton (Step 2dg) points mtvec at a handler that records mcause in
 0x3000 and mepc in 0x3004, and a fall-through path that leaves 0xbad0 behind, so
@@ -49,6 +52,8 @@ def flw(rd, rs1, imm):            return enc_i(0x07, rd, 2, rs1, imm)
 def fld(rd, rs1, imm):            return enc_i(0x07, rd, 3, rs1, imm)
 def fsd(rs2, rs1, imm):           return (((imm & 0xfff) >> 5) << 25) | (rs2 << 20) | (rs1 << 15) | (3 << 12) | ((imm & 0x1f) << 7) | 0x27
 def fadd_d(rd, rs1, rs2):         return (1 << 25) | (rs2 << 20) | (rs1 << 15) | (0 << 12) | (rd << 7) | 0x53
+def fsw(rs2, rs1, imm):           return (((imm & 0xfff) >> 5) << 25) | (rs2 << 20) | (rs1 << 15) | (2 << 12) | ((imm & 0x1f) << 7) | 0x27
+def fmadd_d(rd, rs1, rs2, rs3):    return (rs3 << 27) | (1 << 25) | (rs2 << 20) | (rs1 << 15) | (0 << 12) | (rd << 7) | 0x43
 def fmv_d_x(rd, rs1):             return (0x79 << 25) | (0 << 20) | (rs1 << 15) | (0 << 12) | (rd << 7) | 0x53
 
 # vector: the encodings the bring-up cases (mk_brskip, mk_brent) already use
@@ -85,6 +90,7 @@ def fp_program(mode):
     emit(sw(t1, a0, 0))
     li(p, t1, 0x40000000)            # 2.0 at 0x2408
     emit(sw(t1, a0, 0xc))
+    li(p, t1, 0)                     # and the low half has to be cleared
     emit(sw(t1, a0, 8))
     li(p, t1, 0x40600000)            # 3.5f at 0x2430
     emit(sw(t1, a0, 0x30))
@@ -105,6 +111,24 @@ def fp_program(mode):
     elif mode == "f0case":
         emit(fld(0, a0, 0))
         emit(fsd(0, a0, 0x10))
+    elif mode == "fmadd":
+        emit(fld(0, a0, 0))          # 1.0
+        emit(fld(1, a0, 8))          # 2.0
+        emit(fmadd_d(2, 0, 1, 0))    # 1.0 * 2.0 + 1.0 = 3.0
+        emit(fsd(2, a0, 0x10))
+    elif mode == "fmadd2":
+        li(p, t1, 0xdeadbeef)        # make the target words distinguishable
+        emit(sw(t1, a0, 0x10))
+        li(p, t1, 0xcafebabe)
+        emit(sw(t1, a0, 0x14))
+        emit(FENCE_IORW)
+        emit(fld(0, a0, 0))
+        emit(fld(1, a0, 8))
+        emit(fmadd_d(2, 0, 1, 0))
+        emit(fsd(2, a0, 0x10))
+    elif mode == "fsw32":
+        emit(flw(3, a0, 0x30))       # 3.5f
+        emit(fsw(3, a0, 0x10))       # a 32-bit store, nothing above it
     elif mode == "twowrites":
         emit(fld(0, a0, 0))
         emit(fld(0, a0, 8))
@@ -308,7 +332,7 @@ def mix():
     return p
 
 
-FP_MODES = ("flwfsw", "fmvdx", "fadd", "f0case", "twowrites")
+FP_MODES = ("flwfsw", "fmvdx", "fadd", "f0case", "twowrites", "fmadd", "fmadd2", "fsw32")
 TRAP_MODES = ("fstap", "fsonly", "trapok", "rmbad", "fsoffint", "zerobad")
 MIX_MODES = ("mixv", "mixl", "mixf", "mixv200", "mixl200")
 
