@@ -3423,3 +3423,45 @@ rather than to guess a third gate.  The measurement that matters is unchanged an
 The root cause itself is not in doubt and needs no further work (2co, 2cp): the counter advances on
 `rtu_iu_ex1_cmplt` while the IDU's EX1 identification is still held behind by the vector stall, so
 the AG takes PC+len (here PC+8) as the branch's base.
+
+## Step 2cs: the signal the counter needs is `ctrl_ex1_stall`, and the IDU does not export it
+
+Reading the IDU (it is present, `C906_RTL_FACTORY/gen_rtl/idu/rtl`; the earlier "no IDU" note in
+2cr was a mis-listing of `iu/rtl`) settles 2cr's question about the two flags:
+
+```verilog
+// aq_idu_id_ctrl.v:620-621
+assign idu_iu_ex1_inst_vld     = ex1_inst_vld;
+assign idu_iu_ex1_pipedown_vld = ex1_inst_vld && !ctrl_ex1_stall && rtu_idu_commit;
+```
+
+So `pipedown_vld` is "EX1 holds an instruction, it is not stalled, and the RTU commits it" -- it
+includes `rtu_idu_commit`, i.e. retirement, which is far later than the end of EX1.  That explains
+2cr exactly: gating the EX1 PC counter on it is too strict and broke `gap`, `fgap`, `fence` and
+`branch`.
+
+The condition the counter actually wants is the middle term, `ctrl_ex1_stall`: hold the counter
+while EX1 is stalled, advance otherwise.  It is internal to `aq_idu_id_ctrl.v` and is **not**
+exported -- the BJU's EX1-side inputs carry `inst_vld` and the commit-qualified `pipedown_vld`, not
+the stall.
+
+Also confirmed by reading `aq_idu_top.v`: the IDU has no per-instruction PC output at all (only
+`idu_cp0_ex1_opcode`, the hpcp counters and `inst_type`).  So there is no way for the BJU to be told
+the PC of the instruction it is judging; the counter is the only source, which is why holding it
+correctly is the fix rather than replacing it.
+
+Next change, mechanical and now unambiguous -- export the stall and use it:
+
+1. `aq_idu_id_ctrl.v`: add an output `idu_iu_ex1_stall` assigned `ctrl_ex1_stall`.
+2. `aq_idu_top.v`: thread it out (declare the output and the internal wire, connect the id_ctrl
+   instance).
+3. `aq_iu_top.v`: add the input and pass it into the BJU instance.
+4. `aq_iu_bju.v`: `else if (rtu_iu_ex1_cmplt && !rtu_iu_ex1_inst_split && !idu_iu_ex1_stall)`.
+
+Acceptance is unchanged and is the only thing that decides it: `bdly_v` -> `000f`, `dr_2` ->
+`0010`, the 18-case set unchanged (`br2` 0056, `v8b` 5a5a, `gap` 5a5a, `fgap` 0056, `fence` 0056,
+`branch` 5a5a, `r2` 0222), and `+RVV_R2_SMOKE` / `+RVV_R3_SMOKE` no worse than the identical
+failure both current binaries show.
+
+This is the first candidate in the whole line that is derived from the RTL rather than guessed from
+a signal name, which is what 2cq/2cr cost two builds to learn.
