@@ -945,3 +945,22 @@ F0/F1 are the cheap ones and F0 is now done.  Regression list to grow alongside 
 `fsd`, `fadd.d`->`fsd`, `fmadd.d`->`fsd`, `fld`->`fadd.d`, `fld f0`->`fsd f0` (f0 is not a zero
 register), two writes to one FPR then `fsd`, `vse`->`fld`->`fsd`->`vle` (scalar/vector ownership),
 FP store page fault, flush during `FLD`, and FS=Off taking an illegal instruction.
+
+## After F0: the FP item is closed, and the mix item with it
+
+* 2df (15e8520, a459bd5): `flwfsw`, `fmvdx`, `fadd`, `f0case`, `twowrites`, `fmadd`, `fmadd2` and
+  `fsw32` all read the same signature with `rvv_mem_via_lsu` off (`4d81d26a`) and on (`73224788`).
+  This closes the "scalar FP load/store must not regress" item of the P0 list.
+* 2dg: illegal-instruction behaviour cannot be observed in this harness.  An FS=Off FP instruction, a
+  reserved rounding mode, an unimplemented CSR and even the all-zero instruction all leave the
+  signature untouched, while legal FP and integer work both reach the fall-through store.  Trap work
+  needs a tb probe or a handler-visible harness first.  `fp_fs_illegal` -> `decd_fp_illegal` ->
+  `x_decd_illegal` -> `IDU_ILLEGAL` is verified statically instead.
+* 2dh (c424ebb): the scalar/vector mix works on the shared LSU - `vle8`/`vse8` copies at 0x1000 and at
+  0x2400, `vse8` followed by an integer load (0x15), the same through `vadd.vi` (0x16), and
+  `vse8` -> `fld` -> `fsd` -> `vle8` -> `vse8` leaving 0x15151515 in both signature words.  With the
+  switch off the first vector memory instruction never retires, which matches `vl_d0`.
+
+Next in the list: F1 (make the scalar FP forwarding in `aq_core.v` legal instead of a wait, an
+optimisation now that F0 is correct), FP store page fault, flush during `FLD`, `bdly_v -> 000f`,
+`vsetvli rd != x0` trap (`mtval`/`vstart`), FENCE ordering, and the cross-RF-beat alignment buffer.
