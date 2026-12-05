@@ -4229,3 +4229,100 @@ Two generator mistakes cost most of the time in this step and are recorded so th
 `mixf` (a float pair with no vector instruction at all) is not usable as a case: the harness asserts
 that a `vsetvli` retired, so any program without one ends with "RVV smoke missed immediate vset Dirty
 retirement" and prints no signature.  Every case therefore keeps a `vsetvli`.
+
+## 2di. The trap harness: 2dg's "cannot observe an exception" was one wrong register field in the skeleton's own mtvec write
+
+The 2dg negative result is retracted.  The skeleton it measured with hand-encoded its mtvec write as
+`0x30529073` under the comment `csrw mtvec, t3`.  That word decodes as `csrrw x0, mtvec, t0`:
+funct3 and rd are right, but rs1 is 5 (`t0`), not 28 (`t3`), and `t0` held the `vsetvli` AVL 16 at
+that point -- so the program executed `csrw mtvec, t0` and vectored every trap to `0x10`, into its
+own body.  The handler at its proper address never ran; the old handler also parked (`jal x0, 0`)
+instead of returning, so it could not have told a returned trap from a hang either.  "This testbench
+never delivers an exception to software" was the property of one hand-typed constant, not of the RTL.
+
+`skeleton()` is rewritten around that:
+
+* every CSR instruction is built by the same encoder as the rest of the program (`csrr`/`csrw`
+  helpers over `MSTATUS`/`MTVEC`/`MEPC`/`MCAUSE`/`MTVAL`); nothing is hand-hexed any more;
+* the preamble stores a `0xbad0` sentinel into `0x3000`, the `mstatus` readback into `0x3004` and
+  the `mtvec` readback into `0x3008`, so the setup is self-checking before the body runs;
+* the handler records `mcause`/`mepc`/`mtval` into `0x3000`/`0x3004`/`0x3008`, does `mepc += 4` and
+  `mret`, so a faulting instruction is skipped once and the program continues;
+* every completing path stores a `0x7ac0` end marker into `0x300C`, so "trapped and returned" and
+  "hung" cannot be confused again;
+* `ecall` is the positive control; `zerobad1`, `zero2gap`, `fldbad` and `fsdbad` are added next to
+  the six 2dg kinds so every multi-trap failure has a single-trap control.
+
+The tb's signature line is widened from four to eight groups to cover `0x3000`-`0x300F` (additive:
+no check reads those bytes; both gates re-run green on the widened line, below).
+
+### Measured: the trap delivery path is precise
+
+The eleven kinds read bit-identically with the switch off (`e49a4ab9`) and on (`c0b25e81`), both
+built from HEAD `88a67b0` with this step's `tb.v`; the patterns are this step's `mk_fpseq.py`
+output, run with `+RVV_R2B_SMOKE`.  The body starts at `0x68` in every kind (four independent
+single-trap `mepc`s agree on it).  Signature words:
+
+| kind | body at `0x68` | `0x3000` | `0x3004` | `0x3008` | `0x300C` |
+| --- | --- | --- | --- | --- | --- |
+| `ecall` | `ecall` | `000b` mcause | `0068` mepc | `0000 0000` mtval | `7ac0` |
+| `rmbad` | `fadd.d` rm=`101` | `0002` | `0068` | `0200 5153` mtval | `7ac0` |
+| `zerobad1` | one all-zero word | `0002` | `0068` | `0000 0000` | `7ac0` |
+| `fldbad` | FS=Off `fld` | `0002` | `0068` | `0005 3007` mtval | `7ac0` |
+| `fsdbad` | FS=Off `fsd` | `0002` | `0068` | `0025 3827` mtval | `7ac0` |
+| `zero2gap` | zero, nop, zero | `0002` | `0070` | `0000 0000` | `7ac0` |
+| `fstap` | FS=Off `fld`/`fadd.d`/`fsd` | `0002` | `006c` | `0200 0153` mtval | **`0084`** |
+| `zerobad` | zero, zero | `0002` | `006c` | `0000 0000` | **`0000`** |
+| `fsonly` | FS=3, legal FP | `bad0` | `7f00` mstatus rb | `0084` mtvec rb | `7ac0` |
+| `fsoffint` | FS=Off, integer only | `bad0` | `1f00` mstatus rb | `007c` mtvec rb | `7ac0` |
+| `trapok` | `csrr t0, 0xfff` | `bad0` | `7f00` mstatus rb | `007c` mtvec rb | `7ac0` |
+
+`ecall` proves the whole loop: trap taken, `mcause` 11, `mepc` the ecall's own pc, handler run,
+`mret` returned, end marker stored.  `fldbad` and `fsdbad` prove the FS=Off rule that 2dg could only
+check statically: each traps alone, with `mtval` the exact faulting instruction word (`0x00053007`,
+`0x00253827`).  `rmbad`'s `mtval` `0x02005153` is the `fadd.d`-with-reserved-rm word itself.  The
+`mstatus` readback lands as written (`0x6200 -> 0x7f00`, `0x200 -> 0x1f00`: FS and VS take their
+written values, `vsetvli` dirties VS `01 -> 11`; MPP reads `11` and bit 8 reads `1` after reset --
+T-Head reset defaults, noted, not chased).
+
+### Two findings
+
+1. **A trap taken on the instruction at an `mret` landing site (`mepc+4`) derails the execution
+   after the following return.**  In `zerobad` the second all-zero word sits exactly at the first
+   trap's landing site: both traps are recorded (the record holds the second, `mepc 0x6c`), and then
+   nothing after the second `mret` commits -- no end marker, `0x300C` stays `0`.  In `fstap` the
+   `fsd` sits at the second landing site: the `fadd` trap is recorded (`mepc 0x6c`, `mtval
+   0x02000153`) but the expected third trap is not, and `0x300C` holds `0x84` -- the stale `t3` from
+   the preamble's mtvec setup (`fsonly`'s mtvec readback proves that value is the handler address) --
+   so the end-marker `sw` committed while its `li` never took effect.  `zero2gap` is the control: a
+   legal word at the landing site, both traps recorded, the second at `mepc 0x70` not at any landing
+   site, and the marker lands.  The trap *delivery* stays precise in every run -- `mcause`, `mepc`,
+   `mtval` exact each time; what breaks is fetch/execute after a return into a trapping instruction.
+   That is the "first instruction(s) at a jump target are lost" family of `brskip` (2bs), reproduced
+   on a jump whose target comes from a CSR (`mepc`) rather than from the instruction stream, and it
+   is the first directly reproducible instance of the failure mode the precise-exception/restart
+   work (the `rvv_lsu_seq_trap` path in `r2b_shared_lsu.md`) has to handle.  The `mstart`/`vstart`
+   restart work now has a measurement to be held to, instead of the 2dg zero.
+2. **`csrr` of the unimplemented CSR `0xfff` does not trap.**  `trapok` completes with the sentinel
+   intact.  The spec makes an unimplemented CSR an illegal instruction; the CP0 decodes only the
+   CSRs it implements (in the `12'hf*` range those are the machine-info CSRs `12'hf11`-`12'hf14`,
+   `12'hfc0`-`12'hfc1` and the debug CSRs `12'hfe0`-`12'hfe2`, `cp0/rtl/aq_cp0_regs.v`) and has no
+   `12'hfff` and no unimplemented-CSR trap path.  A strictness deviation; logged, not fixed --
+   nothing in the current worklist depends on it.
+
+### Nothing else moved
+
+With the widened signature line the eighteen-case set reproduces its recorded table under the
+switch-on build (`c0b25e81`): `dr_2` `0010`, `brskip` `0bad`, `br2` `0056`, `v8b` `5a5a`, `r2`
+`5a5a`/`0222` with `RVV_R2b_PASS` and the second check word `0012`, `r2t` `5a5a`, `vl_d0` `0056`,
+`gap` `5a5a`, `fgap` `0056`, `fmark` `0bad`, `fence` `0056`, `fence2` `5a5a`, `branch` `5a5a`,
+`dr_cd_ld` `0010`, `dr_novec` `0010`, `dr_st` `0000`, `vl_all8`/`vl_c2` `0000`.  That table is and
+always was a switch-on measurement: on a switch-off build the integer cases reproduce their values
+(`br2` `0056`, `gap` `5a5a`, `branch` `5a5a`, `dr_novec` `0010`) and the vector-dependent cases do
+not complete their vector work, which is exactly what 2dh records for the switch-off state.  The
+rebuild is bit-deterministic: reverting the switch and rebuilding reproduces `e49a4ab9` exactly, and
+the R2 and R3 gates are green on it (`RVV_R2_PASS`, `RVV_R3_PASS`).
+
+Harness invariants for whoever extends this: the observable window is `0x3000`-`0x300F` and the sig
+line prints all of it; a "nothing happened" signature must be re-checked by moving the marker before
+it is believed; a probe must hang off an always-driven signal.

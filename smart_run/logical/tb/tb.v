@@ -1997,11 +1997,18 @@ initial begin
     $display("R2B dst 2010: %h %h %h %h",
              `RTL_MEM.ram0.mem[19'h00201],  `RTL_MEM.ram4.mem[19'h00201],
              `RTL_MEM.ram8.mem[19'h00201],  `RTL_MEM.ram12.mem[19'h00201]);
-    $display("R2B sig 3000: %h%h %h%h %h%h %h%h vs=%b",
+    // The trap harness (mk_fpseq.py skeleton) records mcause/mepc/mtval into
+    // 0x3000/0x3004/0x3008 and its end marker into 0x300C, so the dump has to
+    // cover all four words, not two.  Additive: no check reads these bytes.
+    $display("R2B sig 3000: %h%h %h%h %h%h %h%h %h%h %h%h %h%h %h%h vs=%b",
              `RTL_MEM.ram1.mem[19'h00300], `RTL_MEM.ram0.mem[19'h00300],
              `RTL_MEM.ram3.mem[19'h00300], `RTL_MEM.ram2.mem[19'h00300],
              `RTL_MEM.ram5.mem[19'h00300], `RTL_MEM.ram4.mem[19'h00300],
              `RTL_MEM.ram7.mem[19'h00300], `RTL_MEM.ram6.mem[19'h00300],
+             `RTL_MEM.ram9.mem[19'h00300], `RTL_MEM.ram8.mem[19'h00300],
+             `RTL_MEM.ram11.mem[19'h00300], `RTL_MEM.ram10.mem[19'h00300],
+             `RTL_MEM.ram13.mem[19'h00300], `RTL_MEM.ram12.mem[19'h00300],
+             `RTL_MEM.ram15.mem[19'h00300], `RTL_MEM.ram14.mem[19'h00300],
              `CPU_TOP.x_aq_top_0.x_aq_core.cp0_idu_vs);
     if (`RTL_MEM.ram0.mem[19'h00200]  !== 8'h12 ||
         `RTL_MEM.ram1.mem[19'h00200]  !== 8'h00 ||

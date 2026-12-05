@@ -16,10 +16,13 @@ sequence, copies the words at 0x2410 into the signature (0x3000 = the word at
   fmadd2     the same with deadbeef/cafebabe seeded at 0x2410 first
   fsw32      flw then fsw                  -> 00000000 / 40600000
 
-The trap skeleton (Step 2dg) points mtvec at a handler that records mcause in
-0x3000 and mepc in 0x3004, and a fall-through path that leaves 0xbad0 behind, so
-"trapped" and "did not trap" stay distinct.  Kinds: fstap, fsonly, trapok,
-rmbad, fsoffint, zerobad.
+The trap skeleton (Steps 2dg, corrected in 2di) points mtvec at a handler that
+records mcause/mepc/mtval in 0x3000/0x3004/0x3008 and returns with mepc+4 and
+mret; the preamble leaves 0xbad0 in 0x3000, the mstatus readback in 0x3004 and
+the mtvec readback in 0x3008, so "trapped" and "did not trap" stay distinct,
+and 0x300C carries a 0x7ac0 end marker that a hung program never writes.  The
+ecall kind is the positive control.  Kinds: fstap, fsonly, trapok, rmbad,
+fsoffint, zerobad, ecall.
 
 The mix family (Step 2dh) puts a scalar FP access between vector accesses:
 
@@ -143,61 +146,114 @@ def fp_program(mode):
     return p
 
 
+def csrr(rd, csr):                 return enc_i(0x73, rd, 2, 0, csr)
+def csrw(csr, rs1):                return enc_i(0x73, 0, 2, rs1, csr)
+ECALL = 0x00000073
+MRET  = 0x30200073
+MSTATUS, MTVEC, MEPC, MCAUSE, MTVAL = 0x300, 0x305, 0x341, 0x342, 0x343
+
+
 def skeleton(kind):
-    """Step 2dg: can an exception be observed at all?"""
+    """The trap observability harness (Step 2dg, corrected in 2di).
+
+    The signature window, all four words printed by the tb:
+
+      0x3000  0xbad0 sentinel stored before the body; the handler overwrites
+              it with mcause, so "trapped" and "did not trap" stay distinct
+      0x3004  mstatus readback before the body; the handler overwrites it
+              with mepc -- either way the word is checkable against the build
+      0x3008  mtvec readback before the body; the handler overwrites it with
+              mtval
+      0x300C  0x7ac0 end marker, written on every path that completes, so a
+              missing marker means the program hung rather than trapped
+
+    The handler returns with mepc+4 and mret, so a faulting body instruction
+    is skipped and the program completes; each body instruction can trap at
+    most once.  The first skeleton's handler parked instead, which could not
+    tell a taken trap from a hung pipeline.
+
+    The mtvec write is built by csrw() like every other CSR instruction.  The
+    2dg skeleton hand-encoded it as 0x30529073 under the comment
+    "csrw mtvec, t3", but that word is csrrw x0, mtvec, t0 -- funct3 and rd
+    are right, rs1 is 5 (t0), not 28 (t3) -- so mtvec received t0 (16) and
+    every fault looped at pc 0x10 with the handler never entered.  That one
+    wrong register field is what made 2dg conclude the harness could not
+    observe exceptions at all.
+    """
     p = []
     emit = p.append
-    if kind in ("trapok", "fsonly", "rmbad", "zerobad"):
-        li(p, t0, 0x6200)            # FS=3
-    else:
-        li(p, t0, 0x200)             # VS=Initial, FS=Off
-    emit(0x3002a073)
+    li(p, t0, 0x6200 if kind in ("trapok", "fsonly", "rmbad", "zerobad",
+                                 "zerobad1", "zero2gap", "ecall")
+                       else 0x200)  # FS=3 / VS=Initial,FS=Off
+    emit(csrw(MSTATUS, t0))
     emit(addi(t0, x0, 16))
     emit(vsetvli(x0, t0, vt(0, 0)))
     li(p, a0, 0x2400)
     li(p, a2, 0x3000)
+    emit(csrr(t0, MSTATUS))            # readback: the mstatus write must land
+    emit(sw(t0, a2, 4))
     li(p, t1, 0x3ff00000)
     emit(sw(t1, a0, 4))
     li(p, t1, 0)
     emit(sw(t1, a0, 0))
     emit(FENCE_IORW)
     mtvec_slot = len(p)
-    p.extend([0, 0, 0])              # lui / addi / csrw mtvec, patched below
+    p.extend([0, 0, 0])                # lui / addi / csrw mtvec, patched below
+    emit(csrr(t0, MTVEC))              # readback: mtvec must name the handler
+    emit(sw(t0, a2, 8))
+    li(p, t1, 0xbad0)
+    emit(sw(t1, a2, 0))                # sentinel: "did not trap" until proven
     if kind == "fstap":
-        emit(fld(0, a0, 0))          # must trap: FS == 0
+        emit(fld(0, a0, 0))            # must trap: FS == 0
         emit(fadd_d(2, 0, 0))
         emit(fsd(2, a0, 0x10))
     elif kind == "fsonly":
-        emit(fld(0, a0, 0))          # legal
+        emit(fld(0, a0, 0))            # legal
         emit(fadd_d(2, 0, 0))
         emit(fsd(2, a0, 0x10))
     elif kind == "rmbad":
         emit((1 << 25) | (5 << 12) | (2 << 7) | 0x53)   # fadd.d with rm=101
     elif kind == "trapok":
-        emit(0xfff022f3)             # csrr t0, 0xfff: an unimplemented CSR
+        emit(csrr(t0, 0xfff))          # an unimplemented CSR
     elif kind == "zerobad":
-        emit(0x00000000)             # certainly illegal
+        emit(0x00000000)               # certainly illegal
+        emit(0x00000000)               # twice: the slot is consumed whether
+                                        # the core decodes it as one 32-bit or
+                                        # two 16-bit illegal instructions
     elif kind == "fsoffint":
-        emit(addi(t3, x0, 0x123))    # integer work only, FS stays Off
-        emit(sw(t3, a2, 4))
-    skip_slot = len(p)
-    emit(0)                          # jal x0 -> past the handler
+        emit(addi(t3, x0, 0x123))      # integer work only, FS stays Off
+    elif kind == "ecall":
+        emit(ECALL)                    # positive control: no decode legality
+                                        # involved, mcause must be 11 and the
+                                        # end marker proves mret returned
+    elif kind == "zerobad1":
+        emit(0x00000000)               # single all-zero illegal, the control
+                                        # for zerobad's second trap
+    elif kind == "zero2gap":
+        emit(0x00000000)               # illegal
+        emit(addi(x0, x0, 0))          # a legal word at the mret landing site
+        emit(0x00000000)               # illegal again, one instruction later
+    elif kind == "fldbad":
+        emit(fld(0, a0, 0))            # FS=Off: does a load alone trap?
+    elif kind == "fsdbad":
+        emit(fsd(2, a0, 0x10))         # FS=Off: does a store alone trap?
+    li(p, t3, 0x7ac0)
+    emit(sw(t3, a2, 12))               # end marker on every completing path
+    emit(jal(x0, 0))                   # park
     handler = len(p)
-    emit(0x342022f3)                 # csrr t0, mcause
+    emit(csrr(t0, MCAUSE))             # the handler: record, then return
     emit(sw(t0, a2, 0))
-    emit(0x341022f3)                 # csrr t0, mepc
+    emit(csrr(t0, MEPC))
     emit(sw(t0, a2, 4))
-    emit(jal(x0, 0))
-    notrap = len(p)
-    li(p, t3, 0xbad0)
-    emit(sw(t3, a2, 0))
-    emit(lw(t3, a0, 0x14))
-    emit(sw(t3, a2, 4))
-    emit(jal(x0, 0))
-    p[mtvec_slot] = lui(t3, 0)
+    emit(csrr(t0, MTVAL))
+    emit(sw(t0, a2, 8))
+    emit(csrr(t0, MEPC))
+    emit(addi(t0, t0, 4))
+    emit(csrw(MEPC, t0))
+    emit(MRET)
+    p[mtvec_slot]     = lui(t3, 0)
     p[mtvec_slot + 1] = addi(t3, x0, handler * 4)
-    p[mtvec_slot + 2] = 0x30529073   # csrw mtvec, t3
-    p[skip_slot] = jal(x0, (notrap - skip_slot) * 4)
+    p[mtvec_slot + 2] = csrw(MTVEC, t3)
     return p
 
 
@@ -333,7 +389,8 @@ def mix():
 
 
 FP_MODES = ("flwfsw", "fmvdx", "fadd", "f0case", "twowrites", "fmadd", "fmadd2", "fsw32")
-TRAP_MODES = ("fstap", "fsonly", "trapok", "rmbad", "fsoffint", "zerobad")
+TRAP_MODES = ("fstap", "fsonly", "trapok", "rmbad", "fsoffint", "zerobad",
+              "zerobad1", "zero2gap", "fldbad", "fsdbad", "ecall")
 MIX_MODES = ("mixv", "mixl", "mixf", "mixv200", "mixl200")
 
 mode = sys.argv[2]
