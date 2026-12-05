@@ -47,10 +47,19 @@ emit(addi(t0, x0, 16))
 emit(vsetvli(x0, t0, vt(0, 0)))
 emit(lui(a2, 3))
 li(p, t1, 0x40600000)            # 3.5f, as an integer bit pattern
+mode = sys.argv[2] if len(sys.argv) > 2 else "mem"
 emit(fmv_w_x(3, t1))             # f3 = 3.5f
-emit(fsw(3, a2, 0))              # 0x3000 = 3.5f if the register and store path work
-emit(fmv_x_w(t3, 3))             # t3 = the same bits, back through the register file
-emit(sw(t3, a2, 4))              # 0x3004 = 0x40600000 too
+if mode == "mem":
+    emit(fsw(3, a2, 0))          # 0x3000 = 3.5f if the register and store path work
+    emit(fmv_x_w(t3, 3))         # t3 = the same bits, back through the register file
+    emit(sw(t3, a2, 4))          # 0x3004 = 0x40600000 too
+else:
+    # No FP memory access at all: the value only goes integer -> FP reg -> integer,
+    # so the answer is about the register file and its byte lanes alone.
+    emit(fmv_x_w(t3, 3))
+    emit(sw(t3, a2, 0))
+    li(p, t1, 0x00005a5a)
+    emit(sw(t1, a2, 4))
 emit(jal(x0, 0))
 
 out = sys.argv[1]

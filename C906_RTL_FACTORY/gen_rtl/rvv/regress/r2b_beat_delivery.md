@@ -3691,12 +3691,29 @@ The delay rules out "the store had not drained yet": with 20 instructions in bet
 still leaves nothing in memory, and an FP load still reads zero even though the operand reached
 memory through an integer store and a fence.
 
-`mk_fpreg.py` moves the same lattice through the FP register file instead of memory:
-`li t1,0x40600000` -> `fmv.w.x f3,t1` -> `fsw f3,0(a2)` -> `fmv.x.w t3,f3` -> `sw t3,4(a2)`.  Measured
-`0x3000 = 0x00000000` (the `fsw` wrote nothing) and `0x3004 = 0x60400000` (the `fmv.x.w` came back
-byte-reversed from `0x40600000`).  That mixes two questions -- whether the FP register file even holds
-the constant, and what byte order the FP register lanes use -- and they need separating before any
-conclusion is drawn, which is the next step.
+`mk_fpreg.py` moves the constant through the FP register file instead of memory:
+`li t1,0x40600000` -> `fmv.w.x f3,t1` -> then either `fsw f3,0(a2)` + `fmv.x.w t3,f3` -> `sw t3,4(a2)`
+(`mem` mode) or only `fmv.x.w t3,f3` -> `sw t3,0(a2)` (`reg` mode).  Measured:
+
+| mode | word 0x3000 | word 0x3004 |
+| --- | --- | --- |
+| `reg` (no FP memory access) | `0x40600000` | `0x00005a5a` |
+| `mem` | `0x00000000` | `0x40600000` |
+
+So the FP register file holds the constant and `fmv.w.x` / `fmv.x.w` move it both ways correctly, in
+the right byte order; the `fsw` of that very register writes **nothing**.  The failure is therefore in
+the FP memory data path only, and the two directions fail differently: stores put nothing in memory,
+loads bring nothing back.
+
+### Why: the FP register file is only wired to the VPU
+
+`vidu/rtl/aq_vidu_top.v` takes its FP operand data out to the VPU and its FP writeback from it
+(`vidu_vpu_vid_fp_inst_srcf0_data`..., `vpu_vidu_fp_wb_data`, `aq_core.v:1180-1244`, `:1587-1601`),
+and there is no LSU <-> FP register-file port anywhere: `grep vidu_lsu\|lsu_vidu` finds nothing in
+`aq_lsu_top.v` or in `aq_core.v`.  A scalar `fld`/`fsd` is issued to the ordinary LSU slot, whose data
+ports belong to the integer register file, and nothing carries the value across to the FP registers.
+That is a missing path, not a broken handshake: there is no signal to fix and no beat ordering that
+would help, which is also why no switch state changes the result.
 
 Reproducer set committed with this step: `programs/mk_fpls.py` (rewritten: `val`/`mark`, optional
 trailing fence), `programs/mk_fpmin.py` (one form per program, plus the `nst`/`fpord`/`nst0` count and
