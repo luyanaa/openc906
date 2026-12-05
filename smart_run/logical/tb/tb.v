@@ -1818,6 +1818,38 @@ always @(posedge clk) begin
 end
 
 
+// The mover's side of the float store.  +RVV_DBGA.  Gate is the DC's own
+// instruction valid, the gate that worked; the fields are the VLSU store
+// segment FSM and the data it is supposed to present.
+reg        dga_on;
+reg [15:0] dga_n;
+initial begin
+  dga_on = 1'b0;
+  dga_n  = 16'd0;
+end
+always @(posedge clk) begin
+  if (`VCORE.rtu_hpcp_retire_pc[15:0] >= 16'h0004)
+    dga_on <= 1'b1;
+  if ($test$plusargs("RVV_DBGA") && dga_on && dga_n != 16'd60
+      && `VCORE.x_aq_lsu_top.x_aq_lsu_dc.ag_dc_inst_vld) begin
+    dga_n = dga_n + 1;
+    $display("%0t V9A n=%0d ret=%h | vfls=%b st=%b grant=%b fldreq=%b | sseg=%h | dvl=%b wd=%h sreg=%h depd=%b | vpudvl=%b",
+      $time, dga_n,
+      `VCORE.rtu_hpcp_retire_pc[15:0],
+      `VCORE.x_aq_lsu_top.x_aq_lsu_dc.dc_vfls,
+      `VCORE.x_aq_lsu_top.x_aq_lsu_dc.dc_st_inst,
+      `VCORE.x_aq_lsu_top.x_aq_lsu_dc.dc_data_grant,
+      `VCORE.lsu_vlsu_dc_fld_req,
+      `VCORE.x_aq_vpu_top.x_aq_vlsu_top.x_aq_vlsu_lsu_if.sseg_cur_state,
+      `VCORE.vlsu_lsu_data_vld,
+      `VCORE.vlsu_lsu_wdata,
+      `VCORE.vlsu_lsu_src2_reg,
+      `VCORE.vlsu_lsu_src2_depd,
+      `VCORE.vpu_vlsu_data_vld);
+  end
+end
+
+
 // Opt-in with +RVV_DBG.
 wire [18:0] dbg_v = {
   `SOC_TOP.x_axi_slave128.cur_state,

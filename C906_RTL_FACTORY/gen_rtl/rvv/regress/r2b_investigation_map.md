@@ -804,3 +804,42 @@ staying 0 for the whole stall means the mover is aware of the dependency and nev
 question to answer next is whether it is ever *asked* (a read of the FP register file issued at a moment
 when the `fld` in front has not written back, with no retry), which is a probe on the VPU's FP source
 read / `vidu_vpu_vid_fp_inst_srcf*` handshake rather than on the LSU.
+
+## Step 2dc: the stuck access is the float *load*, and the mover never starts a segment
+
+DBGA (committed) adds the mover's side to DBG99: the VLSU store-segment FSM
+(`x_aq_vpu_top.x_aq_vlsu_top.x_aq_vlsu_lsu_if.sseg_cur_state`), the DC's
+`lsu_vlsu_dc_fld_req` / `dc_data_grant`, and the data port.  For `h2_noload`
+(`fld f0,0(a0)` then `fsd f0,0x10(a0)`, nothing after):
+
+```
+n=1  ret=0028 | vfls=0 st=1 | sseg=0 | dvl=0 depd=1     <- integer store
+n=2  ret=002c | vfls=0 st=1 | sseg=0 | dvl=0 depd=1     <- integer store
+n=3  ret=0030 | vfls=1 st=0 | sseg=0 | dvl=0 depd=1     <- the stuck access
+n=4  ret=0040 | vfls=0 st=1 | sseg=0 | dvl=0 depd=1     <- marker store, much later
+```
+
+which corrects 2db: `vfls=1` with `st=0` is a **float load**, not the store.  So the access held in
+the DC for the whole stall is the `fld`, its `dc_ld_data_vld` never rises, `lsu_vlsu_dc_fld_req` is 0
+(the DC is not asking for it), and the mover's segment FSM stays in state 0 (idle) throughout.  The
+store behind it therefore never gets its turn.
+
+Note that `g_fld` (a `fld` with no dependent store behind it) completes, and `h_slow` (`fld`, twenty
+instructions, `fsd`) completes.  What does not complete is a float load with a float store of the same
+register immediately behind it.  Both go through the one FLSU/LSU slot (`EU_FLSU_SEL == EU_LSU_SEL`),
+so the shape of the failure is a deadlock in that slot: the store cannot be issued until the load's
+value is in the FP register file, and the load's data never arrives while the store is in the pipe.
+
+Also worth recording: `dc_data_grant` and `lsu_vlsu_dc_fld_req` are 0 even for the *integer* stores in
+this window, and `sseg` is 0 throughout, so those two signals are not the ones the scalar float path
+would light up; a float load's data delivery must be visible somewhere else (`lsu_vlsu_data`,
+`vlsu_dtu_*`) and that is where the next probe belongs.
+
+Next steps, in order:
+
+1. follows the load's data: `lsu_vlsu_data_vld` / `vlsu_dtu_data_vld` / `vidu_vpu_fp_wb_data` in the
+   same window, to see whether the data is produced at all or produced and dropped;
+2. only then look at the slot: does the dependent float store hold the FLSU slot in a way that blocks
+   the load's writeback (the deadlock hypothesis above);
+3. `dc_fwd_lsu` (`aq_lsu_dc.v:1630`) excluding vfls is still on the list, but it is about a later
+   *load* behind a float store, which this program does not have.
