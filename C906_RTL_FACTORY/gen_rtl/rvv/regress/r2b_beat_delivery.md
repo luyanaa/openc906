@@ -3878,3 +3878,68 @@ retire from it.
 Next steps for this item, replacing 2cx's: (1) does the float store's STB entry drain; (2) is the
 consumer of the FP value the store waits for the FP register file or the load; (3) only then decide
 whether `dc_fwd_lsu` should include vfls.
+
+## Step 2da: the store-data port was keyed on the mode, not on ownership -- fixed
+
+With the FP encodings corrected (2cz) the switch comparison finally stands up, and it shows a real
+regression that 2cu could not see because its stores were integer stores:
+
+| program | switch off | switch on (before the fix) |
+| --- | --- | --- |
+| `g_fld`, `g_flw`, `g_fadd` | complete | complete |
+| `g_mem` (`fmv.w.x` -> `fsw`) | 0x3000 = 0x3004 = `0x40600000` | **stalls** |
+| `h_slow` (delayed `fld`,`fsd`) | completes | **stalls** |
+| `g_faddsd` | completes | **stalls** |
+| `g_fsd`, `g_fsw`, `g_faddsw`, `h_dep` | stall | stall |
+
+So a real `fsd` was fine with the vector sequencer out of the way and broken with it in, while the
+dependent-store stall is switch-independent and belongs to a different item.
+
+The cause is one mux in `aq_core.v`: the LSU's store-data source was chosen by the *mode*,
+
+```
+assign vlsu_lsu_data_vld = rvv_mem_via_lsu ? rvv_seq_st_vld   : vpu_vlsu_data_vld;
+assign vlsu_lsu_wdata    = rvv_mem_via_lsu ? rvv_seq_st_wdata : vpu_vlsu_wdata;
+```
+
+and the port's other user is the *scalar float store*: a real `fsd` decodes to `FUNC_FSD`
+(`idu_lsu_ex1_func = 0x709` measured for `fsw`), so `dc_vfls` is 1 and the DC takes its store data from
+`vlsu_lsu_*` (`vlsu_create_wdata_en`, `dc_data_grant`).  With the switch on that source was the
+sequencer's, which is not serving this access, so the data never arrived and the store never retired --
+the same `vlsu_lsu_src2_reg` / `_depd` problem too, since the VPU-side source read is replaced as well.
+
+The fix keys those five muxes on ownership rather than on the mode:
+
+```
+wire rvv_owns_lsu_wdata = rvv_mem_via_lsu & (idu_rvv_lsu_owns_ex1 | rvv_lsu_seq_busy);
+```
+
+`idu_rvv_lsu_owns_ex1` is the IDU's own "EX1 holds a vector access" (the same signal the AG's
+`vlsu_owns_ex1` port already uses for the request side), and `rvv_lsu_seq_busy` keeps the sequencer's
+data source for the rest of a walk, after EX1 has moved on.
+
+### Verified
+
+Switch on, binary `bd1fd97f`:
+
+| program | before | after |
+| --- | --- | --- |
+| `g_mem` | stalls | 0x3000 = 0x3004 = `0x40600000` |
+| `h_slow` | stalls | completes |
+| `g_faddsd` | stalls | completes |
+| `g_fld`, `g_flw`, `g_fadd` | complete | complete |
+| `g_fsd`, `g_fsw`, `g_faddsw`, `h_dep` | stall | stall (switch-independent item) |
+
+and the eighteen-case set is unmoved: `dr_2` `0010`, `brskip` `0bad`, `br2` `0056`, `v8b` `5a5a`, `r2`
+`5a5a`/`0222`, `r2t` `5a5a`, `vl_d0` `0056`, `gap` `5a5a`, `fgap` `0056`, `fmark` `0bad`, `fence`
+`0056`, `fence2` `5a5a`, `branch` `5a5a`, `dr_cd_ld` `0010`, `dr_novec` `0010`, `dr_st` `0000`,
+`vl_all8`/`vl_c2` `0000` -- identical to the `1bae8fd8` baseline from 2cw.
+
+### What is left on this item
+
+The dependent-store stall (`h_dep`: `fld` then `fsd` of the same register back to back; `g_fsd`,
+`g_fsw`, `g_faddsw`) happens with the switch off as well, so it is not the sequencer.  The DC's view in
+2cz -- a valid stage with `st=0`, `vls=0`, `vfls=0` and no data -- says the next access behind it is a
+load that never receives its data, and `dc_fwd_lsu = da_xx_fwd_vld & !dc_vfls & ...`
+(`aq_lsu_dc.v:1630`) excludes float accesses from store-to-load forwarding.  That line, and whether a
+float store's STB entry drains at all, is the next question.

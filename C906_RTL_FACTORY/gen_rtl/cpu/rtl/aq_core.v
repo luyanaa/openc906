@@ -2820,16 +2820,27 @@ assign rvv_mem_done    = rvv_mem_via_lsu ? rvv_lsu_seq_done : rvv_memu_done;
 // read, the dependency flag and the VPU-side forwarding all go away while the
 // sequencer owns the port: there is no VPU register file to read from here and no
 // later VPU instruction to forward from.
-assign vlsu_lsu_data_vld     = rvv_mem_via_lsu ? rvv_seq_st_vld   : vpu_vlsu_data_vld;
-assign vlsu_lsu_wdata        = rvv_mem_via_lsu ? rvv_seq_st_wdata : vpu_vlsu_wdata;
+// ... and only for the accesses the sequencer actually owns.  Keying these on the
+// mode alone took the store-data source away from every other user of the port,
+// and the port's other user is the *scalar float store*: a real `fsd` decodes to
+// FUNC_FSD (measured: idu_lsu_ex1_func = 0x709 for fsw), so the DC routes it down
+// its vfls store path and asks vlsu_lsu_* for the data -- which with the switch on
+// was the sequencer's, not busy for that access, so the data never came and the
+// store never retired.  Measured with the switch on: fmv.w.x -> fsw, a delayed
+// fld+fsd, and fld+fld+fadd.d+fsd all stall, while with the switch off the first
+// two complete.  Ownership for the slot is idu_rvv_lsu_owns_ex1; the sequencer's
+// own busy keeps its data source for the rest of a walk, after EX1 has moved on.
+wire rvv_owns_lsu_wdata = rvv_mem_via_lsu & (idu_rvv_lsu_owns_ex1 | rvv_lsu_seq_busy);
+assign vlsu_lsu_data_vld     = rvv_owns_lsu_wdata ? rvv_seq_st_vld   : vpu_vlsu_data_vld;
+assign vlsu_lsu_wdata        = rvv_owns_lsu_wdata ? rvv_seq_st_wdata : vpu_vlsu_wdata;
 // The vector element size the AG must lay its walk out in.  cp0_idu_vsew is the
 // RVV vtype.vsew (0=e8 .. 3=e64) and is what the decoder/beat sequencer already
 // use; the LSU's own EX1 slot carries only the legacy VPU 2-bit view and is stale
 // when the access comes from the RVV side, which is exactly the case here.
 assign vlsu_lsu_vsew         = cp0_idu_vsew[1:0];
-assign vlsu_lsu_data_shift   = rvv_mem_via_lsu ? rvv_seq_st_shift : vpu_vlsu_data_shift;
-assign vlsu_lsu_src2_reg     = rvv_mem_via_lsu ? rvv_seq_st_reg   : vpu_vlsu_src2_reg;
-assign vlsu_lsu_src2_depd    = rvv_mem_via_lsu ? 1'b0             : vpu_vlsu_src2_depd;
+assign vlsu_lsu_data_shift   = rvv_owns_lsu_wdata ? rvv_seq_st_shift : vpu_vlsu_data_shift;
+assign vlsu_lsu_src2_reg     = rvv_owns_lsu_wdata ? rvv_seq_st_reg   : vpu_vlsu_src2_reg;
+assign vlsu_lsu_src2_depd    = rvv_owns_lsu_wdata ? 1'b0             : vpu_vlsu_src2_depd;
 assign vlsu_lsu_fwd_vld      = rvv_mem_via_lsu ? 1'b0             : vpu_vlsu_fwd_vld;
 assign vlsu_lsu_fwd_data     = rvv_mem_via_lsu ? 64'b0            : vpu_vlsu_fwd_data;
 assign vlsu_lsu_fwd_dest_reg = rvv_mem_via_lsu ? 5'b0             : vpu_vlsu_fwd_dest_reg;
