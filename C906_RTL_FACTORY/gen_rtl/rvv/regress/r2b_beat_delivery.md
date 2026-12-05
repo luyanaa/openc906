@@ -4016,3 +4016,45 @@ Next steps, in order:
    the load's writeback (the deadlock hypothesis above);
 3. `dc_fwd_lsu` (`aq_lsu_dc.v:1630`) excluding vfls is still on the list, but it is about a later
    *load* behind a float store, which this program does not have.
+
+## Step 2dd: the working and the failing float pair, side by side
+
+DBGB (committed) prints the DA-stage data hand-off (`lsu_vlsu_data_vld`, `lsu_vlsu_data`) next to what
+the mover does with it (`vlsu_dtu_data_vld`, `_gate`) and the segment FSM.  Two runs on the same build
+(`2b06b861`), the load-only program and the pair that hangs:
+
+`g_fld` -- `fld f0,0(a0)` from a double of 1.0, nothing dependent behind it, **completes**:
+
+```
+n=5  ret=0048 | dvld=0 data=0                  | vfls=1 st=0 | dtu=0 dtu_g=0 | sseg=0
+n=6  ret=004c | dvld=1 data=3ff0000000000000   | vfls=0 st=0 | dtu=0 dtu_g=0 | sseg=0
+```
+
+`h2_noload` -- `fld f0,0(a0)` (memory is zero there) then `fsd f0,0x10(a0)`, **hangs**:
+
+```
+n=3  ret=0030 | dvld=0 data=0                  | vfls=1 st=0 | dtu=0 dtu_g=0 | sseg=0
+n=4  ret=0034 | dvld=1 data=0000000000000000   | vfls=1 st=1 | dtu=0 dtu_g=0 | sseg=0
+n=5  ret=0040 | dvld=0 data=0                  | vfls=0 st=1 | dtu=0 dtu_g=0 | sseg=0   ... 2.3us later
+```
+
+What this settles and what it does not:
+
+* the load's data *is* presented in both cases (`dvld=1`), with the value the memory holds (`1.0` in
+  one, `0` in the other because that program never writes 0x2400), so the load itself is not starved;
+* `vlsu_dtu_data_vld` and its gate are 0 in **every** cycle of both runs, so the FP register-file
+  write-back does not go through that signal -- it has to be `vpu_vidu_fp_wb_data` or the vidu's own
+  write port, which is where the next probe goes;
+* in the failing program a float store is in the DC (`vfls=1 st=1` at `ret=0034`), and after that the
+  pipeline freezes for about 2300 cycles before the next retire -- so the store is the access that
+  never gets through, and 2db's reading of the stuck access is right for that cycle even though 2dc
+  found the load holding the stage just before it;
+* `sseg` is 0 throughout in both, so the VLSU store-segment FSM never even starts for a scalar float
+  store: the mover's store side is not entered at all.
+
+So the remaining question is narrow: for a scalar float store, who is supposed to read the FP register
+file and present the value, and does anything ever ask?  `vpu_vlsu_src2_depd` says 1 for the whole
+window while `vpu_vlsu_data_vld` stays 0, which is consistent with "the read is never issued", not with
+"issued and lost".  Next probe: `vpu_vidu_fp_wb_data`, the vidu FP read port and the VPU's srcf2
+handshake (`vidu_vpu_vid_fp_inst_srcf2_data`) through the store, alongside `vlsu_lsu_data_vld`'s
+consumer.

@@ -1850,6 +1850,38 @@ always @(posedge clk) begin
 end
 
 
+// The float load's data hand-off to the mover.  +RVV_DBGB.
+// lsu_vlsu_data_vld is raised at the DA stage (aq_lsu_dc.v:2480) and the
+// in-tree comment at :1463 says the transfer is *not* lsu_vlsu_data_grant for a
+// vfls access, so what consumes it is the VPU's own receive side
+// (vlsu_dtu_data_vld / _gate) -- which is what this prints.
+reg        dgb_on;
+reg [15:0] dgb_n;
+initial begin
+  dgb_on = 1'b0;
+  dgb_n  = 16'd0;
+end
+always @(posedge clk) begin
+  if (`VCORE.rtu_hpcp_retire_pc[15:0] >= 16'h0004)
+    dgb_on <= 1'b1;
+  if ($test$plusargs("RVV_DBGB") && dgb_on && dgb_n != 16'd60
+      && (`VCORE.lsu_vlsu_data_vld
+          || `VCORE.x_aq_lsu_top.x_aq_lsu_dc.ag_dc_inst_vld)) begin
+    dgb_n = dgb_n + 1;
+    $display("%0t L9B n=%0d ret=%h | dvld=%b data=%h | vfls=%b st=%b | dtu=%b dtu_g=%b | sseg=%h",
+      $time, dgb_n,
+      `VCORE.rtu_hpcp_retire_pc[15:0],
+      `VCORE.lsu_vlsu_data_vld,
+      `VCORE.lsu_vlsu_data,
+      `VCORE.x_aq_lsu_top.x_aq_lsu_dc.dc_vfls,
+      `VCORE.x_aq_lsu_top.x_aq_lsu_dc.dc_st_inst,
+      `VCORE.vlsu_dtu_data_vld,
+      `VCORE.vlsu_dtu_data_vld_gate,
+      `VCORE.x_aq_vpu_top.x_aq_vlsu_top.x_aq_vlsu_lsu_if.sseg_cur_state);
+  end
+end
+
+
 // Opt-in with +RVV_DBG.
 wire [18:0] dbg_v = {
   `SOC_TOP.x_axi_slave128.cur_state,
