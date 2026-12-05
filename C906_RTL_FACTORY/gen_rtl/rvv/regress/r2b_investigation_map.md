@@ -396,3 +396,36 @@ The branch-target line is now explained end to end; what remains is one RTL chan
 Open after this: `vsetvli rd!=x0` hang -> trap path (`rvv_lsu_seq_trap` / `vl_upval`, `mtval`,
 `vstart`) -> `STORE_ACCEPTED`/`DRAINED` and mid-walk flush -> `sync` ordering and a usable `fence`
 -> cross-RF-beat unaligned alignment buffer -> Scalar FP load/store regression proof.
+
+### Status after Step 2ct
+
+The branch-target line is closed as a *diagnosis*; its repair is not in the branch unit.
+
+- **In and verified (`8049fda`).** `bju_ag_cur_pc` takes the counter's previous value for a
+  conditional mispredict.  `dr_2` 0x000f -> 0x0010, 18-case set unchanged, `r2` `RVV_R2b_PASS`.
+  It compensates one instruction of skew, which is what `dr_2` has.
+- **Root cause (2co, 2cp).** Behind a vector store the IDU's EX1 view is held back by the stall while
+  the branch unit's PC counter keeps advancing, so the AG takes PC+len(+imm).  The skew is however
+  long the stall was, which is why it is one instruction in `dr_2` and two in `bdly_v`.
+- **Three gates rejected with numbers**: `!bju_depend_lsu` (2cq) moves nothing;
+  `idu_iu_ex1_inst_vld && pipedown_vld` (2cr) breaks `gap`/`fgap`/`fence`/`branch`;
+  `!idu_iu_ex1_stall` (2ct) breaks ten cases including `dr_2`.  All reverted.
+- **Why they had to fail (2ct).** In the 16-deep window the counter stands on the branch while
+  `idu_iu_ex1_bju_sel` is still 0, and it rises only once the counter is two instructions past.  No
+  register in the IU holds that branch's PC at judge time, and the IDU has no per-instruction PC
+  output, so there is nothing for a gate to hold on to.
+
+Next target, therefore, is the stall itself rather than the PC: **stop blocking decode behind the
+vector store**.  That is the same boundary as the store `ACCEPTED` / `DRAINED` split already on the
+audit list, so the two items should be worked together: the sequencer must treat "DC took the store
+data" and "the store is safe in the STB" as separate events, and the second must not hold EX1 long
+enough for the front-end PC to run two instructions ahead.
+
+Acceptance for whatever comes next is unchanged: `bdly_v` -> `000f`, `dr_2` -> `0010`, the 18-case
+set unmoved (`br2` 0056, `v8b` 5a5a, `gap` 5a5a, `fgap` 0056, `fence` 0056, `branch` 5a5a, `r2`
+0222), and `+RVV_R2_SMOKE` / `+RVV_R3_SMOKE` no worse than the identical failure both binaries show.
+
+Then, still open: `vsetvli rd!=x0` hang -> trap path (`rvv_lsu_seq_trap` / `vl_upval`, `mtval`,
+`vstart`; note the PC-counter skew above would also have put PC+len in `mtval`, so check it against
+2co's tables once traps are wired) -> `sync` ordering and a usable `fence` -> cross-RF-beat unaligned
+alignment buffer -> Scalar FP load/store regression proof.

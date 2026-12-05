@@ -3465,3 +3465,64 @@ failure both current binaries show.
 
 This is the first candidate in the whole line that is derived from the RTL rather than guessed from
 a signal name, which is what 2cq/2cr cost two builds to learn.
+
+## Step 2ct: the stall gate breaks ten cases, and the branch PC is not in the BJU at judge time
+
+2cs's candidate -- export `ctrl_ex1_stall` from `aq_idu_id_ctrl.v` as `idu_iu_ex1_stall` (through
+`aq_idu_top`, `aq_core`, `aq_iu_top`) and hold the counter with `!idu_iu_ex1_stall` -- was wired and
+built (5 files, binary `fb6410e8`).  It regresses widely:
+
+| case | base | with `!idu_iu_ex1_stall` |
+| --- | --- | --- |
+| `dr_2` | `0010` | **`000e`** |
+| `brskip` | `0bad` | **`0000`** |
+| `gap` | `5a5a` | **`0000`** |
+| `fgap` | `0056` | **`fab0 ffff`** |
+| `branch` | `5a5a` | **`0000`** |
+| `fence` | `0056` | **`5a5a`** |
+| `vl_d0` | `0056` | **`5a5a`** |
+| `dr_cd_ld` | `0010` | **`0000`** |
+| `dr_novec` | `0010` | **`0000`** |
+| `dr_st` | `0000` | **`0bad 000e`** |
+| `br2` `v8b` `r2` `r2t` `vl_all8` `vl_c2` `fmark` `fence2` | -- | unchanged |
+
+`ctrl_ex1_stall` is `ctrl_ex1_eu_full || ctrl_ex1_issue_stall || ctrl_ex1_internal_stall`
+(`:706`), i.e. every reason EX1 cannot accept the next instruction.  Holding the PC counter on all
+of them desynchronises it from the instructions that are actually flowing, and since the same
+counter also feeds `iu_rtu_ex1_cur_pc`, `iu_lsu_ex1_cur_pc` and `iu_cp0_ex1_cur_pc`, `dr_2` -- the
+one case that was fixed -- regresses to `000e`.  Reverted with the other four files.
+
+**And the counter cannot be held correctly, because the information is not there.**  The 16-deep
+`PC90` window (from the known-good binary `14245b06`, so this is the unpatched RTL) for `bdly_v`,
+flags `{cmpl, splt, sel, cond, tarv, nechg, evld, ifuchg}`:
+
+```
+[0] pcg=0048 flags=10000000   cmpl=1 sel=0
+[1] pcg=004c flags=10000000
+[2] pcg=0050 flags=10000000
+[3] pcg=0054 flags=10000000   <- counter is ON the branch (0x054), sel=0
+[4..7] pcg=0058 flags=00000000
+[8] pcg=0058 flags=10000000
+[9..15] pcg=005c flags=00000000
+   redirect cycle: pcg=005c sel=1 cond=1 tarv=1
+```
+
+`idu_iu_ex1_bju_sel` is low for **every** cycle of the window, including the cycle where the counter
+stands on the branch, and rises only once the counter is two instructions past it.  So at the moment
+the BJU judges the branch there is no register anywhere in the IU holding that branch's PC: the
+counter has moved and the identification carries no PC (2cs: the IDU has no per-instruction PC
+output).  That is why all three gates failed -- there is nothing to gate *to*.
+
+Conclusion, and it redirects the work: **this cannot be fixed inside the BJU.**  The defect is that
+the vector store's back-pressure holds the IDU's EX1 view while the front-end PC keeps advancing, so
+the two describe different instructions.  Three ways out, in increasing cost:
+
+1. do not block decode behind the vector store -- let the store drain (STB accept) without holding
+   EX1, which removes the disagreement rather than compensating for it;
+2. stall the front-end coherently with the IDU so both sides stop together;
+3. carry the PC with the instruction: the I-Buf/IPack already knows the fetch PC of every packet, so
+   pass it through the IDU to the BJU as the judged instruction's PC, making the counter irrelevant
+   for the target calculation.
+
+(1) is the same boundary the store ACCEPTED/DRAINED split in the audit list is about, so it is the
+natural next target rather than a detour.
