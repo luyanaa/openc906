@@ -137,12 +137,53 @@ def program(which, rboff):
         emit(FENCE_IORW)
         emit(flw(3, a0, 0x30))
         emit(fsw(3, a0, 0x34))
+    elif which in ("fpord0", "fpord1", "fpord2", "fpord3"):
+        # Five operand stores in the four-form program's order (04,00,0c,08,30),
+        # then the FP traffic, varied one thing at a time.  fpord0 is the positive
+        # control: it is st5 with the stores reordered, and it should hang.
+        li(p, t1, 0x40000000)
+        emit(sw(t1, a0, 0xc))
+        li(p, t1, 0)
+        emit(sw(t1, a0, 0x8))
+        li(p, t1, 0x40600000)
+        emit(sw(t1, a0, 0x30))
+        emit(FENCE_IORW)
+        if which == "fpord2":
+            emit(fld(0, a0, 0x20))   # a double no store touches
+            emit(fld(1, a0, 0x28))
+        else:
+            emit(fld(0, a0, 0))      # forwards from the pending store at 0x00
+            emit(fld(1, a0, 8))
+        emit(fadd_d(2, 0, 1))
+        emit(fsd(2, a0, 0x10))
+        if which != "fpord1":
+            if which == "fpord3":
+                emit(flw(3, a0, 0x38))   # same line, nothing pending there
+            else:
+                emit(flw(3, a0, 0x30))   # forwards from the *oldest* pending store
+            emit(fsw(3, a0, 0x34))
+    elif which in ("nst", "nst0"):
+        # The canonical operand-store list truncated to n entries, then the whole
+        # FP set.  fpls (5 stores) stalls and fpord0 (6, one of them repeated)
+        # completes, so sweep the count instead of guessing which field matters.
+        ops = [(0x3ff00000, 0x4), (0x00000000, 0x0), (0x40000000, 0xc),
+               (0x00000000, 0x8), (0x40600000, 0x30), (0x00000000, 0x20)]
+        for val, off in ops[:nst]:
+            li(p, t1, val)
+            emit(sw(t1, a0, off))
+        emit(FENCE_IORW)
+        emit(fld(0, a0, 0))
+        emit(fld(1, a0, 8))
+        emit(fadd_d(2, 0, 1))
+        emit(fsd(2, a0, 0x10))
+        emit(flw(3, a0, 0x30))
+        emit(fsw(3, a0, 0x34))
     elif which == "fsw":
         emit(flw(3, a0, 0x30))
         emit(fsw(3, a0, 0x34))
     else:
         raise SystemExit("which?")
-    emit(lw(t3, a0, rboff))          # a plain load behind the FP access
+    emit(lw(t3, a0, 0x0 if which == "nst0" else (0x10 if which == "nst" else rboff)))  # the read-back
     emit(sw(t3, a2, 0))
     if which in ("ordA", "ordB"):
         pass
@@ -152,6 +193,7 @@ def program(which, rboff):
     return p
 
 
+nst = int(sys.argv[3]) if len(sys.argv) > 3 else 5
 words = program(sys.argv[2], int(sys.argv[3], 0) if len(sys.argv) > 3 else 0x10)
 out = sys.argv[1]
 io.open(out, "w").write("\n".join("".join("%02x" % b for b in w.to_bytes(4, "little")) for w in words) + "\n")

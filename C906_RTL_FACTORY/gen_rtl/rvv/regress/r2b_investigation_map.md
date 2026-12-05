@@ -472,3 +472,71 @@ and no BJU-side gate can recover it (2ct), so the repair has to be one of:
 2. stop the front-end coherently with the IDU, or
 3. carry each instruction's own fetch PC from the I-Buf/IPack through the IDU to the BJU, which makes
    the counter irrelevant for the target.
+
+## Step 2cw: 2cu was measuring the harness, not the CPU -- and scalar FP memory does not work
+
+Two corrections, one of them to my own Step 2cu.
+
+### The "stall" in 2cu was a marker outside the harness's print window
+
+The harness prints only words 0x3000 and 0x3004 (`ram0..ram7.mem[0x300]`).  `mk_fpls.py`'s end marker
+was written to 0x300c, so it could never appear, and `0x3000` legitimately reads zero for the low word
+of a 3.0 double -- which together looked exactly like a hang.  Moving *only* the last store from
+`12(a2)` to `4(a2)` and changing nothing else turns the same program into a pass:
+
+| program | one change | result |
+| --- | --- | --- |
+| `fpls1` | -- | `0000 0000 0000 0000` |
+| `fp_sig4` | last store `0xc(a2)` -> `4(a2)` | **`0000 0000 5a5a 0000`** |
+| `fp_lwt3` | read-back register `t0` -> `t3` | `0010 0000 0000 0000` |
+
+and it reproduces on demand (two runs each, identical).  The same artifact explains why moving that
+store to 0xc made even the one-form programs look like they hung (`fpn0_5_c`, `fpm_faddsw_c`,
+`fpm_flw_c` all "hang" with offset 0xc and pass with 0x4).  The retired-stream evidence that seemed
+to support the stall (`ret` frozen at 0x74 for 204 lines) was the DBG93 probe's own 500-line cap.
+
+So: **the four-form program completes**, and the trailing `FENCE_IORW` behind the two FP stores
+**retires** as well (`fpls_markfence`: marker present).  The 2cu claim that the fence behind FP stores
+does not retire is withdrawn; the open `fence` item is only the vector one (`vl_d0`/`fence` = `0056`).
+
+Two rules for this harness, now written down: every observable must land in bytes 0x3000..0x3007, and
+any "nothing happened" result has to be re-checked by moving the marker before it is believed.
+
+### What the programs actually show: scalar FP memory round trip fails
+
+With markers inside the window, three programs isolate the FP paths.  All three complete (markers
+present) with the switch **off**, i.e. none of this is the vector sequencer's doing:
+
+| program | what it does | expected | measured |
+| --- | --- | --- | --- |
+| `fpd_ldfwd` | `3.5f` at 0x2430 by an integer store, `flw`, `fsw` it to 0x3000 | `0x40600000` | `0x00000000` |
+| `fpd_ldslow` | same, with 20 instructions of delay before the `flw` | `0x40600000` | `0x00000000` |
+| `fpd_stslow` | `fld`+`fadd.d`, `fsd` 2.0 to 0x2410, 20 instructions, integer load of 0x2414 | `0x40000000` | `0x00000000` |
+| `fpls` (`val`) | `fld`,`fld`,`fadd.d`,`fsd` -> 3.0 at 0x2410, read back low/high | `0x00000000`/`0x40080000` | `0x00000000`/`0x00000000` |
+
+The delay rules out "the store had not drained yet": with 20 instructions in between, an FP store
+still leaves nothing in memory, and an FP load still reads zero even though the operand reached
+memory through an integer store and a fence.
+
+`mk_fpreg.py` moves the same lattice through the FP register file instead of memory:
+`li t1,0x40600000` -> `fmv.w.x f3,t1` -> `fsw f3,0(a2)` -> `fmv.x.w t3,f3` -> `sw t3,4(a2)`.  Measured
+`0x3000 = 0x00000000` (the `fsw` wrote nothing) and `0x3004 = 0x60400000` (the `fmv.x.w` came back
+byte-reversed from `0x40600000`).  That mixes two questions -- whether the FP register file even holds
+the constant, and what byte order the FP register lanes use -- and they need separating before any
+conclusion is drawn, which is the next step.
+
+Reproducer set committed with this step: `programs/mk_fpls.py` (rewritten: `val`/`mark`, optional
+trailing fence), `programs/mk_fpmin.py` (one form per program, plus the `nst`/`fpord`/`nst0` count and
+order sweeps), `programs/mk_fpd.py`, `programs/mk_fpreg.py`.
+
+### The ownership gate itself is already `vlsu_owns_ex1`, not `FVLS | FFLS`
+
+The P0's premise was that `aq_lsu_ag.v` gates the access on `ag_func[11] | ag_func[10]`.  In this tree
+it does not: `vector_beat_only = vec_acc_vld && !vec_acc_scalar_now || vlsu_vs_start ||
+vlsu_owns_ex1` (`:1754-1756`), where `vlsu_owns_ex1` is the core's own "EX1 holds a vector access"
+answer (`rvv_mem_via_lsu && the slot holds a vector access`), and the port comment at `:217-223`
+records exactly the failure mode the audit described -- scalar FLD/FSD/FLW/FSW sharing bit 10 and
+being held for a `vlsu_beat_req` that never came.  So that repair is already in, and it is consistent
+with the A/B in 2cu: the scalar FP forms behave identically with the switch on and off.
+
+Which leaves the FP memory path itself as the open defect, not its ownership.
