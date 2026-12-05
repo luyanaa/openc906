@@ -1785,6 +1785,39 @@ always @(posedge clk) begin
 end
 
 
+// Float store waiting for its data.  +RVV_DBG99.  Gate is the DC's own
+// instruction valid; the fields are the store's data handshake with the mover,
+// which is what the dependent-store stall is about.
+reg        d99_on;
+reg [15:0] d99_n;
+initial begin
+  d99_on = 1'b0;
+  d99_n  = 16'd0;
+end
+always @(posedge clk) begin
+  if (`VCORE.rtu_hpcp_retire_pc[15:0] >= 16'h0004)
+    d99_on <= 1'b1;
+  if ($test$plusargs("RVV_DBG99") && d99_on && d99_n != 16'd80
+      && `VCORE.x_aq_lsu_top.x_aq_lsu_dc.ag_dc_inst_vld) begin
+    d99_n = d99_n + 16'd1;
+    $display("%0t W99 n=%0d ret=%h | st=%b vfls=%b depd=%b grant=%b | dvld=%h wd=%h sreg=%h | vpudvld=%b vpuwd=%h vpudepd=%b vpusrc=%h",
+      $time, d99_n,
+      `VCORE.rtu_hpcp_retire_pc[15:0],
+      `VCORE.x_aq_lsu_top.x_aq_lsu_dc.dc_st_inst,
+      `VCORE.x_aq_lsu_top.x_aq_lsu_dc.dc_vfls,
+      `VCORE.x_aq_lsu_top.x_aq_lsu_dc.dc_src2_depd,
+      `VCORE.x_aq_lsu_top.x_aq_lsu_dc.dc_data_grant,
+      `VCORE.vlsu_lsu_data_vld,
+      `VCORE.vlsu_lsu_wdata,
+      `VCORE.vlsu_lsu_src2_reg,
+      `VCORE.vpu_vlsu_data_vld,
+      `VCORE.vpu_vlsu_wdata,
+      `VCORE.vpu_vlsu_src2_depd,
+      `VCORE.vpu_vlsu_src2_reg);
+  end
+end
+
+
 // Opt-in with +RVV_DBG.
 wire [18:0] dbg_v = {
   `SOC_TOP.x_axi_slave128.cur_state,

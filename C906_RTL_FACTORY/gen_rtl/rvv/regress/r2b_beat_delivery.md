@@ -3943,3 +3943,37 @@ The dependent-store stall (`h_dep`: `fld` then `fsd` of the same register back t
 load that never receives its data, and `dc_fwd_lsu = da_xx_fwd_vld & !dc_vfls & ...`
 (`aq_lsu_dc.v:1630`) excludes float accesses from store-to-load forwarding.  That line, and whether a
 float store's STB entry drains at all, is the next question.
+
+## Step 2db: the dependent float store stalls with the DC waiting on the mover, not on its own decode
+
+`h_dep` (`fld f0,0(a0)` then `fsd f0,0x10(a0)` back to back) still hangs after 2da, and so does
+`h2_noload`, which is the same pair with **no load after it** -- so it is the float store itself that
+never retires, not a following access.  `h_slow` (the same pair with twenty instructions in between)
+completes, so it is specifically the dependence on the load in front of it.
+
+DBG99 (committed) prints, gated on the DC's `ag_dc_inst_vld`, the store's data handshake.  For
+`h2_noload`, in the cycle that holds the float store:
+
+```
+W99 ret=0030 | st=0 vfls=1 depd=0 grant=0 | dvld=0 wd=0 sreg=00 | vpudvld=0 vpuwd=0 vpudepd=1 vpusrc=00
+```
+
+* `vfls=1` -- the access is recognised as a float access;
+* `st=0` -- and yet the DC does not classify it as a store.  `dc_st_inst = !dc_func[3] & dc_func[0]`
+  (`aq_lsu_dc.v:1519`), and the float function codes (`FUNC_FLD/FLW/FSD/FSW` = `0x70c/0x708/0x70d/0x709`)
+  all have bit 3 set, so this answers 0 for every scalar float access;
+* `grant=0`, `dvld=0`, `wd=0` -- the mover is never asked for the value and never presents it;
+* `vpudepd=1` -- the VPU side does flag a source dependency on that register.
+
+The obvious candidate -- add the float-store term to `dc_st_inst` (the direction of a float access is
+`func[0]` itself, so `| (dc_fls & dc_func[0])` is enough and touches no vector access) -- was built and
+measured (`8ae193a7`) and **changed nothing**: `h2_noload`, `h_dep`, `g_fsd`, `g_fsw`, `g_faddsw` still
+stall, `h_slow`, `g_fld`, `g_flw`, `g_fadd`, `g_faddsd`, `g_mem` unchanged.  It is reverted, per the
+rule that no unproven change goes into the tree.  What it does say is that the classification is not the
+blocker: something upstream never lets the store get far enough for that bit to matter.
+
+So the next target is the VPU side of the port.  `vpu_vlsu_src2_depd=1` with `vpu_vlsu_data_vld`
+staying 0 for the whole stall means the mover is aware of the dependency and never answers it; the
+question to answer next is whether it is ever *asked* (a read of the FP register file issued at a moment
+when the `fld` in front has not written back, with no retry), which is a probe on the VPU's FP source
+read / `vidu_vpu_vid_fp_inst_srcf*` handshake rather than on the LSU.
