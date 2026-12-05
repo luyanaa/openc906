@@ -429,3 +429,46 @@ Then, still open: `vsetvli rd!=x0` hang -> trap path (`rvv_lsu_seq_trap` / `vl_u
 `vstart`; note the PC-counter skew above would also have put PC+len in `mtval`, so check it against
 2co's tables once traps are wired) -> `sync` ordering and a usable `fence` -> cross-RF-beat unaligned
 alignment buffer -> Scalar FP load/store regression proof.
+
+## Step 2cv: the skew is not a constant -- it is two instructions in `bdly_v` and one in `dr_2`
+
+DBG94 (committed with this step) prints, once per cycle from `bdly_v`'s block onward: the branch
+unit's PC counter, the front-end PC, `iu_ifu_tar_pc`, the retire PC, the three terms of
+`ctrl_ex1_stall`, `lsu_idu_full`, `idu_rvv_lsu_owns_ex1`, the AG's `vlsu_beat_req` / `vec_acc_vld` /
+`ag_req_buffer_vld` / `ag_req_buffer_pop_vld` and `rvv_lsu_seq_busy`.
+
+`mk_brdly.py 0 1` (`bdly_v`), unpatched RTL, window around the redirect:
+
+```
+ret=004c  pcg=0054  tar=0058     <- counter is +8 from the retiring instruction here...
+ret=0054  pcg=0058  tar=005c
+ret=0058  pcg=005c  tar=005e
+ret=005c  pcg=005c  tar=0070     <- redirect cycle: tar = pcg + imm = 0x5c + 0x14
+ret=0070  pcg=0070  tar=0072
+```
+
+`ctrl_ex1_stall`'s three terms are all 0 in this window and `lsu_idu_full` is 0 as well
+(`owns=0 beat=0 acc=0 rb=0 seqb=0` throughout), so the stall that holds the IDU back here is not one
+of the named ones -- the vector store of the prologue has already finished.  What the numbers do say
+is the size of the error, and it is checkable against the program:
+
+* the branch is at 0x04c with `imm = (FAIL - f1) * 4 = 0x14`, so the target is 0x060;
+* the recorded `tar` is 0x070, i.e. 0x10 too far;
+* the archived signature for this case is `0x3004 = 0x000c`, which is bits 4 and 8 -- the block ran
+  its third and fourth head instructions, i.e. it was *entered* at 0x068, 8 bytes past 0x060.
+
+Both descriptions agree once the counter's own offset is taken out: at the redirect the counter (and
+therefore `tar`) is 8 bytes ahead of the instruction it is supposed to describe, and 8 bytes is also
+exactly how far into the block the fetch actually started.  So the skew at that instant is **two
+instructions**, while `dr_2`'s is **one** -- which is why `8049fda`'s fixed one-instruction
+compensation repairs `dr_2` and cannot repair this one.
+
+That is the closing measurement for the branch line: the error is not an offset, it is however long
+the instruction's wait was, measured in instructions.  A fixed compensation is provably insufficient
+and no BJU-side gate can recover it (2ct), so the repair has to be one of:
+
+1. remove the wait (the store ACCEPTED / DRAINED split, so the IDU is not held while the front-end
+   keeps counting), or
+2. stop the front-end coherently with the IDU, or
+3. carry each instruction's own fetch PC from the I-Buf/IPack through the IDU to the BJU, which makes
+   the counter irrelevant for the target.

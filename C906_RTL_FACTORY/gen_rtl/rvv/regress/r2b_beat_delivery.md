@@ -3526,3 +3526,122 @@ the two describe different instructions.  Three ways out, in increasing cost:
 
 (1) is the same boundary the store ACCEPTED/DRAINED split in the audit list is about, so it is the
 natural next target rather than a detour.
+
+## Step 2cu: the scalar FP load/store question, answered by measurement
+
+The audit list's P0 was that the shared LSU's ownership gate is `idu_vls_present = ag_func[11] |
+ag_func[10]` (`aq_lsu_ag.v:1651`), i.e. FVLS **or** FFLS, and that `FUNC_FLD`/`FUNC_FSD`
+(`aq_idu_cfig.h:513`) also carry bit 10 -- so a plain `fld`/`fsd` could be taken for a vector beat and
+be made to wait for a `vlsu_beat_req` that never comes.  Reading the OR cannot settle it, so two
+generators were added and the forms were run against both switch states.
+
+`programs/mk_fpls.py` puts all four scalar FP memory forms in one program
+(`fld`,`fld` -> `fadd.d` -> `fsd` -> `flw` -> `fsw`, then read the words back);
+`programs/mk_fpmin.py` runs one form per program with the same prologue, so its single marker word
+says whether the program got past that access.
+
+### Each form alone completes, with the switch off and on
+
+Signature word 0x3000 = what the read-back load found, word 0x3004 = `0x5a5a` when the end was
+reached.  Switch off is binary `5fc24d86`, switch on `1bae8fd8` (which carries the gate at `1'b1`):
+
+| program | forms exercised | switch off | switch on |
+| --- | --- | --- | --- |
+| `fpm_fld` | `fld` | `0000 0000 5a5a 0000` | `0000 0000 5a5a 0000` |
+| `fpm_fsd` | `fld`,`fsd` | same | same |
+| `fpm_flw` | `flw` | same | same |
+| `fpm_fsw` | `flw`,`fsw` | same | same |
+| `fpm_fadd` | `fld`,`fld`,`fadd.d` | same | same |
+| `fpm_faddsd` | + `fsd` | same | same |
+| `fpm_faddsw` | + `flw`,`fsw` | same | same |
+
+So for these forms the gate does not mis-own a scalar FP access: the FP loads are satisfied, both FP
+stores land, and the numbers are identical with the vector sequencer owning the EX1 slot and not.
+That does not make the OR correct -- it is a coincidence of `ag_func[10]` being harmless only while
+`vlsu_beat_req` is held low by something else -- but it does mean the P0 has no behavioural repro in
+these forms, which is what the audit asked to establish before restructuring the gate.
+
+### The four forms together do not complete, and that predates the gate
+
+`mk_fpls.py` in its `fwd` mode stops retiring right after its `fsw`: the retired stream ends
+`... 0x68 (209 cycles) 0x6c 0x70 0x74 (204 cycles)` and then nothing until the harness deadline.  The
+same program hangs on the three earlier binaries as well --
+
+| binary | what it is | `mk_fpls.py` result |
+| --- | --- | --- |
+| `8b51f66c` (`Vtb_base`) | before this line's RTL repair | `0000 0000 0000 0000` |
+| `14245b06` (`Vtb_fix428`) | the 2ce repair | `0000 0000 0000 0000` |
+| `fb6410e8` (`Vtb_fix459`) | the rejected stall gate | `0000 0000 0000 0000` |
+| `5fc24d86` | current tree, switch **off** | `0000 0000 0000 0000` |
+| `1bae8fd8` | current tree, switch **on** | `0000 0000 0000 0000` |
+
+-- so it is not caused by the ownership gate, by this line's repairs, or by the switch.
+
+The reduction was pushed as far as it goes without a fresh build, and the last step did not land:
+
+| program | difference from `mk_fpls.py` | result |
+| --- | --- | --- |
+| `fpm_st5` | same six FP accesses, operand stores ordered `0x30,0x04,0x00,0x0c,0x08` | completes |
+| `fpm_last30` | operand store to `0x30` moved to just before the fence | completes |
+| `fpm_ordA` / `fpm_ordB` | both store orders, **no FP access at all** | complete |
+| `fprb_0` / `0x20` / `0x100` | `fpm_faddsw` with only the read-back address moved | complete |
+| `fpls1` (`sep1`) | `mk_fpls` with a single read-back of `0x2400` | hangs |
+| `fpls_sep` (`sep`) | read-backs moved off the FP-written words | hangs |
+
+Since store order alone, address alone and FP traffic alone all pass, the failure needs the
+combination, and `mk_fpls.py` is the reproducer to start from.  What the stall *looks* like is the
+store-drain boundary the audit list already has: the `fadd.d` in front of it waits 209 cycles and the
+`fsw` behind it 204, i.e. two long waits each followed by recovery, and then one access that never
+completes -- the shape of a buffer entry that is taken but never released.  It is filed here with the
+programs rather than chased further, because a `fence` behind stores does not retire either (below)
+and the two symptoms belong to the same boundary.
+
+### Side result: a FENCE behind FP stores does not retire
+
+An earlier cut of `mk_fpls.py` had a second `FENCE_IORW` after the `fsd`/`fsw` pair.  It never
+retired: the stream stopped at the fence with the `fsw` retired.  A `FENCE_IORW` behind *integer*
+stores in the same program does retire.  That is one more instance for the ordering item, and it is
+why the committed generator carries no trailing fence.
+
+## Step 2cv: the skew is not a constant -- it is two instructions in `bdly_v` and one in `dr_2`
+
+DBG94 (committed with this step) prints, once per cycle from `bdly_v`'s block onward: the branch
+unit's PC counter, the front-end PC, `iu_ifu_tar_pc`, the retire PC, the three terms of
+`ctrl_ex1_stall`, `lsu_idu_full`, `idu_rvv_lsu_owns_ex1`, the AG's `vlsu_beat_req` / `vec_acc_vld` /
+`ag_req_buffer_vld` / `ag_req_buffer_pop_vld` and `rvv_lsu_seq_busy`.
+
+`mk_brdly.py 0 1` (`bdly_v`), unpatched RTL, window around the redirect:
+
+```
+ret=004c  pcg=0054  tar=0058     <- counter is +8 from the retiring instruction here...
+ret=0054  pcg=0058  tar=005c
+ret=0058  pcg=005c  tar=005e
+ret=005c  pcg=005c  tar=0070     <- redirect cycle: tar = pcg + imm = 0x5c + 0x14
+ret=0070  pcg=0070  tar=0072
+```
+
+`ctrl_ex1_stall`'s three terms are all 0 in this window and `lsu_idu_full` is 0 as well
+(`owns=0 beat=0 acc=0 rb=0 seqb=0` throughout), so the stall that holds the IDU back here is not one
+of the named ones -- the vector store of the prologue has already finished.  What the numbers do say
+is the size of the error, and it is checkable against the program:
+
+* the branch is at 0x04c with `imm = (FAIL - f1) * 4 = 0x14`, so the target is 0x060;
+* the recorded `tar` is 0x070, i.e. 0x10 too far;
+* the archived signature for this case is `0x3004 = 0x000c`, which is bits 4 and 8 -- the block ran
+  its third and fourth head instructions, i.e. it was *entered* at 0x068, 8 bytes past 0x060.
+
+Both descriptions agree once the counter's own offset is taken out: at the redirect the counter (and
+therefore `tar`) is 8 bytes ahead of the instruction it is supposed to describe, and 8 bytes is also
+exactly how far into the block the fetch actually started.  So the skew at that instant is **two
+instructions**, while `dr_2`'s is **one** -- which is why `8049fda`'s fixed one-instruction
+compensation repairs `dr_2` and cannot repair this one.
+
+That is the closing measurement for the branch line: the error is not an offset, it is however long
+the instruction's wait was, measured in instructions.  A fixed compensation is provably insufficient
+and no BJU-side gate can recover it (2ct), so the repair has to be one of:
+
+1. remove the wait (the store ACCEPTED / DRAINED split, so the IDU is not held while the front-end
+   keeps counting), or
+2. stop the front-end coherently with the IDU, or
+3. carry each instruction's own fetch PC from the I-Buf/IPack through the IDU to the BJU, which makes
+   the counter irrelevant for the target.

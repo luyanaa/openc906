@@ -1656,6 +1656,42 @@ always @(posedge clk) begin
 end
 
 
+// Ownership and stall decomposition for the branch-target line.  +RVV_DBG94
+// Gated on retire-pc passing 0x44, which is where bdly_v's block starts, so the
+// window is the branch rather than the whole run.
+reg        d94_on;
+reg [15:0] d94_n;
+initial begin
+  d94_on = 1'b0;
+  d94_n  = 16'd0;
+end
+always @(posedge clk) begin
+  if (`VCORE.rtu_hpcp_retire_pc[15:0] >= 16'h0044)
+    d94_on <= 1'b1;
+  if ($test$plusargs("RVV_DBG94") && d94_on && d94_n != 16'd120) begin
+    d94_n = d94_n + 16'd1;
+    $display("%0t S94 n=%0d ret=%h | cmpt=%b cmt=%b euf=%b iss=%b int=%b | lsuf=%b owns=%b | beat=%b acc=%b rb=%b pop=%b | seqb=%b | ifp=%h pcg=%h tar=%h",
+      $time, d94_n,
+      `VCORE.rtu_hpcp_retire_pc[15:0],
+      `VCORE.rtu_iu_ex1_cmplt,
+      `VCORE.x_aq_idu_top.x_aq_idu_id_ctrl.rtu_idu_commit,
+      `VCORE.x_aq_idu_top.x_aq_idu_id_ctrl.ctrl_ex1_eu_full,
+      `VCORE.x_aq_idu_top.x_aq_idu_id_ctrl.ctrl_ex1_issue_stall,
+      `VCORE.x_aq_idu_top.x_aq_idu_id_ctrl.ctrl_ex1_internal_stall,
+      `VCORE.lsu_idu_full,
+      `VCORE.idu_rvv_lsu_owns_ex1,
+      `VCORE.x_aq_lsu_top.x_aq_lsu_ag.vlsu_beat_req,
+      `VCORE.x_aq_lsu_top.x_aq_lsu_ag.vec_acc_vld,
+      `VCORE.x_aq_lsu_top.x_aq_lsu_ag.ag_req_buffer_vld,
+      `VCORE.x_aq_lsu_top.x_aq_lsu_ag.ag_req_buffer_pop_vld,
+      `VCORE.rvv_lsu_seq_busy,
+      `VCORE.x_aq_ifu_top.x_aq_ifu_pcgen.pcgen_ifpc[15:0],
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_pcgen_pc[15:0],
+      `VCORE.iu_ifu_tar_pc[15:0]);
+  end
+end
+
+
 // Opt-in with +RVV_DBG.
 wire [18:0] dbg_v = {
   `SOC_TOP.x_axi_slave128.cur_state,
