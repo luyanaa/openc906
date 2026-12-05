@@ -3730,3 +3730,89 @@ being held for a `vlsu_beat_req` that never came.  So that repair is already in,
 with the A/B in 2cu: the scalar FP forms behave identically with the switch on and off.
 
 Which leaves the FP memory path itself as the open defect, not its ownership.
+
+## Step 2cx: the DC's float path is complete -- the data mover behind it is not
+
+Following 2cw's finding (FP memory round trip fails both directions, FP register file fine) into the
+LSU shows the DC side is not the missing part:
+
+| where | what |
+| --- | --- |
+| `aq_lsu_dc.v:1477` | `ag_vfls = ag_ptw_func[FVLS] | ag_ptw_func[FFLS]` -- scalar float loads and stores *are* marked vfls, so the bit-10 collision works in the DC's favour |
+| `:1516` | `dc_vfls = dc_vls | dc_fls` |
+| `:1662` | `lsu_vlsu_dc_fld_req = dc_inst_vld & dc_fls & dc_ld_inst` -- the float-load request to the mover exists |
+| `:1559` | `vlsu_create_wdata_en = dc_stage_vld & dc_vfls & ...` -- store data is fetched from the mover |
+| `:1642` | `dc_data_grant = dc_stage_vld & dc_st_inst & dc_vfls & ...` |
+| `:2261` | `data_vld = dc_ld_data_vld & !dc_vfls & ...` -- and the integer write-back path deliberately excludes vfls |
+
+So a scalar `fld` result is not written to the integer register file, by design: it is supposed to
+leave through `lsu_vlsu_data`/`data_grant` and be written into the FP register file by the mover on the
+other side.  That mover is the VPU: `vlsu_lsu_wdata = rvv_mem_via_lsu ? rvv_seq_st_wdata :
+vpu_vlsu_wdata` (`aq_core.v:2824`), the VPU living in `gen_rtl/vdsp/rtl/aq_vpu_top.v` with the vlsu
+handshake on its ports (`:31`, `:74`, `:80`), and the VIDU's FP register file talking only to that VPU
+(`vpu_vidu_fp_wb_data`, `vidu_vpu_vid_fp_inst_srcf*_data`).
+
+Which gives two possibilities, and they are distinguishable:
+
+1. the VPU still serves float accesses and something else blocks them;
+2. the VPU is inert in this fork -- it is the 0.7.1 vector engine that the R2b sequencer replaced, and
+   the vector tests already show it does nothing: on this tree's switch-off build `vl_d0` reads
+   `0000 0000 0000 0000` where the switch-on build reads `0056 0000 0000 0000`, i.e. no vector access
+   completes with the VPU as the mover.
+
+The measurements in 2cw lean to (2): with the switch on, the R2b sequencer accepts only
+`idu_rvv_lsu_owns_ex1` accesses, so a scalar float access is owned by nobody; with it off, the VPU is
+the owner but does not serve.  Either way the answer for F/D is the same, and it is not a handshake to
+debug but a mover to provide.
+
+### What that means for the target
+
+Scalar FP load/store cannot pass until something moves data between memory and the FP register file.
+Two ways, and they should be decided explicitly rather than discovered later:
+
+* extend the R2b sequencer to `FFLS` as well: one element of SEW 32/64, `nf=0`, reading and writing
+  the FP register file through the port the vidu already exposes, on the same beat handshake that now
+  serves vector.  This is the option that keeps one mover in the design.
+* or restore a working VPU-side client for float accesses.
+
+Next measurement, before either: DBG95 on `dc_vfls`, `lsu_vlsu_dc_fld_req`, `dc_data_grant`,
+`vlsu_buf_stall` and `vlsu_lsu_wdata` through one `fsw`, which settles (1) against (2) directly -- if
+the grant rises and the wdata stays zero the VPU is the gap; if the grant never rises, the DC never
+asks because it does not believe the access is vfls.
+
+## Step 2cy: two probe attempts on the float path, both with the wrong gate
+
+DBG95 was meant to settle 2cx's question -- does the DC ask the mover for a scalar float store, and
+does store data come back -- and it did not, twice, for reasons worth writing down before a third try.
+
+**First cut, gated on `dc_vfls`.**  It printed every cycle of the run, from the first instruction on,
+with `vfls=1 fls=1 st=1 svld=0` and a `func` field that changed per cycle while `0x70c`, `0x60401`,
+`0x0030a`, `0x00302`, `0x02021`, `0x00000` came and went.  Those signals follow the pipeline's
+function field, so they are not stage-qualified: out of context `dc_vfls` says nothing.  Measured on
+the `fpreg` program: 71 lines, none of them during a valid stage.
+
+**Second cut, gated on `dc_inst_vld && ag_vfls`.**  Zero lines over the whole program.  That is not
+evidence either: `ag_vfls` is a combinational function of the AG's pipe (`ag_ptw_func[FVLS] |
+ag_ptw_func[FFLS]`, `aq_lsu_dc.v:1477`) while `dc_inst_vld` is the DC's own stage signal, and the DC's
+instruction-valid input from the AG is `ag_dc_inst_vld` / `ag_dc_inst_vld_dp` / `ag_dc_inst_vld_gate`
+(`aq_lsu_dc.v:325-327`), not `dc_inst_vld`.  Requiring an AG pipe value and a DC stage signal in the
+same cycle is asking for an intersection that may not exist.
+
+Both probes are removed rather than committed, so the tree does not carry a gate that will read as
+"no float access ever reaches the DC" to the next person.
+
+### The third attempt should split the two sides
+
+The AG and the DC are on opposite sides of a stage boundary, so the probe has to be two probes:
+
+* **AG side**, gated on `ag_dc_inst_vld_dp || ag_dc_inst_vld`, printing `ag_pipe_func`,
+  `vector_beat_only`, `vec_acc_vld`, `vec_acc_scalar_now`, `ag_req_buffer_vld` and `vlsu_beat_req`.
+  That answers "is the float access issued at all, and is it held for a beat request it will never
+  get" -- the 2cq..2ct question, but for FFLS instead of FVLS.
+* **DC side**, gated on `ag_dc_inst_vld`, printing `dc_fls`, `dc_st_inst`, `dc_data_grant`,
+  `lsu_vlsu_dc_fld_req`, `vlsu_buf_stall` and `vlsu_lsu_wdata`.  That answers "did the DC ask the
+  mover, and did anything come back".
+
+Only the second probe can distinguish 2cx's cases (1) and (2).  The architecture evidence in 2cx
+stands on its own meanwhile: the DC's float path is complete and the integer write-back path excludes
+vfls on purpose, so a scalar `fld` has nowhere to put its data until a mover exists.
