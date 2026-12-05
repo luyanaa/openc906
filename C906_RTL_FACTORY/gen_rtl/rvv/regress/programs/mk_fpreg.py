@@ -23,7 +23,7 @@ def jal(rd, off=0):
 def vsetvli(rd, rs1, vtype):      return ((vtype & 0x7ff) << 20) | (rs1 << 15) | (7 << 12) | (rd << 7) | 0x57
 def vt(sew_l2, lmul=0, ta=1, ma=1):
     return (ma << 7) | (ta << 6) | ((sew_l2 & 3) << 3) | (lmul & 7)
-def fsw(rs2, rs1, imm):           return (((imm & 0xfff) >> 5) << 25) | (rs2 << 20) | (rs1 << 15) | (2 << 12) | ((imm & 0x1f) << 7) | 0x23
+def fsw(rs2, rs1, imm):           return (((imm & 0xfff) >> 5) << 25) | (rs2 << 20) | (rs1 << 15) | (2 << 12) | ((imm & 0x1f) << 7) | 0x27
 def fmv_w_x(fd, rs1):             return (0x78 << 25) | (0 << 20) | (rs1 << 15) | (0 << 12) | (fd << 7) | 0x53
 def fmv_x_w(rd, fs1):             return (0x70 << 25) | (0 << 20) | (fs1 << 15) | (0 << 12) | (rd << 7) | 0x53
 

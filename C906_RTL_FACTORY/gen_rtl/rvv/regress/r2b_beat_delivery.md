@@ -3816,3 +3816,65 @@ The AG and the DC are on opposite sides of a stage boundary, so the probe has to
 Only the second probe can distinguish 2cx's cases (1) and (2).  The architecture evidence in 2cx
 stands on its own meanwhile: the DC's float path is complete and the integer write-back path excludes
 vfls on purpose, so a scalar `fld` has nowhere to put its data until a mover exists.
+
+## Step 2cz: retraction -- my generators encoded the FP stores as integer stores
+
+Every FP-store result in 2cu, 2cw and 2cx is void: `mk_fpls.py`, `mk_fpmin.py`, `mk_fpd.py` and
+`mk_fpreg.py` built `fsw`/`fsd` with opcode `0x23` (STORE) instead of `0x27` (STORE-FP), so each of
+them was an integer `sw`/`sd` of whatever integer register carries the same number.  The FP loads were
+encoded correctly (`0x07`), which is why their data looked fine while the "stores" wrote zeros.
+
+The measurement that caught it: DBG98 prints `idu_lsu_ex1_func` for every access, and a program whose
+only memory access is `fsw f3,0(a2)` reported **`func=0x309` = `FUNC_SW`**.  `aq_idu_id_decd.v:1640`
+decodes `fsw` to `FUNC_FSW` = `0x709`, so the decode was right and the *instruction* was wrong: bit 10
+(`0x400`) is exactly the FFLD/FFLS flag, and `0x309` has it clear.
+
+After fixing the opcode the same probe reports, for one program (`mk_fpmin.py fsw`, operands by
+integer stores, then `flw` and `fsw`):
+
+```
+n=1..3  func=00309  sw        (operand stores)
+n=4     func=00708  FUNC_FLW  <- the float load, decoded as a float load
+n=5     func=00709  FUNC_FSW  <- the float store, decoded as a float store
+n=6     func=0030a  lw
+n=7     func=00309  sw
+```
+
+So the IDU decodes both directions correctly, `EU_FLSU_SEL == EU_LSU_SEL == 5` routes them into the
+LSU slot as the AG's `vlsu_owns_ex1` port comment describes, and 2cx's "the FP register file only
+talks to the VPU, so a mover is missing" is **withdrawn**: nothing of the sort is needed to explain
+what I measured, because I never measured a real `fsd`.
+
+### What the corrected programs actually say
+
+| program | content | result |
+| --- | --- | --- |
+| `g_fld` | `fld` | completes |
+| `g_flw` | `flw` | completes |
+| `g_fadd` | `fld`,`fld`,`fadd.d` | completes |
+| `g_faddsd` | the above + `fsd` | completes |
+| `g_mem` (`mk_fpreg.py mem`) | `fmv.w.x f3,t1` -> `fsw f3,0(a2)` -> `fmv.x.w` | 0x3000 = 0x3004 = **0x40600000**, i.e. the FP store wrote the right value |
+| `g_fsd` | `fld` then `fsd` | stalls |
+| `g_fsw` | `flw` then `fsw` | stalls |
+| `h_dep` | `fld f0,0(a0)` then `fsd f0,0x10(a0)` back to back | stalls |
+| `h_slow` | the same with 20 instructions between them | **completes**, marker present |
+
+So scalar FP memory is not missing: both directions work.  What fails is one specific hazard -- a
+`fsd`/`fsw` that uses the value of the `fld`/`flw` immediately in front of it never completes, and the
+same pair with a twenty-instruction gap is fine.  `g_addsd` completing is the control that says it is
+about the *dependency*, not about FP stores in general.
+
+### The DC's view of the stall
+
+DBG96/97/98 (now committed) on `g_fsw` show the stall with `dc_stage_vld=1`, `dc_st_inst=0`,
+`dc_vls=0`, `dc_vfls=0`, `dc_ld_data_vld=0`, no `dc_data_grant` and no `vlsu_buf_stall`, held for the
+rest of the run while the retire PC stays at 0x54.  A valid access that is neither a store nor a vls
+access is a **load** whose data never arrives -- which fits the hazard above: the load behind the
+float store is not forwarded, and the store it waits on does not finish.  `aq_lsu_dc.v:1630` says the
+store-to-load forwarding path is disabled for vfls (`dc_fwd_lsu = da_xx_fwd_vld & !dc_vfls & ...`), so
+the next probe should follow that: for `h_dep`, does the `fsd` create a STB entry, and does it ever
+retire from it.
+
+Next steps for this item, replacing 2cx's: (1) does the float store's STB entry drain; (2) is the
+consumer of the FP value the store waits for the FP register file or the load; (3) only then decide
+whether `dc_fwd_lsu` should include vfls.

@@ -1692,6 +1692,99 @@ always @(posedge clk) begin
 end
 
 
+// Float access, AG side.  +RVV_DBG96.  The gate is the AG's own hand-off to the
+// DC (ag_dc_inst_vld_dp / ag_dc_inst_vld), not a DC stage signal and not a pipe
+// field: the two previous attempts mixed the two sides of that boundary and
+// measured nothing.
+reg        d96_on;
+reg [15:0] d96_n;
+initial begin
+  d96_on = 1'b0;
+  d96_n  = 16'd0;
+end
+always @(posedge clk) begin
+  if (`VCORE.rtu_hpcp_retire_pc[15:0] >= 16'h0004)
+    d96_on <= 1'b1;
+  if ($test$plusargs("RVV_DBG96") && d96_on && d96_n != 16'd120
+      && (`VCORE.x_aq_lsu_top.x_aq_lsu_ag.ag_dc_inst_vld_dp
+          || `VCORE.x_aq_lsu_top.x_aq_lsu_ag.ag_dc_inst_vld)) begin
+    d96_n = d96_n + 16'd1;
+    $display("%0t A96 n=%0d ret=%h | dp=%b vld=%b psel=%b func=%h | vbonly=%b accv=%b accsn=%b rb=%b beat=%b | vsbusy=%b vrb=%b",
+      $time, d96_n,
+      `VCORE.rtu_hpcp_retire_pc[15:0],
+      `VCORE.x_aq_lsu_top.x_aq_lsu_ag.ag_dc_inst_vld_dp,
+      `VCORE.x_aq_lsu_top.x_aq_lsu_ag.ag_dc_inst_vld,
+      `VCORE.x_aq_lsu_top.x_aq_lsu_ag.ag_pipe_sel,
+      `VCORE.x_aq_lsu_top.x_aq_lsu_ag.ag_pipe_func,
+      `VCORE.x_aq_lsu_top.x_aq_lsu_ag.vector_beat_only,
+      `VCORE.x_aq_lsu_top.x_aq_lsu_ag.vec_acc_vld,
+      `VCORE.x_aq_lsu_top.x_aq_lsu_ag.vec_acc_scalar_now,
+      `VCORE.x_aq_lsu_top.x_aq_lsu_ag.ag_req_buffer_vld,
+      `VCORE.x_aq_lsu_top.x_aq_lsu_ag.vlsu_beat_req,
+      `VCORE.x_aq_lsu_top.x_aq_lsu_ag.vsplit_busy,
+      `VCORE.x_aq_lsu_top.x_aq_lsu_ag.vec_rb);
+  end
+end
+
+// Float access, DC side.  +RVV_DBG97.  Gate is the DC's own instruction valid,
+// which is the AG's ag_dc_inst_vld arriving.
+reg        d97_on;
+reg [15:0] d97_n;
+initial begin
+  d97_on = 1'b0;
+  d97_n  = 16'd0;
+end
+always @(posedge clk) begin
+  if (`VCORE.rtu_hpcp_retire_pc[15:0] >= 16'h0004)
+    d97_on <= 1'b1;
+  if ($test$plusargs("RVV_DBG97") && d97_on && d97_n != 16'd120
+      && `VCORE.x_aq_lsu_top.x_aq_lsu_dc.ag_dc_inst_vld) begin
+    d97_n = d97_n + 16'd1;
+    $display("%0t D97 n=%0d ret=%h | vls=%b vfls=%b st=%b svld=%b lddv=%b | grant=%b fldreq=%b stall=%b | wd=%h lsdv=%b",
+      $time, d97_n,
+      `VCORE.rtu_hpcp_retire_pc[15:0],
+      `VCORE.x_aq_lsu_top.x_aq_lsu_dc.dc_vls,
+      `VCORE.x_aq_lsu_top.x_aq_lsu_dc.dc_vfls,
+      `VCORE.x_aq_lsu_top.x_aq_lsu_dc.dc_st_inst,
+      `VCORE.x_aq_lsu_top.x_aq_lsu_dc.dc_stage_vld,
+      `VCORE.x_aq_lsu_top.x_aq_lsu_dc.dc_ld_data_vld,
+      `VCORE.x_aq_lsu_top.x_aq_lsu_dc.dc_data_grant,
+      `VCORE.x_aq_lsu_top.x_aq_lsu_dc.lsu_vlsu_dc_fld_req,
+      `VCORE.x_aq_lsu_top.x_aq_lsu_dc.vlsu_buf_stall,
+      `VCORE.vlsu_lsu_wdata,
+      `VCORE.lsu_vlsu_data_vld);
+  end
+end
+
+
+// What the IDU actually hands the LSU for each access.  +RVV_DBG98.  A96/D97 say
+// the AG's pipe sees the float store with a function that is not FFLS-marked, so
+// the question is what func the decoder produced: if idu_lsu_ex1_func is the
+// float code the marking is lost on the way to the AG, and if it is the integer
+// code the FP store is decoded as a plain store.
+reg        d98_on;
+reg [15:0] d98_n;
+initial begin
+  d98_on = 1'b0;
+  d98_n  = 16'd0;
+end
+always @(posedge clk) begin
+  if (`VCORE.rtu_hpcp_retire_pc[15:0] >= 16'h0004)
+    d98_on <= 1'b0 | d98_on | 1'b1;
+  if ($test$plusargs("RVV_DBG98") && d98_on && d98_n != 16'd80
+      && `VCORE.idu_lsu_ex1_sel) begin
+    d98_n = d98_n + 16'd1;
+    $display("%0t I98 n=%0d ret=%h | func=%h owns=%b st=%b vsew=%b",
+      $time, d98_n,
+      `VCORE.rtu_hpcp_retire_pc[15:0],
+      `VCORE.idu_lsu_ex1_func,
+      `VCORE.idu_rvv_lsu_owns_ex1,
+      `VCORE.idu_lsu_ex1_func[0],
+      `VCORE.idu_lsu_ex1_vsew);
+  end
+end
+
+
 // Opt-in with +RVV_DBG.
 wire [18:0] dbg_v = {
   `SOC_TOP.x_axi_slave128.cur_state,
