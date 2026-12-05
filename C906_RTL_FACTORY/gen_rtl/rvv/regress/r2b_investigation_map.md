@@ -955,12 +955,46 @@ FP store page fault, flush during `FLD`, and FS=Off taking an illegal instructio
   reserved rounding mode, an unimplemented CSR and even the all-zero instruction all leave the
   signature untouched, while legal FP and integer work both reach the fall-through store.  Trap work
   needs a tb probe or a handler-visible harness first.  `fp_fs_illegal` -> `decd_fp_illegal` ->
-  `x_decd_illegal` -> `IDU_ILLEGAL` is verified statically instead.
+  `x_decd_illegal` -> `IDU_ILLEGAL` is verified statically instead.  (Retracted in 2di: the
+  skeleton's own mtvec write was mis-encoded -- `0x30529073` is `csrw mtvec, t0`, not
+  `csrw mtvec, t3` -- so the handler was never installed and no fault could ever reach it.)
 * 2dh (c424ebb): the scalar/vector mix works on the shared LSU - `vle8`/`vse8` copies at 0x1000 and at
   0x2400, `vse8` followed by an integer load (0x15), the same through `vadd.vi` (0x16), and
   `vse8` -> `fld` -> `fsd` -> `vle8` -> `vse8` leaving 0x15151515 in both signature words.  With the
   switch off the first vector memory instruction never retires, which matches `vl_d0`.
+* 2di (84ce9f6): the trap harness works and 2dg's negative result is retracted.  The rewritten
+  `skeleton()` installs the handler with encoder-built CSR instructions, records
+  mcause/mepc/mtval, returns with `mepc+4` and `mret`, and marks completion in 0x300C; the tb
+  prints 0x3000-0x300F.  Trap delivery is precise in both switch states (bit-identical sigs,
+  `e49a4ab9` off / `c0b25e81` on): `ecall` (mcause 11 at the exact mepc), FS=Off `fld` and `fsd`
+  each trapping alone with `mtval` the faulting word, the reserved rounding mode, single and
+  nop-separated illegal instructions.  Banked for the precise-exception/restart item: a trap on
+  the instruction at an `mret` landing site (`mepc+4`) derails execution after the following return
+  (`zerobad`, `fstap`; `zero2gap` the clean control), and `csrr` of unimplemented CSR 0xfff does
+  not trap (strictness deviation, logged not fixed).  Also settled: the eighteen-case table is a
+  switch-on measurement and reproduces 18/18 on the switch-on build of this step.
 
-Next in the list: F1 (make the scalar FP forwarding in `aq_core.v` legal instead of a wait, an
-optimisation now that F0 is correct), FP store page fault, flush during `FLD`, `bdly_v -> 000f`,
-`vsetvli rd != x0` trap (`mtval`/`vstart`), FENCE ordering, and the cross-RF-beat alignment buffer.
+Next, in order:
+
+1. **Store-transaction lifecycle** (`aq_rvv_lsu_seq.v`, `aq_lsu_dc.v`): split data_taken /
+   store_accepted / store_committed / store_ordered.  Today `S_HOLD` advances on `st_vld && st_ack`
+   and `st_ack` is `dc_vlsu_wdata_take` (`vlsu_create_wdata_en`) -- a data-taken handshake, not
+   STB-entry acceptance; a port accepting data is not the transaction completing.  Acceptance:
+   `bdly_v -> 000f`, `dr_2 -> 0010`, `r2` keeps `RVV_R2b_PASS`.
+2. **Load-response ownership** (`aq_lsu_dc.v`, AG/LFB path): tag responses with
+   epoch/beat-tag/owner/fault and drop the `deliv_cnt` attribution, so a late or retried response
+   can be told from a wrong one.
+3. **Precise exception and restart**: `rvv_lsu_seq_trap` is declared and driven in `aq_core.v` and
+   consumed nowhere; wire it to the restart path with fault address and `vstart`.  The
+   `mret`-landing-site derailment measured in 2di is the anchor; the `vsetvli rd != x0` trap
+   (`mtval`/`vstart`) and FENCE ordering land here.
+4. **Shared LSU as the default build**: fix the unaligned RF/memory beats for real-memory R2/R3
+   variants (the cross-RF-beat alignment buffer), then flip the default and keep both modes as
+   build configuration rather than hand-edited RTL.
+5. **The FP list F1-F7**: F1 is the scalar FP forwarding in `aq_core.v`, globally zeroed today, to
+   be made legal; the FP store page fault and flush-during-`FLD` regressions belong to this list.
+
+Acceptance for every step: both gates green, the eighteen-case set unmoved under the switch-on
+build (the recorded table is a switch-on measurement; switch-off builds reproduce the integer cases
+and stall the vector ones, per 2dh/2di), and the trap harness's eleven kinds bit-identical in both
+switch states.
