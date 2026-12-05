@@ -3361,3 +3361,65 @@ Build note: the last two builds were made with `rvv_mem_via_lsu = 0`, so the vec
 making progress (`sig 0000`, no probe lines at all).  Check the switch before reading a null result
 as a finding, and use `rm -rf smart_run/vwork/obj_dir` when the mtime ordering has been disturbed;
 a partial rebuild can print `BUILD_OK` with a stale or mixed model.
+
+## Step 2cq: holding the counter on `bju_depend_lsu` changes nothing
+
+2cp read `n=3` as "the branch is in EX1, RTU completes it, the BJU has not judged it because it
+waits for the load", and proposed gating the counter on `!bju_depend_lsu`.  Built and measured,
+switch on, against the 26 cases:
+
+| case | base | with the `!bju_depend_lsu` gate |
+| --- | --- | --- |
+| `bdly_v` | `000c` | `000c` |
+| `bdly2`, `bdly4` | `000c` | `000c` |
+| `bdly_nv` | `000f` | `000f` |
+| `bdly_tw` | `001b` | `001b` |
+| `brskip` | `0bad` | `0bad` |
+| `dr_2` | `0010` | `0010` |
+| 18-case set (`br2` 0056, `v8b` 5a5a, `fence` 0056, `branch` 5a5a, `r2` 0222, ...) | -- | identical |
+
+No case moved, so `bju_depend_lsu` is **not** high during the cycles where the counter runs ahead:
+by then the branch's operand is no longer outstanding, and `bju_inst_cmplt` is low for a different
+reason -- `idu_iu_ex1_bju_sel` is low, i.e. the IDU has not (yet) said the EX1 instruction is a
+branch.
+
+So 2cp's sentence "the BJU has not judged it because it waits for the load" was wrong in that
+detail while the conclusion stood: the disagreement is between the counter and the IDU's EX1 view.
+The patch is reverted, as the rule requires for a change no case can confirm.
+
+What that rules in: the counter advances on `rtu_iu_ex1_cmplt` while the IDU still has not
+identified the instruction, so the gate has to come from the IDU's own view of EX1.  The BJU
+already receives `idu_iu_ex1_inst_vld` and `idu_iu_ex1_pipedown_vld`, which are exactly "there is
+an EX1 instruction" and "it is flowing down"; requiring both is the next candidate and needs no
+new port.
+
+## Step 2cr: gating on the IDU's EX1 flags regresses the set
+
+2cq's second candidate -- advance the counter only when
+`rtu_iu_ex1_cmplt && !rtu_iu_ex1_inst_split && idu_iu_ex1_inst_vld && idu_iu_ex1_pipedown_vld`,
+i.e. only when the IDU actually has an EX1 instruction and it is flowing down -- was built and
+measured, switch on, binary `4bbb310e`:
+
+| case | base | with the gate |
+| --- | --- | --- |
+| `dr_2` | `0010` | `0010` |
+| `br2` | `0056` | `0056` |
+| `v8b` | `5a5a` | `5a5a` |
+| `r2` | `0222` | `0222` |
+| `gap` | `5a5a` | **`0000`** |
+| `fgap` | `0056` | **`fab0 ffff`** |
+| `fence` | `0056` | **`5a5a`** |
+| `branch` | `5a5a` | **`0000`** |
+
+So the condition is too strict: `idu_iu_ex1_pipedown_vld` (or `inst_vld`) is not equivalent to "the
+EX1 instruction left", and holding the counter on it breaks four cases that pass today.  Reverted.
+
+Two candidates are now rejected with numbers, and both failed for the same reason: I guessed what
+the IDU's EX1 advance indicator is from its name.  The next step is therefore to read how
+`aq_idu` produces `pipedown_vld` and `inst_vld` and which condition actually marks an EX1 advance,
+rather than to guess a third gate.  The measurement that matters is unchanged and still cheap:
+`bdly_v` must read `0x000f` without moving any of the 18 cases or `r2`.
+
+The root cause itself is not in doubt and needs no further work (2co, 2cp): the counter advances on
+`rtu_iu_ex1_cmplt` while the IDU's EX1 identification is still held behind by the vector stall, so
+the AG takes PC+len (here PC+8) as the branch's base.
