@@ -292,10 +292,18 @@ assign ctrl_dis_srcf2_raw_except =
      && (dp_ctrl_dis_fp_inst_srcf2_reg[4:0]    == vpu_vidu_fp_fwd_reg[4:0])
      && !((wbt_ctrl_fp_srcv2_info[`WB_VEC_TYPE] == `WB_VEC_TYPE_VLSU)
        && (wbt_ctrl_fp_srcv2_info[`WB_VEC_CNT]  == 1'b1))
-  //2. if consumer is store source data (srcv2)
-  || dp_ctrl_dis_fp_inst_store
-     && !((wbt_ctrl_fp_srcv2_info[`WB_VEC_TYPE] == `WB_VEC_TYPE_VLSU)
-       && (wbt_ctrl_fp_srcv2_info[`WB_VEC_CNT]  == 1'b1));
+  //2. if consumer is store source data (srcv2) -- DISABLED (F0 experiment).
+  //   This exemption let an FSD issue while its producer's value was still not in
+  //   the FP register file, on the assumption that something forwards it into the
+  //   store data.  In this fork nothing does: the LSU's store-data source for a
+  //   scalar float store is the VPU/VLSU side, which no longer serves these
+  //   accesses, so the value never arrives and the store never retires.
+  //   Measured with the exemption in place: `fld f0,0(a0)` then a dependent
+  //   `fsd f0,0x10(a0)` hangs, and the same pair with twenty instructions in
+  //   between completes.  Keeping only the forward-port exception below makes the
+  //   store wait for its source instead.
+  //   (removed) || dp_ctrl_dis_fp_inst_store && !((wbt_...CNT == 1'b1))
+  || 1'b0;
 
 //==========================================================
 //                       WAW Stall

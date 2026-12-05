@@ -885,3 +885,63 @@ window while `vpu_vlsu_data_vld` stays 0, which is consistent with "the read is 
 "issued and lost".  Next probe: `vpu_vidu_fp_wb_data`, the vidu FP read port and the VPU's srcf2
 handshake (`vidu_vpu_vid_fp_inst_srcf2_data`) through the store, alongside `vlsu_lsu_data_vld`'s
 consumer.
+
+## Step 2de: F0 -- the FSD delayed-source exemption was the whole hang (fixed)
+
+Two corrections to my own reading, then the fix.
+
+* `sseg=0` is **normal** for a scalar float store.  `sseg_start_type = !lsu_dc_nf[2] && |lsu_dc_nf[1:0]`
+  and `sseg_merge_start = lsu_dc_create && lsu_dc_sseg_first && sseg_start_type`
+  (`aq_vlsu_lsu_if.v:657-661`): that FSM serves segmented *vector* accesses only, so 2dd's "the mover's
+  store side is never entered" was reading a signal that is not on this path at all.
+* The remaining defect was not a missing mover but an issue rule: `ctrl_dis_srcf2_raw_except` in
+  `aq_vidu_vid_ctrl_fp.v` exempted an FP *store* from the srcv2 RAW stall --
+  `|| dp_ctrl_dis_fp_inst_store && !(...VLSU && CNT==1b1)` -- so an `fsd` was allowed to issue while
+  its producer's value was still not in the FP register file, on the assumption that something forwards
+  it into the store data.  Nothing does on this path, so the store waited for data that no unit was
+  going to send.
+
+F0 disables that second exception (the forward-port exception above it is untouched), so the store
+waits for its source instead of issuing early.
+
+### Measured, both switch states
+
+| program | before F0 | after F0, switch on (`73224788`) | after F0, switch off (`4d81d26a`) |
+| --- | --- | --- | --- |
+| `h_dep` (`fld` then dependent `fsd`) | stalls | `5a5a` marker, completes | completes |
+| `h2_noload` (same, nothing after) | stalls | completes | completes |
+| `g_fsd`, `g_fsw`, `g_faddsw` | stall | complete | complete |
+| `h_slow`, `g_fld`, `g_flw`, `g_fadd`, `g_faddsd` | complete | complete | complete |
+| `g_mem` (`fmv.w.x` -> `fsw`) | `0x40600000` both words | unchanged | unchanged |
+
+and the eighteen-case set is unmoved with the switch on (`73224788`): `dr_2` `0010`, `brskip` `0bad`,
+`br2` `0056`, `v8b` `5a5a`, `r2` `5a5a`/`0222`, `r2t` `5a5a`, `vl_d0` `0056`, `gap` `5a5a`, `fgap`
+`0056`, `fmark` `0bad`, `fence` `0056`, `fence2` `5a5a`, `branch` `5a5a`, `dr_cd_ld` `0010`,
+`dr_novec` `0010`, `dr_st` `0000`, `vl_all8`/`vl_c2` `0000`.  With the switch off the integer cases are
+also unchanged (`br2` `0056`, `gap` `5a5a`, `branch` `5a5a`, `dr_novec` `0010`).
+
+So scalar FP load *and* store now work in both configurations, including the back-to-back RAW case, and
+`ld`/`sd`-class integer traffic is untouched.
+
+### The agreed direction for the rest of the FP item
+
+Standalone **Scalar FP LSU adapter**: reuse the shared LSU's transaction interface (address, cache,
+memory request) while reading and writing the existing VIDU FPR.  The RVV sequencer stays independent
+and the legacy 0.7.1 VPU/VLSU is not restored.  Staged plan, as agreed:
+
+| step | file | change |
+| --- | --- | --- |
+| F0 | `aq_vidu_vid_ctrl_fp.v` | disable the FSD delayed-source RAW exemption -- **done, verified above** |
+| F1 | `aq_core.v` | restore scalar FP forwarding/stall ownership at the LSU interface |
+| F2 | `aq_vidu_vid_dp_fp.v` | export explicit FP-store operand valid/data/ready |
+| F3 | new `aq_fp_lsu_adapter.v` | single-outstanding FP store data buffer |
+| F4 | `aq_lsu_dc.v` | accept store data by transaction owner |
+| F5 | FP writeback arbiter | migrate the FLD/FLW response, keep the WBT contract |
+| F6 | RF backend | allow legacy FPR / future Unified Math RF to swap behind one interface |
+| F7 | legacy VLSU | delete the VTB/SSEG resources no longer used |
+
+F0/F1 are the cheap ones and F0 is now done.  Regression list to grow alongside (all under both
+`rvv_mem_via_lsu` settings): `fld`->`fsd`, `flw`->`fsw` (32-bit moves and NaN-boxing), `fmv.d.x`->
+`fsd`, `fadd.d`->`fsd`, `fmadd.d`->`fsd`, `fld`->`fadd.d`, `fld f0`->`fsd f0` (f0 is not a zero
+register), two writes to one FPR then `fsd`, `vse`->`fld`->`fsd`->`vle` (scalar/vector ownership),
+FP store page fault, flush during `FLD`, and FS=Off taking an illegal instruction.
