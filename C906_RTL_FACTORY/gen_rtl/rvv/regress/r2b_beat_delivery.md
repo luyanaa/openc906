@@ -4118,3 +4118,62 @@ F0/F1 are the cheap ones and F0 is now done.  Regression list to grow alongside 
 `fsd`, `fadd.d`->`fsd`, `fmadd.d`->`fsd`, `fld`->`fadd.d`, `fld f0`->`fsd f0` (f0 is not a zero
 register), two writes to one FPR then `fsd`, `vse`->`fld`->`fsd`->`vle` (scalar/vector ownership),
 FP store page fault, flush during `FLD`, and FS=Off taking an illegal instruction.
+
+## 2df. FP regression list, first batch: five of the six sequences pass identically under both settings
+
+`gen_rtl/rvv/regress/programs/mk_fpseq.py` builds one program per sequence.  Every program writes its
+own operands with integer stores, runs the sequence, copies the two words at `0x2410` into the
+signature (`0x3000` = the word at `0x2414`, `0x3004` = the word at `0x2410`), and parks in `jal x0, 0`.
+Each program is run against the F0 build in both ownership modes: `4d81d26a` is `rvv_mem_via_lsu = 0`,
+`73224788` (`Vtb_fixF0`) is `1`.
+
+| case | sequence | expected `0x3000` / `0x3004` | off `4d81d26a` | on `73224788` |
+| --- | --- | --- | --- | --- |
+| `flwfsw` | `flw f3` of `3.5f` then `fsd f3` | `ffffffff` / `40600000` | same | same |
+| `fmvdx` | `fmv.d.x f4, t1` (`0x12345678`) then `fsd f4` | `00000000` / `12345678` | same | same |
+| `fadd` | `fld`, `fadd.d`, `fsd` | `40000000` / `00000000` | same | same |
+| `f0case` | `fld f0` then `fsd f0` | `3ff00000` / `00000000` | same | same |
+| `twowrites` | `fld f0` from `0x2400`, `fld f0` from `0x2408`, `fsd f0` | `40000000` / `40000000` | same | same |
+
+The fifth row reads `0x3000 = 0x40000000` and `0x3004 = 0x40000000`, which is `2.0`: the later
+producer wins, so the second `fld` is not lost behind the first.  The first row is the NaN-boxing
+check: `flw` of `3.5f` stores `ffffffff_40600000`, so the upper 32 bits are all ones and not the
+stale low half that sat at `0x2434`.  `f0case` rules out any confusion of `f0` with a zero register:
+`fsd f0` after `fld f0` writes `1.0`, not zero.
+
+Together with the F0 result (`cec151b`: the 18-case integer baseline plus `g_fld`/`g_fsd`/`g_flw`/
+`g_fsw`/`g_fadd*` are unchanged under both settings) these five close the "scalar FP load/store must
+not regress" item of the P0 list, and the switch makes no difference to any of them.
+
+## 2dg. A negative result: this harness cannot observe an exception, so the illegal-instruction cases stay unproven
+
+The same skeleton (`skeleton()` in `mk_fpseq.py`) was reused to look at the trap path.  It sets
+`mtvec` to a handler that stores `mcause` into `0x3000` and `mepc` into `0x3004`, and the fall-through
+path stores `0xbad0` into `0x3000` instead, so "trapped" and "did not trap" can never be confused.
+
+| case | body | off | on |
+| --- | --- | --- | --- |
+| `fsonly` | FS=3, `fld`/`fadd.d`/`fsd` | `bad0` / `40000000` | same |
+| `fsoffint` | FS=Off, integer work only | `bad0` / `00000000` | same |
+| `fstap` | FS=Off, `fld`/`fadd.d`/`fsd` | `0000` / `00000000` | same |
+| `rmbad` | FS=3, `fadd.d` with the reserved rounding mode `101` | `0000` / `00000000` | same |
+| `trapok` | FS=3, `csrr t0, 0xfff` (unimplemented CSR) | `bad0` / `00000000` | same |
+| `zerobad` | FS=3, the all-zero instruction | `0000` / `00000000` | same |
+
+`fsonly` and `fsoffint` show the skeleton itself is sound: with FS=3 the FP sequence runs and leaves
+`2.0` behind, and with FS=Off purely integer work still reaches the fall-through store.  The three
+rows that read `0` are therefore not "the program did the wrong thing", they are "nothing after the
+faulting instruction was ever written".
+
+But the all-zero instruction is certainly illegal, and it also reads `0`: no handler ran.  So this
+testbench never delivers an exception to software, and the `fstap`/`rmbad`/`trapok` rows say nothing
+about the RTL.  They are recorded as *not observable here*, not as failures.
+
+The static plumbing does exist and was checked instead: `idu/rtl/aq_idu_id_decd.v:940` sets
+`fp_fs_illegal = (cp0_idu_fs[1:0] == 2'b00)`, `:943-949` fold it together with the reserved rounding
+modes into `decd_fp_illegal`, and `:956-965` include `decd_fp_illegal && decd_sel[2]` in
+`x_decd_illegal`, which `:357` writes into `decd_dp_inst_data[IDU_ILLEGAL]`.  So the decode-side rule
+that FS=Off is illegal is present; what is missing is a way to observe the resulting trap at runtime.
+Any future trap work (including the `vsetvli rd != x0` and `mtval`/`vstart` items) needs either a
+tb-side probe on the trap signals or a handler-visible harness first, otherwise it will keep
+producing this same uninformative `0`.
