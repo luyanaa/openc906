@@ -62,11 +62,17 @@ R2B sig 3000: 0111 0000                     marker after the first store only
 ## How to reproduce any of it
 
 ```
-python3 ~/rvv_tmp/sw.py on                 # rvv_mem_via_lsu = 1'b1, marked LOCAL EXPERIMENT
-bash ~/rvv_tmp/b.sh                        # ~5 min, prints BUILD_OK
-cp /grid/openc906/smart_run/vwork/obj_dir/Vtb ~/rvv_tmp/r2/Vtb
-cd ~/rvv_tmp/r2 && ./Vtb +RVV_R2B_SMOKE +RVV_DBG<nn>
+python3 gen_rtl/rvv/regress/programs/sw.py on|off   # flips rvv_mem_via_lsu (aq_core.v)
+bash gen_rtl/rvv/regress/b.sh                       # ~5 min, prints BUILD_OK <sw> <md5>
+bash gen_rtl/rvv/regress/ab.sh \
+     smart_run/vwork/rvv/bin/vtb_<sw>_<md5> <label> # the 18-case set, one line per case
 ```
+
+`~/rvv_tmp` is gone (deleted 12-05).  The runners are tracked at `gen_rtl/rvv/regress/{b,ab}.sh`
+(the git-ignored `smart_run/vwork/rvv/bin/` copies are the working staging), the switch tool at
+`gen_rtl/rvv/regress/programs/sw.py`, and the case set's manifest, recipes and expected
+signatures are pinned in `r2b_caseset.md`; staged binaries and case dirs live in the git-ignored
+`smart_run/vwork/rvv/{bin,cases}`.
 
 Probes are all opt-in and change-triggered (never `$time` windows -- those silently printed
 nothing twice): 8, 10, 12-20, 22-28, 37-57.
@@ -976,11 +982,16 @@ FP store page fault, flush during `FLD`, and FS=Off taking an illegal instructio
 
 Next, in order:
 
-1. **Store-transaction lifecycle** (`aq_rvv_lsu_seq.v`, `aq_lsu_dc.v`): split data_taken /
+1. **Store-transaction lifecycle** (`aq_rvv_lsu_seq.v`, `aq_lsu_dc.v`): the completion half is
+   delivered (2dj -- one tick per vector op, at the AG handover; measured `bdly_v -> 000f`,
+   `dr_2 -> 0010`, `r2` keeps `RVV_R2b_PASS`).  The ordered half remains: split data_taken /
    store_accepted / store_committed / store_ordered.  Today `S_HOLD` advances on `st_vld && st_ack`
    and `st_ack` is `dc_vlsu_wdata_take` (`vlsu_create_wdata_en`) -- a data-taken handshake, not
-   STB-entry acceptance; a port accepting data is not the transaction completing.  Acceptance:
-   `bdly_v -> 000f`, `dr_2 -> 0010`, `r2` keeps `RVV_R2b_PASS`.
+   STB-entry acceptance; a port accepting data is not the transaction completing.  The fence
+   family is its clean measurement now that 2dj fixed the flow: `fence`/`fgap`/`fmark` run their
+   read-back checks to completion and fail them through their own fail paths (`0x3000 = 0bad`,
+   the `fmark` marker landing) because the scalar load behind `fence` still sees the store in
+   flight.
 2. **Load-response ownership** (`aq_lsu_dc.v`, AG/LFB path): tag responses with
    epoch/beat-tag/owner/fault and drop the `deliv_cnt` attribution, so a late or retried response
    can be told from a wrong one.
@@ -998,3 +1009,102 @@ Acceptance for every step: both gates green, the eighteen-case set unmoved under
 build (the recorded table is a switch-on measurement; switch-off builds reproduce the integer cases
 and stall the vector ones, per 2dh/2di), and the trap harness's eleven kinds bit-identical in both
 switch states.
+
+### 2dj. The P0-2 cut: one completion per vector op, at handover
+
+The payload-PC base is unbuildable inside P0-2: `ifu_iu_ex1_pc_pred` is `ras_pred_pc`
+(aq_ifu_pred.v:813), a latch of `pred_ras_tar` (:701-705) -- RAS only. No EX1-aligned fetch PC
+exists anywhere in the IFU; carrying one means re-plumbing the fetch pipeline, which is the P1
+architecture item (with `iu_rtu_ex1_cur_pc`/EPC, the AUIPC adder, jal/jalr link values, and the
+depend-LSU entry branch -- all counter-derived, all stale-prone behind walks).
+
+The cut that needs no payload PC: the vector op's RTU/pcgen completion is its **AG handover --
+the same event that releases the dp slot** -- which is the scalar-LSU idiom (dp release at the
+presentation; data drains in the background). Measured pieces:
+
+- The pcgen counter advances on `rtu_iu_ex1_cmplt && !rtu_iu_ex1_inst_split` (aq_iu_bju.v:709),
+  where `rtu_iu_ex1_cmplt = ctrl_ex1_cmplt_for_pcgen` = alu|mul|bju|div|**lsu_for_pcgen**|**vec**
+  |cp0 (aq_rtu_ctrl.v:151-158). Every +4 in the probe ledgers was a pulse on that OR.
+- A switch-ON mem op pulses it three times: the AG entry pulse (`ag_pipe_cmplt_normal`,
+  dt_fsm_idle-gated, fires at presentation when the dt pipe is idle), the bridge walk-done vec
+  term (`rvv_mem_done` -> `inst_done` -> `vpu_rtu_ex1_cmplt`, aq_core.v:2945/:2816), and the AG
+  pop pulse (buffer_vld + dt_fsm_idle after the walk). dr_2's vse8 exposed the entry pulse's
+  hole: at its handover (19695000) `dt_fsm_idle` was 0 (the pipe still draining the vle8 pop),
+  so the natural pulse missed and the op's first tick was the post-beq walk-done.
+- The handover event itself is reliable and already exported: `lsu_rtu_ex1_cmplt_dp =
+  ag_pipe_cmplt_dp = (ag_dp_sel||ag_req_buffer_vld) && !expt_ff && !vsplit_busy` (aq_lsu_ag.v:
+  1097/:1356/:2009). At a vector presentation the buffer is empty -- the walk's entry is created
+  at `ag_vsplit_start` (create path 3, :870, `!ag_req_buffer_vld`-guarded, no in-place replace)
+  -- and vsplit is not yet busy, so it fires exactly there, single-shot. The vse8's dp release
+  at 19695000 is that pulse (the li issued off it at 19705000).
+
+**Part 1 -- AG (aq_lsu_ag.v:2008):** the for_pcgen output becomes
+`ag_pipe_cmplt_normal && !(vec_acc_vld && !vec_acc_scalar_now)  ||  ag_pipe_cmplt_dp &&
+vlsu_owns_ex1 && !ag_req_buffer_vld`. The window term (`vec_acc_vld` spans handover+1 through
+the pop; `vec_acc_scalar_now` :1754 is the stale-flag escape) kills the gap/pop pulses; the
+second term is the handover tick, anchored on the dp release. The `!ag_req_buffer_vld` guard
+keeps it single-shot through a parked presentation (create path 1, `ag_inst_vld && ag_stall`).
+Fast cmplt (`ag_pipe_cmplt_req`), the expt paths, and the dp output are untouched.
+
+**Part 1b -- bridge (aq_core.v:2945):** the bridge's `inst_done` drops the walk-done's LSU arm:
+`rvv_unit_inst_done || (rvv_mem_via_lsu ? 1'b0 : rvv_mem_done)`. Switch-OFF keeps its native
+completion verbatim (:2816 mux untouched). Everything else keeps walk-done semantics and is
+untouched: the vec scoreboard's `complete_valid` (:2505 -- vector-vector serialization, the v0
+dependency), `rvv_normal_complete` -> `rvv_vstart_clear` (:2538/:2278), `vec_dirty`, `busy`,
+`trap_valid` (the dangling `rvv_lsu_seq_trap` stays P1's item 3).
+
+**Part 2 -- rtu_dp (aq_rtu_dp.v:357):** `case` -> `casez`, vec arm first with pattern
+`7'b??????1` (bit0 = the vec pulse, which can coincide with the cp0 dp level a fence holds
+high, aq_cp0_iui.v:846 -- bdly_v's vadd +2 was this arm falling to default, len=x->0). VPU-native
+ops keep their tick on the vec bus; this makes its len/split deterministic (len=1, split=0).
+Ties to the onehot TODO at :335.
+
+**Part 3 -- bju base (aq_iu_bju.v:482):** 8049fda's unconditional `pc_q` is right only for the
+late (EX2-stall) redirect; same-cycle it is one tick stale for back-to-back issue (it then holds
+the *previous* instruction's PC -- dr_2 passed 12-04 and today only via the pre-pivot +8 skew
+putting the beq's own PC there). The discriminator is already in the bju: `rtu_iu_ex1_cmplt`
+(:148) -- the same tick that folds the counter. Same-cycle (cmplt high: the beq at 19715000,
+sel/cmplt/tarvld all high, measured) the tick has not folded, so `pc` holds the branch's own PC;
+late (cmplt low -- the branch held in EX1 blocks every other completion, single-issue) the tick
+has folded and `pc_q` holds it. Mux: `(cond_sel_ex1 && !entry_vld && tar_pc_vld) ?
+(rtu_iu_ex1_cmplt ? bju_pcgen_pc : bju_pcgen_pc_q) : bju_pcgen_pc`.
+
+Arithmetic under the cut, dr_2: ticks vsetvli, vle8-handover, vse8-handover, li -- in order,
++4 each -- so at the beq's cycle `pc`=0xe8 (its own PC) and `pc_q`=0xe4; same-cycle -> base
+0xe8 -> target 0xf0 -> t4=16 -> `0bad 0000 0010`. bdly_v: all three vector ops tick +4 clean
+(vle8/vse8 at handover, vadd on the vec bus with part 2's len), counter at the bne = 0x54 ->
+0x68 -> `000f`. 8049fda's late case keeps working: a branch held in EX1 cannot see another
+tick, so `pc_q` is exact there.
+
+Superseded by this section: the 2ct option-1 static model (S_HOLD release timing, falsified by
+probe) and the earlier P0-2 shape "suppress entry+pop, keep walk-done, payload-PC base". The
+AG-adder survey (jalr/AUIPC target use) moves to P1 with the payload-PC work.
+
+Verify with b.sh on both switch states: bdly_v `000f`, dr_2 `0010`, r2 keeps `RVV_R2b_PASS`,
+the 18-case table unmoved, traps 11 kinds bit-identical, R2/R3 gates green; investigate any
+shifted case for accidentally-masked counter consumers before accepting.
+
+**Measured (switch-on `dbe0a1e5`, switch-off `bafc6ab8`, both from this tree):** bdly_v is
+`5a5a 0000 000f`, dr_2 stays `0bad 0000 0010`, r2 keeps `5a5a 0000 0222 0000 0012` with
+`RVV_R2b_PASS`, and the eleven trap kinds read bit-identical to the 2di table in both switch
+states.  Twelve of the eighteen cases are bit-identical to `c0b25e81`; six moved and every one
+is a fix.  `brskip` -> `0bad 0000 0056`: the fail block's `0x56` marker at 0x3004 lands, closing
+the 2bs/2ca "first instruction(s) at a jump target are lost" family -- the taken bne behind
+vector traffic lands exactly on its target.  `dr_st` -> `0bad 0000 0010`: was an all-zero
+derailment, now the store-drift variant's exact answer (pad 16, same as dr_2).  `fence`/`vl_d0`
+(same bytes) and `fgap` -> `0bad`, `fmark` -> `0bad 0000 ffaa ffff`: the old `0056` was a taken
+check-bne (the read-back behind `fence` mismatches) landing on a drifted base inside the pass
+sequence and storing a stale check constant, and the old `fmark` lost the marker store at the
+fail label; the new runs land exactly, store their own fail value, land the `fmark` marker
+(`0xffffffaa` at 0x3004), and keep failing the read-back -- the store-ordered hole itself, item
+1's remaining half, untouched by design.  Switch-off: seventeen of eighteen bit-identical to
+`e49a4ab9` (the four recorded integer cases reproduce), the R2 and R3 gates green, and the one
+mover is the same fix: r2's word0 `0111 -> 0bad` -- the compare-bne taken because the vector
+work stalls now lands on its fail block instead of the pass-path park one word short (`0x222`
+still present, no `0012`, no `RVV_R2b_PASS`: the switch-off stall property is unchanged).  R2/R3
+on the switch-on build fail identically on `c0b25e81` and `dbe0a1e5` (`out0 = 0`, `beat 0 = 0`)
+-- the condition recorded under the 2bs status note and item 2's work, unchanged by this step.
+Also fixed here: b.sh's switch detection is line-scoped (`assign rvv_mem_via_lsu = 1'b1`); the
+old whole-file "LOCAL EXPERIMENT" grep matched the stray marker at aq_core.v:976 and mislabeled
+the first switch-off build made after that comment landed (`bafc6ab8` was built and verified
+with the switch line at `1'b0`).

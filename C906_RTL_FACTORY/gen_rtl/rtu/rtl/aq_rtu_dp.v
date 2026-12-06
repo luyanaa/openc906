@@ -354,7 +354,16 @@ always @( iu_rtu_ex1_bju_inst_len
        or dp_cmplt_source[6:0]
        or iu_rtu_ex1_alu_inst_len)
 begin
-case(dp_cmplt_source[6:0])
+casez(dp_cmplt_source[6:0])
+  // 2dj: the vec pulse can coincide with the cp0 dp level a fence holds high
+  // through its residency (aq_cp0_iui.v:846); the exact-match case fell to
+  // default and corrupted len/split (bdly_v's vadd: +2, len=x->0).  casez
+  // with the vec arm first gives the pulse priority; this arm is CBUS_VEC_SEL
+  // with don't-cares above bit0.  The onehot TODO above stays open.
+  7'b??????1: begin
+    dp_ex1_inst_len   = 1'b1;
+    dp_ex1_inst_split = 1'b0;
+  end
   CBUS_ALU_SEL: begin
     dp_ex1_inst_len   = iu_rtu_ex1_alu_inst_len;
     dp_ex1_inst_split = iu_rtu_ex1_alu_inst_split;
@@ -378,10 +387,6 @@ case(dp_cmplt_source[6:0])
   CBUS_CP0_SEL: begin
     dp_ex1_inst_len   = cp0_rtu_ex1_inst_len;
     dp_ex1_inst_split = cp0_rtu_ex1_inst_split;
-  end
-  CBUS_VEC_SEL: begin
-    dp_ex1_inst_len   = 1'b1;
-    dp_ex1_inst_split = 1'b0;
   end
   default: begin
     dp_ex1_inst_len   = 1'bx;

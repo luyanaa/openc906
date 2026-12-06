@@ -2942,7 +2942,12 @@ aq_rvv_lsu_seq x_aq_rvv_lsu_seq (
 
 
 aq_rvv_vpu_rtu_bridge x_aq_rvv_vpu_rtu_bridge (
-    .inst_done            (rvv_unit_inst_done || rvv_mem_done),
+    // 2dj: in switch-ON builds the mem op's RTU completion is the AG handover
+    // pulse on the LSU bus; a walk-done tick here would double-count the
+    // instruction and, landing after scalar issue moved on, skew the pcgen
+    // counter (dr_2).  The native (switch-OFF) mem path keeps its completion.
+    .inst_done            (rvv_unit_inst_done
+                           || (rvv_mem_via_lsu ? 1'b0 : rvv_mem_done)),
     .trap_valid           (rvv_unit_trap_valid || rvv_mem_trap),
     .trap_cause           (rvv_mem_trap ? 4'd2 : rvv_unit_mcause[3:0]),
     .trap_tval            (rvv_mem_trap ? {32'b0, rvv_idu_ex1_inst} :

@@ -468,11 +468,17 @@ assign bju_entry_no_vld     = !bju_entry_vld;
 assign bju_cond_sel_ex1         = bju_func[6];
 assign bju_uncond_sel           = bju_func[5];
 assign bju_auipc_sel            = bju_func[7];
-// The conditional-branch redirect can be issued one cycle after the instruction completed,
-// when EX2 stalls and the branch is still held in EX1.  By then `bju_pcgen_pc` has already
-// advanced to the next instruction, so the adder would take PC+len as the base and land one
-// instruction past the real target.  In both the same-cycle and the late case the branch's
-// own PC is the counter's value in the cycle before the redirect.
+// A conditional-branch redirect fires either in the branch's own EX1-completion
+// cycle or later, when EX2 stalls and the branch is still held in EX1.
+// Same-cycle, the branch's tick has not yet folded into `bju_pcgen_pc`, so the
+// counter already holds the branch's own PC; one or more cycles later the tick
+// has folded, and the pre-tick value lives in `bju_pcgen_pc_q`.  The tick
+// itself -- `rtu_iu_ex1_cmplt`, the same pulse that advances the counter --
+// discriminates the two timings: a branch held in EX1 blocks every other
+// completion (single issue), so the pulse is high exactly when the redirect is
+// same-cycle.  (8049fda used pc_q unconditionally: right for the EX2-stall
+// case, one tick stale for same-cycle back-to-back redirects -- dr_2 passed
+// only through the pre-2dj counter skew.)
 reg  [39:0] bju_pcgen_pc_q;
 always @ (posedge forever_cpuclk)
 begin
@@ -480,7 +486,9 @@ begin
 end
 
 assign bju_ag_cur_pc[39:0]      = (bju_cond_sel_ex1 && !bju_entry_vld && bju_tar_pc_vld)
-                                ? bju_pcgen_pc_q[39:0]
+                                ? (rtu_iu_ex1_cmplt
+                                     ? bju_pcgen_pc[39:0]
+                                     : bju_pcgen_pc_q[39:0])
                                 : bju_pcgen_pc[39:0];
 
 // entry inst calculate jump tar pc

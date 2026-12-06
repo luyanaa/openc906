@@ -2005,7 +2005,20 @@ assign ag_dc_amo_func[4:0] = ag_pipe_src1_imm[4:0];
 //-----------------------------------------------
 //----------fast cmplt to rtu----------
 assign lsu_rtu_ex1_cmplt         = ag_pipe_cmplt_req;
-assign lsu_rtu_ex1_cmplt_for_pcgen = ag_pipe_cmplt_normal;
+// 2dj: a bridge-owned vector access ticks the pcgen counter exactly once, at
+// the handover -- the same event that releases the dp slot.  The natural
+// dt_fsm_idle-gated pulse misses the handover when the dt pipe is still
+// draining a previous access (dr_2's vse8: no entry pulse at 19695000) and
+// refires at the post-walk pop, so the pulses inside the vec_acc_vld window
+// are dropped and a handover-anchored pulse is added.  It is anchored on
+// ag_pipe_cmplt_dp because that is the reliable handover event, and guarded
+// by !ag_req_buffer_vld so it cannot refire while the walk's entry exists
+// (the entry is created at ag_vsplit_start, never in place).  The expt and
+// fast-cmplt paths are untouched.
+wire vec_pcgen_window = vec_acc_vld && !vec_acc_scalar_now;
+assign lsu_rtu_ex1_cmplt_for_pcgen = ag_pipe_cmplt_normal && !vec_pcgen_window
+                                     || ag_pipe_cmplt_dp && vlsu_owns_ex1
+                                        && !ag_req_buffer_vld;
 assign lsu_rtu_ex1_cmplt_dp      = ag_pipe_cmplt_dp;
 assign lsu_rtu_ex1_inst_split    = ag_pipe_id_split;
 assign lsu_rtu_ex1_inst_len      = ag_pipe_inst_len;
