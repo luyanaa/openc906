@@ -6,7 +6,7 @@
 //   S_IDLE    a vector access starts; the AG is asked to create its buffer entry
 //   S_WAITENG the instruction is accepted, the first RF read waits for the engine
 //   S_REQ     read the beat's doubleword out of the RF (aq_rvv_lsu_rw)
-//   S_HOLD    store: present the beat until the AG takes it (st_ack)
+//   S_HOLD    store: present the beat until the STB accepts it (store_accepted)
 //   S_NEXT    the beat is done; acknowledge the AG, next beat
 //
 // A beat is one doubleword, and it carries up to per_beat elements:
@@ -80,6 +80,7 @@ module aq_rvv_lsu_seq(
     input      [63:0] lsu_data,
     input      [7:0]  lsu_bytes_vld,
     input             lsu_data_vld,
+    input      [7:0]  lsu_data_tag,
     input             lsu_expt_vld,
     output            lsu_stall,
     // RF external port
@@ -98,7 +99,9 @@ module aq_rvv_lsu_seq(
     output     [3:0]  st_shift,
     output     [4:0]  st_reg,
     output     [7:0]  st_bytes,
-    input             st_ack,
+    // store_accepted: this beat's STB entry exists (store_data_taken, the old
+    // st_ack, only said the DC had latched the doubleword)
+    input             st_accepted,
     // status
     output            req_pend,
     output reg        busy,
@@ -194,17 +197,29 @@ module aq_rvv_lsu_seq(
     assign beat_store = store_r;
 
     // ---- one beat through the RF port ------------------------------------
-    // One delivery per access, in order: the Nth delivery is the Nth beat's, so
-    // the index is the whole attribution.
+    // One delivery per access, and the delivery names itself: lsu_data_tag is
+    // the beat number this walk wrote into the access at create, latched by
+    // the DC with the access and returned with the data, so data and
+    // attribution are one thing.  Attribution by position -- the Nth delivery
+    // is the Nth beat's -- was measured wrong (the second load's walk saw
+    // replays of the previous access's last beat before its own reply), and
+    // trial_ok's live-stage check could not tell a reply that arrives after
+    // the stage moved on from one that belongs to the beat in it.  A reply
+    // that is not this beat's is captured under its own tag and never
+    // consumed: the walk merges only the delivery whose tag is the beat it is
+    // waiting for.
     reg  [63:0] beat_data_r;
-    reg  [7:0]  beat_idx_r;       // beat index this doubleword belongs to
+    reg  [7:0]  beat_idx_r;       // the beat this doubleword belongs to
     reg         beat_ok_r;        // beat_idx_r/beat_data_r are meaningful
-    reg  [7:0]  deliv_cnt;        // deliveries seen since the walk started
     reg         lsu_data_vld_q;   // the previous cycle's delivery level
     wire        beat_hit = beat_ok_r && (beat_idx_r == beat_no);
-    // The stage's tag is the tag this walk wrote into the access when it created
-    // it, so it names the beat the reply belongs to.
-    wire        trial_ok = !stage_busy || (stage_tag == beat_no);
+
+    // Store acceptance is per beat and sticky: store_accepted is high the
+    // cycle the STB takes this beat's create-or-merge request, and latching
+    // it here means a one-cycle level cannot be missed while the walk is a
+    // beat behind looking at it.  The beat is done when an entry holds it,
+    // not when the DC latched the doubleword.
+    reg         st_accepted_r;
 
     wire        rw_busy, rw_done, rw_ele_vld;
     wire [63:0] rw_ele_data;
@@ -247,7 +262,8 @@ module aq_rvv_lsu_seq(
             sew_r <= 2'd0; store_r <= 1'b0; vd_r <= 5'd0;
             pres_data <= 64'b0; data_seen <= 1'b0; beat_created <= 1'b0;
             beat_data_r <= 64'b0; beat_idx_r <= 8'b0;
-            beat_ok_r <= 1'b0; deliv_cnt <= 8'b0; lsu_data_vld_q <= 1'b0;
+            beat_ok_r <= 1'b0; lsu_data_vld_q <= 1'b0;
+            st_accepted_r <= 1'b0;
             beat_no <= 8'b0;
         end
         else if (flush) begin
@@ -255,6 +271,7 @@ module aq_rvv_lsu_seq(
             busy <= 1'b0; done <= 1'b0; trap <= 1'b0;
             pend_vld <= 1'b0;
             data_seen <= 1'b0; beat_created <= 1'b0;
+            st_accepted_r <= 1'b0;
         end
         else begin
             seq_ack <= 1'b0;
@@ -280,18 +297,17 @@ module aq_rvv_lsu_seq(
                 // this beat's access exists from the cycle the stage is ours
                 if (stage_mine)
                     beat_created <= 1'b1;
-                // a delivery is a pulse, one per access, in order
-                // A delivery is only this walk's when the access it comes from is
-                // the one this beat created.  Order ("the Nth delivery is the Nth
-                // beat") was measured wrong: the second load's walk saw two
-                // replays of the *previous* access's last beat before its own
-                // reply, and counting them gave v9 the stale doubleword twice.
-                // trial_ok is the same question asked of the DC's own tag.
-                if (lsu_data_vld && !lsu_data_vld_q && trial_ok) begin
+                // this beat's store was accepted by the STB: latch it, so the
+                // advance below cannot miss a one-cycle level
+                if (stage_mine && st_accepted)
+                    st_accepted_r <= 1'b1;
+                // a delivery is a pulse, one per access, carrying its beat's
+                // identity: capture data and tag together and consume on tag
+                // match (beat_hit), never by position.
+                if (lsu_data_vld && !lsu_data_vld_q) begin
                     beat_data_r <= lsu_data;
-                    beat_idx_r  <= deliv_cnt;
+                    beat_idx_r  <= lsu_data_tag;
                     beat_ok_r   <= 1'b1;
-                    deliv_cnt   <= deliv_cnt + 8'd1;
                 end
                 case (state)
                 S_IDLE: begin
@@ -306,7 +322,7 @@ module aq_rvv_lsu_seq(
                         ele      <= {1'b0, pend_vstart};
                         beat_ok_r  <= 1'b0;
                         beat_no    <= 8'b0;
-                        deliv_cnt  <= 8'b0;
+                        st_accepted_r <= 1'b0;
                         data_seen <= 1'b0;
                         beat_created <= 1'b0;
                         // vl <= vstart is a vector access with nothing to do: it
@@ -347,12 +363,18 @@ module aq_rvv_lsu_seq(
                     end
                 end
                 S_HOLD: begin
-                    // st_ack is the take itself (dc_vlsu_wdata_take =
-                    // vlsu_create_wdata_en), not the DC's data grant: a grant
-                    // is high while the DC merely waits for a beat this block
-                    // has not presented, and it carries dc_st_inst, which a
-                    // vector store does not set.
-                    if (st_vld && st_ack) begin
+                    // store_accepted: this beat's STB entry exists -- the
+                    // request was taken by create or merge, with address, data
+                    // and byte enables complete, and no expt pending
+                    // (dc_stb_req demands !dc_expt_vld, so a store with a sync
+                    // permission exception is never accepted here: the trap
+                    // path flushes the walk instead).  The old advance was on
+                    // store_data_taken -- the DC latching the doubleword --
+                    // which let the walk finish with the last beat's entry
+                    // uncreated: a fence or a read-back behind the walk went
+                    // through before the store did (the fence family's 0bad
+                    // read-backs).
+                    if (st_accepted_r) begin
                         data_seen <= 1'b0;
                         state     <= S_NEXT;
                     end
@@ -361,6 +383,7 @@ module aq_rvv_lsu_seq(
                     seq_ack   <= 1'b1;
                     data_seen <= 1'b0;
                     beat_created <= 1'b0;
+                    st_accepted_r <= 1'b0;
                     beat_no   <= beat_no + 8'd1;
                     if ((ele + n_b) >= vl_r) begin
                         busy  <= 1'b0;

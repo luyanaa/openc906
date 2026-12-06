@@ -1031,6 +1031,7 @@ wire             lsu_rtu_wb_vld;
 wire    [7  :0]  lsu_vlsu_bytes_vld;              
 wire    [63 :0]  lsu_vlsu_data;                   
 wire             lsu_vlsu_data_grant;             
+wire    [7  :0]  lsu_vlsu_data_tag;               
 wire             lsu_vlsu_data_vld;               
 wire             lsu_vlsu_dc_create_vld;          
 wire             lsu_vlsu_dc_fld_req;             
@@ -1055,6 +1056,7 @@ wire    [7  :0]  rvv_seq_beat_tag;
 wire    [7  :0]  rvv_seq_stage_tag;
 wire             rvv_seq_beat_create;
 wire             rvv_seq_data_taken;               
+wire             rvv_seq_st_accepted;              
 wire             rvv_seq_stage_busy;               
 wire             lsu_vlsu_vl_update;              
 wire    [6  :0]  lsu_vlsu_vl_upval;               
@@ -2009,6 +2011,7 @@ aq_lsu_top  x_aq_lsu_top (
   .lsu_vlsu_bytes_vld           (lsu_vlsu_bytes_vld          ),
   .lsu_vlsu_data                (lsu_vlsu_data               ),
   .lsu_vlsu_data_grant          (lsu_vlsu_data_grant         ),
+  .lsu_vlsu_data_tag            (lsu_vlsu_data_tag           ),
   .lsu_vlsu_data_vld            (lsu_vlsu_data_vld           ),
   .lsu_vlsu_dc_create_vld       (lsu_vlsu_dc_create_vld      ),
   .lsu_vlsu_dc_fld_req          (lsu_vlsu_dc_fld_req         ),
@@ -2031,6 +2034,7 @@ aq_lsu_top  x_aq_lsu_top (
   .vlsu_stage_tag               (rvv_seq_stage_tag           ),
   .vlsu_beat_create             (rvv_seq_beat_create         ),
   .lsu_vlsu_wdata_take          (rvv_seq_data_taken          ),
+  .lsu_vlsu_st_accepted         (rvv_seq_st_accepted         ),
   .lsu_vlsu_stage_busy          (rvv_seq_stage_busy          ),
   .lsu_vlsu_vl_update           (lsu_vlsu_vl_update          ),
   .lsu_vlsu_vl_upval            (lsu_vlsu_vl_upval           ),
@@ -2916,6 +2920,7 @@ aq_rvv_lsu_seq x_aq_rvv_lsu_seq (
     .lsu_data             (lsu_vlsu_data       ),
     .lsu_bytes_vld        (lsu_vlsu_bytes_vld  ),
     .lsu_data_vld         (lsu_vlsu_data_vld   ),
+    .lsu_data_tag         (lsu_vlsu_data_tag   ),
     .lsu_expt_vld         (lsu_vlsu_expt_vld   ),
     .lsu_stall            (rvv_seq_stall       ),
     .rd_en                (rvv_seq_rd_en       ),
@@ -2932,7 +2937,7 @@ aq_rvv_lsu_seq x_aq_rvv_lsu_seq (
     .st_shift             (rvv_seq_st_shift    ),
     .st_reg               (rvv_seq_st_reg      ),
     .st_bytes             (rvv_seq_st_bytes    ),
-    .st_ack               (rvv_seq_data_taken),
+    .st_accepted          (rvv_seq_st_accepted ),
     .req_pend             (rvv_lsu_seq_pend    ),
     .busy                 (rvv_lsu_seq_busy    ),
     .done                 (rvv_lsu_seq_done    ),

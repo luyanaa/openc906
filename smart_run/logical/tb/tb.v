@@ -515,10 +515,10 @@ always @(posedge clk) begin
   if (!`VSEQ.busy) dbg22_cnt <= 16'd0;
   else if (dbg22_cnt != 16'hffff) dbg22_cnt <= dbg22_cnt + 16'd1;
   if ($test$plusargs("RVV_DBG22") && `VSEQ.busy && dbg22_cnt < 16'd220)
-    $display("%0t A stt=%0h rw=%0h ele=%0h bn=%0h bcr=%b dsn=%b ok=%b bi=%0h dcn=%0h hit=%b | breq=%b ack=%b stall=%b | addr=%0h asz=%0h | pa=%0h bv=%0h sv=%b cr=%b | lv=%b lbv=%0h ld=%h expt=%b stageb=%b",
+    $display("%0t A stt=%0h rw=%0h ele=%0h bn=%0h bcr=%b dsn=%b ok=%b bi=%0h sac=%b sacc=%b hit=%b | breq=%b ack=%b stall=%b | addr=%0h asz=%0h | pa=%0h bv=%0h sv=%b cr=%b | lv=%b lbv=%0h ld=%h expt=%b stageb=%b",
       $time, `VSEQ.state, `VSEQ.u_rw.state, `VSEQ.ele, `VSEQ.beat_no,
       `VSEQ.beat_created, `VSEQ.data_seen, `VSEQ.beat_ok_r, `VSEQ.beat_idx_r,
-      `VSEQ.deliv_cnt, `VSEQ.beat_hit,
+      `VSEQ.st_accepted, `VSEQ.st_accepted_r, `VSEQ.beat_hit,
       `VSEQ.beat_req, `VSEQ.seq_ack, `VSEQ.lsu_stall,
       `VAG.ag_addr[15:0], `VAG.vsplit_access_size,
       `VDC.dc_pa[15:0], `VDC.dc_bytes_vld[7:0], `VDC.dc_stage_vld,
@@ -577,11 +577,11 @@ always @(posedge clk) begin
   if (!`VSEQ.busy) dbg26_cnt <= 16'd0;
   else if (dbg26_cnt != 16'hffff) dbg26_cnt <= dbg26_cnt + 16'd1;
   if ($test$plusargs("RVV_DBG26") && `VSEQ.busy && dbg26_cnt < 16'd90)
-    $display("%0t Q ele=%0h stt=%0h breq=%b | agbreq=%b vrb=%b rbv=%b pop=%b | ent=%b wb=%b | deliv=%b dcn=%0h",
+    $display("%0t Q ele=%0h stt=%0h breq=%b | agbreq=%b vrb=%b rbv=%b pop=%b | ent=%b wb=%b | deliv=%b bidx=%0h",
       $time, `VSEQ.ele, `VSEQ.state, `VSEQ.beat_req,
       `VAG.vlsu_beat_req, `VAG.vec_rb, `VAG.ag_req_buffer_vld,
       `VAG.ag_req_buffer_pop_vld,
-      `VLFB.lfb_entry_vld, `VLFB.lfb_entry_wb_en, `VSEQ.lsu_data_vld, `VSEQ.deliv_cnt);
+      `VLFB.lfb_entry_vld, `VLFB.lfb_entry_wb_en, `VSEQ.lsu_data_vld, `VSEQ.beat_idx_r);
 end
 
 // Who owns the fill that serves a vector beat: the per-entry address bit 3, the
@@ -725,7 +725,7 @@ end
 
 // The vector walk, one line per change: which beat it asks for, at which address,
 // and whether a delivery actually arrived for that beat.  +RVV_DBG50
-wire [78:0] dbg50_sig = {`VSEQ.ele, `VSEQ.state, `VSEQ.beat_no, `VSEQ.deliv_cnt,
+wire [78:0] dbg50_sig = {`VSEQ.ele, `VSEQ.state, `VSEQ.beat_no, `VSEQ.lsu_data_tag,
                          `VSEQ.beat_ok_r, `VSEQ.beat_idx_r, `VSEQ.vd_r,
                          `VSEQ.store_r, `VSEQ.lsu_data_vld, `VSEQ.data_seen,
                          `VDC.dc_pa[15:0]};
@@ -733,8 +733,8 @@ reg [78:0] dbg50_q;
 always @(posedge clk) begin
   dbg50_q <= dbg50_sig;
   if ($test$plusargs("RVV_DBG50") && (dbg50_sig != dbg50_q))
-    $display("%0t Z st=%0d ele=%0d bp=%0d deliv=%0d ok=%b idx=%0d vd=%0d %s pa=%h dvld=%b seen=%b",
-      $time, `VSEQ.state, `VSEQ.ele, `VSEQ.beat_no, `VSEQ.deliv_cnt,
+    $display("%0t Z st=%0d ele=%0d bp=%0d dtag=%0d ok=%b idx=%0d vd=%0d %s pa=%h dvld=%b seen=%b",
+      $time, `VSEQ.state, `VSEQ.ele, `VSEQ.beat_no, `VSEQ.lsu_data_tag,
       `VSEQ.beat_ok_r, `VSEQ.beat_idx_r, `VSEQ.vd_r,
       `VSEQ.store_r ? "st" : "ld", `VDC.dc_pa[15:0], `VSEQ.lsu_data_vld,
       `VSEQ.data_seen);
@@ -864,14 +864,18 @@ always @(posedge clk) begin
         `VCORE.rvv_lsu_seq_store, `VCORE.cp0_idu_vsew, `VCORE.cp0_idu_vl,
         `VCORE.cp0_idu_vstart, `VCORE.idu_lsu_ex1_sel,
         `VCORE.idu_rvv_lsu_owns_ex1, `VDP.ex1_vec_raw_inst);
-    if (`VSEQ.st_vld && `VSEQ.st_ack)
+    if (`VSEQ.st_vld && `VCORE.rvv_seq_data_taken)
       $display("%0t S8 TAKE  vd_r=%0d data=%h bytes=%b beat=%0d dcpa=%h inst=%h",
         $time, `VSEQ.vd_r, `VSEQ.pres_data, `VSEQ.st_bytes, `VSEQ.beat_no,
         `VDC.dc_pa, `VCORE.rvv_idu_ex1_inst);
-    // the load side: what came back and which beat it was attributed to
+    // store_accepted: the STB took this beat's request (dc_stb_req & dc_vls)
+    if (`VCORE.rvv_seq_st_accepted)
+      $display("%0t S8 ACCEPT beat=%0d dcpa=%h",
+        $time, `VSEQ.beat_no, `VDC.dc_pa);
+    // the load side: what came back and which beat it names
     if (`VSEQ.lsu_data_vld && !`VSEQ.lsu_data_vld_q)
-      $display("%0t S8 DELIV data=%h bytes=%b cnt=%0d vd_r=%0d beat=%0d",
-        $time, `VSEQ.lsu_data, `VSEQ.lsu_bytes_vld, `VSEQ.deliv_cnt,
+      $display("%0t S8 DELIV data=%h bytes=%b tag=%0d vd_r=%0d beat=%0d",
+        $time, `VSEQ.lsu_data, `VSEQ.lsu_bytes_vld, `VSEQ.lsu_data_tag,
         `VSEQ.vd_r, `VSEQ.beat_no);
   end
 end

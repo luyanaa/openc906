@@ -180,6 +180,7 @@ module aq_lsu_top(
   lsu_vlsu_bytes_vld,
   lsu_vlsu_data,
   lsu_vlsu_data_grant,
+  lsu_vlsu_data_tag,
   lsu_vlsu_data_vld,
   lsu_vlsu_dc_create_vld,
   lsu_vlsu_dc_fld_req,
@@ -202,6 +203,7 @@ module aq_lsu_top(
   vlsu_stage_tag,
   vlsu_beat_create,
   lsu_vlsu_wdata_take,
+  lsu_vlsu_st_accepted,
   lsu_vlsu_stage_busy,
   lsu_vlsu_vl_update,
   lsu_vlsu_vl_upval,
@@ -454,6 +456,7 @@ output           lsu_rtu_wb_vld;
 output  [7  :0]  lsu_vlsu_bytes_vld;          
 output  [63 :0]  lsu_vlsu_data;               
 output           lsu_vlsu_data_grant;         
+output  [7  :0]  lsu_vlsu_data_tag;           
 output           lsu_vlsu_data_vld;           
 output           lsu_vlsu_dc_create_vld;      
 output           lsu_vlsu_dc_fld_req;         
@@ -476,6 +479,7 @@ input   [7  :0]  vlsu_beat_tag;              // this beat's identity
 output  [7  :0]  vlsu_stage_tag;             // identity of the access in the stage
 output           vlsu_beat_create;           // an access is being created this cycle
 output           lsu_vlsu_wdata_take;         
+output           lsu_vlsu_st_accepted;        
 output           lsu_vlsu_stage_busy;         
 output           lsu_vlsu_vl_update;          
 output  [6  :0]  lsu_vlsu_vl_upval;           
@@ -689,6 +693,7 @@ wire    [1  :0]  dc_stb_priv_mode;
 wire    [7  :0]  dc_vlsu_stage_tag;
 wire             dc_vlsu_beat_create;
 wire             dc_vlsu_wdata_take;           
+wire             dc_vlsu_st_accepted;          
 wire             dc_stage_busy;                
 wire             dc_stb_req;                  
 wire             dc_stb_req_gate;             
@@ -971,6 +976,7 @@ wire             lsu_rtu_wb_vld;
 wire    [7  :0]  lsu_vlsu_bytes_vld;          
 wire    [63 :0]  lsu_vlsu_data;               
 wire             lsu_vlsu_data_grant;         
+wire    [7  :0]  lsu_vlsu_data_tag;           
 wire             lsu_vlsu_data_vld;           
 wire             lsu_vlsu_dc_create_vld;      
 wire             lsu_vlsu_dc_fld_req;         
@@ -992,6 +998,7 @@ wire    [1  :0]  lsu_vlsu_st_size;
 assign vlsu_stage_tag      = dc_vlsu_stage_tag;
 assign vlsu_beat_create    = dc_vlsu_beat_create;
 assign lsu_vlsu_wdata_take = dc_vlsu_wdata_take;
+assign lsu_vlsu_st_accepted = dc_vlsu_st_accepted;
 assign lsu_vlsu_stage_busy = dc_stage_busy;
 wire             lsu_vlsu_wdata_take;         
 wire             lsu_vlsu_stage_busy;         
@@ -1452,6 +1459,7 @@ aq_lsu_dc  x_aq_lsu_dc (
   .dc_vlsu_stage_tag           (dc_vlsu_stage_tag          ),
   .dc_vlsu_beat_create         (dc_vlsu_beat_create        ),
   .dc_vlsu_wdata_take          (dc_vlsu_wdata_take         ),
+  .dc_vlsu_st_accepted         (dc_vlsu_st_accepted        ),
   .dc_stage_busy               (dc_stage_busy              ),
   .dc_stb_req                  (dc_stb_req                 ),
   .dc_stb_req_gate             (dc_stb_req_gate            ),
@@ -1537,6 +1545,7 @@ aq_lsu_dc  x_aq_lsu_dc (
   .lsu_vlsu_bytes_vld          (lsu_vlsu_bytes_vld         ),
   .lsu_vlsu_data               (lsu_vlsu_data              ),
   .lsu_vlsu_data_grant         (lsu_vlsu_data_grant        ),
+  .lsu_vlsu_data_tag           (lsu_vlsu_data_tag          ),
   .lsu_vlsu_data_vld           (lsu_vlsu_data_vld          ),
   .lsu_vlsu_dc_create_vld      (lsu_vlsu_dc_create_vld     ),
   .lsu_vlsu_dc_fld_req         (lsu_vlsu_dc_fld_req        ),

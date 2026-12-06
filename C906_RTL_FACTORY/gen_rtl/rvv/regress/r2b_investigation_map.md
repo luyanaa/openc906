@@ -1018,6 +1018,11 @@ Next, in order:
      read-back checks to completion and fail them through their own fail paths (`0x3000 = 0bad`,
      the `fmark` marker landing) because the scalar load behind `fence` still sees the store in
      flight; the split is done when those read-backs pass without moving any other case.
+   **Landed at 2dl (`r2b_beat_delivery.md`): both gates, `bdly_v`, the eleven traps and the
+   off-state R2/R3 all unmoved on `0b1d73ac`/`53fbc033`; the acceptance clause is met by the
+   in-range read-backs -- the pinned fence programs' checks 5-8 read past the vl=4 store's end
+   and fail by construction, so the "store-ordered hole" this item was cut around is retracted
+   and `store_ordered` was not added (nothing left to probe).**
 2. **P1 -- precise exception and restart**: `rvv_lsu_seq_trap` is declared and driven in
    `aq_core.v` and consumed nowhere; wire it to the restart path with fault address and `vstart`.
    The corrected `fstap` (2dk) is the anchor -- three consecutive precise traps, exact landings;
@@ -1028,6 +1033,9 @@ Next, in order:
    never a stale fetch PC.  Short term a true conditional PC latch is acceptable; long term PC
    rides as instruction payload (the architecture goal kept from 2dj: `iu_rtu_ex1_cur_pc`/EPC,
    the AUIPC adder, jal/jalr link values, the depend-LSU entry branch).
+   P0-3 measurement for this item: R2/R3 on sw1 are unmoved by the load-response identity
+   (`out0 = 0`, `beat 0 = 0` on `53fbc033`, identical to `dbe0a1e5`) -- the `deliv_cnt`
+   mis-attribution was not what breaks them; off-state R2/R3 stay green on `0b1d73ac`.
 3. **P1 -- Shared LSU as the default build**: fix the unaligned RF/memory beats for real-memory
    R2/R3 variants (the cross-RF-beat alignment buffer), then flip the default and keep both modes
    as build configuration rather than hand-edited RTL.
@@ -1127,7 +1135,9 @@ check-bne (the read-back behind `fence` mismatches) landing on a drifted base in
 sequence and storing a stale check constant, and the old `fmark` lost the marker store at the
 fail label; the new runs land exactly, store their own fail value, land the `fmark` marker
 (`0xffffffaa` at 0x3004), and keep failing the read-back -- the store-ordered hole itself, item
-1's remaining half, untouched by design.  Switch-off: seventeen of eighteen bit-identical to
+1's remaining half, untouched by design.  (Retracted at 2dl: checks 5-8 of these programs read
+past the vl=4 store's end -- a generator flaw, not a store-ordered hole; the in-range read-backs
+pass on this same binary.)  Switch-off: seventeen of eighteen bit-identical to
 `e49a4ab9` (the four recorded integer cases reproduce), the R2 and R3 gates green, and the one
 mover is the same fix: r2's word0 `0111 -> 0bad` -- the compare-bne taken because the vector
 work stalls now lands on its fail block instead of the pass-path park one word short (`0x222`

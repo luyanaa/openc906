@@ -4391,3 +4391,78 @@ The mstatus correction carries its own new measurement: `fsonly`/`trapok` write 
 `0x6600` back, `fsoffint` writes `0x0200` and reads `0x0600` -- the written word lands exactly,
 plus `0x400`: `vsetvli` dirties `mstatus.VS` Clean->Dirty before the readback.  2di hypothesized
 exactly this and could not separate it from the OR; the hypothesis is now directly measured.
+
+## 2dl. P0-3: true store acceptance and per-reply load identity, landed unmoved -- the fence family's "store-ordered hole" is retracted, its pinned programs fail by construction
+
+Worklist item 1 is in: five RTL files, the seq unit TB, and the smoke tb's probes.  The store
+half exports true acceptance from the existing DC/STB; the load half gives every reply an
+explicit identity.  No new STB, no new MSHR, and no `store_ordered` -- that was probe-only, "add
+if the fence family still fails", and the retraction below removes the failure it would have
+diagnosed.
+
+* `aq_lsu_dc.v` exports `dc_vlsu_st_accepted = dc_stb_req & dc_vls` (:1493).  `dc_stb_req` is the
+  DC's own request-to-STB event: entry created or merged, address/data/byte-enable complete,
+  `!dc_expt_vld` keeps an excepting store out (the trap path owns it), `!dc_reply` makes a replay
+  re-request instead of double-pulsing, and the STB takes the request the same cycle
+  (`stb_create_vld`, aq_lsu_stb.v:548).  `& dc_vls` scopes it to vector walks.  The da stage
+  latches the create's beat tag (`da_stage_tag[7:0]`, :623, latch :2471) and exports it as
+  `lsu_vlsu_data_tag[7:0]` (:2530) -- a load reply now names its beat.
+* `aq_rvv_lsu_seq.v`: S_HOLD advances on the sticky `st_accepted_r`, set by `stage_mine &&
+  st_accepted`, cleared at reset (:266), flush (:274), fire (:325) and S_NEXT (:386) -- the trap
+  branch does not clear it, so an excepting store cannot strand the sticky; `stage_mine` (busy &&
+  stage_tag == beat_no) is what keeps a lingering old-access request from re-setting it after
+  S_NEXT.  The load half captures `(lsu_data, lsu_data_tag)` on every delivery edge into
+  `beat_data_r`/`beat_idx_r` and consumes on tag match; `deliv_cnt` and `trial_ok` are gone from
+  the RTL.  Single-outstanding keeps the da-time tag valid on both reply roads; multi-outstanding
+  must thread the tag through the LFB entry (noted at the dc latch).
+* `aq_lsu_top.v` threads both ports; `aq_core.v` wires them to the seq (`.lsu_data_tag`,
+  `.st_accepted`).
+* `tb_aq_rvv_lsu_seq.v` models the new contract: `st_accepted = accept_q`, `accept_q <= take`
+  (one cycle after the take, while the stage is still busy and tag-matched), `n_acc` == beats for
+  stores, `lsu_data_tag` driven from the stage tag.
+* `smart_run/logical/tb/tb.v`: the six probes that reached for `deliv_cnt`/`st_ack` read the
+  named signals; the S8 (dbg58) set gains an ACCEPT line (`rvv_seq_st_accepted`) and DELIV
+  prints the reply's tag.
+
+Builds: `0b1d73ac` off, `53fbc033` on (b.sh, bit-deterministic).  Unit regression: 71 passed,
+0 failed, the rewritten seq TB included.  Measured on the new binaries:
+
+* Off-gate: 18/18 rows sig-identical to `bafc6ab8` (the P0-2 off baseline).
+* On-gate: 18/18 rows sig-identical to `dbe0a1e5` (the P0-2 on baseline).  Nothing moved at all.
+* `bdly_v` on sw1: `5a5a 0000 000f` -- the P0-2 anchor, unmoved.
+* The eleven trap kinds: bit-identical to the 2dk table, both binaries, both switch states.
+* R2/R3 on sw1: `RVV_R2_FAIL out0=0 out1=0`, `RVV_R3_FAIL beat=0 got=0 expected=3ffffffff` --
+  identical to the P0-2 binaries (item 2's work; the 2dj status note stands).  The load-response
+  identity did not move them: the `deliv_cnt` mis-attribution was not what breaks R2/R3.
+* R2/R3 on sw0 (`0b1d73ac`): `RVV_R2_PASS` and `RVV_R3_PASS` -- green, as on `bafc6ab8`.
+
+### The fence family: item 1's "remaining half" retracted
+
+2dj read the fence family's post-P0-2 `0bad` as "keep failing the read-back -- the store-ordered
+hole itself, item 1's remaining half".  That reading is wrong, and this step's A/B vehicle was
+miscalibrated with it.  All three generators share one flaw, which `mk_fence2.py`'s own
+docstring had already documented: under VLEN=128 and e32/m1, `vsetvli` AVL=8 clamps vl to 4, the
+store covers 0x2000..0x200f (two beats), and checks 5-8 of the eight read back 0x2010..0x201f,
+which no instruction ever writes.  `fence`≡`vl_d0` is that program; `fgap` is it plus two nops;
+`fmark` adds its fail-label marker.  They fail by construction on any RTL that honors the vl the
+core itself computed: only the pre-P0-2 store drift ever wrote 0x2010..0x201f, and that corrupted
+the signature instead of passing the checks.
+
+The S8 walk of the pinned `fence` on `53fbc033` shows the shape: two tagged DELIVs, two
+TAKE->ACCEPT pairs at 0x2000/0x2008, `vl=4` at CP0.  Two probes (committed:
+`programs/fence4chk.py`, `programs/fence_m2.py`) close the question:
+
+| probe | program | `dbe0a1e5` (P0-2) | `53fbc033` (P0-3) |
+| --- | --- | --- | --- |
+| `fence4chk` | `mk_fence.py` with only the four in-range checks | `5a5a` + `RVV_R2b_PASS` | `5a5a` + `RVV_R2b_PASS` |
+| `fence_m2` | `mk_fence.py`, one immediate: vsetvli vtype `0x0d0`→`0x0d1` (e32,m2), all eight checks in range | `5a5a` + `RVV_R2b_PASS` | `5a5a` + `RVV_R2b_PASS` |
+
+`fence_m2` is the original intent -- vl=8 for real, four 8-byte beats -- and its S8 walk on
+`53fbc033` measures the ratified "FENCE must not drop in-flight AG/DC transactions": four tagged
+DELIVs, four TAKE->ACCEPT pairs at 0x2000/0x2008/0x2010/0x2018, beats 2-3 taken and accepted
+while the fence itself is the ex1 instruction (`inst=0ff0000f` on the TAKE lines), then all
+eight read-backs pass.  The in-range read-backs pass on the P0-2 binary too: the hole this item
+was cut to close never existed, and `fence2` had been its own control all along.  The pinned
+rows keep their `0bad` values -- stable signatures of the by-construction failure, anchors not
+bugs -- and correcting the generators (m2, or trimming the checks) is a case-set re-pin decision
+for the next step, not a P0-3 gate.

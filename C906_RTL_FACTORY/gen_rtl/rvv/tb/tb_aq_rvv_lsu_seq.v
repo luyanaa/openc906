@@ -7,8 +7,10 @@
 //   1. the beats worked start at vstart and cover vstart .. vl-1 exactly once,
 //      in order, each beat carrying min(per_beat - slot, vl - element);
 //   2. seq_ack pulses once per *beat*: ceil(n/per_beat) with the walk above;
-//   3. a store presents exactly one doubleword per beat, and each presentation
-//      is taken exactly once;
+//   3. a store presents exactly one doubleword per beat, each presentation is
+//      taken exactly once, and each beat is accepted exactly once: the beat is
+//      done when its STB entry exists (store_accepted), not when the DC
+//      latched the doubleword;
 //   4. a load never presents anything;
 //   5. vl <= vstart retires with no beat, no RF read and no presentation;
 //   6. lsu_stall is only asserted while the walk is running, and only in the
@@ -35,6 +37,7 @@ module tb_aq_rvv_lsu_seq;
     reg [63:0] lsu_data;
     reg [7:0] lsu_bytes_vld;
     wire lsu_data_vld;
+    wire [7:0] lsu_data_tag;
     reg lsu_expt_vld;
     wire lsu_stall;
     wire rd_en, rd_bank, we, wr_bank;
@@ -47,7 +50,7 @@ module tb_aq_rvv_lsu_seq;
     wire [3:0] st_shift;
     wire [4:0] st_reg;
     wire [7:0] st_bytes;
-    wire st_ack;
+    wire st_accepted;
     wire busy, done, trap;
     wire [7:0] vl_upval;
     wire beat_req, beat_store;
@@ -57,7 +60,7 @@ module tb_aq_rvv_lsu_seq;
     reg  beat_create_q;
 
     integer errors, checks;
-    integer n_ack, n_st, n_rd, n_ele, expect_ele, exp_beats, guard, n_req;
+    integer n_ack, n_st, n_acc, n_rd, n_ele, expect_ele, exp_beats, guard, n_req;
     integer per_beat, nele, i, e_w, slot_w, cap_w, room_w, n_w, msk;
     reg ack_r, st_vld_d, rd_en_d, beat_req_d;
     reg [7:0] got_ele [0:255];
@@ -76,13 +79,14 @@ module tb_aq_rvv_lsu_seq;
         .stage_busy (stage_busy),
         .lsu_data (lsu_data),
         .lsu_bytes_vld (lsu_bytes_vld), .lsu_data_vld (lsu_data_vld),
+        .lsu_data_tag (lsu_data_tag),
         .lsu_expt_vld (lsu_expt_vld),
         .lsu_stall (lsu_stall),
         .rd_en (rd_en), .rd_reg (rd_reg), .rd_bank (rd_bank), .rd_dw (rd_dw),
         .we (we), .wr_reg (wr_reg), .wr_bank (wr_bank), .wr_dw (wr_dw),
         .wr_bytes (wr_bytes),
         .st_vld (st_vld), .st_wdata (st_wdata), .st_shift (st_shift),
-        .st_reg (st_reg), .st_bytes (st_bytes), .st_ack (st_ack),
+        .st_reg (st_reg), .st_bytes (st_bytes), .st_accepted (st_accepted),
         .busy (busy), .done (done), .trap (trap), .vl_upval (vl_upval)
     );
 
@@ -104,20 +108,26 @@ module tb_aq_rvv_lsu_seq;
     // A create happens when the sequencer asks for a beat and the DC stage is
     // free; the stage then stays occupied for a few cycles (the create and the
     // data phase, aq_lsu_dc.v:1448/1526).  A store's presentation is absorbed
-    // once while the stage is occupied: that is dc_vlsu_wdata_take, the only
-    // thing that lets the element move on.
+    // once while the stage is occupied: that is store_data_taken
+    // (dc_vlsu_wdata_take).  The beat is only done when its STB entry exists
+    // (store_accepted, dc_stb_req & dc_vls): the model raises it the cycle
+    // after the take, one cycle wide, like the STB taking the request the
+    // cycle dc_stb_req is high.
     reg       take_q;
+    reg       accept_q;
     reg [1:0] stage_cnt;
     reg       create_d1, create_d2;
     wire      take = st_vld && stage_busy && !take_q;
-    assign st_ack = take;
+    assign st_accepted = accept_q;
 
     always @(posedge clk) begin
         create_pulse <= 1'b0;
         if (!rst_b) begin
             stage_busy <= 1'b0; stage_cnt <= 2'd0; take_q <= 1'b0;
+            accept_q <= 1'b0;
         end
         else begin
+            accept_q <= take;
             if (beat_req && !stage_busy) begin
                 create_pulse <= 1'b1;
                 stage_busy   <= 1'b1;
@@ -150,6 +160,9 @@ module tb_aq_rvv_lsu_seq;
         end
     end
     assign lsu_data_vld = create_d2;
+    // the delivery names its beat: the tag the access carried while it owned
+    // the stage, sampled at the delivery like the DC's da_stage_tag
+    assign lsu_data_tag = stage_tag;
 
     always @(posedge clk) begin
         beat_create_q <= create_pulse;
@@ -183,6 +196,7 @@ module tb_aq_rvv_lsu_seq;
         rd_en_d <= rd_en;
         if (rd_en && !rd_en_d) begin n_rd = n_rd + 1; got_ele[n_rd-1] = vl_upval; end
         if (seq_ack) n_ack = n_ack + 1;
+        if (st_accepted) n_acc = n_acc + 1;
     end
 
     task fail; input [255:0] w; begin
@@ -194,7 +208,7 @@ module tb_aq_rvv_lsu_seq;
 
     task run_one;
         begin
-            n_ack = 0; n_st = 0; n_rd = 0; n_ele = 0; n_req = 0;
+            n_ack = 0; n_st = 0; n_acc = 0; n_rd = 0; n_ele = 0; n_req = 0;
             nele = (vl > vstart) ? (vl - vstart) : 0;
             per_beat = per_of(sew);
             // beats, not elements: a beat ends where its doubleword ends, and
@@ -215,7 +229,7 @@ module tb_aq_rvv_lsu_seq;
             lsu_data = 64'hAAAA_5555_0f0f_f0f0; lsu_bytes_vld = 8'hff;
             lsu_expt_vld = 1'b0;
             st_vld_d = 1'b0; rd_en_d = 1'b0; beat_req_d = 1'b0;
-            stage_busy = 1'b0; stage_cnt = 2'd0; take_q = 1'b0; create_pulse = 1'b0;
+            stage_busy = 1'b0; stage_cnt = 2'd0; take_q = 1'b0; accept_q = 1'b0; create_pulse = 1'b0;
             stage_tag = 8'hff;
             // The strobe is the IDU's accept: one cycle wide, and the access it
             // carries exists only in that cycle, so the sequencer captures it and
@@ -317,6 +331,11 @@ module tb_aq_rvv_lsu_seq;
                     $display("FAIL store presented %0d of %0d beats", n_st, exp_beats);
                     errors = errors + 1;
                 end
+                checks = checks + 1;
+                if (n_acc != exp_beats) begin
+                    $display("FAIL store accepted %0d of %0d beats", n_acc, exp_beats);
+                    errors = errors + 1;
+                end
             end else if (n_st != 0) begin
                 fail("load presented store data");
             end
@@ -338,7 +357,7 @@ module tb_aq_rvv_lsu_seq;
         lsu_data = 0; lsu_bytes_vld = 8'hff; lsu_expt_vld = 0;
         create_d1 = 0; create_d2 = 0;
         st_vld_d = 0; rd_en_d = 0; n_req = 0; beat_req_d = 0;
-        stage_busy = 0; stage_cnt = 0; take_q = 0; create_pulse = 0; stage_tag = 8'hff;
+        stage_busy = 0; stage_cnt = 0; take_q = 0; accept_q = 0; create_pulse = 0; stage_tag = 8'hff;
         repeat (3) @(negedge clk);
         rst_b = 1;
         repeat (2) @(negedge clk);

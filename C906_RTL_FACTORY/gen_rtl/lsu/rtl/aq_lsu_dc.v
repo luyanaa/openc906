@@ -165,6 +165,7 @@ module aq_lsu_dc(
   dc_vlsu_stage_tag,
   dc_vlsu_beat_create,
   dc_vlsu_wdata_take,
+  dc_vlsu_st_accepted,
   dc_stage_busy,
   dc_stb_req,
   dc_stb_req_gate,
@@ -250,6 +251,7 @@ module aq_lsu_dc(
   lsu_vlsu_bytes_vld,
   lsu_vlsu_data,
   lsu_vlsu_data_grant,
+  lsu_vlsu_data_tag,
   lsu_vlsu_data_vld,
   lsu_vlsu_dc_create_vld,
   lsu_vlsu_dc_fld_req,
@@ -542,6 +544,7 @@ input   [7  :0]  dc_vlsu_beat_tag;
 output  [7  :0]  dc_vlsu_stage_tag;
 output           dc_vlsu_beat_create;
 output           dc_vlsu_wdata_take;          
+output           dc_vlsu_st_accepted;         
 output           dc_stage_busy;               
 output           dc_stb_req;                 
 output           dc_stb_req_gate;            
@@ -581,6 +584,7 @@ output           lsu_rtu_wb_vld;
 output  [7  :0]  lsu_vlsu_bytes_vld;         
 output  [63 :0]  lsu_vlsu_data;              
 output           lsu_vlsu_data_grant;        
+output  [7  :0]  lsu_vlsu_data_tag;          
 output           lsu_vlsu_data_vld;          
 output           lsu_vlsu_dc_create_vld;     
 output           lsu_vlsu_dc_fld_req;        
@@ -616,6 +620,7 @@ reg     [1  :0]  da_ele_size;
 reg              da_expt_vld;                
 reg              da_fls;                     
 reg              da_inst_vld;                
+reg     [7  :0]  da_stage_tag;               
 reg              da_lock;                    
 reg              da_sc_inst;                 
 reg     [1  :0]  da_sew;                     
@@ -965,6 +970,7 @@ wire    [1  :0]  dc_stb_priv_mode;
 reg     [7  :0]  dc_stage_tag;
 reg              dc_beat_create_q;
 wire             dc_vlsu_wdata_take;          
+wire             dc_vlsu_st_accepted;         
 wire             dc_stage_busy;               
 wire             dc_stb_req;                 
 wire             dc_stb_req_gate;            
@@ -1069,6 +1075,7 @@ wire             lsu_rtu_wb_vld;
 wire    [7  :0]  lsu_vlsu_bytes_vld;         
 wire    [63 :0]  lsu_vlsu_data;              
 wire             lsu_vlsu_data_grant;        
+wire    [7  :0]  lsu_vlsu_data_tag;          
 wire             lsu_vlsu_data_vld;          
 wire             lsu_vlsu_dc_create_vld;     
 wire             lsu_vlsu_dc_fld_req;        
@@ -1452,21 +1459,38 @@ parameter FVLS   = 11;
 
 assign ag_dc_create_vld = dc_stage_pipedown & ag_ptw_vld_dp;
 
-// The two things the vector sequencer needs from this block.
+// The four things the vector sequencer needs from this block.
 //
 // dc_vlsu_stage_tag the identity of the access occupying the stage.  The
 //                   sequencer's own create level was never a usable answer to
 //                   "is that my access?": it stayed high whenever the stage
 //                   was free with a beat presented, so it cannot tell the
 //                   previous beat's access from this one's.
-// dc_vlsu_wdata_take the vector store data was latched.  This -- not
-//                   lsu_vlsu_data_grant -- is the transfer: data_grant carries
-//                   dc_st_inst, and a vector store is marked by ag_vfls, so
-//                   dc_st_inst is 0 for it (measured on a real vse32.v).
+// dc_vlsu_wdata_take the vector store data was latched (store_data_taken).
+//                   This -- not lsu_vlsu_data_grant -- is the transfer:
+//                   data_grant carries dc_st_inst, and on the old vlsu path a
+//                   vector store was marked by ag_vfls alone, so dc_st_inst
+//                   was 0 for it (measured on a real vse32.v); on this path
+//                   the AG writes the sequencer's beat_store into the create's
+//                   ST bit (aq_lsu_ag.v:1964), so dc_st_inst is 1.
+// dc_vlsu_st_accepted the store's STB entry exists (store_accepted): an entry
+//                   was created for this access or the access was merged into
+//                   one, with address, data and byte enables complete.
+//                   dc_stb_req is that event: its !dc_reply term already
+//                   demands the data complete and the STB ready, !dc_expt_vld
+//                   keeps a store with a sync permission exception out (the
+//                   trap path owns that one -- it is never accepted), and the
+//                   STB takes the request in the cycle it is high
+//                   (stb_create_vld, aq_lsu_stb.v:548), so the level is the
+//                   event.  wdata_take alone left the walk able to finish with
+//                   the doubleword latched but no entry holding the store: a
+//                   fence or a read-back behind the walk went through before
+//                   the store did (the fence family's 0bad read-backs).
 // dc_stage_busy     the stage is occupied, so no store data can be taken this
 //                   cycle: vlsu_create_wdata_en includes dc_stage_vld (:1526).
 assign dc_vlsu_wdata_take = vlsu_create_wdata_en;
 assign dc_vlsu_stage_tag  = dc_stage_tag;
+assign dc_vlsu_st_accepted = dc_stb_req & dc_vls;
 // An access is being created this cycle: the cycle in which dc_wdata_vld is
 // cleared, so the vector store must not offer its data in it.
 assign dc_vlsu_beat_create = dc_beat_create_q;
@@ -2435,6 +2459,16 @@ begin
     da_amo_inst        <= dc_da_amo_inst;
     da_amo_func[4:0]   <= dc_da_amo_func[4:0];
     da_stb_id[1:0]     <= dc_da_stb_id[1:0];
+    // The reply's identity (mem_complete names its transaction): the beat
+    // number the sequencer wrote into the access at create, still held by the
+    // stage when the reply is latched.  Both reply roads are covered by the
+    // same sample because the walk is single-outstanding -- aq_rvv_lsu_rw
+    // blocks the walk until this beat's reply, so no later beat's access can
+    // have been created between this reply's access and its return, and the
+    // IDU is held off for the whole walk.  A pipelined (multi-outstanding)
+    // walk must instead carry the tag through the LFB entry: an LFB return
+    // landing after the stage moved on would sample the wrong beat here.
+    da_stage_tag[7:0]  <= dc_stage_tag[7:0];
   end  
 end
 
@@ -2491,6 +2525,9 @@ assign lsu_vlsu_sew[1:0]                  = da_sew[1:0];
 assign lsu_vlsu_bytes_vld[`LSU_BYTEW-1:0] = da_bytes_vld[`LSU_BYTEW-1:0];
 assign lsu_vlsu_dest_reg[4:0]             = da_dest_reg[4:0];
 assign lsu_vlsu_data[`LSU_DATAW-1:0]      = da_data[`LSU_DATAW-1:0];
+// The delivery's beat, latched with the data above: every lsu_vlsu_data_vld
+// pulse is one named beat's mem_complete, never an anonymous doubleword.
+assign lsu_vlsu_data_tag[7:0]             = da_stage_tag[7:0];
 assign lsu_vlsu_vl_update                 = da_vl_update;
 assign lsu_vlsu_vl_upval[6:0]             = da_vl_val[6:0];
 assign lsu_vlsu_split_last                = da_vsplit_last;

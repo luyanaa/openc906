@@ -73,12 +73,18 @@ verification had already passed byte-level on 12-05 22:13 against the original
 * The table is the **post-P0-2** baseline.  P0-2 (map 2dj) changed six rows, all fixes:
   `bdly_v` `000c → 000f` (its target), `brskip`/`fmark` fail-block markers now land
   (`0056`, `ffaa ffff`), `dr_st` all-zero derailment → its exact answer (`0bad 0000 0010`),
-  and `fence`≡`vl_d0`/`fgap` `0056` drift-corruption → `0bad` clean fail paths (the read-back
-  behind `fence` still fails: the store-ordered hole, map item 1's remaining half).
+  and `fence`≡`vl_d0`/`fgap` `0056` drift-corruption → `0bad` clean fail paths (checks 5-8 of
+  these programs read past the vl=4 store's end -- a generator flaw, retracted at 2dl, not the
+  "store-ordered hole"; the in-range read-backs pass: `fence4chk`/`fence_m2` in `programs/`).
   `dr_2` stays `0010`; `r2` keeps `RVV_R2b_PASS` and its check words.  Switch-off
   (`bafc6ab8`): 17/18 bit-identical to `e49a4ab9`; the one mover is `r2` word0
   `0111 → 0bad` (the stalled-vector compare-bne now lands on its fail block; `0222`
   present, no `0012`, no PASS — the switch-off stall property is unchanged).
+* P0-3 (`r2b_beat_delivery.md` 2dl) reproduces this table bit-exactly on both new binaries
+  (`53fbc033` on, `0b1d73ac` off), with `bdly_v` `000f` and the eleven trap kinds bit-identical
+  in both switch states.  The fence-family `0bad` rows above are signatures of a by-construction
+  failure (their checks 5-8 read past the vl=4 store's end), documented and retracted at 2dl;
+  `fence2` plus `programs/fence4chk.py`/`fence_m2.py` carry the pass-proof.
 * Every case ends in `$fatal` by design ("Aborted" in the log is expected).
   The result is the `R2B sig 3000: <8 groups> vs=11` line (window
   `0x3000-0x300F`); grep additionally for `RVV_R2b_PASS` / `RVV_R2b_FAIL`.
