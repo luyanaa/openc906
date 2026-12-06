@@ -4466,3 +4466,115 @@ was cut to close never existed, and `fence2` had been its own control all along.
 rows keep their `0bad` values -- stable signatures of the by-construction failure, anchors not
 bugs -- and correcting the generators (m2, or trimming the checks) is a case-set re-pin decision
 for the next step, not a P0-3 gate.
+
+## 2dm. R2/R3 at switch 1: two real bugs -- the sequencer's pend window and the stale v0 mask shadow, both fixed; the 2bu "cannot pass" verdict was a harness artifact
+
+The old ON-path signatures -- `out0 = 0`, `beat 0 = 0` -- measured the harness, not the CPU.
+Both programs' sources existed only as `x_rvv_mem` preloads and their checks read
+`x_rvv_mem.mem[0x400+]`: a memory the LSU path never reads or writes.  Under the switch a
+vector load reads system memory through the LFB/DC and a vector store writes it there, so the
+checks compared a memory nothing writes against sources the DUT never saw.  2bu's "cannot pass
+at switch 1 and the failure says nothing" is therefore retracted in both directions: the old
+signatures said nothing because the harness said nothing, and with real sources and the right
+check memory the two programs are exactly what they were cut to be -- a true ON-path health
+check.  They found two real bugs immediately.
+
+### The harness fix (tb.v)
+
+`tb.v` now branches at runtime on the switch itself: `rvv_r2r3_via_lsu` (:1968) reads
+`x_aq_core.rvv_mem_via_lsu` hierarchically, and when it is set and the run is not an r2b smoke
+(`r2r3_sysmem`, :1999) the loader mirrors the source words into system memory through
+`r2r3_sys_wr` (:1972) -- direct writes into the sixteen `RTL_MEM` byte-lane banks, the memory
+the LSU path actually reads (R2 words :2002-2004, R3 words :2011-2015) -- and the checks read
+the store region back through `r2r3_sys_lo/hi` (:1987/:1992; the R3 beats :2086-2091, the R2
+0x2000 word :2099-2115).  With the switch clear the harness is exactly the old one, so the
+OFF-state programs and their PASS lines do not move.  The r2b family never enters the new
+paths: every r2b run carries `+RVV_R2B_SMOKE` (ab.sh:16), and the exclusion is load-bearing --
+the r2b programs write their own sources with scalar stores, and preloading 0x1000 underneath
+them could race those stores.
+
+### What the calibrated probe measured (pre-fix, `vtb_sw1_ee387fab`)
+
+* R2: `RVV_R2_FAIL out0=0000000200000001 out1=0000000400000003` -- exactly v1: the `vadd.vv`
+  computed v1+0, so v2 sourced as zero.
+* R3: beats 0-15 correct through the LSU path, then beat 16
+  `RVV_R3_FAIL beat=16 got=00000006fffffffb expected=00000006fffffffa`: the
+  `vmul.vv v3,v1,v2,v0.t` (rvv_r3.S:108) after `vle32.v v0, (a4)` (:107) kept the old v3 --
+  the masked multiply ran with an all-inactive mask and wrote nothing.
+* S8 timeline (`+RVV_DBG58`): vle v1 START 11.575us, DELIV 11.785/14.015; vle v2 START
+  14.085us, DELIV 18.325/20.505; vse v3 START 20.575us with v3 already wrong; one stray DELIV
+  replay of v2 beat 1 at 22.625us.
+
+### Bug A (R2): compute issued inside the sequencer's capture-to-fire window
+
+The sequencer captures an access the cycle the accept strobe arrives (`pend_vld <= 1'b1` at
+:288-289) but the walk starts only on `fire = pend_vld && (state == S_IDLE) && !busy &&
+ag_idle` (:165) -- capture and start are different cycles, and `rvv_lsu_seq_busy` is low for
+the whole window between them (`req_pend` :119 exports the latch).  The vector dispatch gate
+`idu_rvv_ready` (aq_core.v:2615) covered `!rvv_mem_busy`, which under the switch is
+`rvv_lsu_seq_busy` alone (:2832) -- so the IDU (aq_idu_top.v:821) issued the `vadd` into the
+second vle32.v's pend window and vadd sourced v2 before the walk's merged beats landed: v3 =
+v1+0, the store read back v1.  The 0.7.1 memory unit has no such window -- it is busy the
+cycle it is issued -- which is why the OFF path never showed this.
+
+Fix: `idu_rvv_ready` gains `&& !(rvv_mem_via_lsu && rvv_lsu_seq_pend)` (:2616), at that assign
+only.  The term does not go into `rvv_mem_busy` (:2832), whose other consumers are the RTU
+bridge's `.busy`/`.no_op` (:2990/:2998) -- wiring the pend half there would have churned the
+pinned fence signatures.  No deadlock is possible: the accept strobe comes from the LSU slot
+(`rvv_lsu_ex1_vec && rvv_vec_score_ok`), whose own gate `lsu_idu_full` already covers
+`busy | pend` (:988), never from `idu_rvv_ready` -- the new term stalls vector dispatch, not
+the capture.
+
+### Bug B (R3 beat 16): a `vle32.v v0` through the sequencer never updated the mask shadow
+
+The mask unit reads v0 from the 2x64-bit shadow, not the VRF.  The shadow's write mux takes
+`ext_v0_*` while the engine is idle and the engine's own writeback while it is busy
+(`v0_we = (state == 1'b1) ? (pop && !flush && (q0_wreg == 5'd0)) : ext_v0_we`,
+aq_rvv_math_engine.v:377-379), and the `ext_v0_*` chain (`rvv_mem_v0_*` -> core_if) was driven
+by the memory unit alone (aq_core.v:2695-2697 pre-fix) -- a block the switch never issues.  So
+the sequencer's load-RMW wrote v0 in the VRF through the ext port, the shadow kept its stale
+contents, the mask unit saw an all-inactive mask, and the `v0.t` multiply wrote nothing: old
+v3 survived into beat 16.
+
+Fix: a switch mux on the v0 chain.  The memory unit's drive moves to new `rvv_memu_v0_*` wires
+(:2550-2552, ports :2695-2697), and `rvv_mem_v0_we/beat/data` (:2844-2850) select the
+sequencer's RMW under the switch: `(rvv_seq_we && (rvv_seq_wr_reg == 5'd0))`,
+`{1'b0, rvv_seq_wr_beat}`, `rvv_seq_wr_dw` -- the same per-beat 64-bit shape the memory unit
+drives (`rf_v0_we = (vreg == 5'd0) && |rf_we`, aq_rvv_mem_unit.v:71), and the RMW's merged
+doubleword, so lanes the access did not write keep what the shadow already holds.
+
+### The fixes interlock
+
+Fix B's shadow write lands only while the engine is idle, and Fix A is what guarantees it:
+with compute held out of the pend window and the walk, the engine sits at `state==0` (`busy =
+(state == 1'b1) || bs_busy`, aq_rvv_math_engine.v:441) while the sequencer owns the
+instruction, so the mux's `ext_v0_*` half is live exactly when the RMW writes v0.  Neither fix
+subsumes the other; they land as one changeset.
+
+### Fixed and gated
+
+`vtb_sw1_a57d13ec` (both fixes, switch on): `RVV_R2_PASS` -- the store reads `{11,22,33,44}`
+incremented back from system memory -- and `RVV_R3_PASS`, all 20 beats including the four
+behind the masked multiply, with VS Dirty.  Both programs also pass on the OFF build
+(`vtb_sw0_28108820`), so the harness change is behavior-neutral at switch 0.  Builds, from
+`gen_rtl/rvv/regress`: `python3 programs/sw.py on && ./b.sh` -> `BUILD_OK sw1 a57d13ec`;
+`python3 programs/sw.py off && ./b.sh` -> `BUILD_OK sw0 28108820` (the tree carries the switch
+off, aq_core.v:2736).
+
+Acceptance, from `gen_rtl/rvv/regress`:
+
+* `./run_unit.sh`: 71 passed, 0 failed.
+* ON gate, `vtb_sw1_a57d13ec` vs `vtb_sw1_53fbc033` (`bash ab.sh <bin> <label>`, 18 cases):
+  identical after the label column, and identical to the pinned post-P0-2 table -- no row
+  moved.  `bdly_v` `5a5a 0000 000f` on both (the `000f` anchor holds).  The `r2` case keeps
+  `RVV_R2b_PASS`.  The eleven trap kinds (`python3 programs/mk_fpseq.py <out> <kind>` +
+  `+RVV_R2B_SMOKE`) bit-identical to the 2dk table.
+* OFF gate, `vtb_sw0_28108820` vs `vtb_sw0_0b1d73ac`: `RVV_R2_PASS` + `RVV_R3_PASS` on the
+  new binary; 18/18 rows identical; `bdly_v` all-zero on both (the switch-OFF reading,
+  unchanged); the eleven 11/11 identical, bit-identical to 2dk.  The pend term is structurally
+  inert at switch 0 (`!(1'b0 && ...)`), the v0 mux selects the memory unit's unchanged drive
+  there, and the bit-identical off-gate is the measured confirmation.
+
+No 18-case signature moved in either switch state, so the pinned table needed no row edit;
+`r2b_caseset.md` records the re-verification.  The map's worklist item 2 (precise
+exception/restart, the `bju_pcgen_pc_q` directed test first) is next; item 3 flips the default.

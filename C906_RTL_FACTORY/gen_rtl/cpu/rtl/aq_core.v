@@ -2547,6 +2547,9 @@ wire [23:0]          rvv_ext_wr_row;
 wire [255:0]         rvv_ext_wr_data;
 wire [3:0]           rvv_ext_rd_en;
 wire [23:0]          rvv_ext_rd_row;
+wire                 rvv_memu_v0_we;
+wire [1:0]           rvv_memu_v0_beat;
+wire [63:0]          rvv_memu_v0_data;
 wire                 rvv_mem_v0_we;
 wire [1:0]           rvv_mem_v0_beat;
 wire [63:0]          rvv_mem_v0_data;
@@ -2600,7 +2603,17 @@ aq_rvv_shared_mdu x_aq_rvv_shared_mdu (
     .vec_resp_data(vec_mdu_resp_data)
 );
 // One VRF port owner at a time; IDU holds EX1 until this accept condition.
-assign idu_rvv_ready = !rvv_mem_busy && !rvv_unit_busy && rvv_unit_inst_ready;
+// The sequencer's captured-but-not-yet-walking access is in flight too: its
+// walk fires only when the AG is free, so capture and start are not the same
+// cycle, and rvv_lsu_seq_busy is low for that whole window.  Measured: vadd
+// read v2 while the second vle32.v's walk was still waiting for the AG, so
+// v3 = v1+0 and the R2 store signature read out0 = {1,2} (r2b_beat_delivery
+// 2dm).  The 0.7.1 memory unit has no such window -- it is busy the cycle it
+// is issued -- so this term is the switch-ON path's equivalent of the busy
+// term above it.  The LSU slot's own gate (lsu_idu_full) already carries both
+// terms; only the vector dispatch path needed the pend half.
+assign idu_rvv_ready = !rvv_mem_busy && !rvv_unit_busy && rvv_unit_inst_ready
+                    && !(rvv_mem_via_lsu && rvv_lsu_seq_pend);
 assign rvv_mem_inst = (rvv_idu_ex1_inst[6:0] == 7'b0000111) ||
                       (rvv_idu_ex1_inst[6:0] == 7'b0100111);
 assign rvv_issue_score_ok = rvv_vec_score_ok;
@@ -2679,9 +2692,9 @@ aq_rvv_mem_unit x_aq_rvv_mem_unit (
     .rf_rd_en             (rvv_memu_ext_rd_en  ),
     .rf_rd_row            (rvv_memu_ext_rd_row ),
     .rf_rd_data           (rvv_unit_ext_rd_data),
-    .rf_v0_we             (rvv_mem_v0_we       ),
-    .rf_v0_beat           (rvv_mem_v0_beat     ),
-    .rf_v0_data           (rvv_mem_v0_data     ),
+    .rf_v0_we             (rvv_memu_v0_we      ),
+    .rf_v0_beat           (rvv_memu_v0_beat    ),
+    .rf_v0_data           (rvv_memu_v0_data    ),
     .mem_req              (rvv_mem_req         ),
     .mem_we               (rvv_mem_we          ),
     .mem_addr             (rvv_mem_addr        ),
@@ -2818,6 +2831,23 @@ assign rvv_ext_wr_data = rvv_mem_via_lsu
 // access finishing.
 assign rvv_mem_busy    = rvv_mem_via_lsu ? rvv_lsu_seq_busy : rvv_memu_busy;
 assign rvv_mem_done    = rvv_mem_via_lsu ? rvv_lsu_seq_done : rvv_memu_done;
+
+// The v0 mask shadow follows every architectural write of v0.  The engine's
+// own writeback reaches it inside aq_rvv_math_engine; the memory side reaches
+// it only through ext_v0_* here.  Under the switch the sequencer's load RMW
+// is that writer: the beat's merge writes the VRF through the ext port above,
+// and the mask unit reads the shadow, not the VRF -- a vle32.v into v0 left
+// the shadow stale and the following v0.t op ran with an all-inactive mask
+// (measured: R3 beat 16, the masked vmul kept the old v3; 2dm).  Same
+// per-beat shape as the memory unit's rf_v0_* drive, and the write is the
+// RMW's merged doubleword, so unwritten lanes keep what the shadow holds.
+assign rvv_mem_v0_we   = rvv_mem_via_lsu
+                       ? (rvv_seq_we && (rvv_seq_wr_reg == 5'd0))
+                       : rvv_memu_v0_we;
+assign rvv_mem_v0_beat = rvv_mem_via_lsu
+                       ? {1'b0, rvv_seq_wr_beat}
+                       : rvv_memu_v0_beat;
+assign rvv_mem_v0_data = rvv_mem_via_lsu ? rvv_seq_wr_dw : rvv_memu_v0_data;
 
 // The LSU's vector store-data side.  A sequencer element is presented on wdata
 // whole and already shifted (aq_rvv_lsu_wdata owns both), so the VPU-side source

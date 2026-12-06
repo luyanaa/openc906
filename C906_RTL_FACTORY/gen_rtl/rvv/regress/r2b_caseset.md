@@ -85,6 +85,12 @@ verification had already passed byte-level on 12-05 22:13 against the original
   in both switch states.  The fence-family `0bad` rows above are signatures of a by-construction
   failure (their checks 5-8 read past the vl=4 store's end), documented and retracted at 2dl;
   `fence2` plus `programs/fence4chk.py`/`fence_m2.py` carry the pass-proof.
+* The R2/R3 root-cause step (`r2b_beat_delivery.md` 2dm) reproduces this table bit-exactly on
+  its two new binaries (`a57d13ec` on, `28108820` off) -- no row moved in either switch state,
+  `bdly_v` `000f` on / all-zero off, and the eleven kinds bit-identical to the table above on
+  both.  The two switch-ON-path fixes (the `idu_rvv_ready` pend term, the `rvv_mem_v0_*`
+  switch mux) touch no case's path; the switch stays OFF in the tree (the default-ON flip is
+  worklist item 3).
 * Every case ends in `$fatal` by design ("Aborted" in the log is expected).
   The result is the `R2B sig 3000: <8 groups> vs=11` line (window
   `0x3000-0x300F`); grep additionally for `RVV_R2b_PASS` / `RVV_R2b_FAIL`.

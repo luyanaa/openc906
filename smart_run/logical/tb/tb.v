@@ -1957,13 +1957,63 @@ function [63:0] r3_expected;
   end
 endfunction
 integer r3_beat;
+reg [63:0] r3_got;
+// R2/R3 under rvv_mem_via_lsu: the programs' vector loads and stores go to the
+// system memory, not the vector side's own x_rvv_mem, so the source preloads
+// are mirrored into it and the checks below read the stores back from it.
+// Without this the on-path runs read zero sources and checked a memory nothing
+// writes: out0=0 / beat=0 by construction, no information about the path.
+// The r2b family is excluded: its programs write their own sources with scalar
+// stores, and preloading 0x1000 under them could race those stores.
+wire       rvv_r2r3_via_lsu = `CPU_TOP.x_aq_top_0.x_aq_core.rvv_mem_via_lsu;
+reg        r2r3_sysmem;
+// One 128-bit system word through the sixteen byte-lane banks (ram0..ram15 are
+// the lanes of a 128-bit word index, like the loader above uses them).
+task r2r3_sys_wr;
+  input [18:0] w;
+  input [63:0] lo;
+  input [63:0] hi;
+  begin
+    `RTL_MEM.ram0.mem[w]  = lo[7:0];    `RTL_MEM.ram8.mem[w]  = hi[7:0];
+    `RTL_MEM.ram1.mem[w]  = lo[15:8];   `RTL_MEM.ram9.mem[w]  = hi[15:8];
+    `RTL_MEM.ram2.mem[w]  = lo[23:16];  `RTL_MEM.ram10.mem[w] = hi[23:16];
+    `RTL_MEM.ram3.mem[w]  = lo[31:24];  `RTL_MEM.ram11.mem[w] = hi[31:24];
+    `RTL_MEM.ram4.mem[w]  = lo[39:32];  `RTL_MEM.ram12.mem[w] = hi[39:32];
+    `RTL_MEM.ram5.mem[w]  = lo[47:40];  `RTL_MEM.ram13.mem[w] = hi[47:40];
+    `RTL_MEM.ram6.mem[w]  = lo[55:48];  `RTL_MEM.ram14.mem[w] = hi[55:48];
+    `RTL_MEM.ram7.mem[w]  = lo[63:56];  `RTL_MEM.ram15.mem[w] = hi[63:56];
+  end
+endtask
+function [63:0] r2r3_sys_lo;
+  input [18:0] w;
+  r2r3_sys_lo = {`RTL_MEM.ram7.mem[w],  `RTL_MEM.ram6.mem[w],  `RTL_MEM.ram5.mem[w],  `RTL_MEM.ram4.mem[w],
+                 `RTL_MEM.ram3.mem[w],  `RTL_MEM.ram2.mem[w],  `RTL_MEM.ram1.mem[w],  `RTL_MEM.ram0.mem[w]};
+endfunction
+function [63:0] r2r3_sys_hi;
+  input [18:0] w;
+  r2r3_sys_hi = {`RTL_MEM.ram15.mem[w], `RTL_MEM.ram14.mem[w], `RTL_MEM.ram13.mem[w], `RTL_MEM.ram12.mem[w],
+                 `RTL_MEM.ram11.mem[w], `RTL_MEM.ram10.mem[w], `RTL_MEM.ram9.mem[w],  `RTL_MEM.ram8.mem[w]};
+endfunction
 initial begin
   #1;
+  r2r3_sysmem = rvv_r2r3_via_lsu && !$test$plusargs("RVV_R2B_SMOKE");
+  if (r2r3_sysmem)
+    $display("R2R3 sources mirrored to system memory (rvv_mem_via_lsu)");
+  if (r2r3_sysmem) begin
+    r2r3_sys_wr(19'h100, 64'h0000_0002_0000_0001, 64'h0000_0004_0000_0003);
+    r2r3_sys_wr(19'h101, 64'h0000_0014_0000_000A, 64'h0000_0028_0000_001E);
+  end
   `RVV_MEM.mem[16'h0200] = 64'h0000_0002_0000_0001;
   `RVV_MEM.mem[16'h0201] = 64'h0000_0004_0000_0003;
   `RVV_MEM.mem[16'h0202] = 64'h0000_0014_0000_000A;
   `RVV_MEM.mem[16'h0203] = 64'h0000_0028_0000_001E;
   if ($test$plusargs("RVV_R3_SMOKE")) begin
+    if (r2r3_sysmem) begin
+      r2r3_sys_wr(19'h100, 64'h0000_0003_ffff_fffe, 64'h0000_0007_8000_0000);
+      r2r3_sys_wr(19'h101, 64'hffff_ffff_0000_0003, 64'h0000_0000_ffff_ffff);
+      r2r3_sys_wr(19'h102, 64'h0000_0006_0000_0005, 64'h0000_0008_0000_0007);
+      r2r3_sys_wr(19'h103, 64'h0000_0000_0000_0005, 64'h0000_0000_0000_0000);
+    end
     `RVV_MEM.mem[16'h0200] = 64'h0000_0003_ffff_fffe;
     `RVV_MEM.mem[16'h0201] = 64'h0000_0007_8000_0000;
     `RVV_MEM.mem[16'h0202] = 64'hffff_ffff_0000_0003;
@@ -2032,10 +2082,15 @@ initial begin
     $display("RVV_R2b_PASS");
   end
   else if ($test$plusargs("RVV_R3_SMOKE")) begin
-    for (r3_beat = 0; r3_beat < 20; r3_beat = r3_beat + 1)
-      if (`RVV_MEM.mem[16'h0400 + r3_beat] !== r3_expected(r3_beat))
+    for (r3_beat = 0; r3_beat < 20; r3_beat = r3_beat + 1) begin
+      r3_got = rvv_r2r3_via_lsu
+             ? (r3_beat[0] ? r2r3_sys_hi(19'h200 + r3_beat[31:1])
+                           : r2r3_sys_lo(19'h200 + r3_beat[31:1]))
+             : `RVV_MEM.mem[16'h0400 + r3_beat];
+      if (r3_got !== r3_expected(r3_beat))
         $fatal(1, "RVV_R3_FAIL beat=%0d got=%h expected=%h", r3_beat,
-               `RVV_MEM.mem[16'h0400 + r3_beat], r3_expected(r3_beat));
+               r3_got, r3_expected(r3_beat));
+    end
     if (`CPU_TOP.x_aq_top_0.x_aq_core.cp0_idu_vs !== 2'b11)
       $fatal(1, "RVV_R3_FAIL VS is not Dirty");
     $display("RVV_R3_PASS");
@@ -2044,13 +2099,17 @@ initial begin
   // P0-1: the R2 program reads vlenb (`csrr t1, vlenb`) and skips the
   // final vector store unless it equals 16.  A trapped vector CSR read
   // leaves vlenb = 0, so this signature check reports out0 = 0.
-  if (`RVV_MEM.mem[16'h0400] === 64'h0000_0016_0000_000B &&
-      `RVV_MEM.mem[16'h0401] === 64'h0000_002C_0000_0021 &&
+  // Under rvv_mem_via_lsu the same bytes live in the system memory, so
+  // the store is read back from there: 0x2000's 128-bit word, lanes 0-15.
+  if ((rvv_r2r3_via_lsu ? r2r3_sys_lo(19'h200) : `RVV_MEM.mem[16'h0400]) === 64'h0000_0016_0000_000B &&
+      (rvv_r2r3_via_lsu ? r2r3_sys_hi(19'h200) : `RVV_MEM.mem[16'h0401]) === 64'h0000_002C_0000_0021 &&
       `CPU_TOP.x_aq_top_0.x_aq_core.cp0_idu_vs === 2'b11) begin
     $display("RVV_R2_PASS");
   end
   else begin
-    $fatal(1, "RVV_R2_FAIL out0=%h out1=%h", `RVV_MEM.mem[16'h0400], `RVV_MEM.mem[16'h0401]);
+    $fatal(1, "RVV_R2_FAIL out0=%h out1=%h",
+           (rvv_r2r3_via_lsu ? r2r3_sys_lo(19'h200) : `RVV_MEM.mem[16'h0400]),
+           (rvv_r2r3_via_lsu ? r2r3_sys_hi(19'h200) : `RVV_MEM.mem[16'h0401]));
   end
   end
   $finish;

@@ -1192,3 +1192,42 @@ above is re-cut: store lifecycle and load-response identity are one item (P0-3),
 exception/restart and the default-ON flip are P1, FP F1-F7 is P2, and the event names
 (`ex1_release`/`pc_advance`/`mem_complete`/`mem_fault`/`architectural_retire`) are fixed before
 the contracts that need them are written.
+
+### Status after Step 2dm
+
+R2/R3 at switch 1 are root-caused and fixed, and the 2bs/2bu "cannot pass at switch 1"
+verdict is retracted as a harness artifact (postmortem: `r2b_beat_delivery.md` 2dm).  The old
+`out0 = 0` / `beat 0 = 0` signatures compared `x_rvv_mem` -- a memory the ON path never
+touches -- against preloaded sources the DUT never saw; `tb.v` now branches at runtime on the
+switch itself, mirroring the sources into system memory and checking the stores there
+(`+RVV_R2B_SMOKE` runs excluded, so the r2b set never enters the new paths).  With real
+sources the two programs immediately exposed two bugs, both switch-ON-path only, both fixed in
+`aq_core.v`:
+
+* The pend window: `idu_rvv_ready` covered `rvv_lsu_seq_busy` but not the sequencer's
+  captured-but-not-walking access (`rvv_lsu_seq_pend`), so the IDU issued compute into the
+  window and it sourced registers whose loads had not landed (R2: `vadd` read v2 as 0,
+  v3 = v1+0).  Fixed with `&& !(rvv_mem_via_lsu && rvv_lsu_seq_pend)` at the
+  `idu_rvv_ready` assign alone; `rvv_mem_busy` and its RTU-bridge consumers
+  (aq_core.v:2990/:2998) are untouched, so no fence signature moved.
+* The v0 mask shadow: driven only by the memory unit, which the switch never issues, so a
+  `vle32.v v0` through the sequencer's RMW never reached it and the following `v0.t` op ran
+  all-inactive (R3 beat 16 kept the old v3).  Fixed with a switch mux on the `rvv_mem_v0_*`
+  chain: the memory unit's drive moves to `rvv_memu_v0_*`, and under the switch the RMW's
+  merged doubleword drives the shadow with the memory unit's per-beat shape.  The pend fix
+  keeps the engine idle for that write, so the two land as one set.
+
+Measured: `vtb_sw1_a57d13ec` `RVV_R2_PASS` + `RVV_R3_PASS`; unit 71/71; ON gate 18/18
+unchanged vs `53fbc033` and the pinned table with `bdly_v` `000f`, eleven traps bit-identical;
+OFF (`vtb_sw0_28108820`) R2/R3 green, 18/18 unchanged vs `0b1d73ac`, eleven bit-identical.
+The switch stays OFF in the tree.
+
+Superseded by this section: the 2bs-era status note "with the switch on, `RVV_R2_SMOKE` and
+`RVV_R3_SMOKE` still fail (`out0 = 0`, `case 3 beat 0 = 0`) ... the only reason the switch is
+not on", the worklist item 2 sub-note "R2/R3 on sw1 are unmoved by the load-response identity"
+(they were unmoved because the harness could not see the path), and the 2dj-era "R2/R3 on the
+switch-on build fail identically on `c0b25e81` and `dbe0a1e5`" observation -- all three
+measured the old harness.  What remains of the re-cut P1: item 2, precise exception/restart
+with the `bju_pcgen_pc_q` directed test first (the anchor is the 2dk-corrected `fstap`), then
+item 3, the default-ON flip (the unaligned RF/memory beats for real-memory R2/R3 variants are
+its own sub-item); P2 is the FP list F1-F7.
