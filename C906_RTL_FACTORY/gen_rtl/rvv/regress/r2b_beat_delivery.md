@@ -4277,13 +4277,20 @@ single-trap `mepc`s agree on it).  Signature words:
 | `fsoffint` | FS=Off, integer only | `bad0` | `1f00` mstatus rb | `007c` mtvec rb | `7ac0` |
 | `trapok` | `csrr t0, 0xfff` | `bad0` | `7f00` mstatus rb | `007c` mtvec rb | `7ac0` |
 
+*(Five rows above -- `fstap`, `zerobad`, `fsonly`, `fsoffint`, `trapok` -- are the buggy-generator
+readings; the 2dk erratum re-measures them on the fixed generator, and that table is the operative
+reference.)*
+
 `ecall` proves the whole loop: trap taken, `mcause` 11, `mepc` the ecall's own pc, handler run,
 `mret` returned, end marker stored.  `fldbad` and `fsdbad` prove the FS=Off rule that 2dg could only
 check statically: each traps alone, with `mtval` the exact faulting instruction word (`0x00053007`,
 `0x00253827`).  `rmbad`'s `mtval` `0x02005153` is the `fadd.d`-with-reserved-rm word itself.  The
-`mstatus` readback lands as written (`0x6200 -> 0x7f00`, `0x200 -> 0x1f00`: FS and VS take their
-written values, `vsetvli` dirties VS `01 -> 11`; MPP reads `11` and bit 8 reads `1` after reset --
-T-Head reset defaults, noted, not chased).
+`mstatus` readback read `0x7f00`/`0x1f00` against writes of `0x6200`/`0x200`, read here as FS and
+VS taking their written values with `vsetvli` dirtying VS `01 -> 11`; MPP reads `11` and bit 8
+reads `1` after reset (T-Head reset defaults, noted, not chased).  *(Corrected in 2dk, below:
+`0x7f00`/`0x1f00` were `old | written` -- the generator's own `csrw` built CSRRS.  The fixed
+generator reads `0x6600`/`0x0600` back: the written word exact, plus `0x400`, the VS dirtying.
+The mechanism reading was right; the arithmetic was not.)*
 
 ### Two findings
 
@@ -4303,6 +4310,10 @@ T-Head reset defaults, noted, not chased).
    is the first directly reproducible instance of the failure mode the precise-exception/restart
    work (the `rvv_lsu_seq_trap` path in `r2b_shared_lsu.md`) has to handle.  The `mstart`/`vstart`
    restart work now has a measurement to be held to, instead of the 2dg zero.
+
+   *(Retracted in 2dk, below: the landing sites were computed by the generator's own `csrw`, which
+   built CSRRS -- `mepc|(mepc+4)`.  Every instruction at the wrong site committed as it should;
+   the post-fix `fstap` runs three consecutive traps with exact landings.)*
 2. **`csrr` of the unimplemented CSR `0xfff` does not trap.**  `trapok` completes with the sentinel
    intact.  The spec makes an unimplemented CSR an illegal instruction; the CP0 decodes only the
    CSRs it implements (in the `12'hf*` range those are the machine-info CSRs `12'hf11`-`12'hf14`,
@@ -4326,3 +4337,57 @@ the R2 and R3 gates are green on it (`RVV_R2_PASS`, `RVV_R3_PASS`).
 Harness invariants for whoever extends this: the observable window is `0x3000`-`0x300F` and the sig
 line prints all of it; a "nothing happened" signature must be re-checked by moving the marker before
 it is believed; a probe must hang off an always-driven signal.
+
+## 2dk. Erratum: the 2di harness's `csrw` built CSRRS -- the readback was OR-ed, the "landing-site derailment" is retracted
+
+2dg's bug was one wrong register field in the skeleton's mtvec write.  2di's rewrite fixed that
+and carried in the symmetric bug, one field over: the encoder's `csrw()` built funct3 2, so every
+skeleton "csrw" was CSRRS -- a read-OR-write.  Nothing hand-hexed this time; the encoder itself
+was wrong.  Three writes were affected:
+
+* `mstatus` (preamble): only ever set bits, so it worked -- but the 2di readbacks `0x7f00`/`0x1f00`
+  were `old | written`, not the written word (the readback paragraph above is corrected).
+* `mtvec` (preamble): mtvec resets to 0, so OR equals write; unaffected in effect.
+* `mepc` (handler return): computed `mepc | (mepc+4)`, which is `mepc+4` only while bit 2 of
+  `mepc` is clear.  The single-trap kinds trap at `0x68` and `zero2gap` at `0x70` -- both landed
+  by luck, which is why 2di read them as correct.  `fstap`/`zerobad`'s second trap sits at
+  `0x6c`: `0x6c | 0x70 = 0x7c`, and the `mret` jumped to `0x7c` -- the end-marker store holding
+  the stale `t3` -- skipping the `fsd` trap and the marker `lui`/`addi` entirely.
+
+funct3 is 1 now, and an encoder self-test runs on every generation, pinning the three words:
+
+```
+csrw(0x305, 28) == 0x305e1073    # csrrw x0, mtvec, t3    (the mtvec patch word)
+csrw(0x341, 5)  == 0x34129073    # csrrw x0, mepc, t0     (the handler's return write)
+csrr(5, 0x341)  == 0x341022f3    # csrrs x5, mepc, x0     (the handler's mepc read)
+```
+
+Regeneration moved exactly three words per kind -- mstatus, mtvec, handler `mepc` -- one hex
+digit each (`a -> 9`, `2 -> 1`: funct3 bit 2 dropping), verified byte-level across all eleven
+kinds.  The FP and mix families emit no CSR instructions and the eighteen-case recipes do not
+use `mk_fpseq.py`, so nothing outside the eleven kinds moved.  No RTL change; re-run on the
+committed binaries without rebuilding (`dbe0a1e5` on / `bafc6ab8` off), bit-identical across
+switch states:
+
+| kind | `0x3000` | `0x3004` | `0x3008` | `0x300C` | change from 2di |
+| --- | --- | --- | --- | --- | --- |
+| `fstap` | `0002` | `0070` | `0025 3827` mtval | `7ac0` | third trap (`fsd`@`0x70`) recorded; marker lands |
+| `zerobad` | `0002` | `006c` | `0000 0000` | `7ac0` | record unchanged; marker now lands |
+| `fsonly` | `bad0` | `6600` mstatus rb | `0084` mtvec rb | `7ac0` | `7f00 -> 6600` |
+| `fsoffint` | `bad0` | `0600` mstatus rb | `007c` mtvec rb | `7ac0` | `1f00 -> 0600` |
+| `trapok` | `bad0` | `6600` mstatus rb | `007c` mtvec rb | `7ac0` | `7f00 -> 6600` |
+
+The other six kinds (`ecall`, `rmbad`, `zerobad1`, `fldbad`, `fsdbad`, `zero2gap`) are
+bit-identical to the 2di table -- exactly what the arithmetic predicts, since at every other trap
+PC in the set `mepc+4 == mepc|(mepc+4)`.
+
+Finding 1 of 2di is retracted.  There is no landing-site derailment: MRET and the IFU trap
+redirect land every return exactly, and the corrected `fstap` is the measurement anchor for the
+precise-exception/restart work -- three consecutive traps (`fld`@`0x68` -> `fadd.d`@`0x6c` ->
+`fsd`@`0x70`), every `mret` landing on its `mepc+4`, on both switch states.  Finding 2 (the
+unimplemented-CSR `0xfff` no-trap) stands: it is a CP0 property, not a harness artifact.
+
+The mstatus correction carries its own new measurement: `fsonly`/`trapok` write `0x6200` and read
+`0x6600` back, `fsoffint` writes `0x0200` and reads `0x0600` -- the written word lands exactly,
+plus `0x400`: `vsetvli` dirties `mstatus.VS` Clean->Dirty before the readback.  2di hypothesized
+exactly this and could not separate it from the OR; the hypothesis is now directly measured.

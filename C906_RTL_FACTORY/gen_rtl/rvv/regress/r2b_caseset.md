@@ -102,3 +102,42 @@ the same invocation shape. Rebuilds: `bash gen_rtl/rvv/regress/b.sh`
 (bit-deterministic per step 2di; prints `BUILD_OK <sw> <md5-8>` and saves
 `vtb_<sw>_<md5-8>`). The switch is flipped separately with
 `programs/sw.py on|off`.
+
+## The trap-harness eleven (pinned 2dk)
+
+Not part of the 18-case gate, but part of every step's acceptance ("the trap
+harness's eleven kinds bit-identical in both switch states"), so their recipes
+and expected signatures are pinned here too. All commands run from
+`programs/`; `data.pat` is the same 147456 B zero-filled boilerplate as the 18
+cases, and the run shape is the same (`cd <kind-dir> &&
+./vtb_<sw>_<md5-8> +RVV_R2B_SMOKE`).
+
+```
+python3 mk_fpseq.py <out> <kind>
+# kinds: ecall rmbad zerobad1 fldbad fsdbad zero2gap fstap zerobad
+#        fsonly fsoffint trapok
+```
+
+Expected `R2B sig 3000` (2dk-corrected generator; identical on
+`vtb_sw1_dbe0a1e5` and `vtb_sw0_bafc6ab8`):
+
+| kind | sig | note |
+|------|-----|------|
+| ecall | `000b 0000 0068 0000 0000 0000 7ac0 0000` | |
+| rmbad | `0002 0000 0068 0000 5153 0200 7ac0 0000` | |
+| zerobad1 | `0002 0000 0068 0000 0000 0000 7ac0 0000` | |
+| fldbad | `0002 0000 0068 0000 3007 0005 7ac0 0000` | |
+| fsdbad | `0002 0000 0068 0000 3827 0025 7ac0 0000` | |
+| zero2gap | `0002 0000 0070 0000 0000 0000 7ac0 0000` | |
+| fstap | `0002 0000 0070 0000 3827 0025 7ac0 0000` | moved 2dk |
+| zerobad | `0002 0000 006c 0000 0000 0000 7ac0 0000` | moved 2dk |
+| fsonly | `bad0 0000 6600 0000 0084 0000 7ac0 0000` | moved 2dk |
+| fsoffint | `bad0 0000 0600 0000 007c 0000 7ac0 0000` | moved 2dk |
+| trapok | `bad0 0000 6600 0000 007c 0000 7ac0 0000` | moved 2dk |
+
+2dk moved these five rows off the 2di table (`mk_fpseq.py`'s `csrw` built
+CSRRS; funct3 is 1 now, with an encoder self-test). The other six are
+bit-identical to it because `mepc+4 == mepc|(mepc+4)` at every other trap PC
+in the set. The as-measured 2di values stay in `r2b_beat_delivery.md` (its
+table is marked superseded for these rows); the postmortem is the 2dk section
+there. Trap runs end in `$fatal` by design, same as the 18 cases.

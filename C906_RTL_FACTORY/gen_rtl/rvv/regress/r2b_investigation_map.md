@@ -974,41 +974,71 @@ FP store page fault, flush during `FLD`, and FS=Off taking an illegal instructio
   prints 0x3000-0x300F.  Trap delivery is precise in both switch states (bit-identical sigs,
   `e49a4ab9` off / `c0b25e81` on): `ecall` (mcause 11 at the exact mepc), FS=Off `fld` and `fsd`
   each trapping alone with `mtval` the faulting word, the reserved rounding mode, single and
-  nop-separated illegal instructions.  Banked for the precise-exception/restart item: a trap on
-  the instruction at an `mret` landing site (`mepc+4`) derails execution after the following return
-  (`zerobad`, `fstap`; `zero2gap` the clean control), and `csrr` of unimplemented CSR 0xfff does
+  nop-separated illegal instructions.  Banked for the precise-exception/restart item: the
+  corrected `fstap` is its measurement anchor -- three consecutive precise traps, every `mret`
+  landing exactly (2di's "landing-site derailment" was the generator's own `csrw` building CSRRS,
+  `mepc|(mepc+4)`, not the RTL; retracted in 2dk) -- and `csrr` of unimplemented CSR 0xfff does
   not trap (strictness deviation, logged not fixed).  Also settled: the eighteen-case table is a
   switch-on measurement and reproduces 18/18 on the switch-on build of this step.
 
+### Event names (fixed in 2dk)
+
+"Completion" has meant three different events in this file's history.  From 2dk they are named
+independently and no doc overloads one word for two of them again:
+
+* `ex1_release` -- the op leaves EX1; for a vector op this is the AG handover pulse (2dj's tick,
+  the same event that releases the dp slot), for a scalar op the EX1 finish.
+* `pc_advance` -- the front end moves past the op: the redirect consumed, or sequential fetch.
+* `mem_complete` -- the op's memory transaction is fully done in the LSU: store ordered, load
+  data back.
+* `mem_fault` -- the LSU raises a fault on the op's transaction (TLB, permission, alignment).
+* `architectural_retire` -- the op's architectural state change is committed and unrecoverable.
+
+The 2dj pulse is `ex1_release` (≈ `pc_advance`), explicitly **not** `architectural_retire`: a
+vector op's memory effects are still in flight at handover, and a fault on them arrives after
+`ex1_release`.  Items 1 and 2 below build the contracts that make these events separately
+observable; the naming is prerequisite, not cosmetics.
+
 Next, in order:
 
-1. **Store-transaction lifecycle** (`aq_rvv_lsu_seq.v`, `aq_lsu_dc.v`): the completion half is
-   delivered (2dj -- one tick per vector op, at the AG handover; measured `bdly_v -> 000f`,
-   `dr_2 -> 0010`, `r2` keeps `RVV_R2b_PASS`).  The ordered half remains: split data_taken /
-   store_accepted / store_committed / store_ordered.  Today `S_HOLD` advances on `st_vld && st_ack`
-   and `st_ack` is `dc_vlsu_wdata_take` (`vlsu_create_wdata_en`) -- a data-taken handshake, not
-   STB-entry acceptance; a port accepting data is not the transaction completing.  The fence
-   family is its clean measurement now that 2dj fixed the flow: `fence`/`fgap`/`fmark` run their
-   read-back checks to completion and fail them through their own fail paths (`0x3000 = 0bad`,
-   the `fmark` marker landing) because the scalar load behind `fence` still sees the store in
-   flight.
-2. **Load-response ownership** (`aq_lsu_dc.v`, AG/LFB path): tag responses with
-   epoch/beat-tag/owner/fault and drop the `deliv_cnt` attribution, so a late or retried response
-   can be told from a wrong one.
-3. **Precise exception and restart**: `rvv_lsu_seq_trap` is declared and driven in `aq_core.v` and
-   consumed nowhere; wire it to the restart path with fault address and `vstart`.  The
-   `mret`-landing-site derailment measured in 2di is the anchor; the `vsetvli rd != x0` trap
-   (`mtval`/`vstart`) and FENCE ordering land here.
-4. **Shared LSU as the default build**: fix the unaligned RF/memory beats for real-memory R2/R3
-   variants (the cross-RF-beat alignment buffer), then flip the default and keep both modes as
-   build configuration rather than hand-edited RTL.
-5. **The FP list F1-F7**: F1 is the scalar FP forwarding in `aq_core.v`, globally zeroed today, to
-   be made legal; the FP store page fault and flush-during-`FLD` regressions belong to this list.
+1. **P0-3 -- store-transaction lifecycle and load-response identity, together**
+   (`aq_rvv_lsu_seq.v`, `aq_lsu_dc.v`, `aq_lsu_top.v`):
+   * Store half: split `st_ack` into `store_data_taken` / `store_accepted` / `store_ordered` --
+     no new STB, no new MSHR.  Export true acceptance from the existing DC/STB: entry created,
+     address/data/byte-enable complete, sync permission exceptions handled, replay does not
+     duplicate, FENCE does not drop in-flight AG/DC transactions.  Today `S_HOLD` advances on
+     `st_vld && st_ack` and `st_ack` is `dc_vlsu_wdata_take` (`vlsu_create_wdata_en`) -- a
+     data-taken handshake, not STB-entry acceptance; a port accepting data is not the transaction
+     completing.  The 2dj completion is `ex1_release` and must stay exactly that.
+   * Load half: replace the `deliv_cnt`/`lsu_data_vld`-edge attribution with explicit response
+     identity -- owner/epoch/beat-tag/data/byte-enable/fault, single outstanding in v1
+     (correctness first, not parallelism).  Every response is a `mem_complete` or a `mem_fault`
+     for one named transaction, never an edge count.
+   * Acceptance: the fence family is the A/B vehicle -- `fence`/`fgap`/`fmark` now run their
+     read-back checks to completion and fail them through their own fail paths (`0x3000 = 0bad`,
+     the `fmark` marker landing) because the scalar load behind `fence` still sees the store in
+     flight; the split is done when those read-backs pass without moving any other case.
+2. **P1 -- precise exception and restart**: `rvv_lsu_seq_trap` is declared and driven in
+   `aq_core.v` and consumed nowhere; wire it to the restart path with fault address and `vstart`.
+   The corrected `fstap` (2dk) is the anchor -- three consecutive precise traps, exact landings;
+   2di's "mret-landing-site derailment" is retracted (generator bug) and gates nothing.  The
+   `vsetvli rd != x0` trap (`mtval`/`vstart`) and FENCE ordering land here.  First a directed
+   test for `bju_pcgen_pc_q` (aq_iu_bju.v): branch redirect delayed 0/1/2/4/8 cycles, covering
+   RVC, AUIPC, JAL/JALR and exception EPC -- pin that the latched PC is the redirect target,
+   never a stale fetch PC.  Short term a true conditional PC latch is acceptable; long term PC
+   rides as instruction payload (the architecture goal kept from 2dj: `iu_rtu_ex1_cur_pc`/EPC,
+   the AUIPC adder, jal/jalr link values, the depend-LSU entry branch).
+3. **P1 -- Shared LSU as the default build**: fix the unaligned RF/memory beats for real-memory
+   R2/R3 variants (the cross-RF-beat alignment buffer), then flip the default and keep both modes
+   as build configuration rather than hand-edited RTL.
+4. **P2 -- the FP list F1-F7**: F1 is the scalar FP forwarding in `aq_core.v`, globally zeroed
+   today, to be made legal; the FP store page fault and flush-during-`FLD` regressions belong to
+   this list.
 
 Acceptance for every step: both gates green, the eighteen-case set unmoved under the switch-on
 build (the recorded table is a switch-on measurement; switch-off builds reproduce the integer cases
 and stall the vector ones, per 2dh/2di), and the trap harness's eleven kinds bit-identical in both
-switch states.
+switch states (the 2dk-corrected table in `r2b_caseset.md`).
 
 ### 2dj. The P0-2 cut: one completion per vector op, at handover
 
@@ -1108,3 +1138,47 @@ Also fixed here: b.sh's switch detection is line-scoped (`assign rvv_mem_via_lsu
 old whole-file "LOCAL EXPERIMENT" grep matched the stray marker at aq_core.v:976 and mislabeled
 the first switch-off build made after that comment landed (`bafc6ab8` was built and verified
 with the switch line at `1'b0`).
+
+### 2dk. The trap harness's own `csrw` built CSRRS -- the 2di readback was OR-ed, the "landing-site derailment" is retracted
+
+The 2dj review found the encoder bug one field over from 2dg's: `mk_fpseq.py`'s `csrw()` built
+funct3 2, so every skeleton "csrw" was a read-OR-write.  Three writes were affected, one fatally:
+
+* `mstatus` (preamble): only ever set bits, so it worked -- but 2di's readbacks `0x7f00`/`0x1f00`
+  were `old | written`, not the written word.
+* `mtvec` (preamble): mtvec resets to 0, OR equals write; unaffected in effect.
+* `mepc` (handler return): computed `mepc | (mepc+4)`, which is `mepc+4` only while bit 2 of
+  `mepc` is clear.  The single-trap kinds trap at `0x68` and `zero2gap` at `0x70` -- both landed
+  by luck.  `fstap`/`zerobad`'s second trap sits at `0x6c`: `0x6c | 0x70 = 0x7c`, and the `mret`
+  jumped to `0x7c` -- the end-marker store with the stale `t3` -- skipping the `fsd` trap and the
+  marker `lui`/`addi`.  2di's finding 1 is retracted: no landing-site derailment exists in the
+  RTL; MRET and the IFU trap redirect are exonerated.
+
+funct3 is 1 now, and an encoder self-test pins the three words on every generation
+(`csrw(0x305,28) == 0x305e1073`, `csrw(0x341,5) == 0x34129073`, `csrr(5,0x341) == 0x341022f3`).
+Regeneration moved exactly three words per kind (mstatus, mtvec, handler `mepc`), one hex digit
+each, verified byte-level across all eleven kinds.  The FP and mix families emit no CSR
+instructions (`skeleton()` is the only emitter, dispatch :422) and the eighteen-case recipes do
+not use `mk_fpseq.py` at all, so nothing outside the eleven kinds moved.  No RTL change: re-run
+on the committed binaries without rebuilding (`dbe0a1e5` on / `bafc6ab8` off), bit-identical
+across switch states.  Five kinds moved, all exactly as the arithmetic predicts (at every other
+trap PC in the set `mepc+4 == mepc|(mepc+4)`, so the other six are bit-identical to 2di):
+
+* `fstap` `0002 0000 0070 0000 3827 0025 7ac0 0000` -- three consecutive precise traps
+  (`fld`@`0x68` -> `fadd.d`@`0x6c` -> `fsd`@`0x70`), every `mret` landing exactly, `mtval` the
+  `fsd` word, marker landing.  This is now the precise-exception/restart anchor (worklist 2).
+* `zerobad` `0002 0000 006c 0000 0000 0000 7ac0 0000` -- the record is unchanged (second trap at
+  `0x6c`) and the end marker lands now.
+* `fsonly`/`trapok` mstatus readback `0x7f00 -> 0x6600`, `fsoffint` `0x1f00 -> 0x0600`: the
+  written word (`0x6200`/`0x0200`) lands exactly, plus `0x400` -- a direct measurement of
+  `vsetvli` dirtying `mstatus.VS` Clean->Dirty before the readback.  2di hypothesized exactly
+  this and could not separate it from the OR; the mechanism reading was right, its arithmetic
+  was not.
+
+The corrected eleven-kind table is pinned in `r2b_caseset.md` (the operative reference; 2di's
+table keeps the as-measured values, five rows marked superseded) and the postmortem is the 2dk
+erratum in `r2b_beat_delivery.md`.  With this the review's new P0 is closed and the worklist
+above is re-cut: store lifecycle and load-response identity are one item (P0-3), precise
+exception/restart and the default-ON flip are P1, FP F1-F7 is P2, and the event names
+(`ex1_release`/`pc_advance`/`mem_complete`/`mem_fault`/`architectural_retire`) are fixed before
+the contracts that need them are written.

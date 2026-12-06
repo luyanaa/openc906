@@ -147,10 +147,21 @@ def fp_program(mode):
 
 
 def csrr(rd, csr):                 return enc_i(0x73, rd, 2, 0, csr)
-def csrw(csr, rs1):                return enc_i(0x73, 0, 2, rs1, csr)
+def csrw(csr, rs1):                return enc_i(0x73, 0, 1, rs1, csr)
 ECALL = 0x00000073
 MRET  = 0x30200073
 MSTATUS, MTVEC, MEPC, MCAUSE, MTVAL = 0x300, 0x305, 0x341, 0x342, 0x343
+
+# Encoder self-test (added in the 2dj review): csrw built funct3 2 (CSRRS),
+# so every skeleton "csrw" OR-ed -- the handler's mepc write computed
+# mepc|(mepc+4), which is mepc+4 only while bit 2 of mepc is clear.  These
+# three words are checked on every generation:
+#   0x305e1073  csrrw x0, mtvec, t3   (the mtvec patch word)
+#   0x34129073  csrrw x0, mepc, t0    (the handler's return-address write)
+#   0x341022f3  csrrs x5, mepc, x0    (the handler's mepc read)
+assert csrw(0x305, 28) == 0x305e1073
+assert csrw(0x341, 5)  == 0x34129073
+assert csrr(5, 0x341)  == 0x341022f3
 
 
 def skeleton(kind):
@@ -179,6 +190,18 @@ def skeleton(kind):
     every fault looped at pc 0x10 with the handler never entered.  That one
     wrong register field is what made 2dg conclude the harness could not
     observe exceptions at all.
+
+    The 2dj review found the symmetric bug, one field over: csrw() built
+    funct3 2 (CSRRS), so every skeleton "csrw" OR-ed.  The mstatus and mtvec
+    writes only ever set bits (and mtvec resets to 0), so they worked by
+    luck -- 2di's no-trap readbacks 0x7f00/0x1f00 are old|value, not the
+    written word.  The handler's mepc write computed mepc|(mepc+4), which
+    equals mepc+4 only while bit 2 of mepc is clear: the single-trap kinds
+    trapped at 0x68 and zero2gap at 0x70, so 2di read them as correct, but
+    fstap and zerobad's second trap sat at 0x6c and 0x6c|0x70 = 0x7c sent
+    the mret twelve bytes past its landing site -- onto the end-marker store
+    with the stale t3, having skipped the fsd trap and the marker lui/addi.
+    funct3 is 1 now; the encoder self-test pins it.
     """
     p = []
     emit = p.append
