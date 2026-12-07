@@ -254,11 +254,18 @@ epc    d=8  v=0  PASS 0002 0000 00d8 0000 0000 0000 7ac0 0000
 epc    d=8  v=2  PASS 0002 0000 00e4 0000 0000 0000 7ac0 0000
 ```
 
-Known-fail row: `br d=1 v=2` -- pre-existing Bug C (postmortem:
-`r2b_beat_delivery.md` 2dn; fix queued as 2do): the bne's AG base reads a
-counter that owes the delay tick's fold and fetch parks at tgt-4; all-zero
-sig, watchdog, `dest=01` fill on ON builds. The same family at OFF (br x v=2,
-d=0/1/2, both OFF builds) fails in a different, also pre-existing mode (a
-trap-to-mtvec=0 loop before any branch verdict): the family is ON-path
-development coverage, not an OFF gate -- the OFF acceptance is the pinned
-18-case/kinds/smoke set above.
+The `br d=1 v=2` row was the 2dn baseline's one FAIL -- pre-existing Bug C,
+fixed as 2do (postmortem: `r2b_beat_delivery.md` 2do): the unfenced vse8's
+release fold spends the still-owed vadd's retire slot, the counter runs one
+vec-len below the stream, and the bne's same-cycle AG base read tgt-4 (fetch
+parks at the park jal; all-zero, watchdog).  The fix -- a `drift` bracket
+exported from the seq, one corrected sub-branch in the bju's `bju_ag_cur_pc`
+-- flips the row to `5a5a 0000 000f` and leaves every other row's sig
+unchanged: the standing ON baseline is 43/43 on `vtb_sw1_d3b74e11` (the 2dn
+table above with this one row green; the rvc v=2 rows now pass through the
+corrected 0xc0 path -- their pre-2do pass was the 0xbe accident, see the 2do
+postmortem).  The family at OFF (br x v2, d=0/1/2, plus the fenced d=1 v=1
+spot) still fails in the pre-existing mode (a trap-to-mtvec=0 loop before
+any branch verdict; the 2do OFF build is byte-identical to 2dn's `999073e9`)
+-- the family is ON-path development coverage, not an OFF gate: the OFF
+acceptance is the pinned 18-case/kinds/smoke set above.

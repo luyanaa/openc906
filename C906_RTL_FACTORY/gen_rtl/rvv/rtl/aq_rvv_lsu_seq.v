@@ -117,6 +117,17 @@ module aq_rvv_lsu_seq(
     // was tried as B1 and falsified: the four d0-v2 failures were
     // byte-identical with it, so EX1 is NOT dispatch-held here.)
     output            handover,
+    // 2do: the deficit window -- this access is released while an older
+    // engine op still owes its completion, so the release fold consumed that
+    // op's retire slot and the bju's counter sits one vec-len below any
+    // same-cycle reader's true pc.  S_WAITENG is entered only when the engine
+    // was busy at the release (in-order issue makes that op program-older),
+    // and !eng_idle drops the flag the cycle the straggler completes: the
+    // state itself lags that edge by one cycle (measured, rvc d1 v2: the
+    // reader one cycle past the fold would over-correct without the term).
+    // aq_core qualifies it with rvv_mem_via_lsu and routes it to the bju as
+    // rvv_lsu_ex1_drift.
+    output            drift,
     output     [7:0]  vl_upval
 );
     // ---- the captured access --------------------------------------------
@@ -137,6 +148,11 @@ module aq_rvv_lsu_seq(
     reg [2:0]  state;
     reg [7:0]  ele;          // first element of the beat in flight
     reg [7:0]  vl_r;
+
+    // 2do: see the port comment above.  Entered the cycle after the release
+    // fold (the release cycle itself is the 2dn arrival window), held through
+    // the straggler's completion cycle inclusive.
+    assign drift = (state == S_WAITENG) && !eng_idle;
 
     reg [1:0]  sew_r;
     reg        store_r;

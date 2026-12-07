@@ -1730,6 +1730,7 @@ aq_iu_top  x_aq_iu_top (
   .rtu_iu_ex2_next_pc           (rtu_iu_ex2_next_pc          ),
   .rtu_iu_mul_wb_grant          (rtu_iu_mul_wb_grant         ),
   .rvv_lsu_ex1_arrival          (rvv_mem_via_lsu && rvv_lsu_seq_handover),
+  .rvv_lsu_ex1_drift            (rvv_mem_via_lsu && rvv_lsu_seq_drift  ),
   .mdu_req_valid               (scalar_mdu_valid           ),
   .mdu_req_ready               (scalar_mdu_ready           ),
   .mdu_req_op                  (scalar_mdu_op              ),
@@ -2568,6 +2569,7 @@ wire                 rvv_lsu_seq_ack;
 wire                 rvv_lsu_seq_busy;
 wire                 rvv_lsu_seq_pend;
 wire                 rvv_lsu_seq_handover;   // 2dn: the seq's handover window
+wire                 rvv_lsu_seq_drift;     // 2do: the seq's deficit window
 wire                 rvv_vs_idle;
 wire                 rvv_lsu_seq_done;
 wire                 rvv_lsu_seq_trap;
@@ -2986,6 +2988,7 @@ aq_rvv_lsu_seq x_aq_rvv_lsu_seq (
     .done                 (rvv_lsu_seq_done    ),
     .trap                 (rvv_lsu_seq_trap    ),
     .handover             (rvv_lsu_seq_handover),
+    .drift                (rvv_lsu_seq_drift    ),
     .vl_upval             (rvv_lsu_seq_vl_upval)
 );
 

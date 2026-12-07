@@ -104,7 +104,8 @@ module aq_iu_bju(
   rtu_iu_ex1_inst_split,
   rtu_iu_ex2_cur_pc,
   rtu_iu_ex2_next_pc,
-  rvv_lsu_ex1_arrival
+  rvv_lsu_ex1_arrival,
+  rvv_lsu_ex1_drift
 );
 
 // &Ports; @25
@@ -153,6 +154,7 @@ input           rtu_iu_ex1_inst_split;
 input   [39:0]  rtu_iu_ex2_cur_pc;           
 input   [39:0]  rtu_iu_ex2_next_pc;          
 input           rvv_lsu_ex1_arrival;         // 2dn
+input           rvv_lsu_ex1_drift;          // 2do
 output  [39:0]  bju_ag_cur_pc;               
 output  [63:0]  bju_ag_offset;               
 output          bju_ag_offset_sel;           
@@ -493,10 +495,23 @@ end
 // counter here as its own pc (branch/jal target base, auipc result).  In the
 // window the post-fold pc -- counter+4 via the forced 32-bit inc -- is the
 // consumer's own pc; give the AG adder that.
+// 2do: past the window the same reader completing same-cycle while the drift
+// is live (rvv_lsu_drift_eff, below) reads a counter one vec-len below its
+// true pc: the release fold consumed a still-owed older engine op's slot.
+// Serve the owed len -- the raw 32-bit inc, independent of the reader's own
+// length -- minus the window's 16-bit overfold, which is the 16-bit inc.
+// Both raw variants are halfword-domain (_63_1: the counter with the low pc
+// bit shifted out), so reconstruct the byte pc from the low 39 bits -- the
+// same shift bju_inc_pc_ext applies.  Measured br d1 v2: counter 00ac,
+// reader at 00b0; rvc d1 v2: counter 00ae, overfolded, reader at 00b0.
 assign bju_ag_cur_pc[39:0]      = rvv_lsu_arrival_win ? bju_inc_pc_ext[39:0]
                                  : (bju_cond_sel_ex1 && !bju_entry_vld && bju_tar_pc_vld)
                                 ? (rtu_iu_ex1_cmplt
-                                     ? bju_pcgen_pc[39:0]
+                                     ? (rvv_lsu_drift_eff
+                                          ? (rvv_lsu_win_overfold_q
+                                               ? {bju_inc_pc_ext_63_1_16bit[38:0], 1'b0}
+                                               : {bju_inc_pc_ext_63_1_32bit[38:0], 1'b0})
+                                          : bju_pcgen_pc[39:0])
                                      : bju_pcgen_pc_q[39:0])
                                 : bju_pcgen_pc[39:0];
 
@@ -606,6 +621,53 @@ assign bju_src1[63:0]    = bju_entry_vld ? bju_src1_flop[63:0]        : bju_src1
 // resident its latched len/pc fields are authoritative and the window
 // overrides below must not touch the entry's completion.
 wire rvv_lsu_arrival_win = rvv_lsu_ex1_arrival && !bju_entry_vld;
+
+// 2do: the drift window -- the seq released a vec-mem access while an older
+// engine op still owed its completion, so the release fold consumed that op's
+// retire slot and the counter sits one vec-len (4) below a same-cycle EX1
+// reader's true pc.  The seq brackets it exactly (S_WAITENG with the engine
+// busy: entered the cycle after the release fold -- the release cycle itself
+// is the arrival window above -- through the straggler's completion cycle
+// inclusive; in-order issue makes the engine's op program-older, and the vec
+// arm's casez priority means its fold cannot be pending while the engine is
+// busy).  A redirect voids the deficit by resetting the counter, so it must
+// not outlive one: registered, one edge behind ifu_iu_chgflw_vld /
+// bju_not_ex1_chgflw, so the reader whose own redirect it is keeps its
+// correction this cycle and the post-redirect stream reads uncorrected.
+//
+// rvv_lsu_win_overfold_q: 2dn forces the 32-bit inc through the whole window,
+// so a 16-bit completion folding in the window's second cycle (a c.addi tick
+// -- measured, rvc d1 v2: 0xa8 -> 0xac for a 2-byte inst) overfolds the
+// counter by 2, permanently until the next redirect.  The drift correction
+// must give it back: owed 4 minus overfold 2 is the 16-bit inc.  win_q
+// excludes the window's first cycle, which is where the release fold lands at
+// the latest: its forced +4 is the vec op's own and correct (epc d0-v2 folded
+// the waiting illegal's 16-bit len there; 2dn fixed exactly that).
+reg  rvv_lsu_arrival_win_q;
+reg  rvv_lsu_win_overfold_q;
+reg  rvv_lsu_drift_void_q;
+always @ (posedge bju_clk or negedge cpurst_b)
+begin
+  if (!cpurst_b) begin
+    rvv_lsu_arrival_win_q  <= 1'b0;
+    rvv_lsu_win_overfold_q <= 1'b0;
+    rvv_lsu_drift_void_q   <= 1'b0;
+  end else begin
+    rvv_lsu_arrival_win_q  <= rvv_lsu_arrival_win;
+    if (rvv_lsu_arrival_win && !rvv_lsu_arrival_win_q) begin
+      // a new release window re-arms both accumulators
+      rvv_lsu_win_overfold_q <= 1'b0;
+      rvv_lsu_drift_void_q   <= 1'b0;
+    end else begin
+      if (rvv_lsu_arrival_win && rvv_lsu_arrival_win_q
+          && rtu_iu_ex1_cmplt && !rtu_iu_ex1_inst_split && !rtu_iu_ex1_inst_len)
+        rvv_lsu_win_overfold_q <= 1'b1;
+      if (ifu_iu_chgflw_vld || bju_not_ex1_chgflw)
+        rvv_lsu_drift_void_q  <= 1'b1;
+    end
+  end
+end
+wire rvv_lsu_drift_eff = rvv_lsu_ex1_drift && !rvv_lsu_drift_void_q;
 
 // before adder only extend 2 bit
 assign bju_cur_pc_ext[41:0] = {{2{mmu_xx_mmu_en & bju_pcgen_pc[39]}}, bju_pcgen_pc[39:0]};

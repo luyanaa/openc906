@@ -1296,3 +1296,26 @@ section: the 2dm block's remaining-worklist line ("item 2, precise
 exception/restart with the `bju_pcgen_pc_q` directed test first") -- the
 directed test landed as the pcqdly family, and item 2's fixes are 2dn's two
 bugs.
+
+### Status after Step 2do
+
+Bug C is closed (postmortem: `r2b_beat_delivery.md` 2do; the pcqdly standing
+baseline: `r2b_caseset.md`, 43/43).  The 2dn closing question -- at the
+resolve, is the counter's pending fold the branch's own tick or an earlier
+one -- resolved to neither: the unfenced vse8's release fold spends the
+still-owed vadd's retire slot while the vadd sits in the engine, so the
+counter runs one vec-len below the stream from that edge to the vadd's
+self-healing VEC fold.  The seq exports the bracket (`drift`: S_WAITENG with
+the engine busy -- entered only when the engine held a program-older op at
+the release, and the casez's vec-arm priority means a pending VEC fold can
+never be jumped, so owed is exactly 4 while the flag is live); aq_core
+switch-qualifies it to the iu as `rvv_lsu_ex1_drift`; the bju adds a
+registered chgflw void (the bracket outlives the reader's own redirect) and
+a 16-bit-overfold latch (2dn's window folds a 2-byte rvc tick as +4 -- the
+rvc v=2 rows passed pre-fix by jumping to 0xbe onto a benign halfword) and
+serves the same-cycle cond-branch base from the raw 32/16-bit inc adders,
+byte-domain.  pcqdly 43/43 on `vtb_sw1_d3b74e11` (br d1v2's counter folds
+0xac -> 0xc0 first-try); ab-18/kinds/unit/smoke green at ON; the OFF rebuild
+is byte-identical to 2dn's `999073e9` (full md5 verified against the pinned
+per-case copies), so every pinned OFF record carries verbatim.  The worklist
+now: item 3, the default-ON flip; P2 is the FP list F1-F7.

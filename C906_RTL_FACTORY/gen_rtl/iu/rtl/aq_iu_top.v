@@ -139,7 +139,8 @@ module aq_iu_top(
   rtu_iu_ex2_next_pc,
   rtu_iu_mul_wb_grant,
   rtu_yy_xx_flush_fe,
-  rvv_lsu_ex1_arrival
+  rvv_lsu_ex1_arrival,
+  rvv_lsu_ex1_drift
 );
 
 // &Ports; @24
@@ -199,7 +200,8 @@ input   [39:0]  rtu_iu_ex2_cur_pc;
 input   [39:0]  rtu_iu_ex2_next_pc;          
 input           rtu_iu_mul_wb_grant;         
 input           rtu_yy_xx_flush_fe;
-input           rvv_lsu_ex1_arrival;         // 2dn          
+input           rvv_lsu_ex1_arrival;         // 2dn
+input           rvv_lsu_ex1_drift;          // 2do
 output  [39:0]  iu_cp0_ex1_cur_pc;           
 output  [8 :0]  iu_dtu_debug_info;           
 output          iu_hpcp_inst_bht_mispred;    
@@ -413,7 +415,8 @@ wire    [39:0]  rtu_iu_ex2_cur_pc;
 wire    [39:0]  rtu_iu_ex2_next_pc;          
 wire            rtu_iu_mul_wb_grant;         
 wire            rtu_yy_xx_flush_fe;
-wire            rvv_lsu_ex1_arrival;         // 2dn          
+wire            rvv_lsu_ex1_arrival;         // 2dn
+wire            rvv_lsu_ex1_drift;          // 2do
 
 
 // &Instance("aq_iu_alu"); @28
@@ -576,7 +579,8 @@ aq_iu_bju  x_aq_iu_bju (
   .rtu_iu_ex1_inst_split       (rtu_iu_ex1_inst_split      ),
   .rtu_iu_ex2_cur_pc           (rtu_iu_ex2_cur_pc          ),
   .rtu_iu_ex2_next_pc          (rtu_iu_ex2_next_pc         ),
-  .rvv_lsu_ex1_arrival         (rvv_lsu_ex1_arrival        )
+  .rvv_lsu_ex1_arrival         (rvv_lsu_ex1_arrival        ),
+  .rvv_lsu_ex1_drift           (rvv_lsu_ex1_drift           )
 );
 
 

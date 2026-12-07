@@ -4759,3 +4759,166 @@ mepc, its source, the retire trap request, the IFU changeflow) and DBG94 (the
 mret/chgflw fabric) -- all plusarg-gated with 800-print caps, so no pinned run
 changes.  No 18-case signature moved in either switch state; the map's
 worklist carries Bug C as 2do, then item 3 flips the default.
+
+## 2do. Bug C: the deficit window's same-cycle branch base -- one seq export, one bju correction, 43/43
+
+2dn left Bug C with a precise question: at the resolve, is the counter's
+pending fold the branch's own tick or an earlier one?  The br d=1 v=2 decode
+answered it: neither.  The counter does not merely owe a fold -- it has
+already SPENT a slot it never received.  The unfenced vse8's release fold
+(consumed n=282, `00a4 -> 00a8`) lands while the program-older vadd still
+owes its VEC-arm completion, and the casez's LSU arm reads the +4 of the
+slot at the counter -- the VADD's slot, not the vse8's own.  From that edge
+the counter runs one vec-len (4) below the EX1 stream's true unretired pc;
+the vadd's eventual fold (n=292, `vcmp`) is the self-heal, 7 cycles after the
+bne resolves.  The tick's fold at n=284 (inside 2dn's window, forced +4,
+correct for the 32-bit addi) brings the counter to the TICK's pc (0xac), so
+the bne's same-cycle read at n=285 is its own pc minus 4 -- and the 2dj-era
+arm serves it straight: target 0xbc = tgt-4 = the park jal, spin, all-zero,
+watchdog.  The base the bne needed exists nowhere in the bju that cycle: not
+`pcg` (0xac), not the win's `bju_inc_pc_ext` (the window is closed), and a
+blanket inc swap regresses the normal read (2dn's closing note).  The missing
+discriminator is not in the bju at all -- it is in the sequencer, which knows
+the release happened while the engine was busy.
+
+### The bracket (measured on the seq's own state)
+
+The seq's `S_WAITENG` state is the deficit's exact bracket, with one
+refinement: `drift = (state == S_WAITENG) && !eng_idle`.  The reasoning:
+
+* The RTU dp's casez puts the vec arm (`7'b??????1`) FIRST -- a pending VEC
+  completion always beats the release fold's LSU arm -- so the release fold
+  can never jump a pending VEC fold: the deficit can only open while the
+  straggler is still IN the engine (`eng_idle = 0`), which is exactly when
+  the seq enters S_WAITENG (the accept transition: `state <= eng_idle ?
+  S_REQ : S_WAITENG`).
+* In-order issue makes the engine's op program-older than the released
+  access -- no false positive from a younger engine op.
+* The `!eng_idle` term drops the flag the cycle the straggler completes; the
+  state itself lags that edge by one cycle.  Measured on the rvc probe: a
+  bare state test would still read high one cycle past the heal (the rvc
+  bne's EX1 sat at st=5 with the fold already landed) and over-correct a
+  healed counter by +4.
+
+Owed while the flag is live is exactly {0, 4}: the engine completes one op
+at a time and the casez's priority closes the pending-pulse hole, so two
+queued VPU ops (owed 8) cannot open the bracket twice.  That shape is
+unreachable in the pinned case set -- residual, below.
+
+### The rvc overfold: two rows passed for the wrong reason
+
+The pre-fix rvc v=2 rows (d=1 probe, d=2 matrix) pass -- by accident, and
+the accident is load-bearing for the correction's shape.  In the rvc flavor
+the delay tick is a 2-byte `c.addi`; its completion lands in the SECOND cycle
+of 2dn's window, where the forced 32-bit inc folds it +4 instead of +2: a
+permanent +2 overfold until the next redirect (measured: `00a8 -> 00ac` for
+a 2-byte inst; the align `c.nop` then folds correctly outside the window,
+counter 0xae at the bne = true 0xb0 - 4 + 2).  The pre-fix bne jumped to
+0xbe -- two bytes into the park jal -- where the halfword happens to decode
+as a benign `c.addi` nop that falls into the tail and stores the exact
+EXPECT words.  The correction must therefore be `owed(4) - overfold(2)` --
+which is the 16-bit inc -- not a blanket +4: a blanket +4 would send these
+rows to 0xc2 and break two passing rows.
+
+The overfold is detectable in the bju: a completion in the window's second
+or later cycle (`win && win_q` -- the first cycle is the release's own,
+whose forced +4 is the vec op's own correct len; epc d0-v2's waiting-illegal
+read is 2dn's fixed case) that completes (`cmplt && !split`) a 16-bit inst
+(`!rtu_iu_ex1_inst_len`) latches `rvv_lsu_win_overfold_q`.  A new window
+re-arms it.  The correction legs are the two raw inc adders, byte-domain:
+
+    drift && !overfold : {bju_inc_pc_ext_63_1_32bit[38:0], 1'b0}   // pcg + 4
+    drift &&  overfold : {bju_inc_pc_ext_63_1_16bit[38:0], 1'b0}   // pcg + 2
+
+### The chgflw void (measured: S_WAITENG outlives the reader's redirect)
+
+The straggler's completion can land well after the reader's own redirect
+(the rvc pre-fix trace: st=5, `vcmp=0` through the bne's redirect and 3
+cycles past it).  Without a kill, the still-high drift flag would correct a
+post-redirect reader against the FRESH counter -- a +4 corruption of clean
+state.  `rvv_lsu_drift_void_q` registers one edge behind
+`ifu_iu_chgflw_vld || bju_not_ex1_chgflw`: the reader whose own redirect it
+is completes in the chgflw cycle itself and keeps its correction; every
+later reader reads uncorrected.  Both redirect sources void the deficit
+(either resets the counter); a new release window re-arms the latch.
+
+### The fix (4 files, the 2dn routing mirrored)
+
+* `aq_rvv_lsu_seq.v`: a `drift` output -- the bracket above, port-commented.
+* `aq_core.v`: `rvv_lsu_seq_drift` wire; `.drift(...)` on the seq instance;
+  `.rvv_lsu_ex1_drift(rvv_mem_via_lsu && rvv_lsu_seq_drift)` on the iu_top
+  instance -- switch-qualified, so the native path never sees it.
+* `aq_iu_top.v`: port + wire + pass-through to the bju.
+* `aq_iu_bju.v`: the `rvv_lsu_ex1_drift` input; the two-latch block
+  (`rvv_lsu_arrival_win_q`, `rvv_lsu_win_overfold_q`, `rvv_lsu_drift_void_q`,
+  house-style `always @(posedge bju_clk or negedge cpurst_b)`); and the
+  one sub-branch of `bju_ag_cur_pc`'s completion arm that changes:
+
+      rtu_iu_ex1_cmplt ? (rvv_lsu_drift_eff
+                            ? (rvv_lsu_win_overfold_q ? <16-bit leg>
+                                                      : <32-bit leg>)
+                            : bju_pcgen_pc)
+                       : bju_pcgen_pc_q
+
+  Everything else in the AG path -- the win arm, the counter fold
+  (`bju_next_pc`), the casez read, the wb links, `iu_rtu_ex1_cur_pc`, the
+  other :855-905 readers -- is untouched.  The counter itself keeps its
+  deficit and self-heals at the straggler's fold; only the same-cycle
+  cond-branch base is corrected.
+
+### The mid-build miss, kept as a trap marker
+
+The first cut served the raw `_63_1_32bit[39:0]` -- but the `_63_1` family
+is HALFWORD-domain (the counter's `[41:1]` with the low pc bit shifted out);
+the byte pc is the low 39 bits shifted up, the same reconstruction
+`bju_inc_pc_ext` applies.  Symptom, caught by the quick-check guards before
+any pinned gate: base 0x58 = 0xb0>>1, redirect 0x68 into the PAD, br d1v2
+rescued only by a full re-run (mask 0xe), both rvc rows all-zero.  The
+comment at the mux now states the domain explicitly.
+
+### Residuals (unreachable in the pinned set, documented)
+
+Owed 8 (two queued VPU ops) while the flag is live; a 16-bit completion
+folding in the window's FIRST cycle (the release's own cycle -- impossible
+by the casez's one-completion-per-cycle grant, and the waiting-illegal read
+there is 2dn's fixed case); the held-EX1 arm, the not-taken fall-through,
+the auipc/jal/jalr links and the epc paths reading a drifted counter in the
+crack (no pinned case reaches them in the d=1 crack); the counter's own -4
+persisting to the self-heal for every non-branch reader.  The straggler's
+late fold onto a post-redirect counter stays as 2dn's ledger entry.
+
+### Fixed and gated
+
+Builds, from `gen_rtl/rvv/regress`: `python3 programs/sw.py on && ./b.sh` ->
+`BUILD_OK sw1 d3b74e11`; `python3 programs/sw.py off && ./b.sh` -> `BUILD_OK
+sw0 999073e9` -- the SAME image as 2dn's OFF build, byte for byte (full md5
+`999073e9b434231c93a0cec068ee3ee5`, verified against the pinned per-case
+`vt_999073e9` copies).  With `rvv_mem_via_lsu = 0` every 2do term is
+constant-dead -- the seq's combinational `drift`, the aq_core/iu_top routing,
+and in the bju the three latches plus the drift sub-branch (the mux reduces
+to its pre-2do form) -- and Verilator's constant folding and dead-code
+elimination strip all of it: the OFF binary carries no byte of 2do.  The
+tree carries the switch off (aq_core.v:2742).
+
+Acceptance, from `gen_rtl/rvv/regress`:
+
+* `./run_unit.sh`: 71 passed, 0 failed (`tb_aq_rvv_lsu_seq` instantiates by
+  named port; the new `drift` output lands unconnected).
+* ON, `vtb_sw1_d3b74e11`: pcqdly matrix 43/43 (the one FAIL row of the 2dn
+  baseline -- br d=1 v=2 -- now `5a5a 0000 000f`, and the P93 trace shows
+  the bne's counter folding 0xac -> 0xc0 first-try, not via the park jal;
+  the rvc v=2 rows pass through the corrected 0xc0 path -- their pre-fix
+  pass was the 0xbe accident); `bash ab.sh <bin> <label>` 18/18 identical
+  to the pinned post-P0-2 table; the eleven trap kinds bit-identical to the
+  2dk table; `run_core_smoke.sh` R2/R3 green.
+* OFF, the byte-identical `vtb_sw0_999073e9`: every pinned OFF record
+  carries over verbatim -- the 18/18 vs the `28108820` record, the eleven
+  kinds vs 2dk, smoke R2/R3 -- and fresh reruns reproduce the pinned OFF
+  lines exactly (`ab_run_999073e9_2do_off.txt`, kinds 11/11); the OFF
+  pcqdly spot checks (br d0/d1/d2 x v2, br d1v1) still read the documented
+  pre-existing all-zero trap mode -- OFF did not move on the family, and
+  the fenced v=1 shape reads the same at OFF as it did on 2dn's tree (a
+  new reading of an unchanged binary, not a regression).
+
+No pinned signature moved in either switch state; the map's worklist
+carries item 3 next -- the default-ON flip.
