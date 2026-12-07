@@ -4954,3 +4954,148 @@ The evidence is binary identity, both directions, from the flipped tree:
 The sub-item the map attaches to item 3 stays open and is next on the P1
 list: the unaligned RF/memory beats for real-memory R2/R3 variants.  Then
 P2, the FP list F1-F7.
+
+## 2dq. F1: the LSU's FP store-data forward, restored under the ownership key
+
+The map's F-plan opened with F0 (2de: the FSD delayed-source RAW exemption)
+and names F1 as "restore scalar FP forwarding/stall ownership at the LSU
+interface" in `aq_core.v`.  With 2dp's default-ON flip the zeroing became
+the default build's behavior, so F1 is the first P2 step on the committed
+path.
+
+### What 2da left mode-keyed, and why it matters now
+
+2da (`bcef13a`) found the store-data port's five muxes keyed on the mode
+and re-keyed them on ownership (`rvv_owns_lsu_wdata`), but the port's
+*forwarding* triple stayed mode-keyed -- it dates from the original R2b
+cut (`e1cae1f`), which zeroed it with the rationale "no later VPU
+instruction to forward from":
+
+    assign vlsu_lsu_fwd_vld      = rvv_mem_via_lsu ? 1'b0             : vpu_vlsu_fwd_vld;
+    assign vlsu_lsu_fwd_data     = rvv_mem_via_lsu ? 64'b0            : vpu_vlsu_fwd_data;
+    assign vlsu_lsu_fwd_dest_reg = rvv_mem_via_lsu ? 5'b0             : vpu_vlsu_fwd_dest_reg;
+
+The 2da comment above the muxes says the forwarding goes away "while the
+sequencer owns the port" -- the code did not match it.  The asymmetry is
+not cosmetic:
+
+* the issue side still lets an FP store go when its producer sits on the
+  FP forward port (`ctrl_dis_srcf2_raw_except` term 1 in
+  `aq_vidu_vid_ctrl_fp.v`, kept by F0 -- only the delayed-source/store
+  term was removed);
+* a store that issues that way arrives at the DC with `dc_src2_depd` set --
+  2da had already re-keyed the *stall* half of the pair
+  (`vlsu_lsu_src2_depd`, ownership) -- while the *release* half, the
+  forward the DC captures (`dc_fwd_fpu` in `aq_lsu_dc.v`) and the STB
+  entry's late capture (`stb_fwd_vld` in `aq_lsu_stb_entry.v`), was
+  zeroed on the default build.  The mover's FPR reread after the write
+  was the only data source left.  F0's stall kept every measured case
+  correct without the forward, which is why nothing pinned ever lit the
+  gap.
+
+### The fix
+
+Three lines, the 2da key applied to the last three mode-keyed muxes:
+
+    assign vlsu_lsu_fwd_vld      = rvv_owns_lsu_wdata ? 1'b0             : vpu_vlsu_fwd_vld;
+    assign vlsu_lsu_fwd_data     = rvv_owns_lsu_wdata ? 64'b0            : vpu_vlsu_fwd_data;
+    assign vlsu_lsu_fwd_dest_reg = rvv_owns_lsu_wdata ? 5'b0             : vpu_vlsu_fwd_dest_reg;
+
+While the sequencer owns the port there is no VPU register file to forward
+from, exactly as the comment always said; for every other access -- the
+scalar float store -- the forward is the stock path's, the same wiring the
+switch-off build has always had.  At switch 0 the key
+(`rvv_mem_via_lsu & ...`) is constant 0 and the muxes fold to the
+`vpu_vlsu_fwd_*` side, so the OFF image is unchanged.
+
+### Measured
+
+Baseline first, pre-F1, on the pinned default bin `vtb_sw1_d3b74e11`: the
+2df FP family and the 2dh mix family (`programs/mk_fpseq.py`, 8 + 6 modes)
+read 14/14, every signature equal to the pinned tables.  (One measurement
+note for whoever reruns this: the smoke line prints halfwords
+little-endian, so the pinned `fmvdx` word `0x12345678` at 0x3004 reads
+`5678 1234` in the line -- the value matched the pinned table all along;
+the first cut of the runner had that halfword pair assembled unswapped.)
+
+Behavior did not move: the F1 build reads the same 14/14 with every
+signature bit-identical to the baseline.
+
+Liveness of the restored port was measured on a transient probe build --
+F1 plus two `$test$plusargs("DBGF1")`-gated probes (`aq_lsu_dc.v` on the
+port/DC qualifiers, `aq_lsu_stb_entry.v` on `stb_fwd_vld`), the repo's DBG
+convention, removed before the commit build, so the commit image is a
+different md5.  With `+DBGF1`:
+
+* The STB late capture fires in five of the fourteen -- `flwfsw`, `f0case`,
+  `twowrites`, `fsw32`, `mix` -- `stb_fwd_vld` releasing an entry created
+  with `depd=1`, with the exact architectural values: the NaN-boxed
+  `ffffffff40600000` (`flwfsw`, `fsw32`), the later-producer-wins
+  `4000000000000000` (`twowrites`), the mix chain's `1515151515151515`
+  (`mix`), `3ff0000000000000` (`f0case`).  In each of the five the same
+  cycle shows the target store still at the DC awaiting its mover read
+  (`dc_src2_depd=1`, `dc_wdata_vld=0`), the port presenting the producer's
+  result with the register matching -- and the DC-side arm (`dc_fwd_fpu`,
+  which needs `dc_wdata_vld`) quiet: the STB late capture is the path that
+  fires.
+* The port is live in the other FP modes too, presenting the load response
+  or the compute result (`fadd`'s `4000...`, `fmadd`'s/`fmadd2`'s
+  `4008...`, `fmvdx`'s `12345678`) -- in those runs the presentations
+  coincided with seeding integer stores at the DC (no register match,
+  uncaptured, correctly so); the target stores' producers had retired
+  before the stores reached the LSU, and the mover read delivered.
+* The mix-only modes (`mixbase`, `mixbasealu`, `mix2400`, `mixv`, `mixl`)
+  show no presentation at all -- their scalar stores have no in-flight FP
+  producer.
+
+The mechanism, from the RTL, consistent with every line above: a store
+that issues with its producer on the forward port arrives at the DC with
+`dc_src2_depd` armed, and can create its STB entry before its data is
+ready (`dc_stb_src2_depd = !dc_st_wdata_ready` in `aq_lsu_dc.v:1901`).
+The entry's depd bit has exactly two clears in `aq_lsu_stb_entry.v`: the
+create-path re-sample (the mover's read resolving -- with the forward
+zeroed this was the only live release on the default build) and
+`stb_fwd_vld` (the forward -- restored by F1).  Both releases deliver the
+same value -- the FPR already holds the producer's result by the time the
+mover rereads it -- which is why every signature is identical and the
+pre-F1 build never failed a case; the difference is that the stock release
+is back, and with it the capture path the issue side has always assumed.
+
+The commit build, `vtb_sw1_f35d621c` (default ON), carries every gate:
+
+* FP family + mix family: 14/14, and the label-stripped `got` columns diff
+  empty against the pre-F1 baseline on `vtb_sw1_d3b74e11` -- every
+  signature bit-identical, as both releases deliver the same value.
+* ab-18: 18/18, every row identical to the pinned ON record
+  (`ab_run_ca994ac2_on.txt`).
+* The eleven trap kinds: 11/11, bit-identical to the 2dk table.
+* pcqdly matrix: 43/43, every row PASS (`2dq_matrix_f35d621c.txt`).
+* `run_unit.sh`: 71 passed, 0 failed, 0 skipped.
+* `run_core_smoke.sh`: R2/R3 green (`RVV_R2_PASS`, `RVV_R3_PASS`, rc=0).
+
+The OFF side, unchanged as designed: `sw.py off` on the F1 tree builds
+`BUILD_OK sw0 999073e9` -- full md5 `999073e9b434231c93a0cec068ee3ee5`,
+`cmp`-byte-identical to the pinned OFF binary, the fourth build in a row
+(2dn's, 2do's, 2dp's, this one); at switch 0 the ownership key is constant
+0 and the re-keyed muxes fold to the stock side, so F1 carries no byte into
+the OFF image.  Fresh reruns on it reproduce the pinned OFF lines exactly:
+ab-18 18/18 identical to the pinned OFF record
+(`ab_run_999073e9_2dq_off.txt`), kinds 11/11 identical to the 2dk table.
+`sw.py on` restores the default; the tree's diff is F1 alone.
+
+### The regression list, and what stays open
+
+The map's F-plan regression list: the ten harnessable shapes were already
+covered by the committed family before this step -- `f0case` is the
+back-to-back `fld`->`fsd` RAW, `flwfsw`/`fsw32` the 32-bit moves and
+NaN-boxing, `fmvdx`/`fadd`/`fmadd`/`fmadd2`/`twowrites` the
+producer-in-flight shapes, the mix modes scalar/vector ownership.  F1 adds
+no generator and moves no case; the list's coverage is unchanged and every
+row reruns green on the F1 build.  The two unharnessable ones stay
+documented residuals as before: FP store page fault, flush during `FLD`.
+The `h_dep`/`g_fsd`/`h2_noload` family of the old notes is not
+reproducible from committed generators -- no generator emits those shapes,
+and `mk_fpseq.py`'s family covers the measured ones.
+
+Next on the F-plan: F2 -- `aq_vidu_vid_dp_fp.v`, export explicit FP-store
+operand valid/data/ready.

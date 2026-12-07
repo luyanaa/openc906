@@ -2890,9 +2890,19 @@ assign vlsu_lsu_vsew         = cp0_idu_vsew[1:0];
 assign vlsu_lsu_data_shift   = rvv_owns_lsu_wdata ? rvv_seq_st_shift : vpu_vlsu_data_shift;
 assign vlsu_lsu_src2_reg     = rvv_owns_lsu_wdata ? rvv_seq_st_reg   : vpu_vlsu_src2_reg;
 assign vlsu_lsu_src2_depd    = rvv_owns_lsu_wdata ? 1'b0             : vpu_vlsu_src2_depd;
-assign vlsu_lsu_fwd_vld      = rvv_mem_via_lsu ? 1'b0             : vpu_vlsu_fwd_vld;
-assign vlsu_lsu_fwd_data     = rvv_mem_via_lsu ? 64'b0            : vpu_vlsu_fwd_data;
-assign vlsu_lsu_fwd_dest_reg = rvv_mem_via_lsu ? 5'b0             : vpu_vlsu_fwd_dest_reg;
+// F1 (2dq): the VPU-side store-data forwarding, under the same ownership key
+// as the five muxes above.  Keying these on the mode alone left the forward
+// dead, with the switch on, for the port's other user -- the scalar float
+// store: the issue side still lets a store go when its producer sits on the
+// FP forward port (ctrl_dis_srcf2_raw_except term 1, kept by F0), and the
+// capture for that store is exactly this port -- dc_fwd_fpu in aq_lsu_dc.v
+// and the STB entry's stb_fwd_vld -- so with the forward zeroed the only
+// data source left was the mover's FPR read after the write.  Ownership, not
+// mode: while the sequencer owns the port there is no VPU register file to
+// forward from, and for every other access the forward is the stock path's.
+assign vlsu_lsu_fwd_vld      = rvv_owns_lsu_wdata ? 1'b0             : vpu_vlsu_fwd_vld;
+assign vlsu_lsu_fwd_data     = rvv_owns_lsu_wdata ? 64'b0            : vpu_vlsu_fwd_data;
+assign vlsu_lsu_fwd_dest_reg = rvv_owns_lsu_wdata ? 5'b0             : vpu_vlsu_fwd_dest_reg;
 
 //==============================================================================
 // R2b step 1 -- vector element sequencer wiring.

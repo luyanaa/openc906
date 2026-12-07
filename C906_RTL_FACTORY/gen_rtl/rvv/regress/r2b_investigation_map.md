@@ -938,7 +938,7 @@ and the legacy 0.7.1 VPU/VLSU is not restored.  Staged plan, as agreed:
 | step | file | change |
 | --- | --- | --- |
 | F0 | `aq_vidu_vid_ctrl_fp.v` | disable the FSD delayed-source RAW exemption -- **done, verified above** |
-| F1 | `aq_core.v` | restore scalar FP forwarding/stall ownership at the LSU interface |
+| F1 | `aq_core.v` | restore scalar FP forwarding/stall ownership at the LSU interface -- **done, 2dq, verified in r2b_beat_delivery.md** |
 | F2 | `aq_vidu_vid_dp_fp.v` | export explicit FP-store operand valid/data/ready |
 | F3 | new `aq_fp_lsu_adapter.v` | single-outstanding FP store data buffer |
 | F4 | `aq_lsu_dc.v` | accept store data by transaction owner |
@@ -1039,9 +1039,9 @@ Next, in order:
 3. **P1 -- Shared LSU as the default build**: fix the unaligned RF/memory beats for real-memory
    R2/R3 variants (the cross-RF-beat alignment buffer), then flip the default and keep both modes
    as build configuration rather than hand-edited RTL.
-4. **P2 -- the FP list F1-F7**: F1 is the scalar FP forwarding in `aq_core.v`, globally zeroed
-   today, to be made legal; the FP store page fault and flush-during-`FLD` regressions belong to
-   this list.
+4. **P2 -- the FP list F1-F7**: F1 is the scalar FP forwarding in `aq_core.v` -- restored under
+   the 2da ownership key by 2dq, no longer zeroed on the default build; the FP store page fault
+   and flush-during-`FLD` regressions belong to this list.
 
 Acceptance for every step: both gates green, the eighteen-case set unmoved under the switch-on
 build (the recorded table is a switch-on measurement; switch-off builds reproduce the integer cases
@@ -1333,3 +1333,28 @@ third time (`BUILD_OK sw0 999073e9` -- the pinned OFF records carry
 verbatim).  The 2bs-era bar for the flip (R2/R3 failing with the switch on)
 was retired by 2dm.  What remains of P1: the item 3 sub-item -- the unaligned
 RF/memory beats for real-memory R2/R3 variants; then P2, the FP list F1-F7.
+
+### Status after Step 2dq
+
+F1 is landed (2dq): the store-data port's forwarding triple in `aq_core.v` --
+`vlsu_lsu_fwd_vld/_data/_dest_reg`, mode-keyed and dead since the original
+R2b cut -- is re-keyed on the 2da ownership key `rvv_owns_lsu_wdata`,
+closing the asymmetry 2da left (the five data muxes and the stall half
+ownership-keyed, the forward mode-keyed).  The issue side still lets an FP
+store go with its producer on the forward port (F0's kept exemption, term
+1), and the captures for that store -- `dc_fwd_fpu` in the DC, `stb_fwd_vld`
+in the STB entry -- are that port, so the fix restores the stock release the
+issue side always assumed; with the forward zeroed the mover's FPR reread
+was the only data source left.  The commit build `vtb_sw1_f35d621c` carries
+every gate: FP/mix 14/14 bit-identical to the pre-F1 baseline, ab-18 18/18
+vs the pinned ON record, kinds 11/11, pcqdly 43/43, unit 71/71, smoke R2/R3
+green; a transient `+DBGF1` probe build measured the restored port live
+(five STB late captures with exact architectural values, the port presented
+to the DC in the mover-read-returned window).  OFF did not move: `sw.py off`
+on the F1 tree rebuilds the byte-identical `999073e9` (full md5,
+`cmp`-verified, fourth build in a row), fresh ab-18/kinds reruns on it
+reproduce the pinned OFF lines exactly, `sw.py on` restored.  The F-plan's
+regression list needed no new generator: the ten harnessable shapes were
+already the committed `mk_fpseq.py` family; the FP store page fault and the
+flush-during-`FLD` rows stay documented residuals.  Next on the F-plan: F2
+-- `aq_vidu_vid_dp_fp.v`, export explicit FP-store operand valid/data/ready.
