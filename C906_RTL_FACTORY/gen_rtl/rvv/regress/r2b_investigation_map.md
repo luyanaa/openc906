@@ -1319,3 +1319,17 @@ byte-domain.  pcqdly 43/43 on `vtb_sw1_d3b74e11` (br d1v2's counter folds
 is byte-identical to 2dn's `999073e9` (full md5 verified against the pinned
 per-case copies), so every pinned OFF record carries verbatim.  The worklist
 now: item 3, the default-ON flip; P2 is the FP list F1-F7.
+
+### Status after Step 2dp
+
+Item 3 is landed: rvv_mem_via_lsu is the committed default (aq_core.v:2742,
+`assign rvv_mem_via_lsu = 1'b1;`); `programs/sw.py` inverts with it -- `off`
+marks the stock 0.7.1 VPU path as the local experiment, `on` restores the
+default; `b.sh`'s sw-label grep is unchanged.  Both states' binaries are the
+pinned ones, built from the flipped tree: the default build is byte-identical
+to the 2do ON bin (`BUILD_OK sw1 d3b74e11` -- the full 2do acceptance applies
+verbatim), and the off-experiment build is the byte-identical OFF binary a
+third time (`BUILD_OK sw0 999073e9` -- the pinned OFF records carry
+verbatim).  The 2bs-era bar for the flip (R2/R3 failing with the switch on)
+was retired by 2dm.  What remains of P1: the item 3 sub-item -- the unaligned
+RF/memory beats for real-memory R2/R3 variants; then P2, the FP list F1-F7.

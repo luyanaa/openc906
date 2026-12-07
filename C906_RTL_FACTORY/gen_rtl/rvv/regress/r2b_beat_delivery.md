@@ -4922,3 +4922,35 @@ Acceptance, from `gen_rtl/rvv/regress`:
 
 No pinned signature moved in either switch state; the map's worklist
 carries item 3 next -- the default-ON flip.
+
+## 2dp. Item 3: rvv_mem_via_lsu is the default -- the flip is one line, and both states' binaries are already-pinned ones
+
+The map's item 3.  Since 2dm the ON path carried every gate (R2/R3 green,
+ab-18/kinds/unit/smoke, and after 2do the pcqdly matrix at 43/43); the
+2bs-era bar for the flip -- "R2/R3 fail with the switch on" -- was 2dm's
+harness artifact plus two real bugs, all fixed and gated.  The OFF path
+never moved across the whole sequence: its binary was byte-identical from
+2dn through 2do (`999073e9`), and every pinned OFF record (18-case, kinds,
+smoke) reproduces on it.
+
+The flip: aq_core.v:2742 `1'b0` -> `1'b1`, and `sw.py` inverts with it --
+the committed default is ON, plain `assign rvv_mem_via_lsu = 1'b1;`;
+`programs/sw.py off` now marks the STOCK 0.7.1 VPU path as the local
+experiment (`1'b0; // LOCAL EXPERIMENT`) and `sw.py on` restores the
+default.  `b.sh`'s sw-label grep needed nothing: it matches the assign
+text, comment aside.
+
+The evidence is binary identity, both directions, from the flipped tree:
+
+* Default (ON) build: `BUILD_OK sw1 d3b74e11` -- byte-identical to the 2do
+  ON bin whose acceptance is the full 2do table (pcqdly 43/43, ab-18 18/18
+  vs the pinned ON record, kinds 11/11, unit 71/71, smoke R2/R3 green).
+  Only a comment word separates this tree from the one that bin was built
+  from, and comments never reach the image.
+* Off-experiment build (`sw.py off`): `BUILD_OK sw0 999073e9` -- the same
+  byte-identical OFF binary a third build in a row (2dn's, 2do's, this
+  one): the pinned OFF records carry verbatim.
+
+The sub-item the map attaches to item 3 stays open and is next on the P1
+list: the unaligned RF/memory beats for real-memory R2/R3 variants.  Then
+P2, the FP list F1-F7.
