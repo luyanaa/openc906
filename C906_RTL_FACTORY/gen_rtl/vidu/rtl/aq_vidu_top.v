@@ -34,6 +34,10 @@ module aq_vidu_top(
   rtu_yy_xx_async_flush,
   vidu_cp0_vid_fof_vld,
   vidu_dtu_debug_info,
+  vidu_fp_st_operand_data,
+  vidu_fp_st_operand_reg,
+  vidu_fp_st_operand_rdy,
+  vidu_fp_st_operand_vld,
   vidu_idu_fp_full,
   vidu_idu_vec_full,
   vidu_rtu_no_op,
@@ -99,6 +103,10 @@ input   [4  :0]  vpu_vidu_wbt_fp_wb1_reg;
 input            vpu_vidu_wbt_fp_wb1_vld;         
 output           vidu_cp0_vid_fof_vld;            
 output  [7  :0]  vidu_dtu_debug_info;             
+output  [63 :0]  vidu_fp_st_operand_data;         
+output  [4  :0]  vidu_fp_st_operand_reg;          
+output           vidu_fp_st_operand_rdy;          
+output           vidu_fp_st_operand_vld;          
 output           vidu_idu_fp_full;                
 output           vidu_idu_vec_full;               
 output           vidu_rtu_no_op;                  
@@ -185,6 +193,10 @@ wire             split_vec0_ctrl_entry_vld;
 wire             split_vec1_ctrl_entry_vld;       
 wire             vidu_cp0_vid_fof_vld;            
 wire    [7  :0]  vidu_dtu_debug_info;             
+wire    [63 :0]  vidu_fp_st_operand_data;         
+wire    [4  :0]  vidu_fp_st_operand_reg;          
+wire             vidu_fp_st_operand_rdy;          
+wire             vidu_fp_st_operand_vld;          
 wire             vidu_idu_fp_full;                
 wire             vidu_idu_vec_full;               
 wire             vidu_rtu_no_op;                  
@@ -335,6 +347,10 @@ aq_vidu_vid_dp_fp  x_aq_vidu_vid_dp_fp (
   .gpr_fp_dp_src2_data             (gpr_fp_dp_src2_data            ),
   .idu_vidu_ex1_inst_data          (idu_vidu_ex1_inst_data         ),
   .split_fp_dp_inst_data           (split_fp_dp_inst_data          ),
+  .vidu_fp_st_operand_data         (vidu_fp_st_operand_data        ),
+  .vidu_fp_st_operand_reg          (vidu_fp_st_operand_reg         ),
+  .vidu_fp_st_operand_rdy          (vidu_fp_st_operand_rdy         ),
+  .vidu_fp_st_operand_vld          (vidu_fp_st_operand_vld         ),
   .vidu_vpu_vid_fp_inst_dst_reg    (vidu_vpu_vid_fp_inst_dst_reg   ),
   .vidu_vpu_vid_fp_inst_dst_vld    (vidu_vpu_vid_fp_inst_dst_vld   ),
   .vidu_vpu_vid_fp_inst_dste_vld   (vidu_vpu_vid_fp_inst_dste_vld  ),
@@ -348,6 +364,7 @@ aq_vidu_vid_dp_fp  x_aq_vidu_vid_dp_fp (
   .vidu_vpu_vid_fp_inst_srcf2_data (vidu_vpu_vid_fp_inst_srcf2_data),
   .vidu_vpu_vid_fp_inst_srcf2_rdy  (vidu_vpu_vid_fp_inst_srcf2_rdy ),
   .vidu_vpu_vid_fp_inst_srcf2_vld  (vidu_vpu_vid_fp_inst_srcf2_vld ),
+  .vidu_vpu_vid_fp_inst_vld        (vidu_vpu_vid_fp_inst_vld       ),
   .vpu_rtu_ex1_fp_dirty            (vpu_rtu_ex1_fp_dirty           ),
   .vpu_rtu_ex1_vec_dirty           (vpu_rtu_ex1_vec_dirty          ),
   .vpu_vidu_fp_fwd_data            (vpu_vidu_fp_fwd_data           ),

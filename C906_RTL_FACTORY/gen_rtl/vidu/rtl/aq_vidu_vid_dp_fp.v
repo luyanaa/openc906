@@ -48,6 +48,10 @@ module aq_vidu_vid_dp_fp(
   gpr_fp_dp_src2_data,
   idu_vidu_ex1_inst_data,
   split_fp_dp_inst_data,
+  vidu_fp_st_operand_data,
+  vidu_fp_st_operand_reg,
+  vidu_fp_st_operand_rdy,
+  vidu_fp_st_operand_vld,
   vidu_vpu_vid_fp_inst_dst_reg,
   vidu_vpu_vid_fp_inst_dst_vld,
   vidu_vpu_vid_fp_inst_dste_vld,
@@ -61,6 +65,7 @@ module aq_vidu_vid_dp_fp(
   vidu_vpu_vid_fp_inst_srcf2_data,
   vidu_vpu_vid_fp_inst_srcf2_rdy,
   vidu_vpu_vid_fp_inst_srcf2_vld,
+  vidu_vpu_vid_fp_inst_vld,
   vpu_rtu_ex1_fp_dirty,
   vpu_rtu_ex1_vec_dirty,
   vpu_vidu_fp_fwd_data,
@@ -84,6 +89,7 @@ input   [63 :0]  gpr_fp_dp_src1_data;
 input   [63 :0]  gpr_fp_dp_src2_data;            
 input   [179:0]  idu_vidu_ex1_inst_data;         
 input   [179:0]  split_fp_dp_inst_data;          
+input            vidu_vpu_vid_fp_inst_vld;       
 input   [63 :0]  vpu_vidu_fp_fwd_data;           
 input   [4  :0]  vpu_vidu_fp_fwd_reg;            
 input            vpu_vidu_fp_fwd_vld;            
@@ -106,6 +112,10 @@ output           dp_wbt_fp_dstv_vld;
 output  [4  :0]  dp_wbt_fp_srcv0_reg;            
 output  [4  :0]  dp_wbt_fp_srcv1_reg;            
 output  [4  :0]  dp_wbt_fp_srcv2_reg;            
+output  [63 :0]  vidu_fp_st_operand_data;        
+output  [4  :0]  vidu_fp_st_operand_reg;         
+output           vidu_fp_st_operand_rdy;         
+output           vidu_fp_st_operand_vld;         
 output  [5  :0]  vidu_vpu_vid_fp_inst_dst_reg;   
 output           vidu_vpu_vid_fp_inst_dst_vld;   
 output           vidu_vpu_vid_fp_inst_dste_vld;  
@@ -183,7 +193,11 @@ wire    [63 :0]  gpr_fp_dp_src1_data;
 wire    [63 :0]  gpr_fp_dp_src2_data;            
 wire    [179:0]  idu_vidu_ex1_inst_data;         
 wire    [179:0]  split_fp_dp_inst_data;          
-wire    [5  :0]  vidu_vpu_vid_fp_inst_dst_reg;   
+wire    [63 :0]  vidu_fp_st_operand_data;        
+wire    [4  :0]  vidu_fp_st_operand_reg;         
+wire             vidu_fp_st_operand_rdy;         
+wire             vidu_fp_st_operand_vld;
+wire    [5  :0]  vidu_vpu_vid_fp_inst_dst_reg;
 wire             vidu_vpu_vid_fp_inst_dst_vld;   
 wire             vidu_vpu_vid_fp_inst_dste_vld;  
 wire    [4  :0]  vidu_vpu_vid_fp_inst_dstf_reg;  
@@ -196,6 +210,7 @@ wire    [63 :0]  vidu_vpu_vid_fp_inst_srcf1_data;
 wire    [63 :0]  vidu_vpu_vid_fp_inst_srcf2_data; 
 wire             vidu_vpu_vid_fp_inst_srcf2_rdy; 
 wire             vidu_vpu_vid_fp_inst_srcf2_vld; 
+wire             vidu_vpu_vid_fp_inst_vld;       
 wire             vpu_rtu_ex1_fp_dirty;           
 wire             vpu_rtu_ex1_vec_dirty;          
 wire    [63 :0]  vpu_vidu_fp_fwd_data;           
@@ -354,6 +369,30 @@ assign vidu_vpu_vid_fp_inst_srcf1_data[63:0]      = dp_dis_fp_inst_srcf1_data[63
 assign vidu_vpu_vid_fp_inst_srcf2_data[63:0]      = dp_dis_fp_inst_srcf2_data[63:0];
 assign vidu_vpu_vid_fp_inst_srcf2_rdy             = dp_dis_fp_inst_srcf2_rdy;
 assign vidu_vpu_vid_fp_inst_srcf2_vld             = dp_dis_fp_inst_srcf2_vld;
+
+//==========================================================
+//     F2 (2dr): explicit FP-store operand export
+//==========================================================
+// The dispatching FP store's data operand, split out of the srcf2
+// presentation for the scalar FP LSU adapter (F3, aq_fp_lsu_adapter.v):
+//   vld  -- an FP store (EU=VLSU, FUNC=store) pipedowns this cycle:
+//           the ctrl's stall-qualified valid, not the window valid the
+//           VIQ re-latches srcf2 under (vid_f_dp_sel presents the
+//           operand every held cycle, stale FPR data while RAW-held),
+//           so a consumer sees one event per store
+//   data -- the store data operand: FPR port 2 with the vpu forward mux
+//   reg  -- the FPR it reads, keying the LSU-side depd/forward captures
+//           the way lsu_src2_reg keys the RVV mover's
+//   rdy  -- the value is final: no in-flight producer (WBT clean) or the
+//           producer on the FP forward port this cycle.  After F0 the
+//           issue side stalls a store until this holds, so vld implies
+//           rdy; the bit is the contract F3's buffer holds, not a case
+//           it must handle.
+assign vidu_fp_st_operand_vld        = vidu_vpu_vid_fp_inst_vld
+                                       && dp_ctrl_dis_fp_inst_store;
+assign vidu_fp_st_operand_data[63:0] = dp_dis_fp_inst_srcf2_data[63:0];
+assign vidu_fp_st_operand_reg[4:0]   = dp_fp_srcf2_reg[4:0];
+assign vidu_fp_st_operand_rdy        = dp_dis_fp_inst_srcf2_rdy;
 
 // &ModuleEnd; @183
 endmodule

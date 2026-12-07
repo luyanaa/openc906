@@ -5099,3 +5099,108 @@ and `mk_fpseq.py`'s family covers the measured ones.
 
 Next on the F-plan: F2 -- `aq_vidu_vid_dp_fp.v`, export explicit FP-store
 operand valid/data/ready.
+
+## 2dr. F2: the FP store's operand export (vld/data/reg/rdy), dangling until F3
+
+The map's F-plan stages the scalar FP LSU adapter as new RTL (F3,
+`aq_fp_lsu_adapter.v`) consuming the dispatching FP store's data operand
+at the `aq_core` level; before that RTL can exist the operand must cross
+the vidu boundary explicitly.  F2 is that crossing.  `aq_vidu_vid_dp_fp.v`
+gains four outputs, routed through `aq_vidu_top` to `aq_core` and left
+dangling there until F3 lands:
+
+    assign vidu_fp_st_operand_vld        = vidu_vpu_vid_fp_inst_vld
+                                           && dp_ctrl_dis_fp_inst_store;
+    assign vidu_fp_st_operand_data[63:0] = dp_dis_fp_inst_srcf2_data[63:0];
+    assign vidu_fp_st_operand_reg[4:0]   = dp_fp_srcf2_reg[4:0];
+    assign vidu_fp_st_operand_rdy        = dp_dis_fp_inst_srcf2_rdy;
+
+The map asked for valid/data/ready; `reg` rides along because the LSU
+side keys its depd and forward captures on a register number the way
+`lsu_src2_reg` keys the RVV mover's and `dest_reg` keys the STB's --
+F3 and F4 create that contract, so the FPR identity must cross with the
+value.  The names are producer-semantic (`vidu_fp_st_operand_*`, not
+`vidu_vpu_*`): the consumer is not the vpu but the future adapter at
+`aq_core`, and the ports slot alphabetically at every level.  `data` is
+the srcf2 presentation -- FPR port 2 with the vpu forward mux -- `rdy`
+its final-ness bit, and the store decode is `EU_VLSU_SEL &&
+FUNC_STORE_SEL` (`dp_fp:295`), so the export fires only on FSD/FSW-class
+dispatches.
+
+### The probe finding: the window valid is a level, the pipedown valid is the event
+
+The first draft keyed `vld` on `vidu_vpu_vid_fp_inst_dp_vld` -- "the
+same ctrl pipedown valid the VIQ keys operand capture on" -- and the
+transient `+DBGF2` probe build (`vtb_sw1_8ce3c8a2`) refuted that key
+for a capture consumer.  That signal is the ctrl window's *level*
+(`ctrl_fp:193-195`, output `:336`):
+
+    assign ctrl_pipedown_inst_vld    = ctrl_dis_fp_inst_vld && !ctrl_dis_fp_stall;
+    assign ctrl_pipedown_inst_dp_vld = ctrl_dis_fp_inst_dp_vld;
+
+so a held FP store re-presents its operand every cycle: the probe
+printed 4 firings for `flwfsw` and `f0case`, 7 for `twowrites`, 212 for
+`mix`, and the held-cycle prints carried the stale FPR read with
+`rdy=0` -- `twowrites`' held cycles showed the first `fld`'s 1.0 while
+the second was still in flight.  A single-outstanding buffer keyed here
+would latch stale data.  The re-presentation is by design on the vpu
+side: `vid_f_dp_sel` (`aq_vpu_viq_dp.v:607`, capture `:759`) is keyed
+on the window valid precisely so the VIQ keeps re-sampling the operand
+until the real dispatch.
+
+The stall-qualified sibling is the event.  `vidu_vpu_vid_fp_inst_vld`
+(`ctrl_fp:335`) is the window valid ANDed with `!ctrl_dis_fp_stall`,
+where `ctrl_dis_fp_stall = vpu_vidu_vex1_fp_stall ||
+ctrl_dis_fp_dep_stall` (`:224-225`) -- both the VPU back-pressure and
+the FPR dep stall are in its key.  Re-keyed on it, the second probe
+build (`vtb_sw1_3c468c36`) printed exactly one firing per store in all
+nine store-bearing modes (`flwfsw fmvdx fadd f0case twowrites fmadd
+fmadd2 fsw32 mix`), every firing `rdy=1`, the data byte-identical to
+the first probe's dispatch-cycle print (mechanical cross-check, 9/9
+SAME), zero firings in the five store-free modes, and every mode's data
+reconciling with its own run's signature (`mix`: `1515151515151515`
+against sig `1515 1515 1515 1515`; `flwfsw`: `ffffffff40600000`
+against `ffff ffff 0000 4060`).
+
+`vld` implying `rdy` is structural: the dep-stall term holds a store
+until its operand is final (after F0), and `vld` requires the stall
+clear, so a firing is always a final operand -- the probe confirms it
+on every firing.  `rdy` stays in the export as the contract bit F3's
+buffer holds: the interface's statement of the invariant, not a case
+the consumer handles.  One nuance the probe surfaced for F3/F4:
+`fsw32` prints `data=ffffffff40600000` -- the full 64-bit FPR content
+including the NaN-box upper bits -- while only the low word reaches
+memory.  The export carries the register content; the store's size
+comes from the transaction (FUNC), never from `data`.
+
+### Both images stay the pinned bytes
+
+The chain dangles at `aq_core` this step and Verilator's DCE strips it
+in both switch states -- measured, not assumed.  The commit build is
+`BUILD_OK sw1 f35d621c`, `cmp`-identical to the 2dq ON image (full md5
+`f35d621ca810e4515bcef5b2f37ae023`); the bytes being identical, 2dq's
+ON gate table transfers (FP/mix 14/14, ab-18 18/18 vs the pinned ON
+record, kinds 11/11, pcqdly 43/43, unit 71/71, smoke R2/R3).  Fresh
+reruns on the rebuilt artifact this step: FP/mix 14/14
+(`F1FP_DONE 2dr_f2_on`), smoke rc=0 with `RVV_R2_PASS`/`RVV_R3_PASS`.
+OFF did not move: `sw.py off` rebuilds `BUILD_OK sw0 999073e9`, full
+md5 `999073e9b434231c93a0cec068ee3ee5`, `cmp`-verified byte-identical
+to the pinned OFF binary -- the fifth build in a row of the same bytes
+(2dn's, 2do's, 2dp's, 2dq's, this one); fresh kinds 11/11
+(`KINDS_DONE 2dr_off`) and ab-18 18/18 label-stripped-norm identical to
+the pinned OFF record; `sw.py on` restored, the ON rebuild
+`cmp`-identical again.  The two probe builds (`vtb_sw1_8ce3c8a2`,
+`vtb_sw1_3c468c36`, both `+DBGF2`) were transient per the repo's
+`$test$plusargs` DBG convention (2dq's `+DBGF1`); the probe block was
+removed before the commit build.
+
+No new generator and no case moved: the map's F-plan regression list
+keeps its coverage -- the nine store-bearing modes are exactly the
+committed `mk_fpseq.py` family's stores, the fresh FP gate reruns every
+row green on the F2 tree, and the FP store page fault and
+flush-during-`FLD` rows stay documented residuals.
+
+Next on the F-plan: F3 -- new `aq_fp_lsu_adapter.v`, the
+single-outstanding FP store data buffer consuming these four signals:
+`vld` as the one-cycle capture event, `data`/`reg` into the buffer,
+`rdy` as the held contract.

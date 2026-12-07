@@ -1167,6 +1167,14 @@ wire             rtu_yy_xx_flush_fe;
 wire    [39 :0]  sysio_cp0_apb_base;              
 wire             vidu_cp0_vid_fof_vld;            
 wire    [7  :0]  vidu_dtu_debug_info;             
+// F2 (2dr): the dispatching FP store's operand presentation (vld/data/
+// reg/rdy), exported by the vidu for F3's scalar FP LSU adapter
+// (aq_fp_lsu_adapter.v).  Unconsumed until F3 lands; measured live by
+// the transient +DBGF2 probe build (r2b_beat_delivery.md, step 2dr).
+wire    [63 :0]  vidu_fp_st_operand_data;         
+wire    [4  :0]  vidu_fp_st_operand_reg;          
+wire             vidu_fp_st_operand_rdy;          
+wire             vidu_fp_st_operand_vld;          
 wire             vidu_idu_fp_full;                
 wire             vidu_idu_vec_full;               
 wire             vidu_rtu_no_op;                  
@@ -1574,6 +1582,10 @@ aq_vidu_top  x_aq_vidu_top (
   .rtu_yy_xx_async_flush            (rtu_yy_xx_async_flush           ),
   .vidu_cp0_vid_fof_vld             (vidu_cp0_vid_fof_vld            ),
   .vidu_dtu_debug_info              (vidu_dtu_debug_info             ),
+  .vidu_fp_st_operand_data          (vidu_fp_st_operand_data         ),
+  .vidu_fp_st_operand_reg           (vidu_fp_st_operand_reg          ),
+  .vidu_fp_st_operand_rdy           (vidu_fp_st_operand_rdy          ),
+  .vidu_fp_st_operand_vld           (vidu_fp_st_operand_vld          ),
   .vidu_idu_fp_full                 (vidu_idu_fp_full                ),
   .vidu_idu_vec_full                (vidu_idu_vec_full               ),
   .vidu_rtu_no_op                   (vidu_rtu_no_op                  ),

@@ -939,7 +939,7 @@ and the legacy 0.7.1 VPU/VLSU is not restored.  Staged plan, as agreed:
 | --- | --- | --- |
 | F0 | `aq_vidu_vid_ctrl_fp.v` | disable the FSD delayed-source RAW exemption -- **done, verified above** |
 | F1 | `aq_core.v` | restore scalar FP forwarding/stall ownership at the LSU interface -- **done, 2dq, verified in r2b_beat_delivery.md** |
-| F2 | `aq_vidu_vid_dp_fp.v` | export explicit FP-store operand valid/data/ready |
+| F2 | `aq_vidu_vid_dp_fp.v` | export explicit FP-store operand valid/data/ready -- **done, 2dr, verified in r2b_beat_delivery.md** |
 | F3 | new `aq_fp_lsu_adapter.v` | single-outstanding FP store data buffer |
 | F4 | `aq_lsu_dc.v` | accept store data by transaction owner |
 | F5 | FP writeback arbiter | migrate the FLD/FLW response, keep the WBT contract |
@@ -1358,3 +1358,49 @@ regression list needed no new generator: the ten harnessable shapes were
 already the committed `mk_fpseq.py` family; the FP store page fault and the
 flush-during-`FLD` rows stay documented residuals.  Next on the F-plan: F2
 -- `aq_vidu_vid_dp_fp.v`, export explicit FP-store operand valid/data/ready.
+
+### Status after Step 2dr
+
+F2 is done: `aq_vidu_vid_dp_fp.v` exports the dispatching FP store's
+operand presentation -- `vidu_fp_st_operand_{vld,data,reg,rdy}` --
+routed through `aq_vidu_top` to `aq_core`, dangling there until F3
+(`aq_fp_lsu_adapter.v`) consumes it.  `data` is the srcf2 presentation
+(FPR port 2 with the vpu forward mux), `reg` the FPR it reads -- added
+beyond the map's valid/data/ready because the LSU side keys its depd
+and forward captures on a register number, the way `lsu_src2_reg` keys
+the RVV mover's -- and `rdy` the final-ness bit; the store decode is
+`EU_VLSU_SEL && FUNC_STORE_SEL` (dp_fp:295), so only FSD/FSW-class
+dispatches fire the export.  The `vld` key is the step's finding: the
+first draft keyed it on `vidu_vpu_vid_fp_inst_dp_vld` and the transient
+`+DBGF2` probe showed that signal is the ctrl window's *level* -- a
+held store re-presents its operand every cycle (212 firings for `mix`),
+stale FPR data with `rdy=0` on the RAW-held cycles, which a
+single-outstanding buffer must never sample.  The stall-qualified
+sibling `vidu_vpu_vid_fp_inst_vld` (ctrl_fp:193-195, :335; the stall is
+VPU back-pressure or dep stall, :224-225) is the one-cycle pipedown
+event: the second probe build printed exactly one firing per store in
+all nine store-bearing modes, every firing `rdy=1` (structural -- the
+dep stall holds a store until its operand is final, and `vld` requires
+the stall clear), the data byte-identical to the first probe's
+dispatch-cycle print and reconciling with each run's signature; zero
+firings in the five store-free modes.  `fsw32` shows the nuance F3/F4
+must honor: `data` carries the full FPR content including the NaN-box
+upper bits (`ffffffff40600000` for the word store of 3.5f); the store's
+size comes from the transaction's FUNC, not the export.  Neither image
+moved -- the dangling chain DCEs away in both switch states: the commit
+build is `BUILD_OK sw1 f35d621c`, `cmp`-identical to the 2dq ON image
+(full md5 f35d621ca810e4515bcef5b2f37ae023), whose gate table therefore
+transfers (FP/mix 14/14, ab-18 18/18, kinds 11/11, pcqdly 43/43, unit
+71/71, smoke R2/R3); fresh this step: FP/mix 14/14 (`F1FP_DONE
+2dr_f2_on`), smoke rc=0 with RVV_R2_PASS/RVV_R3_PASS.  OFF: `sw.py off`
+rebuilds the byte-identical `999073e9` (full md5
+999073e9b434231c93a0cec068ee3ee5, `cmp`-verified, the fifth build in a
+row of the same bytes), fresh kinds 11/11 (`KINDS_DONE 2dr_off`) and
+ab-18 18/18 label-stripped-norm identical to the pinned OFF record,
+`sw.py on` restored, the ON rebuild `cmp`-identical again.  The
+regression list is unchanged: no new generator, no case moved, every
+row green; the FP store page fault and flush-during-`FLD` residuals
+stay documented.  Next on the F-plan: F3 -- new `aq_fp_lsu_adapter.v`,
+the single-outstanding FP store data buffer consuming the four signals
+(`vld` the capture event, `data`/`reg` the payload and key, `rdy` the
+held contract).
