@@ -107,6 +107,16 @@ module aq_rvv_lsu_seq(
     output reg        busy,
     output reg        done,
     output reg        trap,
+    // 2dn: the handover window -- strobe->fire (fire is the access's own
+    // counter tick, so pend spans it however long the AG took to free) plus
+    // the first walk cycle.  aq_core qualifies it with rvv_mem_via_lsu and
+    // passes it to the bju as rvv_lsu_ex1_arrival: inside the window the
+    // release cycle folds the pc counter AND selects the first post-handover
+    // consumer, so the bju forces the vec op's 4-byte inc and serves that
+    // consumer the post-fold pc.  (An IDU-dispatch stall through this window
+    // was tried as B1 and falsified: the four d0-v2 failures were
+    // byte-identical with it, so EX1 is NOT dispatch-held here.)
+    output            handover,
     output     [7:0]  vl_upval
 );
     // ---- the captured access --------------------------------------------
@@ -116,7 +126,11 @@ module aq_rvv_lsu_seq(
     reg [1:0]  pend_sew;
     reg [7:0]  pend_vl;
     reg [6:0]  pend_vstart;
+    reg        busy_q;         // 2dn: one cycle behind busy, for the walk edge
     assign req_pend = pend_vld;
+    // 2dn: fire retires the access (pend clears exactly there), so pend_vld is
+    // high on the tick itself, and busy && !busy_q is the first walk cycle.
+    assign handover = pend_vld || (busy && !busy_q);
     localparam [2:0] S_IDLE = 3'd0, S_REQ = 3'd1, S_ELEM = 3'd2,
                      S_HOLD = 3'd3, S_NEXT = 3'd4, S_WAITENG = 3'd5;
 
@@ -256,6 +270,7 @@ module aq_rvv_lsu_seq(
         if (!cpurst_b) begin
             state <= S_IDLE; seq_ack <= 1'b0;
             busy <= 1'b0; done <= 1'b0; trap <= 1'b0;
+            busy_q <= 1'b0;
             pend_vld <= 1'b0; pend_vd <= 5'd0; pend_store <= 1'b0;
             pend_sew <= 2'd0; pend_vl <= 8'd0; pend_vstart <= 7'd0;
             ele <= 8'd0; vl_r <= 8'd0;
@@ -294,6 +309,7 @@ module aq_rvv_lsu_seq(
                     pend_vstart  <= vstart;
                 end
                 lsu_data_vld_q <= lsu_data_vld;
+            busy_q <= busy;
                 // this beat's access exists from the cycle the stage is ours
                 if (stage_mine)
                     beat_created <= 1'b1;

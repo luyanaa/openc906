@@ -1729,6 +1729,7 @@ aq_iu_top  x_aq_iu_top (
   .rtu_iu_ex2_cur_pc            (rtu_iu_ex2_cur_pc           ),
   .rtu_iu_ex2_next_pc           (rtu_iu_ex2_next_pc          ),
   .rtu_iu_mul_wb_grant          (rtu_iu_mul_wb_grant         ),
+  .rvv_lsu_ex1_arrival          (rvv_mem_via_lsu && rvv_lsu_seq_handover),
   .mdu_req_valid               (scalar_mdu_valid           ),
   .mdu_req_ready               (scalar_mdu_ready           ),
   .mdu_req_op                  (scalar_mdu_op              ),
@@ -2285,6 +2286,7 @@ aq_cp0_top  x_aq_cp0_top (
   .rtu_yy_xx_expt_vec           (rtu_yy_xx_expt_vec          ),
   .rtu_yy_xx_expt_vld           (rtu_yy_xx_expt_vld          ),
   .rtu_yy_xx_flush              (rtu_yy_xx_flush             ),
+  .rvv_cp0_unit_wait            (rvv_cp0_unit_wait           ),
   .sysio_cp0_apb_base           (sysio_cp0_apb_base          ),
   .vidu_cp0_vid_fof_vld         (vidu_cp0_vid_fof_vld        )
 );
@@ -2565,6 +2567,7 @@ wire [6:0]           rvv_lsu_seq_vstart;
 wire                 rvv_lsu_seq_ack;
 wire                 rvv_lsu_seq_busy;
 wire                 rvv_lsu_seq_pend;
+wire                 rvv_lsu_seq_handover;   // 2dn: the seq's handover window
 wire                 rvv_vs_idle;
 wire                 rvv_lsu_seq_done;
 wire                 rvv_lsu_seq_trap;
@@ -2574,6 +2577,7 @@ wire [63:0]          rvv_unit_mcause;
 wire [63:0]          rvv_unit_mepc;
 wire [63:0]          rvv_unit_mtval;
 wire                 rvv_unit_busy;
+wire                 rvv_cp0_unit_wait;   // 2dn: iui's wait for a VPU straggler
 wire [255:0]         rvv_unit_ext_rd_data;
 
 wire scalar_mdu_valid, scalar_mdu_ready;
@@ -2832,6 +2836,15 @@ assign rvv_ext_wr_data = rvv_mem_via_lsu
 assign rvv_mem_busy    = rvv_mem_via_lsu ? rvv_lsu_seq_busy : rvv_memu_busy;
 assign rvv_mem_done    = rvv_mem_via_lsu ? rvv_lsu_seq_done : rvv_memu_done;
 
+// 2dn: the unit op (vadd-class) outlives the vec-mem handover that released
+// the scalar stream; the CP0's EX1 packet -- trap tick, csrw flush, any csr
+// op -- is younger, so its completion waits for the straggler to fold first.
+// The pcgen counter is then caught up when the packet completes and the
+// packet's own raw stamp is correct (epc d0v2: the tick one cycle after the
+// vadd's fold stamped 0xc4 from the counter, no window override needed).
+assign rvv_cp0_unit_wait = rvv_mem_via_lsu
+                        && (rvv_unit_busy || rvv_unit_inst_done);
+
 // The v0 mask shadow follows every architectural write of v0.  The engine's
 // own writeback reaches it inside aq_rvv_math_engine; the memory side reaches
 // it only through ext_v0_* here.  Under the switch the sequencer's load RMW
@@ -2972,6 +2985,7 @@ aq_rvv_lsu_seq x_aq_rvv_lsu_seq (
     .busy                 (rvv_lsu_seq_busy    ),
     .done                 (rvv_lsu_seq_done    ),
     .trap                 (rvv_lsu_seq_trap    ),
+    .handover             (rvv_lsu_seq_handover),
     .vl_upval             (rvv_lsu_seq_vl_upval)
 );
 

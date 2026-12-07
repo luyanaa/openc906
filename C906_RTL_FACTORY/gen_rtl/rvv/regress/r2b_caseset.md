@@ -153,3 +153,112 @@ bit-identical to it because `mepc+4 == mepc|(mepc+4)` at every other trap PC
 in the set. The as-measured 2di values stay in `r2b_beat_delivery.md` (its
 table is marked superseded for these rows); the postmortem is the 2dk section
 there. Trap runs end in `$fatal` by design, same as the 18 cases.
+
+
+## The pcqdly family (pinned 2dn, 2026-12-07)
+
+Item 2's directed matrix, and a standing acceptance for ON-path changes from
+2dn on. The generator is committed (`programs/mk_pcqdly.py`); golden comes from
+the generator itself: its `EXPECT` line lists the words the sig must show, and
+every unmentioned word must read zero. `data.pat` is the same 147456 B
+zero-filled boilerplate as the 18 cases; the run shape is the same (`cd
+<case-dir> && ./vtb_<sw>_<md5-8> +RVV_R2B_SMOKE`), and runs end in `$fatal` by
+design (rc=134, "Aborted" on stderr).
+
+```
+python3 programs/mk_pcqdly.py <out> <flavor> <d> <v>
+# flavors: br rvc auipc jal jalr epc
+#   d: delay instructions before the consumer (0/1/2/4/8)
+#   v: 0 = no vector ops, 1 = a fenced vle8.v/vadd.vi/vse8.v trio,
+#      2 = the same trio unfenced (the "2cb drift" shape)
+```
+
+Golden-word semantics: `br`/`rvc` land a `0000000f` bitmask at 0x3004 with the
+`5a5a` preamble check at 0x3000; `epc` writes mepc = the illegal's own pc
+(0x3004) and the handler's `7ac0` landing (0x300c); `jal`/`jalr` link at
+0x3008 = pc+4; `auipc` puts its result at 0x3004.
+
+The 43 combos, and the checker (sig line -> 4 little-endian words vs EXPECT,
+unmentioned words zero):
+
+```
+combo() { # flavor d v -- regen, run, check
+  python3 programs/mk_pcqdly.py <dir>/inst.pat $1 $2 $3 > <gen-out> 2>&1
+  (cd <dir> && timeout 300 ./vtb_<sw>_<md5-8> +RVV_R2B_SMOKE > <log> 2>&1)
+  python3 <checker> "$1" "$2" "$3" <gen-out> <log>
+}
+for d in 0 1 2 4 8; do combo br  $d 0; combo br  $d 2; done
+combo br 0 1
+combo br 2 1
+for d in 0 1 2 4 8; do combo rvc $d 0; done
+combo rvc 0 2
+combo rvc 2 2
+for d in 0 2 8; do for f in auipc jal jalr epc; do combo $f $d 0; combo $f $d 2; done; done
+```
+
+Checker core (reconstructs from the two files; `sig` is the `R2B sig 3000:`
+line's 8 halfwords, `g` the generator output):
+
+```
+words: every "0x(300[048c])=0x<hex>" after "EXPECT" in g -> int & 0xffffffff
+got:   hws = [int(x,16) for x in sig.split()]; if len(hws)==8:
+         got[0x3000+4*i] = (hws[2*i+1]<<16)|hws[2*i] for i in 0..3
+FAIL iff any addr in union(words, got) differs; print flavor/d/v PASS|FAIL sig
+```
+
+The 2dn ON baseline (`vtb_sw1_ca994ac2`, measured 2026-12-07) -- 42/43:
+
+```
+br     d=0  v=0  PASS 5a5a 0000 000f 0000 0000 0000 0000 0000
+br     d=0  v=2  PASS 5a5a 0000 000f 0000 0000 0000 0000 0000
+br     d=1  v=0  PASS 5a5a 0000 000f 0000 0000 0000 0000 0000
+br     d=1  v=2  FAIL 0000 0000 0000 0000 0000 0000 0000 0000  0x3000 exp=00005a5a got=00000000; 0x3004 exp=0000000f got=00000000
+br     d=2  v=0  PASS 5a5a 0000 000f 0000 0000 0000 0000 0000
+br     d=2  v=2  PASS 5a5a 0000 000f 0000 0000 0000 0000 0000
+br     d=4  v=0  PASS 5a5a 0000 000f 0000 0000 0000 0000 0000
+br     d=4  v=2  PASS 5a5a 0000 000f 0000 0000 0000 0000 0000
+br     d=8  v=0  PASS 5a5a 0000 000f 0000 0000 0000 0000 0000
+br     d=8  v=2  PASS 5a5a 0000 000f 0000 0000 0000 0000 0000
+br     d=0  v=1  PASS 5a5a 0000 000f 0000 0000 0000 0000 0000
+br     d=2  v=1  PASS 5a5a 0000 000f 0000 0000 0000 0000 0000
+rvc    d=0  v=0  PASS 5a5a 0000 000f 0000 0000 0000 0000 0000
+rvc    d=1  v=0  PASS 5a5a 0000 000f 0000 0000 0000 0000 0000
+rvc    d=2  v=0  PASS 5a5a 0000 000f 0000 0000 0000 0000 0000
+rvc    d=4  v=0  PASS 5a5a 0000 000f 0000 0000 0000 0000 0000
+rvc    d=8  v=0  PASS 5a5a 0000 000f 0000 0000 0000 0000 0000
+rvc    d=0  v=2  PASS 5a5a 0000 000f 0000 0000 0000 0000 0000
+rvc    d=2  v=2  PASS 5a5a 0000 000f 0000 0000 0000 0000 0000
+auipc  d=0  v=0  PASS 5a5a 0000 00a0 0000 0000 0000 0000 0000
+auipc  d=0  v=2  PASS 5a5a 0000 00ac 0000 0000 0000 0000 0000
+jal    d=0  v=0  PASS 5a5a 0000 000f 0000 00a4 0000 0000 0000
+jal    d=0  v=2  PASS 5a5a 0000 000f 0000 00b0 0000 0000 0000
+jalr   d=0  v=0  PASS 5a5a 0000 000f 0000 00ac 0000 0000 0000
+jalr   d=0  v=2  PASS 5a5a 0000 000f 0000 00b8 0000 0000 0000
+epc    d=0  v=0  PASS 0002 0000 00b8 0000 0000 0000 7ac0 0000
+epc    d=0  v=2  PASS 0002 0000 00c4 0000 0000 0000 7ac0 0000
+auipc  d=2  v=0  PASS 5a5a 0000 00a8 0000 0000 0000 0000 0000
+auipc  d=2  v=2  PASS 5a5a 0000 00b4 0000 0000 0000 0000 0000
+jal    d=2  v=0  PASS 5a5a 0000 000f 0000 00ac 0000 0000 0000
+jal    d=2  v=2  PASS 5a5a 0000 000f 0000 00b8 0000 0000 0000
+jalr   d=2  v=0  PASS 5a5a 0000 000f 0000 00b4 0000 0000 0000
+jalr   d=2  v=2  PASS 5a5a 0000 000f 0000 00c0 0000 0000 0000
+epc    d=2  v=0  PASS 0002 0000 00c0 0000 0000 0000 7ac0 0000
+epc    d=2  v=2  PASS 0002 0000 00cc 0000 0000 0000 7ac0 0000
+auipc  d=8  v=0  PASS 5a5a 0000 00c0 0000 0000 0000 0000 0000
+auipc  d=8  v=2  PASS 5a5a 0000 00cc 0000 0000 0000 0000 0000
+jal    d=8  v=0  PASS 5a5a 0000 000f 0000 00c4 0000 0000 0000
+jal    d=8  v=2  PASS 5a5a 0000 000f 0000 00d0 0000 0000 0000
+jalr   d=8  v=0  PASS 5a5a 0000 000f 0000 00cc 0000 0000 0000
+jalr   d=8  v=2  PASS 5a5a 0000 000f 0000 00d8 0000 0000 0000
+epc    d=8  v=0  PASS 0002 0000 00d8 0000 0000 0000 7ac0 0000
+epc    d=8  v=2  PASS 0002 0000 00e4 0000 0000 0000 7ac0 0000
+```
+
+Known-fail row: `br d=1 v=2` -- pre-existing Bug C (postmortem:
+`r2b_beat_delivery.md` 2dn; fix queued as 2do): the bne's AG base reads a
+counter that owes the delay tick's fold and fetch parks at tgt-4; all-zero
+sig, watchdog, `dest=01` fill on ON builds. The same family at OFF (br x v=2,
+d=0/1/2, both OFF builds) fails in a different, also pre-existing mode (a
+trap-to-mtvec=0 loop before any branch verdict): the family is ON-path
+development coverage, not an OFF gate -- the OFF acceptance is the pinned
+18-case/kinds/smoke set above.

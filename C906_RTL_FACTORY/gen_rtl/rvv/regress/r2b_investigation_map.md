@@ -1231,3 +1231,68 @@ measured the old harness.  What remains of the re-cut P1: item 2, precise except
 with the `bju_pcgen_pc_q` directed test first (the anchor is the 2dk-corrected `fstap`), then
 item 3, the default-ON flip (the unaligned RF/memory beats for real-memory R2/R3 variants are
 its own sub-item); P2 is the FP list F1-F7.
+
+
+### Status after Step 2dn
+
+Item 2 is landed (postmortem: `r2b_beat_delivery.md` 2dn; recipes, checker and
+the 43-row table: `r2b_caseset.md`, pcqdly section).  The directed test came
+first: `programs/mk_pcqdly.py` puts every pc consumer (`br`/`rvc`/`auipc`/
+`jal`/`jalr`/`epc`) at delays 0/1/2/4/8 after a vec-mem access in three vec
+shapes (none / a fenced trio / the unfenced "2cb drift" trio), 43 combos,
+golden = the generator's EXPECT words.  It found two ON-path bugs in the
+vec-mem handover window, both fixed with switch-qualified terms:
+
+* The window's pc readers all sampled the pre-fold counter at the handover
+  release (the vec op's tick and the first post-handover consumer's selection
+  commit at the same edge): the AG base, the jal/jalr link, the fold length
+  (the RTU casez's LSU arm reads the WAITING inst's length -- a 16-bit waiting
+  illegal folded the counter +2) and the RTU's `cur_pc` (mepc's source).  The
+  sequencer exports the window (`handover = pend_vld || (busy && !busy_q)`,
+  `aq_rvv_lsu_seq.v`); the core switch-qualifies it into `rvv_lsu_ex1_arrival`;
+  inside it the bju forces the vec op's 4-byte inc, serves the AG the
+  post-fold pc, links from the post-fold pc plus the consumer's own length,
+  and presents the fold target as `cur_pc` on the boundary completion.  An IDU
+  dispatch stall through the window was falsified first (B1: the d0-v2
+  failures were byte-identical with it, so EX1 is not dispatch-held there).
+* The cp0 packet vs the VPU straggler: a vadd-class op outlives the handover,
+  and the cp0 packet behind it stamped from a counter the straggler had not
+  caught up -- epc d0v2's handler stamps all read +4 and the csrw flush
+  skipped the mret.  `rvv_cp0_unit_wait` (switch-qualified, `aq_core.v`) now
+  stalls the cp0-selected packet (`aq_cp0_iui.v:773`) until the straggler
+  folds, and the cp0 expt valid is gated during the wait (:887) so the
+  exception stays on the packet's own token.  The sel qualification is
+  load-bearing: unqualified, the stall parked the whole scalar stream behind
+  the unit busy and regressed the ab-18 set (`vtb_sw1_b5a4858a`, retracted
+  candidate).
+
+Measured: ON `vtb_sw1_ca994ac2` -- matrix 42/43, ab 18/18 identical to the
+pinned table, the eleven kinds bit-identical to 2dk, unit 71/71, R2/R3 smoke
+green; OFF `vtb_sw0_999073e9` -- ab 18/18 identical to the 28108820 OFF
+record, the eleven kinds bit-identical to 2dk and to 28108820, the documented
+r2/r2t/bdly_v OFF readings, smoke green (6/6 across ca994ac2/999073e9/
+28108820).  No pinned signature moved in either switch state.  The switch
+stays OFF.
+
+Bug C, found by the matrix and NOT 2dn's, is queued as 2do: br d=1 v=2 hangs
+identically on the pre-2dn ON goldens (bbe7297f, 53fbc033) -- at the bne's
+resolve the 2dj same-cycle arm of `bju_ag_cur_pc` reads a counter that still
+owes the delay tick's fold (the unfenced vse8's late completion serialized it
+onto the resolve cycle), so the AG bases the target on the tick's pc and fetch
+parks at tgt-4 (DBG88: `tar=00bc agt=00bc inc=00b0 pcg=00ac`, byte-identical
+on 53fbc033 and ca994ac2).  The fix needs a discriminator -- the counter's
+pending fold at the resolve being the branch's own tick vs an earlier one --
+or a dispatch-time pc capture into the bju entry; a blanket inc swap would
+regress the normal same-cycle read.  Companion finding, same family at OFF:
+fails at every measured d (0/1/2, both OFF builds) in a different, also
+pre-existing mode -- a trap-to-mtvec=0 loop before any branch verdict; the
+stock path cannot run the unfenced vse8-then-branch shape at all, and the ON
+path (passes d=0/2/4/8, misses only d=1) is strictly better on it.
+
+What remains, in order: 2do -- fix Bug C, target matrix 43/43; then item 3,
+the default-ON flip (the unaligned RF/memory beats for real-memory R2/R3
+variants are its own sub-item); P2 is the FP list F1-F7.  Superseded by this
+section: the 2dm block's remaining-worklist line ("item 2, precise
+exception/restart with the `bju_pcgen_pc_q` directed test first") -- the
+directed test landed as the pcqdly family, and item 2's fixes are 2dn's two
+bugs.

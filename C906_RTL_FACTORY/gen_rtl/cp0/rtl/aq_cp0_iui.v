@@ -123,6 +123,7 @@ module aq_cp0_iui(
   regs_iui_tvm,
   regs_iui_tw,
   rtu_yy_xx_dbgon,
+  rvv_cp0_unit_wait,
   special_iui_stall,
   special_iui_vsetvl_wdata,
   vidu_cp0_vid_fof_vld
@@ -165,6 +166,7 @@ input           regs_iui_tsr;
 input           regs_iui_tvm;                 
 input           regs_iui_tw;                  
 input           rtu_yy_xx_dbgon;              
+input           rvv_cp0_unit_wait;            
 input           special_iui_stall;            
 input   [63:0]  special_iui_vsetvl_wdata;     
 input           vidu_cp0_vid_fof_vld;         
@@ -428,6 +430,7 @@ wire            regs_iui_tsr;
 wire            regs_iui_tvm;                 
 wire            regs_iui_tw;                  
 wire            rtu_yy_xx_dbgon;              
+wire            rvv_cp0_unit_wait;            
 wire            special_iui_stall;            
 wire    [63:0]  special_iui_vsetvl_wdata;     
 wire            vidu_cp0_vid_fof_vld;         
@@ -751,9 +754,23 @@ assign iui_csr_stall = regs_iui_smcir_stall
                     || regs_iui_mcor_stall
                     || regs_iui_mcins_stall;
 
+// 2dn: a vector unit (ALU-class) op issued to the VPU completes long after the
+// vec-mem handover released the scalar stream -- epc d0v2 measured the vadd's
+// VEC-arm fold 8 cycles after the trap tick, landing on the post-redirect
+// counter and shifting every handler stamp +4 (the csrw flush then targeted
+// 0x100 instead of 0xfc, skipping mret).  A cp0 packet here is necessarily
+// younger than that op, so its completion waits: with the straggler folded
+// first the pcgen counter is caught up and the packet's own raw stamp is
+// correct without the window override.  The wait term carries the packet
+// select because cp0_idu_issue_stall holds the IDU's shared EX1 dispatch
+// point -- unqualified, it parked the whole scalar stream behind the unit
+// busy and undid the handover (measured: br d0v2's link read 000f->000c,
+// epc d8v2's marker corrupted).  The core qualifies the wait with the
+// switch, so the native path never sees this stall.
 assign iui_inst_issue_stall = special_iui_stall
                            || iui_vsetvl_stall
-                           || iui_csr_stall;
+                           || iui_csr_stall
+                           || rvv_cp0_unit_wait && idu_cp0_ex1_sel;
 //assign iui_inst_dis_stall   = iui_inst_vsetvl_raw;
 assign iui_inst_dis_stall   = 1'b0;
 
@@ -860,7 +877,14 @@ assign cp0_rtu_ex1_inst_sret       = iui_inst_sret;
 assign cp0_rtu_ex1_vs_dirty        = iui_inst_vsetvl;
 assign cp0_rtu_ex1_vs_dirty_dp     = iui_inst_vsetvl_raw;
 
-assign cp0_rtu_ex1_expt_vld                      = iui_expt_vld && idu_cp0_ex1_dp_sel;
+// 2dn: the expt mux ORs this output in unqualified (aq_rtu_expt_mux.v:63)
+// and the cp0 dp arm is a level held through the EX1 residency, so every EX2
+// refresh during the unit wait would carry the exception -- the straggler's
+// completion retires one cycle after its arm and would trap with the
+// pre-wait stamp.  Gating the valid to the released packet leaves the
+// exception on the tick's own token.
+assign cp0_rtu_ex1_expt_vld                      = iui_expt_vld && idu_cp0_ex1_dp_sel
+                                              && !rvv_cp0_unit_wait;
 assign cp0_rtu_ex1_expt_vec[4:0]                 = {1'b0, iui_expt_vec[3:0]};
 assign cp0_rtu_ex1_expt_tval[`PA_WIDTH-1:0]      = iui_expt_tval[`PA_WIDTH-1:0];
 

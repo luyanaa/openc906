@@ -1360,6 +1360,124 @@ always @(posedge clk) begin
 end
 
 
+// The vec-mem handover window and the EX1 completion fabric, per cycle,
+// across the vector access's release.  +RVV_DBG92.  Fields: pc (the bju
+// counter), win/arr (the bju's arrival window and its core-fed input),
+// pend/busy/bq/hov/st (the seq's handover terms and state), ent (a resident
+// bju entry), cmp/dp/len/spl (the rtu->iu fold bus), src (the rtu casez arm
+// dp_cmplt_source[6:0]), ilen (the live IDU packet len at the bju),
+// lcmp/lfor (the LSU's cmplt and for_pcgen), vcmp (the post-arb vec pulse),
+// acmp/mcmp/dcmp/bcmp (the IU's own pulses), agc/agl/agbv (the AG pipe's
+// cmplt_dp/inst_len and its request buffer).
+reg        dbg92_armed;
+reg [15:0] dbg92_n;
+initial begin
+  dbg92_armed = 1'b0;
+  dbg92_n     = 16'd0;
+end
+always @(posedge clk) begin
+  if (`VCORE.rtu_hpcp_retire_pc[15:0] >= 16'h0090)
+    dbg92_armed <= 1'b1;
+  if ($test$plusargs("RVV_DBG92") && dbg92_armed && dbg92_n != 16'd800) begin
+    dbg92_n = dbg92_n + 16'd1;
+    $display("%0t P92 n=%0d pc=%h win=%b arr=%b pend=%b busy=%b bq=%b hov=%b st=%h ent=%b cmp=%b dp=%b len=%b spl=%b src=%b ilen=%b lcmp=%b lfor=%b vcmp=%b acmp=%b mcmp=%b dcmp=%b bcmp=%b agc=%b agl=%b agbv=%b",
+      $time, dbg92_n,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_pcgen_pc[15:0],
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.rvv_lsu_arrival_win,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.rvv_lsu_ex1_arrival,
+      `VCORE.rvv_lsu_seq_pend,
+      `VCORE.rvv_lsu_seq_busy,
+      `VCORE.x_aq_rvv_lsu_seq.busy_q,
+      `VCORE.rvv_lsu_seq_handover,
+      `VCORE.x_aq_rvv_lsu_seq.state[2:0],
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_entry_vld,
+      `VCORE.rtu_iu_ex1_cmplt,
+      `VCORE.rtu_iu_ex1_cmplt_dp,
+      `VCORE.rtu_iu_ex1_inst_len,
+      `VCORE.rtu_iu_ex1_inst_split,
+      `VCORE.x_aq_rtu_top.x_aq_rtu_dp.dp_cmplt_source[6:0],
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.idu_iu_ex1_inst_len,
+      `VCORE.lsu_rtu_ex1_cmplt,
+      `VCORE.lsu_rtu_ex1_cmplt_for_pcgen,
+      `VCORE.vpu_rtu_ex1_cmplt,
+      `VCORE.iu_rtu_ex1_alu_cmplt,
+      `VCORE.iu_rtu_ex1_mul_cmplt,
+      `VCORE.iu_rtu_ex1_div_cmplt,
+      `VCORE.iu_rtu_ex1_bju_cmplt,
+      `VCORE.x_aq_lsu_top.x_aq_lsu_ag.ag_pipe_cmplt_dp,
+      `VCORE.x_aq_lsu_top.x_aq_lsu_ag.ag_pipe_inst_len,
+      `VCORE.x_aq_lsu_top.x_aq_lsu_ag.ag_req_buffer_vld);
+  end
+end
+
+
+// The trap-ack fabric: mepc's CSR value, its write pulse, its source
+// (dp_ex2_cur_pc, the retire pipedown of the bju counter), the retire trap
+// request, and the IFU changeflow (redirect) bus.  +RVV_DBG93.
+reg        dbg93_armed;
+reg [15:0] dbg93_n;
+initial begin
+  dbg93_armed = 1'b0;
+  dbg93_n     = 16'd0;
+end
+always @(posedge clk) begin
+  if (`VCORE.rtu_hpcp_retire_pc[15:0] >= 16'h0090)
+    dbg93_armed <= 1'b1;
+  if ($test$plusargs("RVV_DBG93") && dbg93_armed && dbg93_n != 16'd800) begin
+    dbg93_n = dbg93_n + 16'd1;
+    $display("%0t P93 n=%0d pc=%h mepc=%h expt=%b e2pc=%h trapv=%b chg=%b chgpc=%h",
+      $time, dbg93_n,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_pcgen_pc[15:0],
+      `VCORE.x_aq_cp0_top.x_aq_cp0_regs.x_aq_cp0_trap_csr.mepc_value[15:0],
+      `VCORE.rtu_yy_xx_expt_vld,
+      `VCORE.x_aq_rtu_top.x_aq_rtu_dp.dp_ex2_cur_pc[15:0],
+      `VCORE.x_aq_rtu_top.x_aq_rtu_retire.retire_trap_vld,
+      `VCORE.ifu_iu_chgflw_vld,
+      `VCORE.ifu_iu_chgflw_pc[15:0]);
+  end
+end
+
+
+// The mret/chgflw fabric: the EX1 flag sample (live CP0 decode), the EX2
+// latch, the retire chgflw request mux and its target, and the bju fold
+// target that serves as the fall-through next pc.  +RVV_DBG94.
+reg        dbg94_armed;
+reg [15:0] dbg94_n;
+initial begin
+  dbg94_armed = 1'b0;
+  dbg94_n     = 16'd0;
+end
+always @(posedge clk) begin
+  if (`VCORE.rtu_hpcp_retire_pc[15:0] >= 16'h0090)
+    dbg94_armed <= 1'b1;
+  if ($test$plusargs("RVV_DBG94") && dbg94_armed && dbg94_n != 16'd800) begin
+    dbg94_n = dbg94_n + 16'd1;
+    $display("%0t P94 n=%0d pc=%h nxu=%h d1c=%b d1cf=%b d1m=%b d1fl=%b ccf=%b cpc=%h d2n=%h d2cf=%b d2fl=%b d2vs=%b rv=%b vsu=%b rcv=%b rcp=%h im=%b is=%b icf=%b ipc=%h",
+      $time, dbg94_n,
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_pcgen_pc[15:0],
+      `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_next_pc_update[15:0],
+      `VCORE.x_aq_rtu_top.x_aq_rtu_dp.dp_ex1_cmplt,
+      `VCORE.x_aq_rtu_top.x_aq_rtu_dp.dp_ex1_inst_chgflw,
+      `VCORE.x_aq_rtu_top.x_aq_rtu_dp.dp_ex1_inst_mret,
+      `VCORE.x_aq_rtu_top.x_aq_rtu_dp.dp_ex1_inst_flush,
+      `VCORE.cp0_rtu_ex1_chgflw,
+      `VCORE.cp0_rtu_ex1_chgflw_pc[15:0],
+      `VCORE.x_aq_rtu_top.x_aq_rtu_dp.dp_ex2_next_pc[15:0],
+      `VCORE.x_aq_rtu_top.x_aq_rtu_dp.dp_retire_ex2_inst_chgflw,
+      `VCORE.x_aq_rtu_top.x_aq_rtu_dp.dp_retire_ex2_inst_flush,
+      `VCORE.x_aq_rtu_top.x_aq_rtu_dp.dp_retire_ex2_inst_vstart,
+      `VCORE.x_aq_rtu_top.x_aq_rtu_retire.retire_ex2_retire_vld,
+      `VCORE.x_aq_rtu_top.x_aq_rtu_retire.retire_vstart_updt,
+      `VCORE.x_aq_rtu_top.x_aq_rtu_retire.retire_chgflw_vld,
+      `VCORE.x_aq_rtu_top.x_aq_rtu_retire.retire_chgflw_pc[15:0],
+      `VCORE.x_aq_cp0_top.x_aq_cp0_iui.iui_inst_mret,
+      `VCORE.x_aq_cp0_top.x_aq_cp0_iui.iui_inst_sret,
+      `VCORE.x_aq_cp0_top.x_aq_cp0_iui.iui_inst_chgflw,
+      `VCORE.x_aq_cp0_top.x_aq_cp0_iui.iui_chgflw_pc[15:0]);
+  end
+end
+
+
 // The two next-PC sources at the RTU changeflow.  +RVV_DBG85
 reg        dbg85_armed;
 reg [15:0] dbg85_n;

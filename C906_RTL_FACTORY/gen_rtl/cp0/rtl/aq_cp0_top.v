@@ -221,6 +221,7 @@ module aq_cp0_top(
   rtu_yy_xx_expt_vec,
   rtu_yy_xx_expt_vld,
   rtu_yy_xx_flush,
+  rvv_cp0_unit_wait,
   sysio_cp0_apb_base,
   vidu_cp0_vid_fof_vld
 );
@@ -300,6 +301,7 @@ input            rtu_yy_xx_expt_int;
 input   [4  :0]  rtu_yy_xx_expt_vec;           
 input            rtu_yy_xx_expt_vld;           
 input            rtu_yy_xx_flush;              
+input            rvv_cp0_unit_wait;            
 input   [39 :0]  sysio_cp0_apb_base;           
 input            vidu_cp0_vid_fof_vld;         
 output           cp0_biu_icg_en;               
@@ -724,6 +726,7 @@ wire             rtu_yy_xx_expt_int;
 wire    [4  :0]  rtu_yy_xx_expt_vec;           
 wire             rtu_yy_xx_expt_vld;           
 wire             rtu_yy_xx_flush;              
+wire             rvv_cp0_unit_wait;            
 wire             special_iui_stall;            
 wire    [63 :0]  special_iui_vsetvl_wdata;     
 wire             special_regs_vill;            
@@ -841,6 +844,7 @@ aq_cp0_iui  x_aq_cp0_iui (
   .regs_iui_tvm                  (regs_iui_tvm                 ),
   .regs_iui_tw                   (regs_iui_tw                  ),
   .rtu_yy_xx_dbgon               (rtu_yy_xx_dbgon              ),
+  .rvv_cp0_unit_wait             (rvv_cp0_unit_wait            ),
   .special_iui_stall             (special_iui_stall            ),
   .special_iui_vsetvl_wdata      (rvv_vset_rd                  ),
   .vidu_cp0_vid_fof_vld          (vidu_cp0_vid_fof_vld         )

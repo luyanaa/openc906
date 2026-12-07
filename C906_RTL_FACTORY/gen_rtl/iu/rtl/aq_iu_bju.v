@@ -103,7 +103,8 @@ module aq_iu_bju(
   rtu_iu_ex1_inst_len,
   rtu_iu_ex1_inst_split,
   rtu_iu_ex2_cur_pc,
-  rtu_iu_ex2_next_pc
+  rtu_iu_ex2_next_pc,
+  rvv_lsu_ex1_arrival
 );
 
 // &Ports; @25
@@ -151,6 +152,7 @@ input           rtu_iu_ex1_inst_len;
 input           rtu_iu_ex1_inst_split;       
 input   [39:0]  rtu_iu_ex2_cur_pc;           
 input   [39:0]  rtu_iu_ex2_next_pc;          
+input           rvv_lsu_ex1_arrival;         // 2dn
 output  [39:0]  bju_ag_cur_pc;               
 output  [63:0]  bju_ag_offset;               
 output          bju_ag_offset_sel;           
@@ -270,10 +272,12 @@ wire    [39:0]  bju_hpcp_next_pc;
 wire    [62:0]  bju_inc_pc_63_1_wb;          
 wire    [40:0]  bju_inc_pc_adder0;           
 wire    [40:0]  bju_inc_pc_adder1;           
+wire    [40:0]  bju_inc_pc_adder2;           // 2dn
 wire    [63:0]  bju_inc_pc_ext;              
 wire    [62:0]  bju_inc_pc_ext_63_1;         
 wire    [62:0]  bju_inc_pc_ext_63_1_16bit;   
 wire    [62:0]  bju_inc_pc_ext_63_1_32bit;   
+wire    [62:0]  bju_inc_pc_ext_63_1_win;     // 2dn
 wire    [63:0]  bju_inc_pc_wb_data;          
 wire            bju_inst_cmplt;              
 wire            bju_inst_cmplt_dp;           
@@ -485,7 +489,12 @@ begin
   bju_pcgen_pc_q[39:0] <= bju_pcgen_pc[39:0];
 end
 
-assign bju_ag_cur_pc[39:0]      = (bju_cond_sel_ex1 && !bju_entry_vld && bju_tar_pc_vld)
+// 2dn: a consumer selected in the vec-mem release cycle reads the PRE-fold
+// counter here as its own pc (branch/jal target base, auipc result).  In the
+// window the post-fold pc -- counter+4 via the forced 32-bit inc -- is the
+// consumer's own pc; give the AG adder that.
+assign bju_ag_cur_pc[39:0]      = rvv_lsu_arrival_win ? bju_inc_pc_ext[39:0]
+                                 : (bju_cond_sel_ex1 && !bju_entry_vld && bju_tar_pc_vld)
                                 ? (rtu_iu_ex1_cmplt
                                      ? bju_pcgen_pc[39:0]
                                      : bju_pcgen_pc_q[39:0])
@@ -589,6 +598,15 @@ assign bju_src1[63:0]    = bju_entry_vld ? bju_src1_flop[63:0]        : bju_src1
 //==========================================================
 //                        Inc PC
 //==========================================================
+// 2dn: the vec-mem arrival window (rvv_lsu_ex1_arrival, the seq's handover
+// strobe->first-walk-cycle qualified by rvv_mem_via_lsu in aq_core).  On the
+// ON path the sequencer hands the EX1 slot back at the access's dp
+// completion, and that release cycle both folds the counter and selects the
+// first post-handover consumer.  bju_entry_vld must be clear: with an entry
+// resident its latched len/pc fields are authoritative and the window
+// overrides below must not touch the entry's completion.
+wire rvv_lsu_arrival_win = rvv_lsu_ex1_arrival && !bju_entry_vld;
+
 // before adder only extend 2 bit
 assign bju_cur_pc_ext[41:0] = {{2{mmu_xx_mmu_en & bju_pcgen_pc[39]}}, bju_pcgen_pc[39:0]};
 assign bju_inc_pc_ext[63:0] = {bju_inc_pc_ext_63_1[62:0], 1'b0};
@@ -596,11 +614,28 @@ assign bju_inc_pc_ext[63:0] = {bju_inc_pc_ext_63_1[62:0], 1'b0};
 // for timing, two adder: 32 bits and 16 bits
 assign bju_inc_pc_adder0[40:0] = bju_cur_pc_ext[41:1] + {40'b0, 1'b1};
 assign bju_inc_pc_adder1[40:0] = bju_cur_pc_ext[41:1] + {39'b0, 1'b1, 1'b0};
+// 2dn: the window's wb adder -- the post-fold pc plus the selected inst's
+// own length, (counter+4) + (len ? 4 : 2); see bju_inc_pc_63_1_wb below.
+assign bju_inc_pc_adder2[40:0] = bju_cur_pc_ext[41:1] + (idu_iu_ex1_inst_len ? 41'd4 : 41'd3);
 
 assign bju_inc_pc_ext_63_1_16bit[62:0] = {{22{bju_inc_pc_adder0[40]}}, bju_inc_pc_adder0[40:0]};
 assign bju_inc_pc_ext_63_1_32bit[62:0] = {{22{bju_inc_pc_adder1[40]}}, bju_inc_pc_adder1[40:0]};
-assign bju_inc_pc_ext_63_1[62:0]       = rtu_iu_ex1_inst_len ? bju_inc_pc_ext_63_1_32bit[62:0] : bju_inc_pc_ext_63_1_16bit[62:0];
-assign bju_inc_pc_63_1_wb[62:0]        = idu_iu_ex1_inst_len ? bju_inc_pc_ext_63_1_32bit[62:0] : bju_inc_pc_ext_63_1_16bit[62:0];
+assign bju_inc_pc_ext_63_1_win[62:0]   = {{22{bju_inc_pc_adder2[40]}}, bju_inc_pc_adder2[40:0]};
+// 2dn: at a vec-mem handover release the fold len comes from the RTU casez,
+// whose LSU arm reads the AG's live request -- the WAITING inst's length, not
+// the 4-byte vec op's (epc d0-v2: the waiting illegal decodes 16-bit and the
+// counter folded +2, 00c0->00c2, so the trap's mepc and the handler's walk
+// climbed misaligned garbage).  Vec encodings are 4-byte: force the 32-bit
+// inc through the window.  bju_inc_pc_ext is then the post-fold pc
+// (counter+4) for the reader overrides below and at bju_ag_cur_pc.
+assign bju_inc_pc_ext_63_1[62:0]       = rvv_lsu_arrival_win ? bju_inc_pc_ext_63_1_32bit[62:0]
+                              : (rtu_iu_ex1_inst_len ? bju_inc_pc_ext_63_1_32bit[62:0] : bju_inc_pc_ext_63_1_16bit[62:0]);
+// 2dn: a jal/jalr selected in the release cycle links from the PRE-fold
+// counter (observed d0-v2 jal link: counter+4, one inst short of its own
+// pc+4).  Its own pc is the post-fold counter+4, so the link is adder2:
+// counter+8 for a 32-bit, counter+6 for a 16-bit selection.
+assign bju_inc_pc_63_1_wb[62:0]        = rvv_lsu_arrival_win ? bju_inc_pc_ext_63_1_win[62:0]
+                              : (idu_iu_ex1_inst_len ? bju_inc_pc_ext_63_1_32bit[62:0] : bju_inc_pc_ext_63_1_16bit[62:0]);
 assign bju_inc_pc_wb_data[63:0]        = {bju_inc_pc_63_1_wb[62:0], 1'b0};
 
 
@@ -829,7 +864,15 @@ assign iu_rtu_ex1_bju_wb_vld      = (bju_uncond_sel || bju_auipc_sel) && idu_iu_
 assign iu_rtu_ex1_bju_wb_dp       = (bju_uncond_sel || bju_auipc_sel) && idu_iu_ex1_bju_dp_sel && bju_func[11];
 assign iu_rtu_ex1_bju_data[63:0]     = bju_uncond_sel ? bju_inc_pc_wb_data[63:0] : ag_bju_pc[63:0];
 assign iu_rtu_ex1_next_pc[39:0]      = {bju_next_pc_update[38:0], 1'b0};
-assign iu_rtu_ex1_cur_pc[39:0]       = bju_pcgen_pc[39:0];
+// The arrival-boundary completion and its window fold commit at the same
+// edge, so the raw counter still presents the pre-fold pc (the vec op's own
+// pc) when the RTU's EX1 packet samples cur_pc.  An arriving illegal would
+// then latch the vec op's pc as mepc.  During that completion cycle present
+// the fold target -- the pc the counter takes at the same edge.
+assign iu_rtu_ex1_cur_pc[39:0]       = rvv_lsu_arrival_win && rtu_iu_ex1_cmplt
+                                     && !rtu_iu_ex1_inst_split
+                                      ? bju_next_pc[39:0]
+                                      : bju_pcgen_pc[39:0];
 assign iu_rtu_ex1_branch_inst        = |bju_func[6:5] && idu_iu_ex1_bju_dp_sel || bju_entry_vld;
 assign iu_rtu_ex1_bju_preg[5:0]      = {1'b0, idu_iu_ex1_dst_preg[4:0]};
 assign iu_rtu_depd_lsu_chgflow_vld   = bju_bht_mispred_entry;

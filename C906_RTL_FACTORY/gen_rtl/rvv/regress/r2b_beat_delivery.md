@@ -4578,3 +4578,184 @@ Acceptance, from `gen_rtl/rvv/regress`:
 No 18-case signature moved in either switch state, so the pinned table needed no row edit;
 `r2b_caseset.md` records the re-verification.  The map's worklist item 2 (precise
 exception/restart, the `bju_pcgen_pc_q` directed test first) is next; item 3 flips the default.
+
+
+## 2dn. Item 2: the vec-mem handover window's pc -- two ON-path imprecisions fixed under the new pcqdly matrix; 42/43, and the miss is pre-existing Bug C
+
+The map's item 2 began with its directed test.  `programs/mk_pcqdly.py` builds
+the pcqdly family: every pc consumer -- `br` (a taken bne), `rvc` (a compressed
+branch), `auipc`, `jal`, `jalr`, and `epc` (an illegal that must trap with its
+own pc as mepc) -- placed at delay d (0/1/2/4/8 instructions) after a vec-mem
+access, in vec shape v: 0 none, 1 a fenced `vle8.v/vadd.vi/vse8.v` trio, 2 the
+same trio unfenced.  v=2 is the "2cb drift" shape -- the unfenced vse8's
+LSU-arm completion runs late and drags the following folds onto it.  43 combos;
+the generator self-tests its encoders and prints an `EXPECT` line whose words
+are the golden sig, with every unmentioned word required zero.  Recipes,
+checker and the full result table are pinned in `r2b_caseset.md` (pcqdly
+section).
+
+The matrix went red in exactly two ON-path places, both in the handover window
+-- the stretch from the sequencer's accept strobe to its first walk cycle,
+during which the EX1 slot is already back in the scalar stream -- plus one row
+that root-caused to a pre-existing bug (Bug C, below).
+
+### Bug A (2dn): every pc reader in the handover window sampled the pre-fold counter
+
+At the handover release the vec op's own tick folds the pc counter and the
+first post-handover consumer is selected -- same cycle, same edge.  Every
+reader keyed on `bju_pcgen_pc` therefore sampled the vec op's own pc instead
+of the consumer's:
+
+* The AG base: a branch/jal selected in the release cycle computed its target
+  off the vec op's own pc, one instruction early.
+* The fold length: the RTU casez's LSU arm reads the AG's live request -- the
+  WAITING inst's length, not the 4-byte vec op's.  With the waiting inst
+  decoding 16-bit the counter folded +2 (epc d0-v2: `00c0 -> 00c2`), and the
+  trap's mepc and the handler's walk climbed misaligned garbage.
+* The links: a jal/jalr selected in the release cycle linked `counter+4`, one
+  inst short of its own `pc+4` (observed on the d0-v2 jal link).
+* The RTU's `cur_pc` (mepc's source): an illegal arriving at the boundary
+  latched the vec op's pc as mepc.
+
+The cheap candidate was falsified first: B1, holding the IDU's dispatch
+through the window, changed nothing -- the four d0-v2 failures were
+byte-identical with it, so EX1 is not dispatch-held there.  The fix observes
+the window instead of trying to stretch it:
+
+* `aq_rvv_lsu_seq.v`: a `handover` output, `pend_vld || (busy && !busy_q)`
+  (`busy_q` new, one cycle behind `busy`) -- the strobe-to-fire stretch (fire
+  is the access's own tick, so `pend_vld` spans it) plus the first walk cycle.
+* `aq_core.v`: `rvv_lsu_ex1_arrival = rvv_mem_via_lsu && rvv_lsu_seq_handover`
+  into the iu -- switch-qualified, so the native path never sees it.
+* `aq_iu_bju.v`: `rvv_lsu_arrival_win = rvv_lsu_ex1_arrival && !bju_entry_vld`
+  (:608; with a resident bju entry its latched fields are authoritative).
+  Inside the window the 32-bit inc is forced (`bju_inc_pc_ext_63_1` :631 --
+  vec encodings are 4-byte), which makes `bju_inc_pc_ext` the post-fold pc;
+  `bju_ag_cur_pc` takes that as the AG base (:496); the wb link becomes the
+  window adder -- post-fold pc plus the consumer's own length
+  (`bju_inc_pc_63_1_wb` :637); and `iu_rtu_ex1_cur_pc` presents `bju_next_pc`
+  on the boundary's completion pulse (:872), the pc the counter takes at the
+  same edge.
+
+### Bug B (2dn): the cp0 packet stamped from a counter the VPU straggler had not caught up
+
+`epc d0 v2` failed differently: the trap tick fired on time, but the
+`vadd.vi`'s VEC-arm fold landed 8 cycles later -- after the trap's redirect --
+on the post-redirect counter, shifting every handler stamp +4: the handler's
+`csrw` flush then targeted `0x100` instead of `0xfc` and skipped the `mret`.
+The vadd-class unit op outlives the handover that released the scalar stream;
+any cp0 packet behind it (trap tick, csr op, flush) is younger, and its
+completion must wait for the straggler to fold first -- then the counter is
+caught up and the packet's own raw stamp is correct with no window override
+(measured after the fix: the tick one cycle after the vadd's fold stamps `0xc4`
+straight from the counter).
+
+Fix, three pieces:
+
+* `aq_core.v`: `rvv_cp0_unit_wait = rvv_mem_via_lsu && (rvv_unit_busy ||
+  rvv_unit_inst_done)` -- switch-qualified.
+* `aq_cp0_iui.v`: `iui_inst_issue_stall` gains `rvv_cp0_unit_wait &&
+  idu_cp0_ex1_sel` (:773).  The select qualification is load-bearing: the
+  stall holds the IDU's shared EX1 dispatch point, and the unqualified form
+  parked the whole scalar stream behind the unit busy, undoing the handover --
+  measured on `vtb_sw1_b5a4858a`: `br d0v2`'s link read `000f -> 000c`,
+  `epc d8v2`'s marker corrupted, the ab-18 set regressed.  Retracted
+  candidate.
+* The expt gate, same file: `cp0_rtu_ex1_expt_vld = iui_expt_vld &&
+  idu_cp0_ex1_dp_sel && !rvv_cp0_unit_wait` (:887).  The expt mux ORs the
+  output in unqualified (`aq_rtu_expt_mux.v:63`) and the cp0 dp arm is a level
+  held through EX1 residency, so every EX2 refresh during the wait would
+  re-carry the exception -- the straggler's completion, one cycle after its
+  arm, would trap with the pre-wait stamp.  Gating the valid to the released
+  packet leaves the exception on the packet's own token.
+
+### Bug C (pre-existing, open as 2do): the same-cycle arm reads a counter that owes an earlier fold
+
+`br d=1 v=2` is the matrix's one red row, and it is not 2dn's.  The hang, the
+all-zero sig and the `dest=01` watchdog fill reproduce identically on the
+pre-2dn ON goldens (`vtb_sw1_bbe7297f`, `vtb_sw1_53fbc033`), and the DBG88
+branch-unit verdict is byte-identical on `53fbc033` and 2dn's `ca994ac2`:
+
+    PC n=1 tar=00bc npred=00bc agt=00bc inc=00b0 pcg=00ac pred=00 tkn=1 ne=1 ...
+
+d=1 puts one delay tick between the unfenced vse8 and the bne (bne@0xb0,
+offset +0x10, tgt=0xc0).  The vse8's late LSU-arm completion serializes the
+tick's fold onto the bne's resolve cycle, and the counter reads the tick's pc
+(`pcg=00ac`) where the bne's own pc is `inc=00b0`.  The 2dj-era same-cycle arm
+of `bju_ag_cur_pc` (`rtu_iu_ex1_cmplt ? bju_pcgen_pc : bju_pcgen_pc_q`,
+:497-501) takes `bju_pcgen_pc` = 0xac; the AG adds +0x10 and fetch parks at
+0xbc = tgt-4 = the park `jal`, which spins (bju-arm fold every 9 cycles,
+counter 0xc0), the fall-through marker/sw flushed in the taken shadow, the
+watchdog fires, all-zero.  Sig 0x3004 reads 0, not the fall-through marker
+0xb1: the redirect fired to tgt-4 -- a merely-lost redirect would have fallen
+through and landed 0xb1.  The d=0 contrast passes because the arrival window
+is still open at the resolve and the 2dn arm serves `bju_inc_pc_ext` = the
+bne's own pc:
+
+    PC n=1 tar=00bc npred=00bc agt=00bc inc=00ac pcg=00a8 pred=00 tkn=1 ne=1 ...
+
+In both shapes `inc` is the bne's own pc -- the correct base exists in
+hardware -- but a blanket inc swap would regress the normal same-cycle read
+(there the counter already holds the branch's own pc and `inc` is pc+4).  2do
+needs a discriminator -- whether the counter's pending fold at the resolve is
+the branch's own tick or an earlier one -- or a dispatch-time pc capture into
+the bju entry.  Queued as its own commit, ahead of item 3.
+
+### The OFF readings: the stock path cannot run the unfenced vse8-then-branch shape at all
+
+The same family at OFF fails at every measured d (0, 1, 2) on both OFF builds
+(`vtb_sw0_28108820`, `vtb_sw0_999073e9`): all-zero, watchdog.  The fold trace
+(999073e9, d=0, `+RVV_DBG92/93`) shows a different mode from Bug C: no branch
+verdict is ever reached (`bcmp=0` through the trace); the counter walks to the
+vadd's window (0xa4), then fetch and counter go to 0x0000 with a persistent
+mepc=0xa0 -- the vle8's pc: a trap-to-mtvec=0 loop (the br flavor never
+initializes mtvec), re-executing the program from pc 0 forever.  The family is
+in no pinned gate and OFF did not move on it (the two OFF builds read
+identically), but the comparison is worth pinning: the fork's ON path passes
+this shape at d=0/2/4/8 and misses only d=1 -- strictly better on its own
+family.
+
+### Ledger (measured, expected -- do not chase)
+
+The post-fix epc d0v2 trace carries folds a naive read might flag: the vload
+folds the counter twice (P92 n~289 and n~337), the trap tick lands at n~339
+and the vadd's VEC arm at n~347 -- all four are the flow the wait now
+enforces, validated against the passing sig.  The pre-fix flow's straggler
+folded onto the post-redirect counter (0xd8 -> 0xdc); that +4 shift IS Bug B,
+not a separate defect.  Also pre-existing and benign: the mepc write landing
+on the same edge as the following mret's completion latch; the mid-hold EX2
+refreshes carrying the held packet's cp0-arm-qualified flags; the held
+csr-write x VEC-arm overlap (never exercised by the set); and the two len
+signals (the casez mux's fold-length select vs the wb link select -- they
+legitimately differ).
+
+### Fixed and gated
+
+Builds, from `gen_rtl/rvv/regress`: `python3 programs/sw.py on && ./b.sh` ->
+`BUILD_OK sw1 ca994ac2`; `python3 programs/sw.py off && ./b.sh` -> `BUILD_OK
+sw0 999073e9`.  The tree carries the switch off (aq_core.v:2740).
+
+Acceptance, from `gen_rtl/rvv/regress`:
+
+* `./run_unit.sh`: 71 passed, 0 failed (`tb_aq_rvv_lsu_seq` instantiates by
+  named port; the new `handover` output lands unconnected).
+* ON, `vtb_sw1_ca994ac2`: pcqdly matrix 42/43 (the table in `r2b_caseset.md`;
+  the one FAIL is Bug C above); `bash ab.sh <bin> <label>` 18/18 identical to
+  the pinned post-P0-2 table; the eleven trap kinds bit-identical to the 2dk
+  table; `run_core_smoke.sh` R2/R3 green.
+* OFF, `vtb_sw0_999073e9`: 18/18 identical to the `28108820` OFF record after
+  the label column -- the two binaries differ only by 2dn's changes, and at
+  switch 0 every ON-path term is dead (`rvv_mem_via_lsu = 0` forces
+  `rvv_lsu_ex1_arrival` and `rvv_cp0_unit_wait` to 0, so the bju window muxes,
+  the cp0 stall term and the expt gate all select their old arms); `r2` keeps
+  `0bad 0000 0222`, `r2t` and `bdly_v` all-zero (the documented OFF readings);
+  the eleven kinds bit-identical to 2dk and to `28108820`'s.
+* Smoke across the three bins (`vtb_sw1_ca994ac2`, `vtb_sw0_999073e9`,
+  `vtb_sw0_28108820`): R2 and R3 green on all three -- 6/6.
+
+`tb.v` gains the three printers that root-caused both bugs -- DBG92 (the
+handover window and the EX1 completion fabric), DBG93 (the trap-ack fabric:
+mepc, its source, the retire trap request, the IFU changeflow) and DBG94 (the
+mret/chgflw fabric) -- all plusarg-gated with 800-print caps, so no pinned run
+changes.  No 18-case signature moved in either switch state; the map's
+worklist carries Bug C as 2do, then item 3 flips the default.
