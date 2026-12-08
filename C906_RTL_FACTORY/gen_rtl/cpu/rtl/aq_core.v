@@ -1175,6 +1175,13 @@ wire    [63 :0]  vidu_fp_st_operand_data;
 wire    [4  :0]  vidu_fp_st_operand_reg;          
 wire             vidu_fp_st_operand_rdy;          
 wire             vidu_fp_st_operand_vld;          
+// F3 (2ds): the scalar FP LSU adapter's LSU-facing presentation -- the
+// operand captured at the pipedown, held in dispatch order for the DC's
+// fls capture.  F4 (2dt) wires the DC to these; until then they dangle
+// and the legacy vpu_vlsu path keeps serving the stores.
+wire             fp_lsu_data_vld;
+wire    [63 :0]  fp_lsu_wdata;
+wire    [4  :0]  fp_lsu_src2_reg;
 wire             vidu_idu_fp_full;                
 wire             vidu_idu_vec_full;               
 wire             vidu_rtu_no_op;                  
@@ -3012,6 +3019,34 @@ aq_rvv_lsu_seq x_aq_rvv_lsu_seq (
     .handover             (rvv_lsu_seq_handover),
     .drift                (rvv_lsu_seq_drift    ),
     .vl_upval             (rvv_lsu_seq_vl_upval)
+);
+
+
+// F3 (2ds): the scalar FP store's operand, captured at the vidu dp's
+// pipedown (the F2 export's vld/reg/rdy above) and held in dispatch
+// order for the DC's fls capture.  The payload input stays tied off
+// in this step: the dp presents the operand bits through one
+// combinational expression that the FP-inst srcf2 bus and the
+// export's data port both mirror, and its only architectural reader
+// -- the VIQ0 ex1 capture -- gets it inlined; a second reader, this
+// adapter on either mirror, makes the elaborator materialize the
+// expression as a model field with a random-reset instead, which
+// shifts both pinned binaries (measured in step 2ds; see the
+// adapter's header).  2dt wires the payload live together with the
+// DC, under a fresh pin.  The outputs are 2dt's wiring point; the
+// grant is tied off until then, so the legacy path keeps serving.
+aq_fp_lsu_adapter x_aq_fp_lsu_adapter (
+    .forever_cpuclk         (forever_cpuclk        ),
+    .cpurst_b               (cpurst_b              ),
+    .flush                  (rtu_yy_xx_flush       ),
+    .vidu_fp_st_operand_vld (vidu_fp_st_operand_vld),
+    .vidu_fp_st_operand_data(64'b0                 ),
+    .vidu_fp_st_operand_reg (vidu_fp_st_operand_reg ),
+    .vidu_fp_st_operand_rdy (vidu_fp_st_operand_rdy ),
+    .fp_lsu_data_vld        (fp_lsu_data_vld       ),
+    .fp_lsu_wdata           (fp_lsu_wdata          ),
+    .fp_lsu_src2_reg        (fp_lsu_src2_reg       ),
+    .fp_lsu_data_grant      (1'b0                  )
 );
 
 

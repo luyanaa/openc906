@@ -16,6 +16,12 @@ sequence, copies the words at 0x2410 into the signature (0x3000 = the word at
   fmadd2     the same with deadbeef/cafebabe seeded at 0x2410 first
   fsw32      flw then fsw                  -> 00000000 / 40600000
 
+twofsd (Step 2ds) is the family's pressure case: four fmv.d.x make all four
+store operands final before the first FSD issues, the four fsd's then leave
+dispatch back-to-back, and every stored word is read back and checked; the
+signature carries the first store's words in the family positions, the
+accumulated mismatch at 0x3008 (0) and the stores checked at 0x300C (4).
+
 The trap skeleton (Steps 2dg, corrected in 2di) points mtvec at a handler that
 records mcause/mepc/mtval in 0x3000/0x3004/0x3008 and returns with mepc+4 and
 mret; the preamble leaves 0xbad0 in 0x3000, the mstatus readback in 0x3004 and
@@ -58,6 +64,8 @@ def fadd_d(rd, rs1, rs2):         return (1 << 25) | (rs2 << 20) | (rs1 << 15) |
 def fsw(rs2, rs1, imm):           return (((imm & 0xfff) >> 5) << 25) | (rs2 << 20) | (rs1 << 15) | (2 << 12) | ((imm & 0x1f) << 7) | 0x27
 def fmadd_d(rd, rs1, rs2, rs3):    return (rs3 << 27) | (1 << 25) | (rs2 << 20) | (rs1 << 15) | (0 << 12) | (rd << 7) | 0x43
 def fmv_d_x(rd, rs1):             return (0x79 << 25) | (0 << 20) | (rs1 << 15) | (0 << 12) | (rd << 7) | 0x53
+def xor_(rd, rs1, rs2):           return (rs2 << 20) | (rs1 << 15) | (4 << 12) | (rd << 7) | 0x33
+def or_(rd, rs1, rs2):            return (rs2 << 20) | (rs1 << 15) | (6 << 12) | (rd << 7) | 0x33
 
 # vector: the encodings the bring-up cases (mk_brskip, mk_brent) already use
 def vle8(vd, rs1):                return (1 << 25) | (rs1 << 15) | (0 << 12) | (vd << 7) | 0x07
@@ -142,6 +150,53 @@ def fp_program(mode):
     emit(sw(t3, a2, 0))
     emit(lw(t3, a0, 0x10))
     emit(sw(t3, a2, 4))
+    emit(jal(x0, 0))
+    return p
+
+
+def twofsd():
+    """Step 2ds: four FSDs back-to-back, every stored word checked.
+
+    The four store operands are all final before the first FSD issues
+    (fmv.d.x from constants), so the four stores leave dispatch at the
+    issue rate -- the pressure case for the LSU store-data path.  Each
+    stored word is read back with an integer load, straight through the
+    STB, and xored against its expectation; the mismatch bits accumulate
+    in a1.  The signature is self-describing: 0x3000/0x3004 carry the
+    first store's words in the family positions, 0x3008 the accumulated
+    mismatch (0 = every word matched) and 0x300C the number of stores
+    checked, so a wrong word, a lost store or a skipped check all show.
+    """
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200)                # FS=3, VS=Initial
+    emit(0x3002a073)
+    emit(addi(t0, x0, 16))
+    emit(vsetvli(x0, t0, vt(0, 0)))  # the family's VS-dirtying vsetvli
+    li(p, a0, 0x2400)
+    li(p, a2, 0x3000)
+    emit(addi(a1, x0, 0))            # the mismatch accumulator
+    for fr, c in ((3, 0x11111110), (4, 0x22222220),
+                  (5, 0x33333330), (6, 0x44444440)):
+        li(p, t1, c)
+        emit(fmv_d_x(fr, t1))
+    for i, fr in enumerate((3, 4, 5, 6)):
+        emit(fsd(fr, a0, 0x10 + 8 * i))   # nothing between the four stores
+    for i, c in enumerate((0x11111110, 0x22222220,
+                           0x33333330, 0x44444440)):
+        emit(lw(t3, a0, 0x10 + 8 * i))    # the stored constant
+        li(p, t1, c)
+        emit(xor_(t3, t3, t1))
+        emit(or_(a1, a1, t3))
+        emit(lw(t3, a0, 0x14 + 8 * i))    # the word above it: zero
+        emit(or_(a1, a1, t3))
+    emit(lw(t3, a0, 0x14))           # the family tail: the first store
+    emit(sw(t3, a2, 0))
+    emit(lw(t3, a0, 0x10))
+    emit(sw(t3, a2, 4))
+    emit(sw(a1, a2, 8))              # accumulated mismatches
+    li(p, t3, 4)
+    emit(sw(t3, a2, 12))             # stores checked
     emit(jal(x0, 0))
     return p
 
@@ -431,6 +486,8 @@ elif mode == "mix2400":
     words = mix2400()
 elif mode == "mix":
     words = mix()
+elif mode == "twofsd":
+    words = twofsd()
 else:
     raise SystemExit("unknown mode %s" % mode)
 out = sys.argv[1]

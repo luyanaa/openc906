@@ -5204,3 +5204,154 @@ Next on the F-plan: F3 -- new `aq_fp_lsu_adapter.v`, the
 single-outstanding FP store data buffer consuming these four signals:
 `vld` as the one-cycle capture event, `data`/`reg` into the buffer,
 `rdy` as the held contract.
+
+## 2ds. F3: the FP LSU adapter, its operand queue and the twofsd pressure case; the payload tap is deferred to 2dt to keep the pinned bytes
+
+The map's F-plan F3: new `lsu/rtl/aq_fp_lsu_adapter.v`, the operand
+queue between the F2 export and F4's DC wiring.  The module is a
+four-slot in-order FIFO keyed on the export: `vidu_fp_st_operand_vld`
+fills a slot with the operand and its FPR index (2dr's one-cycle
+pipedown event, one fill per store; `rdy=1` is structural -- the
+contract bit, not a gate), `fp_lsu_data_grant` consumes the head (2dt
+ties it to the DC's capture conjunction, so both sides count the same
+event), `rtu_yy_xx_flush` drops everything unconsumed, and the outputs
+`fp_lsu_data_vld/wdata/src2_reg` are 2dt's wiring point, dangling this
+step with the grant tied low.  Depth four: every queued operand belongs
+to a distinct fls entry whose wdata the DC has not captured, and the
+LSU pipe holds at most three of those (the EX1 slot, the AG and the DC
+stage), so the queue cannot overflow and the head is always the oldest
+store's operand -- the invariant F4's in-order capture relies on.
+Flush can only ever drop squashed stores' operands: a store whose
+operand is still queued has not created its STB entry (`dc_st_reply`
+needs `dc_wdata_vld_final`, aq_lsu_dc.v:1772) and has not completed,
+and no store older than the trap can still be uncaptured or it could
+not have retired.
+
+### The probe: the queue mechanics measured with the payload live
+
+The transient `+DBGF3` probe build (`vtb_sw1_d610f53a`, plusargs-gated
+probe block in `aq_core.v` replacing the tied-low grant with a driven
+cadence, removed before the commit build) printed every fill, grant and
+take.  All nine store-bearing modes ran green and the counts close
+exactly -- `fills == takes` in every mode, no stuck entry at park: the
+eight single-store modes fill once and take once (the cadence ticking
+`present=0` grants on the empty queue in the longer-running ones, which
+take nothing; `twowrites` six of them).  `twofsd` is the pressure case,
+and its trace is the step's liveness evidence:
+
+    [12615000] F3FILL reg=3 data=0000000011111110 rdy=1
+    [12725000] F3FILL reg=4 data=0000000022222220 rdy=1
+    [12725000] F3TAKE reg=3 data=0000000011111110
+    [12735000] F3TAKE reg=4 data=0000000022222220
+    [12775000] F3FILL reg=5 data=0000000033333330 rdy=1
+    [12785000] F3TAKE reg=5 data=0000000033333330
+    [12855000] F3FILL reg=6 data=0000000044444440 rdy=1
+    [12865000] F3TAKE reg=6 data=0000000044444440
+
+four fills, four grants (all `present=1`), four takes, every take the
+oldest fill's reg and data unchanged, `rdy=1` on every fill -- and the
+`[12725000]` cycle is the concurrent fill+take: the queue accepted
+reg=4 while presenting reg=3.  The only two entries ever concurrently
+live are reg=3 and reg=4 in that cycle: peak occupancy 2 against the
+depth-four bound.
+
+### twofsd: the pressure case, and the trap in its preamble
+
+`mk_fpseq.py` grows the family's pressure case.  Four `fmv.d.x` make
+all four store operands final before the first FSD issues, the four
+`fsd`s then leave dispatch back-to-back -- nothing between them -- and
+every stored word is read back through the STB and xored against its
+expectation, each check iteration accumulating into `a1` (the stored
+word, then the word above it, which must be zero); the signature is
+self-describing: 0x3000/0x3004 carry the first store's words in the
+family positions, 0x3008 the accumulated mismatch (0 = every word
+matched) and 0x300C the number of stores checked (4), so a wrong word,
+a lost store or a skipped check all show --
+`0000 0000 1110 1111 0000 0000 0004 0000`, green on both switch
+settings.  The mode is additive: no committed case moved, the dispatch
+grows one entry, the runner's table one row.
+
+The trap for whoever extends the family: the family preamble must dirty
+VS -- the `addi t0, x0, 16` + `vsetvli` pair after the mstatus write --
+because the TB's `vset_dirty_seen` watcher gates the signature dump on
+the VS Initial->Dirty transition; without it the TB fatals at
+tb.v:2149-2150 before printing anything.  `twofsd` is the first family
+member whose preamble carries the pair, and the decode walk pinned
+every instruction end-to-end (preamble, the four li+fmv.d.x, the four
+back-to-back fsd, the four check iterations, the family tail, the
+park).
+
+### The payload tap: the first read that cannot keep the pinned bytes
+
+The first commit-build attempt -- the adapter wired exactly as designed,
+its data input on the F2 export -- moved the ON image: `BUILD_OK sw1
+d32d5776`.  The investigation pinned the mechanism before anything was
+accepted.  The adapter itself optimizes away completely (zero `fp_lsu`
+references anywhere in the generated model), but the operand bits flow
+through one combinational expression -- the dp's srcf2 forward mux --
+that the FP-inst srcf2 bus and the export's data port both mirror
+(aq_vidu_vid_dp_fp.v:369 and :393), and its only architectural reader
+is the VIQ0 ex1 capture: in the 2dr model the elaborator inlines the
+expression into that one reader -- the model is grep-clean for both
+aliases, no field, no name, no reset.  A second reader -- the adapter,
+on either mirror -- makes the elaborator materialize the expression
+instead: exactly one new 64-bit root-struct field (kept under the
+first-declared alias, the export wire's name), exactly one new
+`VL_RAND_RESET_Q(64)` for it (the reset file's entire diff: 9755 ->
+9756 resets, two diff lines), the mux write and the VIQ read redirected
+to the field -- and no later pass undoes the materialization after the
+adapter's dead logic is removed.  Reading the srcf2 bus directly
+instead of the export port builds the byte-identical `d32d5776`:
+either mirror is the same second reader.  The binaries' string tables
+differ only in codegen noise (switch-table renumbering, code-fragment
+shifts) -- no signal name reaches the image; the shift is the field's
+storage, its reset call, and the codegen relaid around them.
+
+The fix keeps the step honest: the 2ds instantiation ties the payload
+input to `64'b0` -- the payload is dead this step anyway (the grant is
+tied low, the outputs dangle, the legacy vpu_vlsu path serves every
+store) -- and 2dt wires it live together with the DC, under the fresh
+pin F4 takes regardless.  The `vld`/`reg`/`rdy` reads are
+footprint-free: their dp-side chains have no second live consumer and
+die with the adapter's dead logic (the all-live build carried exactly
+one model trace -- the payload field).  With the payload tied off both
+pins returned to the pinned bytes.
+
+### Both images stay the pinned bytes
+
+The commit build is `BUILD_OK sw1 f35d621c` (default ON), full md5
+`f35d621ca810e4515bcef5b2f37ae023`, `cmp`-identical to the 2dq/2dr ON
+image -- the third step in a row delivering the same ON bytes -- so the
+transferred gate table holds (FP/mix 15/15, ab-18 18/18, kinds 11/11,
+pcqdly 43/43, unit 71/71, smoke R2/R3); fresh this step: FP/mix 15/15
+(`F1FP_DONE 2ds_f3_on`, twofsd green with its pinned sig),
+`run_core_smoke.sh` rc=0 (`RVV_R2_PASS`, `RVV_R3_PASS`), `run_unit.sh`
+71 passed / 0 failed / 0 skipped (fresh: the step adds an RTL file).
+OFF did not move: `sw.py off` on the F3 tree rebuilds `BUILD_OK sw0
+999073e9`, full md5 `999073e9b434231c93a0cec068ee3ee5`, `cmp`-verified
+byte-identical to the pinned OFF binary -- the sixth build in a row of
+the same bytes (2dn's, 2do's, 2dp's, 2dq's, 2dr's, this one).  Fresh on
+it: the FP family 9/9, twofsd's first switch-off run reading its
+pinned sig (`F1FP_DONE 2ds_f3_off`; the runner's six mix rows read
+all-zero -- 2dh's documented switch-off non-completers, the mix table
+being and always was a switch-on measurement, not an F3 gate); kinds
+11/11 (`KINDS_DONE 2ds_off`); ab-18 18/18, the label-normalized diff
+empty against the 2dq OFF record.  `sw.py on` restored; the tree's
+diff is F3 alone.
+
+### The regression list, and what stays open
+
+The map's F-plan regression list grows a row the plan's enumeration did
+not have: `twofsd`, the queue-depth shape -- four FSDs dispatched
+against a consumer that has not taken the first.  The mode is additive
+to `mk_fpseq.py`, runs under both switch settings (the FP family 9/9
+on the OFF pin, 15/15 with the mix modes on ON), and its sig joins the
+family's pinned table in the runner.  Everything else is unchanged: no
+committed case moved, every row green on both pins.  The two
+unharnessable rows stay documented residuals as before: FP store page
+fault, flush during `FLD`.
+
+Next on the F-plan: F4 (2dt) -- `aq_lsu_dc.v` accepts store data by
+transaction owner (`dc_fls`), the adapter's outputs wire into the DC's
+fls capture, the payload tap goes live with them under the fresh pin F4
+takes anyway, and the grant keys on the DC's own capture conjunction.
