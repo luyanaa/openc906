@@ -1182,6 +1182,11 @@ wire             vidu_fp_st_operand_vld;
 wire             fp_lsu_data_vld;
 wire    [63 :0]  fp_lsu_wdata;
 wire    [4  :0]  fp_lsu_src2_reg;
+// F4 (2dt): the DC's fp-capture grant back to the adapter, and the
+// switch-gated vld into the LSU (the assign and the measured
+// off-build story live at the adapter instance below).
+wire             lsu_fp_data_grant;
+wire             fp_lsu_data_vld_gated;
 wire             vidu_idu_fp_full;                
 wire             vidu_idu_vec_full;               
 wire             vidu_rtu_no_op;                  
@@ -1903,6 +1908,9 @@ aq_lsu_top  x_aq_lsu_top (
   .dtu_lsu_halt_info            (dtu_lsu_halt_info           ),
   .dtu_lsu_halt_info_vld        (dtu_lsu_halt_info_vld       ),
   .forever_cpuclk               (forever_cpuclk              ),
+  .fp_lsu_data_vld              (fp_lsu_data_vld_gated       ),
+  .fp_lsu_src2_reg              (fp_lsu_src2_reg             ),
+  .fp_lsu_wdata                 (fp_lsu_wdata                ),
   .hpcp_lsu_cnt_en              (hpcp_lsu_cnt_en             ),
   .idu_lsu_ex1_dp_sel           (idu_lsu_ex1_dp_sel          ),
   .idu_lsu_ex1_dst0_reg         (idu_lsu_ex1_dst0_reg        ),
@@ -1979,6 +1987,7 @@ aq_lsu_top  x_aq_lsu_top (
   .lsu_dtu_ldst_data_vld        (lsu_dtu_ldst_data_vld       ),
   .lsu_dtu_ldst_type            (lsu_dtu_ldst_type           ),
   .lsu_dtu_mem_access_size      (lsu_dtu_mem_access_size     ),
+  .lsu_fp_data_grant            (lsu_fp_data_grant           ),
   .lsu_hpcp_cache_read_access   (lsu_hpcp_cache_read_access  ),
   .lsu_hpcp_cache_read_miss     (lsu_hpcp_cache_read_miss    ),
   .lsu_hpcp_cache_write_access  (lsu_hpcp_cache_write_access ),
@@ -3024,29 +3033,45 @@ aq_rvv_lsu_seq x_aq_rvv_lsu_seq (
 
 // F3 (2ds): the scalar FP store's operand, captured at the vidu dp's
 // pipedown (the F2 export's vld/reg/rdy above) and held in dispatch
-// order for the DC's fls capture.  The payload input stays tied off
-// in this step: the dp presents the operand bits through one
+// order for the DC's fls capture.  The payload input stayed tied off
+// in that step: the dp presents the operand bits through one
 // combinational expression that the FP-inst srcf2 bus and the
 // export's data port both mirror, and its only architectural reader
 // -- the VIQ0 ex1 capture -- gets it inlined; a second reader, this
 // adapter on either mirror, makes the elaborator materialize the
 // expression as a model field with a random-reset instead, which
-// shifts both pinned binaries (measured in step 2ds; see the
-// adapter's header).  2dt wires the payload live together with the
-// DC, under a fresh pin.  The outputs are 2dt's wiring point; the
-// grant is tied off until then, so the legacy path keeps serving.
+// shifts the binary (measured in step 2ds; see the adapter's header).
+//
+// F4 (2dt): the payload, the outputs and the grant all go live now.
+// The on build takes the expected fresh pin (the materialization
+// above, plus the adapter's own state).  The off build re-pins too,
+// and the move is structural, not a fold miss: once the adapter's
+// outputs are read here -- the gate below and the lsu_top port
+// connections -- a switch-off build can no longer drop the cell the
+// way 2ds's unread-output instantiation did, whatever the switch's
+// value.  The logic still folds exactly as designed (measured on the
+// 2dt off model): the gated vld is constant 0, the DC's fp capture
+// (fp_create_wdata_en in aq_lsu_dc.v) folds away with its grant, and
+// every fp arm is dead; but the elaborator keeps the queue's
+// registers and the materialized payload field as reset-only
+// allocations, so the off image moves once (999073e9 -> 42e46c58)
+// and is re-proven on the full fresh gate set -- the same remedy 2dn
+// used the last time structure moved the off image (28108820 ->
+// 999073e9).  The raw switch never enters the LSU: no lsu/rtl module
+// holds it, and the AG only sees per-transaction derivatives.
+assign fp_lsu_data_vld_gated = rvv_mem_via_lsu & fp_lsu_data_vld;
 aq_fp_lsu_adapter x_aq_fp_lsu_adapter (
     .forever_cpuclk         (forever_cpuclk        ),
     .cpurst_b               (cpurst_b              ),
     .flush                  (rtu_yy_xx_flush       ),
     .vidu_fp_st_operand_vld (vidu_fp_st_operand_vld),
-    .vidu_fp_st_operand_data(64'b0                 ),
+    .vidu_fp_st_operand_data(vidu_fp_st_operand_data),
     .vidu_fp_st_operand_reg (vidu_fp_st_operand_reg ),
     .vidu_fp_st_operand_rdy (vidu_fp_st_operand_rdy ),
     .fp_lsu_data_vld        (fp_lsu_data_vld       ),
     .fp_lsu_wdata           (fp_lsu_wdata          ),
     .fp_lsu_src2_reg        (fp_lsu_src2_reg       ),
-    .fp_lsu_data_grant      (1'b0                  )
+    .fp_lsu_data_grant      (lsu_fp_data_grant     )
 );
 
 

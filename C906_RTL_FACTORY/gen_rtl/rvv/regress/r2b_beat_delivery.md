@@ -5355,3 +5355,147 @@ Next on the F-plan: F4 (2dt) -- `aq_lsu_dc.v` accepts store data by
 transaction owner (`dc_fls`), the adapter's outputs wire into the DC's
 fls capture, the payload tap goes live with them under the fresh pin F4
 takes anyway, and the grant keys on the DC's own capture conjunction.
+
+## 2dt. F4: the DC takes store data by transaction owner; the payload tap and the grant go live, and the OFF pin re-pins once for the allocated state
+
+The map's F-plan F4: `aq_lsu_dc.v` accepts store data by transaction
+owner.  The DC gains three inputs -- `fp_lsu_data_vld`,
+`fp_lsu_src2_reg[4:0]`, `fp_lsu_wdata[63:0]` -- and one output,
+`lsu_fp_data_grant`; `aq_lsu_top.v` passes the four through;
+`aq_core.v` connects the adapter's outputs to the LSU -- the vld behind
+the switch gate `fp_lsu_data_vld_gated = rvv_mem_via_lsu &
+fp_lsu_data_vld`, the reg and the wdata straight through -- and the
+grant back to the adapter, so the queue's head is consumed exactly when
+the DC captures it.  The capture conjunction is
+
+    assign fp_create_wdata_en = dc_stage_vld & dc_st_inst & dc_fls &
+                                 !dc_wdata_vld & fp_lsu_data_vld;
+
+`dc_st_inst & dc_fls`, not `dc_vfls`: the FFLS decode covers FLW/FLD
+too, so `dc_fls` alone would let a float load sitting in the stage
+consume a younger store's adapter head.  The grant is the conjunction
+itself (`lsu_fp_data_grant = fp_create_wdata_en`): the adapter pops its
+head only when the data was actually captured, both sides counting the
+same event -- the tie 2ds promised.  `vlsu_create_wdata_en` gains `&
+!fp_create_wdata_en` -- one owner per capture.
+
+### The capture: final data, the same-cycle STB create, the presenter held off
+
+The adapter fills at the store's dispatch (2dr's one-cycle pipedown),
+so its data is already final: the capture writes `{1'b0,
+fp_lsu_src2_reg}` into `dc_src2_reg` -- clearing `dc_src2_depd` rather
+than copying a depd qualifier -- and `fp_lsu_wdata` into
+`dc_st_data_reg`.  It joins the final/ready terms and the muxes so a
+same-cycle STB create sees final, ready data: `dc_wdata_vld_final` and
+`dc_st_wdata_ready` gain `| fp_create_wdata_en`, `dc_st_wdata`'s mux
+gains the `fp_create_wdata_en ? fp_lsu_wdata` arm -- without the ready
+term the STB stamps `dc_stb_src2_depd` on data no refresh will ever
+update and the store hangs, without the final term the reply drops a
+cycle (`dc_st_reply` reads `dc_wdata_vld_final`).  No
+`dc_vlsu_data_shift` write: its only reader is `dc_vls`-gated, inert
+for the fls stores this path serves.  The F1 presenter keeps its place
+-- `fp_create_wdata_en` holds off its capture through the priority
+chain, and its identical-value presentation is still granted and
+dropped by `dc_data_grant`.  The raw switch never enters the LSU: no
+`lsu/rtl` module holds it, the AG only sees per-transaction
+derivatives, and the aq_core gate is the only switch term on the path.
+
+### The OFF pin: the move is structural, measured, then re-pinned
+
+The first OFF build on the F4 tree moved the pin for the first time
+since 2dn: `BUILD_OK sw0 42e46c58`, after six builds in a row of
+`999073e9` (2dn's, 2do's, 2dp's, 2dq's, 2dr's, 2ds's).  Nothing was
+accepted until the delta was measured: a 2ds-OFF reference model -- the
+`7d7c198` tree, switch off, built in a worktree, whose binaries embed
+one absolute source path so the raw bytes differ from the main tree's
+by that string alone and sed-normalized generated models are the valid
+reference -- against the `42e46c58` model: 98 generated files, 24
+differing, every delta one of three measured kinds.
+
+The adapter's state allocates.  The queue's registers (`q0`-`q3`,
+`cnt`) and the adapter's internal variables survive as declarations
+whose only model references are their own `VL_RAND_RESET` lines --
+`q0` appears in the model exactly once, in its reset -- zero live
+logic: the grant, the consume, the fill and the muxes all fold away
+exactly as designed.  The payload materializes:
+`vidu_fp_st_operand_data` becomes a root-struct field with one
+`VL_RAND_RESET_Q(64)`, written from the dp's srcf2 expression and read
+exactly once, by the VIQ0 ex1 capture (`ex1_srcv2 =
+vidu_fp_st_operand_data`) -- the identical value chain the 2ds build
+inlined, so the field is semantically inert.  Everything else is
+renumbering: the DC's DFG temp set is the same 24 temps as the
+reference's, renumbered +1 from index 16 on -- the F4 text created a
+transient temp during DFG processing (the fp-capture chain, symbolic
+before the gate folded) that a later pass eliminated, leaving stale
+numbering -- and the lfb alias references and the
+`ha183790c`/`hfe20aad3` partitions shift in the same cascade.
+`fp_lsu_data_vld_gated` folds away cleanly, `rvv_mem_via_lsu` leaves
+no variable in the OFF model (only a `$write` format string), and the
+baseline already carried `rvv_owns_lsu_wdata` as an allocated variable
+-- allocation without logic is not new to the OFF model.
+
+The root cause is structural, not a fold miss.  Verilator drops new
+module state only when the whole cell early-DCEs on structurally-unread
+outputs -- 2ds's situation: outputs dangling, grant tied low, zero
+`fp_lsu` references anywhere in the model.  2dt reads the adapter's
+outputs in `aq_core.v` (the gate assign and the `lsu_top` port
+connections), so the cell can no longer early-DCE whatever the
+switch's value; the late const-prop/gate folds still kill every logic
+path -- all fp arms dead, the capture conjunction constant 0, the
+grant gone -- but the allocations and the `VL_RAND_RESET` lines
+remain, and the payload's second reader forces the materialization the
+2ds investigation measured.  No RTL restructure inside the
+runtime-switch methodology holds `999073e9`: the reads are the wiring
+itself.  The remedy is 2dn's -- the last time structure moved the OFF
+image (`28108820` -> `999073e9`), the new binary was accepted with a
+full behavioral re-proof -- so 2dt re-pins OFF to `42e46c58` and takes
+the full fresh OFF gate suite below.  The byte-streak was a property
+that held while changes folded cleanly; it was never an absolute.
+
+### Both pins move: every gate fresh, both suites green
+
+Builds, from `gen_rtl/rvv/regress`: `python3 programs/sw.py on &&
+JOBS=8 ./b.sh` -> `BUILD_OK sw1 3ce367dc`, full md5
+`3ce367dc263366b511b38d229cef7d89` -- the fresh ON pin, the payload
+materialization plus the adapter's own state, three consecutive builds
+of the same bytes across the step; `python3 programs/sw.py off &&
+JOBS=8 ./b.sh` -> `BUILD_OK sw0 42e46c58`, full md5
+`42e46c58cb77c7a1ec9bd1b74ea81509` -- the re-pin, likewise three
+consecutive, the last of each after the comment-only rewrites below.
+The tree is left ON.  Both pins moved, so nothing transfers: every
+gate ran fresh, on both.
+
+Acceptance, from `gen_rtl/rvv/regress` and the session's runners:
+
+* ON, `vtb_sw1_3ce367dc`: FP/mix 15/15 (`F1FP_DONE 2dt_f4_on`),
+  twofsd green with its pinned sig -- the first gate evidence for the
+  live path: 2ds's probe measured queue mechanics under a driven
+  cadence, this is the store data flowing adapter -> DC -> STB ->
+  memory and back through the readback checks, so the "same final
+  operand" assumption is proven, not presumed; kinds 11/11
+  (`KINDS_DONE 2dt_f4_on`); ab-18 18/18, the label-normalized diff
+  empty against the `f35d621c` ON record; the pcqdly matrix 43/43
+  (the 2dq runner re-pinned), per-combo identical to the 2dq table;
+  `run_unit.sh` 71 passed / 0 failed / 0 skipped; `run_core_smoke.sh`
+  rc=0 (`RVV_R2_PASS`, `RVV_R3_PASS`).
+* OFF, `vtb_sw0_42e46c58`: the FP family 9/9, twofsd reading its
+  pinned sig on the re-pinned binary (`F1FP_DONE 2dt_f4_off`; the
+  runner's six mix rows read all-zero -- 2dh's documented switch-off
+  non-completers, the mix table being and always was a switch-on
+  measurement, not an F4 gate); kinds 11/11 (`KINDS_DONE 2dt_f4_off`);
+  ab-18 18/18, the label-normalized diff empty against the `999073e9`
+  OFF record -- the re-pin's core proof: the allocated state and the
+  materialized payload change no behavior; `run_core_smoke.sh` rc=0
+  (`RVV_R2_PASS`, `RVV_R3_PASS`).
+
+The step's own comments were rewritten where the measurement
+falsified them: the aq_core.v adapter-instance note and the DC's
+grant note had promised the OFF build would drop the adapter entirely
+and keep the bytes; both now carry the structural story above, and
+the pins held through the rewrite.  No committed case moved and no
+generator changed this step -- F4 is wiring; the case set, the
+runners and the pinned tables are 2ds's.  The documented residuals
+stay as they were: FP store page fault, flush during `FLD`.
+
+Next on the F-plan: F5 (2du) -- the FP writeback arbiter migrates the
+FLD/FLW response onto the FP forward port, keeping the WBT contract.

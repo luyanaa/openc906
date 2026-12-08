@@ -941,7 +941,7 @@ and the legacy 0.7.1 VPU/VLSU is not restored.  Staged plan, as agreed:
 | F1 | `aq_core.v` | restore scalar FP forwarding/stall ownership at the LSU interface -- **done, 2dq, verified in r2b_beat_delivery.md** |
 | F2 | `aq_vidu_vid_dp_fp.v` | export explicit FP-store operand valid/data/ready -- **done, 2dr, verified in r2b_beat_delivery.md** |
 | F3 | new `aq_fp_lsu_adapter.v` | single-outstanding FP store data buffer -- **done, 2ds, verified in r2b_beat_delivery.md** |
-| F4 | `aq_lsu_dc.v` | accept store data by transaction owner |
+| F4 | `aq_lsu_dc.v` | accept store data by transaction owner -- **done, 2dt, verified in r2b_beat_delivery.md** |
 | F5 | FP writeback arbiter | migrate the FLD/FLW response, keep the WBT contract |
 | F6 | RF backend | allow legacy FPR / future Unified Math RF to swap behind one interface |
 | F7 | legacy VLSU | delete the VTB/SSEG resources no longer used |
@@ -1483,3 +1483,54 @@ accepts store data by transaction owner (`dc_fls`), the adapter
 outputs wire into the DC's fls capture, the payload tap goes live
 under a fresh pin, and the grant keys on the DC's own capture
 conjunction.
+
+The F4 step lands the wiring: `aq_lsu_dc.v` takes store data by
+transaction owner -- the capture conjunction `dc_stage_vld &
+dc_st_inst & dc_fls & !dc_wdata_vld & fp_lsu_data_vld` (`dc_st_inst &
+dc_fls`, not `dc_vfls`: the FFLS decode covers FLW/FLD too, so
+`dc_fls` alone would let a float load in the stage consume a younger
+store's adapter head), the grant the conjunction itself (both sides
+count the same event), the final/ready terms and the `dc_st_wdata`
+mux gained, the data final (the capture clears `dc_src2_depd`, no
+depd copy), the presenter held off with its identical-value
+presentation still granted-and-dropped, no `dc_vlsu_data_shift`
+write; `aq_lsu_top.v` passes the four signals through; `aq_core.v`
+gates only the vld (`rvv_mem_via_lsu & fp_lsu_data_vld`) -- the raw
+switch never enters the LSU.
+
+The step's finding is the OFF allocation boundary.  The F4 wiring
+structurally cannot keep the OFF pin: Verilator drops new module state
+only when the whole cell early-DCEs on structurally-unread outputs
+(2ds's dangling-outputs situation), and 2dt's aq_core reads -- the
+gate and the lsu_top connections -- defeat that whatever the switch's
+value.  The late folds still kill every logic path (all fp arms dead,
+the conjunction constant 0, the grant gone), but the adapter's
+registers survive as reset-only allocations and the payload
+materializes (`vidu_fp_st_operand_data`: one root field + one
+`VL_RAND_RESET_Q(64)`, written from the dp's srcf2 expression, read
+once by the VIQ0 ex1 capture -- the identical value chain the 2ds
+build inlined); the model diff against a normalized 2ds-OFF reference
+(98 files, 24 differing) holds nothing else: the DC's DFG temps are
+the same 24 renumbered (a transient fp-capture temp, eliminated
+late), the rest partition shuffles.  So the OFF pin re-pins once,
+`999073e9` -> `42e46c58`, on 2dn's precedent (the last re-pin:
+`28108820` -> `999073e9`, behaviorally re-proven) -- the byte-streak
+was a held-while-folding property, never an absolute.
+
+Both pins moved, everything fresh.  ON `BUILD_OK sw1 3ce367dc` (full
+md5 `3ce367dc263366b511b38d229cef7d89`): FP/mix 15/15 incl. twofsd's
+pinned sig -- the first gate evidence for the live adapter -> DC ->
+STB path (`F1FP_DONE 2dt_f4_on`); kinds 11/11 (`KINDS_DONE
+2dt_f4_on`); ab-18 18/18, label-normalized empty against the
+`f35d621c` ON record; pcqdly 43/43, per-combo identical to the 2dq
+table; `run_unit.sh` 71/0/0; smoke rc=0 (`RVV_R2_PASS`,
+`RVV_R3_PASS`).  OFF `BUILD_OK sw0 42e46c58` (full md5
+`42e46c58cb77c7a1ec9bd1b74ea81509`): the FP family 9/9 with twofsd's
+pinned sig (`F1FP_DONE 2dt_f4_off`; the six mix rows all-zero --
+2dh's documented non-completers, not a gate); kinds 11/11
+(`KINDS_DONE 2dt_f4_off`); ab-18 18/18, label-normalized empty
+against the `999073e9` OFF record -- the re-pin's core proof; smoke
+rc=0 (`RVV_R2_PASS`, `RVV_R3_PASS`); `sw.py on` restored, the tree's
+diff F4 alone.  Next on the F-plan: F5 (2du) -- the FP writeback
+arbiter migrates the FLD/FLW response onto the FP forward port,
+keeping the WBT contract.

@@ -187,6 +187,9 @@ module aq_lsu_dc(
   dcache_tag_dout_bank0,
   dcache_tag_dout_bank1,
   forever_cpuclk,
+  fp_lsu_data_vld,
+  fp_lsu_src2_reg,
+  fp_lsu_wdata,
   hpcp_lsu_cnt_en,
   icc_dc_acc_fifo,
   icc_dc_acc_idx,
@@ -230,6 +233,7 @@ module aq_lsu_dc(
   lm_req_size,
   lm_set,
   lm_set_gate,
+  lsu_fp_data_grant,
   lsu_hpcp_cache_read_access,
   lsu_hpcp_cache_read_miss,
   lsu_hpcp_cache_write_access,
@@ -362,7 +366,10 @@ input   [7  :0]  dcache_dirty_dout;
 input   [119:0]  dcache_tag_dout_bank0;      
 input   [119:0]  dcache_tag_dout_bank1;      
 input            forever_cpuclk;             
-input            hpcp_lsu_cnt_en;            
+input            fp_lsu_data_vld;             
+input   [4  :0]  fp_lsu_src2_reg;             
+input   [63 :0]  fp_lsu_wdata;                
+input            hpcp_lsu_cnt_en;             
 input   [3  :0]  icc_dc_acc_fifo;            
 input   [1  :0]  icc_dc_acc_idx;             
 input            icc_dc_sel;                 
@@ -563,6 +570,7 @@ output  [39 :0]  lm_req_addr;
 output  [1  :0]  lm_req_size;                
 output           lm_set;                     
 output           lm_set_gate;                
+output           lsu_fp_data_grant;          
 output           lsu_hpcp_cache_read_access; 
 output           lsu_hpcp_cache_read_miss;   
 output           lsu_hpcp_cache_write_access; 
@@ -1012,6 +1020,10 @@ wire             expt_clk_en;
 wire             expt_vld;                   
 wire             fls;                        
 wire             forever_cpuclk;             
+wire             fp_create_wdata_en;         
+wire             fp_lsu_data_vld;            
+wire    [4  :0]  fp_lsu_src2_reg;            
+wire    [63 :0]  fp_lsu_wdata;               
 wire             hpcp_clk;                   
 wire             hpcp_clk_en;                
 wire             hpcp_lsu_cnt_en;            
@@ -1060,6 +1072,7 @@ wire    [1  :0]  lm_req_size;
 wire             lm_set;                     
 wire             lm_set_gate;                
 wire             lock;                       
+wire             lsu_fp_data_grant;          
 wire    [63 :0]  lsu_iu_ex2_data;            
 wire             lsu_iu_ex2_data_vld;        
 wire    [4  :0]  lsu_iu_ex2_dest_reg;        
@@ -1580,9 +1593,20 @@ assign dc_vec_nop = dc_vls & dc_vls_nop;
 
 assign ag_dc_st_create_vld = ag_dc_create_vld & ag_st_inst;
 
+// F4 (2dt): scalar float stores get their store data from the FP store
+// operand adapter as well.  dc_st_inst & dc_fls, not dc_vfls: the FFLS decode
+// covers FLW/FLD too, so dc_fls alone would let a float load in the stage
+// consume a younger store's adapter head.  The adapter fills at the store's
+// dispatch, so its data is already final: the capture clears dc_src2_depd
+// rather than copying a depd qualifier.  fp_create_wdata_en holds off the
+// presenter capture below; the presenter's identical-value presentation is
+// still granted and dropped by dc_data_grant further below.
+assign fp_create_wdata_en = dc_stage_vld & dc_st_inst & dc_fls &
+                            !dc_wdata_vld & fp_lsu_data_vld;
+
 assign vlsu_create_wdata_en = dc_stage_vld & dc_vfls & 
                              !dc_wdata_vld &
-                              vlsu_lsu_data_vld;
+                              vlsu_lsu_data_vld & !fp_create_wdata_en;
 
 always@(posedge dc_st_dp_clk)
 begin
@@ -1590,6 +1614,8 @@ begin
     dc_src2_reg[5:0] <= ag_dc_src2_reg[5:0];
   else if (vlsu_create_wdata_en)
     dc_src2_reg[5:0] <= {1'b0,vlsu_lsu_src2_reg[4:0]};
+  else if (fp_create_wdata_en)
+    dc_src2_reg[5:0] <= {1'b0,fp_lsu_src2_reg[4:0]};
 end
 
 assign ag_dc_st_create_data[`LSU_DATAW-1:0] = ag_dc_st_data[63:0]; 
@@ -1600,6 +1626,8 @@ begin
     dc_st_data_reg[`LSU_DATAW-1:0] <= ag_dc_st_create_data[`LSU_DATAW-1:0];
   else if (vlsu_create_wdata_en)
     dc_st_data_reg[`LSU_DATAW-1:0] <= vlsu_lsu_wdata[`LSU_DATAW-1:0];
+  else if (fp_create_wdata_en)
+    dc_st_data_reg[`LSU_DATAW-1:0] <= fp_lsu_wdata[`LSU_DATAW-1:0];
   else if (dc_stage_vld & dc_st_fwd_vld)
     dc_st_data_reg[`LSU_DATAW-1:0] <= dc_st_fwd_data[`LSU_DATAW-1:0];
 end
@@ -1612,6 +1640,8 @@ begin
     dc_src2_depd <= ag_vfls | ag_dc_src2_depd;
   else if (vlsu_create_wdata_en)
     dc_src2_depd <= vlsu_lsu_src2_depd;
+  else if (fp_create_wdata_en)
+    dc_src2_depd <= 1'b0;
   else if (dc_stage_vld & dc_st_fwd_vld)
     dc_src2_depd <= 1'b0;
 end
@@ -1624,6 +1654,8 @@ begin
     dc_wdata_vld <= !ag_vfls;
   else if (vlsu_create_wdata_en) 
     dc_wdata_vld <= 1'b1;
+  else if (fp_create_wdata_en)
+    dc_wdata_vld <= 1'b1;
 end
 
 always@(posedge dc_st_dp_clk)
@@ -1632,14 +1664,23 @@ begin
     dc_vlsu_data_shift[3:0] <= vlsu_lsu_data_shift[3:0];
 end
 
-assign dc_wdata_vld_final          = dc_wdata_vld | vlsu_create_wdata_en;
+// F4 (2dt): the adapter capture joins the final/ready terms and the muxes so
+// a same-cycle STB create sees final, ready data.  Without the dc_st_wdata_
+// ready term the STB stamps dc_stb_src2_depd on data that no refresh will
+// ever update, and the store hangs; without the final term the reply drops a
+// cycle.  No dc_vlsu_data_shift write: its only reader is dc_vls-gated, inert
+// for the fls stores this path serves.
+assign dc_wdata_vld_final          = dc_wdata_vld | vlsu_create_wdata_en
+                                   | fp_create_wdata_en;
 
-assign dc_st_wdata_ready           = !dc_src2_depd | vlsu_create_wdata_en & !vlsu_lsu_src2_depd | dc_st_fwd_vld;
+assign dc_st_wdata_ready           = !dc_src2_depd | vlsu_create_wdata_en & !vlsu_lsu_src2_depd | fp_create_wdata_en | dc_st_fwd_vld;
 assign dc_st_wdata[`LSU_DATAW-1:0] = dc_st_fwd_vld 
                                      ? dc_st_fwd_data[`LSU_DATAW-1:0] 
                                      : vlsu_create_wdata_en ? vlsu_lsu_wdata[`LSU_DATAW-1:0] 
-                                                            : dc_st_data_reg[`LSU_DATAW-1:0];
+                                                            : fp_create_wdata_en ? fp_lsu_wdata[`LSU_DATAW-1:0]
+                                                                                 : dc_st_data_reg[`LSU_DATAW-1:0];
 assign dc_st_src2_reg[4:0] = vlsu_create_wdata_en ? vlsu_lsu_src2_reg[4:0] 
+                             : fp_create_wdata_en ? fp_lsu_src2_reg[4:0]
                                                   : dc_src2_reg[4:0];
 
 //for timing,vector flop data shift from vlsu and merge it with addr_shift
@@ -1668,6 +1709,17 @@ assign dc_data_grant             = dc_stage_vld & dc_st_inst & dc_vfls &
 
 //amo and fls should keep original st data,not data shrinked
 assign lsu_vlsu_data_grant        = dc_data_grant;
+
+// F4 (2dt): the adapter's consume grant.  Deliberately the capture
+// conjunction, not a readiness level: the adapter pops its head only when
+// the data was actually captured, and under switch-off the constant-0
+// fp_lsu_data_vld folds fp_create_wdata_en -- and with it this grant and
+// the DC's capture arms -- out of the off build's logic.  (The adapter's
+// state still allocates in that build: its outputs are read here, so the
+// elaborator keeps the cell; the allocations are reset-only, measured in
+// 2dt, and the off pin moves once for them -- see the wiring-point note
+// in aq_core.v.)
+assign lsu_fp_data_grant          = fp_create_wdata_en;
 assign lsu_vlsu_st_offset[3:0]    = dc_fls ? 4'b0000 : dc_wdata_shift[3:0];
 assign lsu_vlsu_st_size[1:0]      = dc_ele_size[1:0];
 assign lsu_vlsu_st_sew[1:0]       = (dc_fls | dc_amo_inst) ? dc_ele_size[1:0] : dc_sew[1:0];

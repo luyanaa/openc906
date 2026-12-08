@@ -60,6 +60,9 @@ module aq_lsu_top(
   dtu_lsu_halt_info,
   dtu_lsu_halt_info_vld,
   forever_cpuclk,
+  fp_lsu_data_vld,
+  fp_lsu_src2_reg,
+  fp_lsu_wdata,
   hpcp_lsu_cnt_en,
   idu_lsu_ex1_dp_sel,
   idu_lsu_ex1_dst0_reg,
@@ -128,6 +131,7 @@ module aq_lsu_top(
   lsu_dtu_ldst_data_vld,
   lsu_dtu_ldst_type,
   lsu_dtu_mem_access_size,
+  lsu_fp_data_grant,
   lsu_hpcp_cache_read_access,
   lsu_hpcp_cache_read_miss,
   lsu_hpcp_cache_write_access,
@@ -291,6 +295,9 @@ input            dtu_lsu_data_trig_en;
 input   [21 :0]  dtu_lsu_halt_info;           
 input            dtu_lsu_halt_info_vld;       
 input            forever_cpuclk;              
+input            fp_lsu_data_vld;             
+input   [4  :0]  fp_lsu_src2_reg;             
+input   [63 :0]  fp_lsu_wdata;                
 input            hpcp_lsu_cnt_en;             
 input            idu_lsu_ex1_dp_sel;          
 input   [5  :0]  idu_lsu_ex1_dst0_reg;        
@@ -404,6 +411,7 @@ output  [63 :0]  lsu_dtu_ldst_data;
 output           lsu_dtu_ldst_data_vld;       
 output  [1  :0]  lsu_dtu_ldst_type;           
 output  [2  :0]  lsu_dtu_mem_access_size;     
+output           lsu_fp_data_grant;          
 output           lsu_hpcp_cache_read_access;  
 output           lsu_hpcp_cache_read_miss;    
 output           lsu_hpcp_cache_write_access; 
@@ -747,6 +755,9 @@ wire             dtu_lsu_data_trig_en;
 wire    [21 :0]  dtu_lsu_halt_info;           
 wire             dtu_lsu_halt_info_vld;       
 wire             forever_cpuclk;              
+wire             fp_lsu_data_vld;             
+wire    [4  :0]  fp_lsu_src2_reg;             
+wire    [63 :0]  fp_lsu_wdata;                
 wire             hpcp_lsu_cnt_en;             
 wire    [13 :0]  icc_arb_data02_idx;          
 wire             icc_arb_data0_req;           
@@ -923,6 +934,7 @@ wire    [63 :0]  lsu_dtu_ldst_data;
 wire             lsu_dtu_ldst_data_vld;       
 wire    [1  :0]  lsu_dtu_ldst_type;           
 wire    [2  :0]  lsu_dtu_mem_access_size;     
+wire             lsu_fp_data_grant;          
 wire             lsu_hpcp_cache_read_access;  
 wire             lsu_hpcp_cache_read_miss;    
 wire             lsu_hpcp_cache_write_access; 
@@ -1481,6 +1493,9 @@ aq_lsu_dc  x_aq_lsu_dc (
   .dcache_tag_dout_bank0       (dcache_tag_dout_bank0      ),
   .dcache_tag_dout_bank1       (dcache_tag_dout_bank1      ),
   .forever_cpuclk              (forever_cpuclk             ),
+  .fp_lsu_data_vld             (fp_lsu_data_vld            ),
+  .fp_lsu_src2_reg             (fp_lsu_src2_reg            ),
+  .fp_lsu_wdata                (fp_lsu_wdata               ),
   .hpcp_lsu_cnt_en             (hpcp_lsu_cnt_en            ),
   .icc_dc_acc_fifo             (icc_dc_acc_fifo            ),
   .icc_dc_acc_idx              (icc_dc_acc_idx             ),
@@ -1524,6 +1539,7 @@ aq_lsu_dc  x_aq_lsu_dc (
   .lm_req_size                 (lm_req_size                ),
   .lm_set                      (lm_set                     ),
   .lm_set_gate                 (lm_set_gate                ),
+  .lsu_fp_data_grant           (lsu_fp_data_grant          ),
   .lsu_hpcp_cache_read_access  (lsu_hpcp_cache_read_access ),
   .lsu_hpcp_cache_read_miss    (lsu_hpcp_cache_read_miss   ),
   .lsu_hpcp_cache_write_access (lsu_hpcp_cache_write_access),
