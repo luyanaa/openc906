@@ -22,6 +22,14 @@ dispatch back-to-back, and every stored word is read back and checked; the
 signature carries the first store's words in the family positions, the
 accumulated mismatch at 0x3008 (0) and the stores checked at 0x300C (4).
 
+ldpress (Step 2du) is the F5 pressure case: two independent fadd.d chains
+interleaved with eight independent FLDs (adjacent DC hits), so the FLD
+responses and the VPU's registered writebacks land in the same window and
+the presenter at aq_fp_ld_wb_arb has to steer around the rbus, not through
+it.  Every stored word is verified; the signature carries f8's final (8.0)
+in the family positions, the mismatch at 0x3008 (0) and the words checked
+at 0x300C (16), and the expectation is mode-independent.
+
 The trap skeleton (Steps 2dg, corrected in 2di) points mtvec at a handler that
 records mcause/mepc/mtval in 0x3000/0x3004/0x3008 and returns with mepc+4 and
 mret; the preamble leaves 0xbad0 in 0x3000, the mstatus readback in 0x3004 and
@@ -197,6 +205,101 @@ def twofsd():
     emit(sw(a1, a2, 8))              # accumulated mismatches
     li(p, t3, 4)
     emit(sw(t3, a2, 12))             # stores checked
+    emit(jal(x0, 0))
+    return p
+
+
+def ldpress():
+    """Step 2du: FLD responses against VPU writebacks, the F5 arbiter's case.
+
+    Two independent fadd.d chains (f8 seeded from 1.0, f9 from 2.0, three
+    adds each, exact powers of two) interleave with eight independent FLDs
+    -- the two chain seeds plus six adjacent DC-resident doubles at
+    0x2450..0x2478 -- so the load responses and the VPU's registered
+    writebacks land in the same window and the FLD-response presenter
+    (aq_fp_ld_wb_arb) has to steer around the rbus, not through it.  Every
+    stored word is read back and xored into the mismatch accumulator,
+    twofsd-style: 0x3000/0x3004 carry f8's final (8.0) in the family
+    positions, 0x3008 the accumulated mismatch (0) and 0x300C the words
+    checked (16).  The expectation is mode-independent: the legacy path
+    and the presenter must agree.
+    """
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200)                # FS=3, VS=Initial
+    emit(0x3002a073)
+    emit(addi(t0, x0, 16))
+    emit(vsetvli(x0, t0, vt(0, 0)))  # the family's VS-dirtying vsetvli
+    li(p, a0, 0x2400)
+    li(p, a2, 0x3000)
+    emit(addi(a1, x0, 0))            # the mismatch accumulator
+    li(p, t1, 0x3ff00000)            # 1.0 at 0x2400
+    emit(sw(t1, a0, 4))
+    li(p, t1, 0)
+    emit(sw(t1, a0, 0))
+    li(p, t1, 0x40000000)            # 2.0 at 0x2408
+    emit(sw(t1, a0, 0xc))
+    li(p, t1, 0)
+    emit(sw(t1, a0, 8))
+    for i in range(6):               # six adjacent doubles at 0x2450..
+        li(p, t1, 0x2d2d0000 + i)
+        emit(sw(t1, a0, 0x50 + 8 * i))
+        li(p, t1, 0x3ff00000)
+        emit(sw(t1, a0, 0x54 + 8 * i))
+    emit(FENCE_IORW)
+    # the pressure body: the loads stream out back-to-back (adjacent hits)
+    # and both chains' writebacks land inside the load-response burst
+    emit(fld(8, a0, 0))              # chain A seed: 1.0
+    emit(fld(9, a0, 8))              # chain B seed: 2.0
+    emit(fld(1, a0, 0x50))
+    emit(fadd_d(8, 8, 8))            # 2.0
+    emit(fld(2, a0, 0x58))
+    emit(fadd_d(9, 9, 9))            # 4.0
+    emit(fld(3, a0, 0x60))
+    emit(fadd_d(8, 8, 8))            # 4.0
+    emit(fld(4, a0, 0x68))
+    emit(fadd_d(9, 9, 9))            # 8.0
+    emit(fld(5, a0, 0x70))
+    emit(fadd_d(8, 8, 8))            # 8.0
+    emit(fld(6, a0, 0x78))
+    emit(fadd_d(9, 9, 9))            # 16.0
+    # the check phase: every result stored once, then every word verified
+    emit(fsd(8, a0, 0x10))           # 8.0, the family positions
+    emit(fsd(9, a0, 0x80))           # 16.0
+    for i in range(6):
+        emit(fsd(i + 1, a0, 0x88 + 8 * i))
+    for i in range(6):               # the six round-trips, both words
+        emit(lw(t3, a0, 0x88 + 8 * i))
+        li(p, t1, 0x2d2d0000 + i)
+        emit(xor_(t3, t3, t1))
+        emit(or_(a1, a1, t3))
+        emit(lw(t3, a0, 0x8c + 8 * i))
+        li(p, t1, 0x3ff00000)
+        emit(xor_(t3, t3, t1))
+        emit(or_(a1, a1, t3))
+    emit(lw(t3, a0, 0x10))           # f8's final, both words
+    li(p, t1, 0)
+    emit(xor_(t3, t3, t1))
+    emit(or_(a1, a1, t3))
+    emit(lw(t3, a0, 0x14))
+    li(p, t1, 0x40200000)            # 8.0
+    emit(xor_(t3, t3, t1))
+    emit(or_(a1, a1, t3))
+    emit(lw(t3, a0, 0x80))           # f9's final, both words
+    li(p, t1, 0)
+    emit(xor_(t3, t3, t1))
+    emit(or_(a1, a1, t3))
+    emit(lw(t3, a0, 0x84))
+    li(p, t1, 0x40300000)            # 16.0
+    emit(xor_(t3, t3, t1))
+    emit(or_(a1, a1, t3))
+    emit(lw(t3, a0, 0x14))           # the family tail
+    emit(sw(t3, a2, 0))
+    emit(lw(t3, a0, 0x10))
+    emit(sw(t3, a2, 4))
+    emit(sw(a1, a2, 8))              # accumulated mismatches
+    li(p, t3, 16)
+    emit(sw(t3, a2, 12))             # words checked
     emit(jal(x0, 0))
     return p
 
@@ -488,6 +591,8 @@ elif mode == "mix":
     words = mix()
 elif mode == "twofsd":
     words = twofsd()
+elif mode == "ldpress":
+    words = ldpress()
 else:
     raise SystemExit("unknown mode %s" % mode)
 out = sys.argv[1]

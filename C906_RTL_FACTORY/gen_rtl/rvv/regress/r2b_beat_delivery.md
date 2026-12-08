@@ -5499,3 +5499,230 @@ stay as they were: FP store page fault, flush during `FLD`.
 
 Next on the F-plan: F5 (2du) -- the FP writeback arbiter migrates the
 FLD/FLW response onto the FP forward port, keeping the WBT contract.
+
+## 2du. F5: the FP writeback arbiter presents the FLD/FLW response; the raw VPU ports become legacy_fp_*, and both pins re-pin for the live presenter
+
+The map's F-plan F5, the fifth P2 step: the scalar FP load's
+response migrates onto the FP writeback ports through a new
+presenter, `aq_fp_ld_wb_arb`, keeping the WBT contract.  The legacy
+chain that used to present it is lsu_if -> VTB -> rbus:
+`if_vlsu_fls_wb_vld` (aq_vlsu_lsu_if.v:1122) wires straight through
+to the result bus (aq_vlsu_vtb.v:1631-1633) as the rbus's
+top-priority source sel[5] (aq_vpu_fwd_wb_rbus.v:414), and the rbus
+derives the whole presentation from that one request cycle: fwd and
+the WBT slot wb1 combinationally, the registered FPR write and the
+`lsu_lsu_fwd` mirror one cycle later (:459-517).  F5 gates the
+func[10] arm out of the VPU's `lsu_vlsu_data_vld` at the aq_core
+instance -- under the switch the pulse never reaches the legacy
+chain, off the gate is a pass-through -- so the presenter carries
+the whole response instead, and F7 can delete the VTB/SSEG
+resources behind it.
+
+### The presenter: this side holds because only it can
+
+The legacy VPU's FPR write is a register capture one cycle after
+its own combinational forward (`fpr_wb_vld <= |fpr_wb_sel`, :487):
+once the forward has fired the write is committed and cannot be
+retracted.  The LSU's response is push-only -- `lsu_vlsu_data_vld`
+is a DA-stage pulse (aq_lsu_dc.v:2566) with no ready -- so when a
+compute result and a load response contend for the one FPR write
+port, the load side is the only one that can wait.  The presenter
+does exactly that: it presents only in cycles the legacy side
+presents nothing, so the exclusivity is by construction, not by
+grant, and the legacy registered write is idle in exactly the
+cycles this side's registered write fires.
+
+The timing is the rbus's own.  An empty skid under an idle legacy
+forward presents in the DA cycle itself -- the same 0-cycle latency
+the legacy chain had -- and wb1 is the presented {vld, reg}, so the
+VIDU's WBT contract is the legacy one: the VLSU-type entry created
+at dispatch clears on the presentation cycle, and the register
+reads clean in that same cycle (aq_vidu_vid_wbt_entry.v).  The
+registered half carries the identical value one cycle later, for
+the FPR write and the `vlsu_lsu_fwd` mirror the DC's `dc_fwd_fpu`
+and the STB's `stb_fwd_vld` capture.
+
+Depth is four slots.  Only same-cycle contention with a legacy
+presentation fills the skid -- a second FLD to a pending register
+is WAW-stalled at dispatch (aq_vidu_vid_ctrl_fp.v:325-332), so each
+entry is an independent load whose response arrived during a
+legacy-present cycle -- and `hold_busy` freezes FP dispatch from
+the first held response, through the same `vpu_vidu_vex1_fp_stall`
+the rbus stalls on.  The structural ceiling is eleven in flight
+(two in the create window, eight LFB, one DC); the fifth concurrent
+held response is a `$fatal` tripwire, the aq_rvv_vpu_rtu_arb
+remedy -- loud in every future sim, not a silent drop -- and a
+second tripwire asserts the exclusivity the merge relies on: dead
+as written, there so a future edit that breaks the construction
+dies loudly instead of double-driving the merged forward.  No
+flush: a held response is a committed load's data -- the load has
+been to memory and back, and the value must land in the FPR
+whatever flushed behind it; the rbus's `fpr_wb` registers are
+equally unflushed.  The switch stays in aq_core.v: `resp_vld`
+arrives pre-gated, so with the switch off every arm here is dead.
+
+### The wiring: the gate, the renames, the merge, the mirror
+
+At the `aq_vpu_top` instance the func[10] arm leaves the VPU's
+response bundle: `.lsu_vlsu_data_vld (rvv_mem_via_lsu ?
+(lsu_vlsu_data_vld & ~lsu_vlsu_func[10]) : lsu_vlsu_data_vld)` --
+the scalar float load's response pulse stays out of the legacy
+chain under the switch, what is left for the VTB to drain is the
+vector response, and with the switch off the gate is a
+pass-through.  The presentation ports at the same instance are
+renamed raw -- `legacy_fp_fwd_*`, `legacy_fp_wb_*`,
+`legacy_fp_wb1_*`, `legacy_fp_vex1_stall`, the rtu ports' 2dq
+pattern -- so the merge point is explicit.  The instance itself
+sits in aq_core: `resp_vld` is the pre-gated conjunction
+`rvv_mem_via_lsu & lsu_vlsu_data_vld & lsu_vlsu_func[10] &
+!lsu_vlsu_expt_vld` (the FLS bit per aq_vlsu_lsu_if.v:490, the
+same-cycle exception suppression per :1122), and its outputs merge
+onto the presentation nets: `vpu_vidu_fp_fwd_*` and
+`vpu_vidu_fp_wb_*` take the presenter's arms, the WBT's wb1 derives
+from the presented forward exactly as the rbus used to derive it
+from its own, and `vpu_vidu_vex1_fp_stall` ORs `hold_busy` in.
+
+The registered write joins the LSU-side forward under the same
+ownership key: `vlsu_lsu_fwd_vld = rvv_owns_lsu_wdata ? 1'b0 :
+(fp_ld_arb_wb_vld | vpu_vlsu_fwd_vld)`, with the data and reg
+muxes keyed the same way -- the presenter's T+1 is exclusive with
+the rbus's mirror by construction, and the scalar float store's
+operand capture (`dc_fwd_fpu`, `stb_fwd_vld`) reads the FLD result
+here, not from the VPU.  The filelist gains the module; it is
+switch-free, in lsu/rtl.
+
+The unit bench, `tb_aq_fp_ld_wb_arb`, drives the contract cycle by
+cycle with hand-computed expectations: pass-through (fwd in the
+pulse cycle, the registered wb one later), hold-then-present in
+arrival order, the four-slot fill/drain including the enqueue that
+shares the head's dequeue cycle at a full skid (the accept arm
+that keeps the fifth response from tripping), back-to-back
+pass-throughs, and a held response across a six-cycle contention
+streak; the overflow tripwire is deliberately not driven -- it is
+the safety net.  `run_unit.sh`'s cross-directory fallback compiles
+it against lsu/rtl: 71 -> 72.  The case set is pinned and grows
+additively: mk_fpseq's `ldpress` is the F5 pressure case -- two
+independent fadd.d chains interleaved with eight independent FLDs
+(adjacent DC hits), so the load responses and the VPU's registered
+writebacks land in the same window and the presenter has to steer
+around the rbus, not through it.  Every stored word is read back
+and checked; the sig is `0000 4020 0000 0000 0000 0000 0010 0000`
+(f8's final 8.0 at the family position, zero mismatch, sixteen
+words checked), and the expectation is mode-independent: the
+legacy path and the presenter must agree.
+
+### The OFF pin: measured on clean models, then re-pinned
+
+Both pins moved on the first builds: ON `3ce367dc` -> `703adf34`,
+OFF `42e46c58` -> `bdaa7f72`.  Nothing was accepted until the OFF
+delta was measured -- and the measurement itself had to be done
+twice.  The first reference tarball was contaminated: `b.sh` never
+cleans obj_dir, and intermediate F5 development builds had left a
+stale partition behind --
+`Vtb___024root__DepSet_ha183790c__7__Slow.cpp`, the then-current
+arb's rand-reset DepSet, a file the arb-free 2dt design never
+emits -- so the `ls`-glob tarball captured the stale 99th file
+into both models' tarballs, and the "arb-free" reference
+extraction held exactly one arb-mentioning file, the stale
+partition's `VL_RAND_RESET` of q0..q3/cnt/wb_*_r.  The binaries
+were never in doubt -- the fresh `Vtb.mk` lists only fresh objects
+-- but the model diff was.  Both models were then rebuilt from
+wiped obj_dirs: the stashed 2dt tree, switch off, reproduced
+`BUILD_OK sw0 42e46c58` bit-exact -- 98 files, zero arb mentions
+-- and the F5 tree reproduced `BUILD_OK sw0 bdaa7f72` -- 98 files,
+13 arb-mentioning files, 80 arb lines.  The clean models share
+their 98-file name set exactly; 31 files differ in content.
+
+Every delta is one of three measured kinds (raw +5435/-4945
+lines, +1333/-843 unexplained after digit-and-whitespace
+normalization, the cancelled remainder renumbering and exact
+re-emission -- the 2dt cascade kind).  The presenter lives: all 80
+arb lines are new, the reference has zero -- the skid and the
+registered half allocate (q0..q3, cnt, wb_vld_r/wb_data_r/
+wb_reg_r: declarations, `VL_RAND_RESET`s, syms and scope entries),
+the tripwires' `$fatal` strings and `VL_STOP_MT` sites, and the
+folded logic's expression remnants.  The renames:
+`vpu_vidu_wbt_fp_wbN_vld` disappears from the model (8 kinds, 25
+lines) and the `legacy_fp_*` names appear (36 kinds, 105 lines --
+the renamed reads plus the merge's new uses).  And the
+forward-fanout re-emission: the merge rewires the consumer of the
+VIDU WBT read-data trees, so the inlined `x_aq_vidu_vid_wbt_fp`
+scope's `read_data_N` expressions are re-emitted around the new
+mux -- 432 added, 356 deleted normalized lines -- with fdsu
+(94/102), fcnvt (15/13), vpu (57/158) and the MDU divider's
+hoisted function locals (`__Vfunc_...qclr...`, the `vlSelfRef.`
+prefix move and the re-emitted masks, 30/30) shifting in the same
+cascade.  The FPU and MDU RTL are untouched -- the git diff is
+aq_core.v, the filelist line and the new module -- so this is
+codegen movement around the rewired consumer, not logic change,
+and the OFF suite's bit-identity below is the behavioral proof.
+
+The root cause is 2dt's boundary, one step wider.  aq_core reads
+the presenter's outputs -- the merge assigns, the wb1 derivation,
+the fwd mirror, the stall -- so the cell cannot early-DCE whatever
+the switch's value; with the switch off `resp_vld` is constant 0,
+pass, enq, deq and accept all fold to 0, the skid holds reset and
+the registered half stays clear, but the allocations remain and
+the fanout re-emission is the wiring's own shadow.  The module
+header predicted exactly this -- the 2ds lesson cited in place:
+the ON pin moves regardless, the OFF pin is measured and, if it
+moves, re-pinned -- so no comment needed rewriting.  The remedy is
+2dn/2dt's: the OFF pin re-pins once, `42e46c58` -> `bdaa7f72`,
+with the full fresh OFF gate suite below.
+
+### Both pins move: every gate fresh, both suites green
+
+Builds, from `gen_rtl/rvv/regress`: `python3 programs/sw.py on &&
+JOBS=8 ./b.sh` -> `BUILD_OK sw1 703adf34`, full md5
+`703adf34133efa9a3069eeeb7482ce83`; `python3 programs/sw.py off &&
+JOBS=8 ./b.sh` -> `BUILD_OK sw0 bdaa7f72`, full md5
+`bdaa7f728d49a0e7d430ddaec05fb507`.  The bit-reproduction proofs:
+the stashed 2dt tree, switch off, rebuilt from a wiped obj_dir,
+reproduced `42e46c58` exactly (full md5
+`42e46c58cb77c7a1ec9bd1b74ea81509`), and both smoke builds below
+reproduced their pin binaries byte-for-byte.  The tree is left ON.
+Both pins moved, so nothing transfers: every gate ran fresh, on
+both.
+
+The session's runners were rebuilt from the pinned recipes and
+validated before the full runs: twofsd's pinned sig reproduced on
+the 2dt binaries, the kinds expectations verified line-for-line
+against the r2b_caseset.md table, the pcqdly checker proven on
+positive and negative controls, and ab-18's normalization
+cross-checked against the recovered runner spec -- the label-strip
+on raw records for the A/B form, the pinned six-group projection
+untouched.
+
+Acceptance, from `gen_rtl/rvv/regress` and the session's runners:
+
+* ON, `vtb_sw1_703adf34`: FP/mix 16/16 (`F1FP_DONE 2du_f5_on`),
+  ldpress green on its mode-independent sig, twofsd on its pinned
+  sig -- the first gate evidence for the live presenter: the FLD
+  responses and the VPU's registered writebacks landing in one
+  window, steered around the rbus; kinds 11/11 (`KINDS_DONE
+  2du_on`), bit-identical to the pinned table; ab-18 18/18, the
+  label-normalized diff empty against both the `3ce367dc` ON
+  record and the `f35d621c` ON record -- the 2ds-era record
+  re-measured and re-matched, so the records themselves are proven
+  stable; the pcqdly matrix 43/43 (`MATRIX_DONE 2du_on`),
+  per-combo identical to the pinned table; `run_unit.sh` 72
+  passed / 0 failed / 0 skipped; `run_core_smoke.sh` rc=0
+  (`RVV_R2_PASS`, `RVV_R3_PASS`), the smoke binary byte-identical
+  to the pin.
+* OFF, `vtb_sw0_bdaa7f72`: FP/mix 16/16 (`F1FP_DONE 2du_f5_off`)
+  -- the ten FP rows bit-identical to the ON run's, the family
+  mode-independent, and the six mix rows reading all-zero, 2dh's
+  documented switch-off non-completers (the mix table is a
+  switch-on measurement, not an F5 gate); kinds 11/11
+  (`KINDS_DONE 2du_off`); ab-18 18/18, the label-normalized diff
+  empty against both the `42e46c58` OFF record and the `999073e9`
+  OFF record -- the re-pin's core proof: the live presenter
+  changes no behavior; `run_core_smoke.sh` rc=0 (`RVV_R2_PASS`,
+  `RVV_R3_PASS`), the smoke binary byte-identical to the pin.
+
+No committed case moved; the generator grows additively (ldpress),
+and the pinned tables hold.  The documented residuals stay as they
+were: FP store page fault, flush during `FLD`.
+
+Next on the F-plan: F6 (2dv) -- the RF backend lets the legacy FPR
+and a future Unified Math RF swap behind one interface.

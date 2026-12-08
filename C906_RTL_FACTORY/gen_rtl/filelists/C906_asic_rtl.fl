@@ -190,6 +190,7 @@ ${CODE_BASE_PATH}/gen_rtl/iu/rtl/aq_iu_bju.v
 ${CODE_BASE_PATH}/gen_rtl/iu/rtl/aq_iu_mdu.v
 ${CODE_BASE_PATH}/gen_rtl/iu/rtl/aq_iu_top.v
 ${CODE_BASE_PATH}/gen_rtl/vfalu/rtl/aq_left_shift_64.v
+${CODE_BASE_PATH}/gen_rtl/lsu/rtl/aq_fp_ld_wb_arb.v
 ${CODE_BASE_PATH}/gen_rtl/lsu/rtl/aq_fp_lsu_adapter.v
 ${CODE_BASE_PATH}/gen_rtl/lsu/rtl/aq_lsu_ag.v
 ${CODE_BASE_PATH}/gen_rtl/lsu/rtl/aq_lsu_vsew_dec.v

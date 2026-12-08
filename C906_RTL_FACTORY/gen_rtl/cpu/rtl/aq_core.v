@@ -1270,7 +1270,25 @@ wire             vpu_vidu_vex1_fp_stall;
 wire    [4  :0]  vpu_vidu_wbt_fp_wb0_reg;         
 wire             vpu_vidu_wbt_fp_wb0_vld;         
 wire    [4  :0]  vpu_vidu_wbt_fp_wb1_reg;         
-wire             vpu_vidu_wbt_fp_wb1_vld;         
+wire             vpu_vidu_wbt_fp_wb1_vld;
+// F5 (2du): the VPU's presentation, renamed raw at the instance, and the
+// FLD-response presenter's outputs, merged at x_aq_fp_ld_wb_arb
+wire    [63 :0]  legacy_fp_fwd_data;
+wire    [4  :0]  legacy_fp_fwd_reg;
+wire             legacy_fp_fwd_vld;
+wire    [63 :0]  legacy_fp_wb_data;
+wire    [4  :0]  legacy_fp_wb_reg;
+wire             legacy_fp_wb_vld;
+wire             legacy_fp_vex1_stall;
+wire    [4  :0]  legacy_fp_wb1_reg;
+wire             legacy_fp_wb1_vld;
+wire    [63 :0]  fp_ld_arb_fwd_data;
+wire    [4  :0]  fp_ld_arb_fwd_reg;
+wire             fp_ld_arb_fwd_vld;
+wire    [63 :0]  fp_ld_arb_wb_data;
+wire    [4  :0]  fp_ld_arb_wb_reg;
+wire             fp_ld_arb_wb_vld;
+wire             fp_ld_arb_hold_busy;         
 
 
 // &Force("input", "pad_yy_scan_mode"); @30
@@ -1785,7 +1803,11 @@ aq_vpu_top  x_aq_vpu_top (
   .lsu_vlsu_bytes_vld               (lsu_vlsu_bytes_vld              ),
   .lsu_vlsu_data                    (lsu_vlsu_data                   ),
   .lsu_vlsu_data_grant              (lsu_vlsu_data_grant             ),
-  .lsu_vlsu_data_vld                (lsu_vlsu_data_vld               ),
+  // F5 (2du): the scalar FP load's response pulse stays out of the legacy
+  // chain under the switch -- the presenter at x_aq_fp_ld_wb_arb takes the
+  // func[10] arm, and what is left here is what the VTB still drains: the
+  // vector response.  With the switch off the gate is a pass-through.
+  .lsu_vlsu_data_vld                (rvv_mem_via_lsu ? (lsu_vlsu_data_vld & ~lsu_vlsu_func[10]) : lsu_vlsu_data_vld),
   .lsu_vlsu_dc_create_vld           (lsu_vlsu_dc_create_vld          ),
   .lsu_vlsu_dc_fld_req              (lsu_vlsu_dc_fld_req             ),
   .lsu_vlsu_dc_fof                  (lsu_vlsu_dc_fof                 ),
@@ -1847,17 +1869,20 @@ aq_vpu_top  x_aq_vpu_top (
   .vpu_rtu_gpr_wb_index             (legacy_fp_gpr_wb_index          ),
   .vpu_rtu_gpr_wb_req               (legacy_fp_gpr_wb_req            ),
   .vpu_rtu_no_op                    (legacy_fp_no_op                 ),
-  .vpu_vidu_fp_fwd_data             (vpu_vidu_fp_fwd_data            ),
-  .vpu_vidu_fp_fwd_reg              (vpu_vidu_fp_fwd_reg             ),
-  .vpu_vidu_fp_fwd_vld              (vpu_vidu_fp_fwd_vld             ),
-  .vpu_vidu_fp_wb_data              (vpu_vidu_fp_wb_data             ),
-  .vpu_vidu_fp_wb_reg               (vpu_vidu_fp_wb_reg              ),
-  .vpu_vidu_fp_wb_vld               (vpu_vidu_fp_wb_vld              ),
-  .vpu_vidu_vex1_fp_stall           (vpu_vidu_vex1_fp_stall          ),
+  // F5 (2du): the presentation ports renamed raw, like the rtu ports above;
+  // the merge with the FLD-response presenter is at x_aq_fp_ld_wb_arb,
+  // under the F1 forward mux
+  .vpu_vidu_fp_fwd_data             (legacy_fp_fwd_data              ),
+  .vpu_vidu_fp_fwd_reg              (legacy_fp_fwd_reg               ),
+  .vpu_vidu_fp_fwd_vld              (legacy_fp_fwd_vld               ),
+  .vpu_vidu_fp_wb_data              (legacy_fp_wb_data               ),
+  .vpu_vidu_fp_wb_reg               (legacy_fp_wb_reg                ),
+  .vpu_vidu_fp_wb_vld               (legacy_fp_wb_vld                ),
+  .vpu_vidu_vex1_fp_stall           (legacy_fp_vex1_stall            ),
   .vpu_vidu_wbt_fp_wb0_reg          (vpu_vidu_wbt_fp_wb0_reg         ),
   .vpu_vidu_wbt_fp_wb0_vld          (vpu_vidu_wbt_fp_wb0_vld         ),
-  .vpu_vidu_wbt_fp_wb1_reg          (vpu_vidu_wbt_fp_wb1_reg         ),
-  .vpu_vidu_wbt_fp_wb1_vld          (vpu_vidu_wbt_fp_wb1_vld         )
+  .vpu_vidu_wbt_fp_wb1_reg          (legacy_fp_wb1_reg               ),
+  .vpu_vidu_wbt_fp_wb1_vld          (legacy_fp_wb1_vld               )
 );
 
 
@@ -2928,9 +2953,71 @@ assign vlsu_lsu_src2_depd    = rvv_owns_lsu_wdata ? 1'b0             : vpu_vlsu_
 // data source left was the mover's FPR read after the write.  Ownership, not
 // mode: while the sequencer owns the port there is no VPU register file to
 // forward from, and for every other access the forward is the stock path's.
-assign vlsu_lsu_fwd_vld      = rvv_owns_lsu_wdata ? 1'b0             : vpu_vlsu_fwd_vld;
-assign vlsu_lsu_fwd_data     = rvv_owns_lsu_wdata ? 64'b0            : vpu_vlsu_fwd_data;
-assign vlsu_lsu_fwd_dest_reg = rvv_owns_lsu_wdata ? 5'b0             : vpu_vlsu_fwd_dest_reg;
+// F5 (2du): the FLD presenter's registered write joins this forward under
+// the same ownership key -- its T+1 is exclusive with the rbus's mirror by
+// construction, and the scalar float store's operand capture
+// (dc_fwd_fpu, stb_fwd_vld) reads the FLD result here, not from the VPU
+assign vlsu_lsu_fwd_vld      = rvv_owns_lsu_wdata ? 1'b0
+                                : (fp_ld_arb_wb_vld | vpu_vlsu_fwd_vld);
+assign vlsu_lsu_fwd_data     = rvv_owns_lsu_wdata ? 64'b0
+                                : (fp_ld_arb_wb_vld ? fp_ld_arb_wb_data : vpu_vlsu_fwd_data);
+assign vlsu_lsu_fwd_dest_reg = rvv_owns_lsu_wdata ? 5'b0
+                                : (fp_ld_arb_wb_vld ? fp_ld_arb_wb_reg : vpu_vlsu_fwd_dest_reg);
+
+//==============================================================================
+// F5 (2du) -- the scalar FP load's response, presented on the fork's side.
+//
+// The legacy chain that used to present it -- the lsu_if's combinational
+// pass of the LSU's response bundle (if_vlsu_fls_wb_vld,
+// aq_vlsu_lsu_if.v:1122) through the VTB's sel[5] bridge (aq_vlsu_vtb.v:1631)
+// into the rbus -- no longer sees the pulse: the func[10] arm is gated out
+// of the VPU's lsu_vlsu_data_vld at the instance above.  The presenter
+// below carries the whole response instead: fwd and the WBT's wb1 in the
+// DA cycle, the registered FPR write and this forward's mirror one cycle
+// later -- the rbus's own timing (aq_vpu_fwd_wb_rbus.v:459-517).  It holds
+// only under the legacy forward -- the VPU's registered write is
+// unretractable once its forward has fired, and the LSU's pulse has no
+// ready, so the load side is the only one that can wait.  Past four held
+// responses it trips $fatal, the same tripwire aq_rvv_vpu_rtu_arb took
+// for its protocol exclusions, and hold_busy freezes FP dispatch through
+// the same vpu_vidu_vex1_fp_stall the rbus stalls on.
+//==============================================================================
+wire fp_ld_resp_vld = rvv_mem_via_lsu
+                      && lsu_vlsu_data_vld
+                      && lsu_vlsu_func[10]
+                      && !lsu_vlsu_expt_vld;
+
+aq_fp_ld_wb_arb x_aq_fp_ld_wb_arb (
+    .forever_cpuclk (forever_cpuclk     ),
+    .cpurst_b       (cpurst_b           ),
+    .resp_vld       (fp_ld_resp_vld     ),
+    .resp_data      (lsu_vlsu_data      ),
+    .resp_reg       (lsu_vlsu_dest_reg  ),
+    .vpu_fwd_vld    (legacy_fp_fwd_vld  ),
+    .fwd_vld        (fp_ld_arb_fwd_vld  ),
+    .fwd_data       (fp_ld_arb_fwd_data ),
+    .fwd_reg        (fp_ld_arb_fwd_reg  ),
+    .wb_vld         (fp_ld_arb_wb_vld   ),
+    .wb_data        (fp_ld_arb_wb_data  ),
+    .wb_reg         (fp_ld_arb_wb_reg   ),
+    .hold_busy      (fp_ld_arb_hold_busy)
+);
+
+// the merge onto the presentation nets: exclusive by construction -- the
+// presenter fires only in cycles the rbus presents nothing, so at most one
+// registered write is live in any cycle after
+assign vpu_vidu_fp_fwd_data    = fp_ld_arb_fwd_vld ? fp_ld_arb_fwd_data : legacy_fp_fwd_data;
+assign vpu_vidu_fp_fwd_reg     = fp_ld_arb_fwd_vld ? fp_ld_arb_fwd_reg  : legacy_fp_fwd_reg;
+assign vpu_vidu_fp_fwd_vld     = legacy_fp_fwd_vld | fp_ld_arb_fwd_vld;
+assign vpu_vidu_fp_wb_data     = fp_ld_arb_wb_vld  ? fp_ld_arb_wb_data  : legacy_fp_wb_data;
+assign vpu_vidu_fp_wb_reg      = fp_ld_arb_wb_vld  ? fp_ld_arb_wb_reg   : legacy_fp_wb_reg;
+assign vpu_vidu_fp_wb_vld      = legacy_fp_wb_vld  | fp_ld_arb_wb_vld;
+// the WBT's VLSU slot clears on the presentation cycle, on the presented
+// register -- the wb1 the rbus used to derive from its own forward
+assign vpu_vidu_wbt_fp_wb1_reg = fp_ld_arb_fwd_vld ? fp_ld_arb_fwd_reg  : legacy_fp_wb1_reg;
+assign vpu_vidu_wbt_fp_wb1_vld = legacy_fp_wb1_vld | fp_ld_arb_fwd_vld;
+// a held response freezes FP dispatch until it presents
+assign vpu_vidu_vex1_fp_stall  = legacy_fp_vex1_stall | fp_ld_arb_hold_busy;
 
 //==============================================================================
 // R2b step 1 -- vector element sequencer wiring.

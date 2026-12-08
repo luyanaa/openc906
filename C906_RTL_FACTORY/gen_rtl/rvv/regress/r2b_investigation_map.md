@@ -942,7 +942,7 @@ and the legacy 0.7.1 VPU/VLSU is not restored.  Staged plan, as agreed:
 | F2 | `aq_vidu_vid_dp_fp.v` | export explicit FP-store operand valid/data/ready -- **done, 2dr, verified in r2b_beat_delivery.md** |
 | F3 | new `aq_fp_lsu_adapter.v` | single-outstanding FP store data buffer -- **done, 2ds, verified in r2b_beat_delivery.md** |
 | F4 | `aq_lsu_dc.v` | accept store data by transaction owner -- **done, 2dt, verified in r2b_beat_delivery.md** |
-| F5 | FP writeback arbiter | migrate the FLD/FLW response, keep the WBT contract |
+| F5 | FP writeback arbiter | migrate the FLD/FLW response, keep the WBT contract -- **done, 2du, verified in r2b_beat_delivery.md** |
 | F6 | RF backend | allow legacy FPR / future Unified Math RF to swap behind one interface |
 | F7 | legacy VLSU | delete the VTB/SSEG resources no longer used |
 
@@ -1534,3 +1534,74 @@ rc=0 (`RVV_R2_PASS`, `RVV_R3_PASS`); `sw.py on` restored, the tree's
 diff F4 alone.  Next on the F-plan: F5 (2du) -- the FP writeback
 arbiter migrates the FLD/FLW response onto the FP forward port,
 keeping the WBT contract.
+
+The F5 step lands the presenter: `aq_fp_ld_wb_arb` (lsu/rtl,
+switch-free) takes the scalar FP load response -- `resp_vld`
+pre-gated in aq_core (`rvv_mem_via_lsu & lsu_vlsu_data_vld &
+func[10] & !expt_vld`), the func[10] arm gated out of the VPU's
+`lsu_vlsu_data_vld` at the instance -- and presents it on the FP
+writeback ports in the rbus's own timing: fwd and the WBT's wb1 in
+the DA cycle (the legacy 0-cycle latency), the registered FPR
+write and the `vlsu_lsu_fwd` mirror one cycle later, the values
+the DC's `dc_fwd_fpu` and the STB's `stb_fwd_vld` capture.  The
+load side holds because only it can: the VPU's FPR write is a
+committed capture one cycle after its forward, the LSU's pulse is
+push-only, so the presenter waits under the legacy forward and
+presents only in cycles it presents nothing -- exclusivity by
+construction, four slots, `hold_busy` freezing FP dispatch from
+the first held response, the fifth a `$fatal` tripwire, no flush.
+The presentation ports at the instance are renamed `legacy_fp_*`
+like the rtu ports, the merge and the wb1 derivation in aq_core,
+the unit bench driving pass-through, hold-then-present, the
+four-slot fill/drain with the shared deq/enq cycle and a
+six-cycle contention streak (71 -> 72); the case set grows
+additively -- mk_fpseq's ldpress, two fadd.d chains interleaved
+with eight independent FLDs so the responses and the VPU's
+registered writebacks land in one window, sig `0000 4020 0000
+0000 0000 0000 0010 0000`, mode-independent.
+
+The step's finding is the measurement discipline.  Both pins moved
+-- ON `3ce367dc` -> `703adf34`, OFF `42e46c58` -> `bdaa7f72` --
+and the first OFF forensics pass was contaminated: `b.sh` never
+cleans obj_dir, and intermediate F5 development builds had left a
+stale DepSet (`...ha183790c__7__Slow.cpp`, the then-current arb's
+rand-reset partition) that the `ls`-glob tarball captured into
+both models' tarballs -- the "arb-free" reference held exactly one
+arb-mentioning file.  Both models rebuilt from wiped obj_dirs: the
+stashed 2dt tree reproduced `42e46c58` bit-exact (98 files, zero
+arb mentions), the F5 tree reproduced `bdaa7f72` (98 files, 13
+arb files, 80 arb lines), identical 98-file name sets, 31 files
+differing -- the presenter's content all new (the skid's
+allocations, the tripwire sites, the folded logic's remnants), the
+`vpu_vidu_wbt_fp_wbN_*` -> `legacy_fp_*` renames (25 deleted /
+105 added lines), and a forward-fanout re-emission cascade around
+the rewired consumer (the inlined VIDU WBT read-data trees
+re-emitted, 432/356 normalized lines, fdsu, fcnvt, vpu and the MDU
+divider's hoisted function locals shifting with it) -- FPU and MDU
+RTL untouched, the git diff aq_core.v + the filelist line + the
+new module, the OFF gates bit-identical: codegen moved, behavior
+did not.  The re-pin is the 2dn/2dt remedy.
+
+Both pins moved, everything fresh, the runners rebuilt from the
+pinned recipes and validated first (twofsd's pinned sig on the 2dt
+binaries, the kinds expectations line-for-line against the pinned
+table, the pcqdly checker on positive and negative controls).  ON
+`BUILD_OK sw1 703adf34` (full md5
+`703adf34133efa9a3069eeeb7482ce83`): FP/mix 16/16 incl. ldpress
+and twofsd's pinned sig (`F1FP_DONE 2du_f5_on`); kinds 11/11
+(`KINDS_DONE 2du_on`); ab-18 18/18, label-normalized empty against
+both the `3ce367dc` ON record and the `f35d621c` ON record; pcqdly
+43/43, per-combo identical to the pinned table (`MATRIX_DONE
+2du_on`); `run_unit.sh` 72/0/0; smoke rc=0 (`RVV_R2_PASS`,
+`RVV_R3_PASS`), the smoke binary byte-identical to the pin.  OFF
+`BUILD_OK sw0 bdaa7f72` (full md5
+`bdaa7f728d49a0e7d430ddaec05fb507`): FP/mix 16/16 -- the ten FP
+rows bit-identical to the ON run's, the six mix rows all-zero,
+2dh's documented non-completers, not a gate (`F1FP_DONE
+2du_f5_off`); kinds 11/11 (`KINDS_DONE 2du_off`); ab-18 18/18,
+label-normalized empty against both the `42e46c58` OFF record and
+the `999073e9` OFF record -- the re-pin's core proof; smoke rc=0
+(`RVV_R2_PASS`, `RVV_R3_PASS`), likewise byte-identical; `sw.py
+on` restored, the tree's diff F5 alone.  Next on the F-plan: F6
+(2dv) -- the RF backend lets the legacy FPR and a future Unified
+Math RF swap behind one interface.
