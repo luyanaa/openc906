@@ -270,6 +270,7 @@ ${CODE_BASE_PATH}/gen_rtl/vidu/rtl/aq_vidu_vid_ctrl_fp.v
 ${CODE_BASE_PATH}/gen_rtl/vidu/rtl/aq_vidu_vid_dp_fp.v
 ${CODE_BASE_PATH}/gen_rtl/vidu/rtl/aq_vidu_vid_gpr_fp.v
 ${CODE_BASE_PATH}/gen_rtl/vidu/rtl/aq_vidu_vid_gpr_reg_fp.v
+${CODE_BASE_PATH}/gen_rtl/vidu/rtl/aq_vidu_vid_rf_backend.v
 ${CODE_BASE_PATH}/gen_rtl/vidu/rtl/aq_vidu_vid_split_fp.v
 ${CODE_BASE_PATH}/gen_rtl/vidu/rtl/aq_vidu_vid_wbt.v
 ${CODE_BASE_PATH}/gen_rtl/vidu/rtl/aq_vidu_vid_wbt_entry.v

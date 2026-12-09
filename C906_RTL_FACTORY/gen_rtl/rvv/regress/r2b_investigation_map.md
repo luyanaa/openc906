@@ -943,7 +943,7 @@ and the legacy 0.7.1 VPU/VLSU is not restored.  Staged plan, as agreed:
 | F3 | new `aq_fp_lsu_adapter.v` | single-outstanding FP store data buffer -- **done, 2ds, verified in r2b_beat_delivery.md** |
 | F4 | `aq_lsu_dc.v` | accept store data by transaction owner -- **done, 2dt, verified in r2b_beat_delivery.md** |
 | F5 | FP writeback arbiter | migrate the FLD/FLW response, keep the WBT contract -- **done, 2du, verified in r2b_beat_delivery.md** |
-| F6 | RF backend | allow legacy FPR / future Unified Math RF to swap behind one interface |
+| F6 | RF backend | allow legacy FPR / future Unified Math RF to swap behind one interface -- **done, 2dv, verified in r2b_beat_delivery.md** |
 | F7 | legacy VLSU | delete the VTB/SSEG resources no longer used |
 
 F0/F1 are the cheap ones and F0 is now done.  Regression list to grow alongside (all under both
@@ -1605,3 +1605,42 @@ the `999073e9` OFF record -- the re-pin's core proof; smoke rc=0
 on` restored, the tree's diff F5 alone.  Next on the F-plan: F6
 (2dv) -- the RF backend lets the legacy FPR and a future Unified
 Math RF swap behind one interface.
+
+The F6 step lands the backend interface: aq_vidu_vid_rf_backend
+(vidu/rtl, switch-free, logic-free) presents the legacy FPR's own
+3R/1W contract -- three combinational dispatch reads with the
+cell's same-cycle write-through (aq_vidu_vid_gpr_reg_fp.v:81,91),
+one registered write port fed by the merged writeback
+(aq_core.v:3012-3014), the clock-gating pins -- with the legacy
+file unmodified inside (x_aq_vidu_vid_gpr_fp: 32 gated cells, the
+one-hot decode, the three 32:1 muxes); a future Unified Math RF
+replaces the file inside and nothing outside moves.  The VIDU's
+site swap one word (aq_vidu_top.v), the filelist entry,
+run_unit.sh's -y gaining vidu/rtl and clk/rtl (the bench chain:
+backend -> legacy file -> cells -> gate cell), the unit bench 12
+steps / 72 checks (72 -> 73).
+
+The step's finding is identity, measured at every level.  Both
+builds (obj_dir wiped first, the 2du lesson) reproduce the 2du
+pins byte-for-byte -- ON BUILD_OK sw1 703adf34 (full md5
+703adf34133efa9a3069eeeb7482ce83), OFF BUILD_OK sw0 bdaa7f72 (full
+md5 bdaa7f728d49a0e7d430ddaec05fb507), cmp-identical to the saved
+goldens.  The mechanism, measured: ver.d proves the wrapper
+compiled; the model source carries it only as the flattened
+identifier level (586 lines, 10 files, the one form -- the
+inliner renaming the FPR-chain variables through the added
+hierarchy); pairing the fresh OFF model against the clean 2du OFF
+model (identical .h name sets, the same 86+11 partition shape, the
+DepSet hash ha183790c -> hfe20aad3 the only name change) and
+removing exactly that level, the paired normalized diff is empty
+(97 source files byte-identical); zero backend strings in either
+binary (internal linkage, vanishing at compilation); identical
+objects, identical binary.  The convention's strongest form:
+cmp-identical binary, the prior table transfers -- no pin moved,
+nothing re-pinned.  The 2du gate tables transfer wholesale (FP/mix
+16/16, kinds 11/11, ab-18 18/18, pcqdly 43/43, smoke R2/R3, both
+pins); the fresh evidence is the unit suite 73/0/0, the bench the
+only place the boundary exists (real under iverilog, inlined to
+nothing under Verilator).  No new sim case -- zero behavior
+change; the residuals stay.  Next on the F-plan: F7 (2dw) --
+delete the legacy VLSU VTB/SSEG resources no longer used.

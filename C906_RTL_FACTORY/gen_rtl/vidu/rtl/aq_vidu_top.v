@@ -374,8 +374,8 @@ aq_vidu_vid_dp_fp  x_aq_vidu_vid_dp_fp (
 );
 
 
-// &Instance("aq_vidu_vid_gpr_fp",   "x_aq_vidu_vid_gpr_fp"); @43
-aq_vidu_vid_gpr_fp  x_aq_vidu_vid_gpr_fp (
+// &Instance("aq_vidu_vid_rf_backend",   "x_aq_vidu_vid_rf_backend"); @43
+aq_vidu_vid_rf_backend  x_aq_vidu_vid_rf_backend (
   .cp0_idu_icg_en      (cp0_idu_icg_en     ),
   .cp0_yy_clk_en       (cp0_yy_clk_en      ),
   .dp_gpr_fp_src0_reg  (dp_gpr_fp_src0_reg ),

@@ -63,9 +63,10 @@ for tb in "$RVV"/tb/tb_*.v; do
     continue
   fi
 
-  # -y lets a DUT pull in sibling blocks (aq_idu_id_decd -> aq_rvv_decd)
+  # -y lets a DUT pull in sibling blocks (aq_idu_id_decd -> aq_rvv_decd;
+  # the rf backend chain -> the vidu file and the clk cell)
   if ! iverilog -g2012 -I "$RVV/rtl" -I "$RVV/tb" -I "$RTL/idu/rtl" -I "$RTL/iu/rtl" \
-       -y "$RVV/rtl" -y "$RTL/idu/rtl" -y "$RTL/iu/rtl" \
+       -y "$RVV/rtl" -y "$RTL/idu/rtl" -y "$RTL/iu/rtl" -y "$RTL/vidu/rtl" -y "$RTL/clk/rtl" \
        -o "$OUT/$name.vvp" "${srcs[@]}" >"$log" 2>&1; then
     echo "FAIL $name (compile)"
     fail=$((fail + 1))

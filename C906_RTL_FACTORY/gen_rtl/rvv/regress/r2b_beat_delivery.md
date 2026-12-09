@@ -5726,3 +5726,110 @@ were: FP store page fault, flush during `FLD`.
 
 Next on the F-plan: F6 (2dv) -- the RF backend lets the legacy FPR
 and a future Unified Math RF swap behind one interface.
+
+## 2dv. F6: the RF backend interface over the legacy FPR; the wrapper inlines to nothing and both pins reproduce byte-for-byte
+
+The map's F-plan F6, the sixth P2 step: "RF backend -- allow
+legacy FPR / future Unified Math RF to swap behind one interface."
+The port list IS the interface: a new aq_vidu_vid_rf_backend
+(vidu/rtl) presents the legacy file's own 3R/1W contract -- the
+three dispatch read addresses dp_gpr_fp_src0/1/2_reg with their
+combinational operand data gpr_fp_dp_src0/1/2_data, the single
+write port vpu_vidu_fp_wb_{data,reg,vld}, the clock-gating pins --
+and the register file behind it is an implementation detail.  The
+first implementation is the legacy file, unmodified and still in
+place: aq_vidu_vid_gpr_fp (vidu/rtl/aq_vidu_vid_gpr_fp.v) -- 32
+gated cells (aq_vidu_vid_gpr_reg_fp), a one-hot write decode
+(aq_idu_expand_32 over the write reg, qualified by the vld), and
+three combinational 32:1 read muxes.  A future Unified Math RF --
+one physical file serving the scalar f0..f31 and the RVV math rows
+-- replaces x_aq_vidu_vid_gpr_fp inside and nothing outside moves:
+the VIDU's one instantiation site (aq_vidu_top.v), the dispatch
+read addresses including the FSD store-data operand, and the
+merged writeback that drives the write port (aq_core.v:3012-3014
+-- the rbus's registered write and the F5 presenter's, exclusive
+by construction) all speak this port list.
+
+The contract the port list pins, cycle by cycle.  Reads are
+combinational, in the dispatch cycle: a cell passes its own
+same-cycle write data out (aq_vidu_vid_gpr_reg_fp.v:81,91), so a
+read of a register written this cycle sees the new value -- the
+write-through the dispatch RAW logic counts on.  The write is one
+port, registered: the write lands at the posedge ending the vld
+cycle, readable from the next cycle on.  f0 is an ordinary
+register here (the case set pins "f0 is not a zero register"),
+f31 the top of the file.  The cells are clock-gated
+(gated_clk_cell), the write the only state change.  The wrapper is
+switch-free (the rvv_mem_via_lsu switch lives in aq_core.v) and
+logic-free by design: it adds a boundary, not a gate -- anything
+it computed would be an unnamed contract change.  The site swap
+was one word (the module and instance name at aq_vidu_top.v, the
+connection list untouched, the port names identical); the filelist
+gains the module; run_unit.sh's -y search gains vidu/rtl and
+clk/rtl so the bench chain resolves (the backend -> the legacy
+file -> the cells -> the gate cell).
+
+The unit bench, tb_aq_vidu_vid_rf_backend, drives the interface
+cycle by cycle with hand-computed expectations -- a useful
+property of the file's design keeps it flat: the written register
+reads identically in its write cycle (through the cell) and one
+edge later (registered), so every step's expectation serves both
+the pre-edge and post-edge check.  Twelve steps, 72 checks: f0
+written and read back (f0 is not a zero register), write-through
+and the registered half, the decode's edges (f17, f31), three
+independent muxes in one cycle, vld=0 offering data and capturing
+nothing, last-write-wins, the write never disturbing another
+port's read, and the final state isolating every register.
+run_unit.sh: 72 -> 73, 0 failed, 0 skipped.
+
+### The finding: identity, measured at every level
+
+Both builds reproduce the 2du pins byte-for-byte: ON BUILD_OK sw1
+703adf34 (full md5 703adf34133efa9a3069eeeb7482ce83, cmp-identical
+to the saved golden), OFF BUILD_OK sw0 bdaa7f72 (full md5
+bdaa7f728d49a0e7d430ddaec05fb507, likewise).  The obj_dir was
+wiped before each build -- the 2du contamination lesson -- so both
+models are clean builds.  A byte-identical binary from a changed
+tree is a claim that needs its mechanism, so the wrapper's
+footprint was measured at every level:
+
+* compiled: ver.d lists vidu/rtl/aq_vidu_vid_rf_backend.v -- the
+  build read the new tree, not a cached model;
+* model source: the wrapper appears only as the flattened
+  identifier level --
+  tb__DOT__...__x_aq_vidu_top__DOT__x_aq_vidu_vid_rf_backend__DOT__
+  x_aq_vidu_vid_gpr_fp__DOT__... -- 586 lines in 10 files of the
+  OFF model, the measured side, all the one form: the inliner
+  renaming the FPR-chain variables through the added hierarchy;
+* nothing else: pairing the fresh OFF model against the clean 2du
+  OFF model (identical .h name sets, the same 86+11 partition
+  shape, the DepSet hash ha183790c -> hfe20aad3 the only name
+  change) and removing exactly that identifier level, the paired
+  normalized diff is empty -- all 97 source files byte-identical;
+* object code: zero backend strings in either binary (strings |
+  grep -c rf_backend = 0) -- the identifier level has internal
+  linkage and vanishes at compilation;
+* binary: identical machine code, identical data, the pin's md5.
+
+The convention then applies in its strongest form: cmp-identical
+binary, the prior table transfers.  No pin moved, nothing to
+re-pin, no model delta to classify beyond the identifier level.
+
+### The gates: transfer by identity, the unit fresh
+
+Both pins cmp-identical, so the 2du gate tables transfer wholesale
+-- the identical bytes cannot gate differently: FP/mix 16/16
+(incl. ldpress and twofsd), kinds 11/11, ab-18 18/18 against both
+records per pin, the pcqdly matrix 43/43, and the smoke R2/R3, on
+both pins.  The fresh evidence for the step is the unit suite: 73
+passed / 0 failed / 0 skipped, the new bench the only place the
+wrapper's hierarchy exists to be exercised -- under iverilog the
+boundary is real (the bench compiles the backend against the
+legacy file and the cells), under Verilator it inlines to nothing.
+No new sim case: zero behavior change, and the pinned FP cases
+already drive the FPR through every dispatch read and every merged
+writeback.  The documented residuals stay as they were: FP store
+page fault, flush during `FLD`.
+
+Next on the F-plan: F7 (2dw) -- delete the legacy VLSU VTB/SSEG
+resources no longer used.
