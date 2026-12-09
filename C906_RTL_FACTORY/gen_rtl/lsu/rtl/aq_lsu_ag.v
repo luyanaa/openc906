@@ -57,7 +57,6 @@ module aq_lsu_ag(
   ag_dc_va,
   ag_dc_vlsu_split_cnt,
   ag_dc_vlsu_split_last,
-  ag_dc_vlsu_sseg_first,
   ag_dc_vlsu_vl_update,
   ag_dc_vlsu_vl_upval,
   ag_dc_vlsu_wdata_shift,
@@ -279,7 +278,6 @@ output  [1 :0]  ag_dc_virt_idx;
 output  [39:0]  ag_dc_va;                      
 output  [9 :0]  ag_dc_vlsu_split_cnt;          
 output          ag_dc_vlsu_split_last;         
-output          ag_dc_vlsu_sseg_first;         
 output          ag_dc_vlsu_vl_update;          
 output  [6 :0]  ag_dc_vlsu_vl_upval;           
 output  [3 :0]  ag_dc_vlsu_wdata_shift;        
@@ -422,7 +420,6 @@ wire    [1 :0]  ag_dc_virt_idx;
 wire    [39:0]  ag_dc_va;                      
 wire    [9 :0]  ag_dc_vlsu_split_cnt;          
 wire            ag_dc_vlsu_split_last;         
-wire            ag_dc_vlsu_sseg_first;         
 wire            ag_dc_vlsu_vl_update;          
 wire    [6 :0]  ag_dc_vlsu_vl_upval;           
 wire    [3 :0]  ag_dc_vlsu_wdata_shift;        
@@ -713,7 +710,6 @@ wire            vsplit_on;
 wire            vsplit_part_fwd;               
 wire            vsplit_pf_mask;                
 wire    [1 :0]  vsplit_round_bit;              
-wire            vsplit_sseg_first;             
 wire            vsplit_stall;                  
 wire    [63:0]  vsplit_start_off;
 wire            vsplit_first_beat;
@@ -1778,7 +1774,6 @@ assign first_no_mask_cnt[6:0] = 7'b0;
 // The 10-bit split count is {round_bit[1:0], ele_next[7:0]}; VLEN 128 needs at
 // most 16 elements, so the two extra bits stay zero until a wider VLEN arrives.
 assign vsplit_round_bit[1:0] = 2'b0;
-assign vsplit_sseg_first= 1'b0;
 assign vsplit_finish_once = 1'b0;
 assign vsplit_pf_mask     = 1'b0;
 assign vsplit_amr_hint_size[4:0] = 5'b0;
@@ -1994,7 +1989,6 @@ assign ag_dc_vlsu_split_last = vsplit_last;
 
 //for check vlsu buffer
 assign ag_dc_vlsu_split_cnt[9:0] = {vsplit_round_bit[1:0],vsplit_ele_next_align[7:0]}; 
-assign ag_dc_vlsu_sseg_first     = vsplit_sseg_first; 
 
 
 //for zvamo

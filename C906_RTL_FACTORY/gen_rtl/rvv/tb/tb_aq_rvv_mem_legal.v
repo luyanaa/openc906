@@ -70,6 +70,16 @@ module tb_aq_rvv_mem_legal;
     reg        o_mew, o_vm;
     wire       legal;
 
+    // 2dw: the fork's segment trap.  aq_rvv_decd makes every non-whole-
+    // register form with nf>0 illegal (the sequencer, the only vector
+    // memory engine, has no nf handling; a dispatched segment would
+    // silently execute as nf=0).  The oracle above stays the ISA truth;
+    // this overlay applies the fork's rule before comparing, so the
+    // ratchets also pin the trap itself -- a decoder that re-accepts
+    // segments turns them back into over-accepts.
+    wire legal_fork = legal && ((o_nf == 3'd0) ||
+                                (o_mop == 2'b00 && o_lu == 5'd8));
+
     aq_rvv_mem_legal u_oracle (
         .store(o_st), .mop(o_mop), .lumop(o_lu), .width(o_wd),
         .nf(o_nf), .mew(o_mew), .vm(o_vm), .legal(legal)
@@ -120,12 +130,12 @@ module tb_aq_rvv_mem_legal;
             o_wd = wdi[2:0]; o_nf = nfi[2:0]; o_mew = mewi[0]; o_vm = vmi[0];
             #1;
 
-            if (opl && !legal) begin
+            if (opl && !legal_fork) begin
                 if (n_over < 1024)
                     over_rows[n_over] = {sti[0], mopi[1:0], o_lu, wdi[2:0],
                                          nfi[2:0], mewi[0], vmi[0]};
                 n_over = n_over + 1;
-            end else if (!opl && legal) begin
+            end else if (!opl && legal_fork) begin
                 if (n_under < 1024)
                     under_rows[n_under] = {sti[0], mopi[1:0], o_lu, wdi[2:0],
                                            nfi[2:0], mewi[0], vmi[0]};

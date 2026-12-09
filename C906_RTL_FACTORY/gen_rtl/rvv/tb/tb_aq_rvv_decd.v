@@ -642,9 +642,15 @@ initial begin
     chk_ef("vs1r width!=0 illegal", 1, EU_VLSU, 20'h0);
 
     // segment: EMUL*NFIELDS and register range
+    // 2dw: the fork's segment trap.  Every non-whole-register form with
+    // nf>0 decodes illegal now (the sequencer, the only vector memory
+    // engine, has no nf handling), so the EMUL*NF, vd-range and LMUL8
+    // rules below are subsumed by the stricter fork rule.  The
+    // whole-register family above keeps nf as the register count and
+    // stays legal.
     setv(3'd0, 3'd2, 7'd0);  // SEW=8, LMUL=4 -> EMUL=4
     inst = memop(0, 3'd1, 1'b0, 2'b00, 1'b1, 5'd0, 5'd5, 3'b000, 5'd8);
-    chk_ef("vle8 segment nf=2", 0, EU_VLSU, {1'b1,3'd1,1'b0,1'b0,2'b00,3'b000,1'b0,7'b0,1'b0});
+    chk_ef("vle8 segment nf=2 illegal (2dw trap)", 1, EU_VLSU, 20'h0);
     inst = memop(0, 3'd3, 1'b0, 2'b00, 1'b1, 5'd0, 5'd5, 3'b000, 5'd8);
     chk_ef("vle8 segment nf=4 span>8 illegal", 1, EU_VLSU, 20'h0);
     inst = memop(0, 3'd1, 1'b0, 2'b00, 1'b1, 5'd0, 5'd5, 3'b000, 5'd28);

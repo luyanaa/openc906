@@ -5833,3 +5833,139 @@ page fault, flush during `FLD`.
 
 Next on the F-plan: F7 (2dw) -- delete the legacy VLSU VTB/SSEG
 resources no longer used.
+
+## 2dw. F7: the segment forms trap at decode, the SSEG machinery leaves the tree, and both pins re-pin; the whole-register load names the F8 gap
+
+The map's F-plan F7, the seventh and last P2 step: "legacy VLSU --
+delete the VTB/SSEG resources no longer used."  The step is two halves
+in one commit.  The decoder half closes the instruction-set side: a
+unit-stride segment access -- nf != 0 on a vector load/store -- is
+illegal now, one line in `aq_rvv_decd.v`'s load/store decode (:812-813)
+
+    if (!f_whole_r)
+        op_legal_r = op_legal_r && (nf == 3'b0);
+
+-- with the whole-register accesses exempt through `f_whole_r` (lumop
+01000: there nf is the register count of vl2re/vl4re/vl8re, not a
+segment field) and the mask accesses already carrying their own nf==0
+check.  The comment above the line is the rationale: the only vector
+memory engine is the sequencer (`aq_rvv_lsu_seq`: one vd, no nf
+handling), so a dispatched segment would silently execute as nf=0 and
+drop every field past the first; the trap makes that a visible illegal
+instead.
+
+The deletion half removes what a dispatched segment would have needed.
+The SSEG state machine and its plumbing leave the tree: the
+`sseg_cur_state` FSM and the `sseg_fwd_data` forwarding path, the
+create/merge/forward cluster, the entry typing (`entry_sseg_type`,
+`dc_sseg_first`, `sseg_nf3_part`), the `aq_vlsu_data_trans.v` module
+(git-rm, 201 lines), the sseg ports off `aq_vlsu_vtb_entry`, and the
+port chains through `aq_core`, `aq_vpu_top`, `aq_vlsu_top`, `aq_lsu_top`,
+`aq_lsu_dc`, `aq_lsu_ag`, the align buffers, and the VLSU's LSU
+interface (`aq_vlsu_lsu_if.v`, 654 lines) -- seventeen `.v` files in
+all (thirteen design files, the three decoder unit benches, `tb.v`),
++100/-1486, the tb probe losing its sseg field and the filelist the
+module.  What survives is deliberate: the VTB's ordinary writeback.
+The one sseg-named survivor is `sseg_wb_sel`, the one-hot "which entry
+writes back" encode feeding `wb_sel` (`aq_vlsu_vtb.v:970-991`) -- live
+logic that carries the prefix; and the `vlsu_sseg_vm_*` cluster in the
+same file is pre-existing dead text (Verilator prunes it from both the
+2dv and the 2dw models, zero occurrences each), left alone as out of
+scope.
+
+### The two cases: the trap, and its whole-register contrast
+
+The chosen case shape is the pair, both runtime programs against the
+existing binaries, additive to the generator and the runners (2du's
+ldpress precedent): `segtrap` and `segwhole`, two new `mk_fpseq.py`
+modes (41 and 52 words).
+
+`segtrap` grows the kinds to twelve (`r2b_caseset.md`): the skeleton's
+mstatus-0x200 branch (VS=Initial, the enabled state the skeleton's own
+`vsetvli` at `mk_fpseq.py:377` executes under), then the one-instruction
+body `vlseg2e8.v v8,(a0)` -- `0x22050407`, nf=1 -- so the trap lands at
+mepc 0x68.  Both pins read
+
+    0002 0000 0068 0000 0407 2205 7ac0 0000
+
+-- mcause 2, mepc 0x68, mtval the faulting encoding, the marker.  The
+row is switch-independent by construction: the trap fires at decode,
+ahead of the LSU path the switch selects.  On pre-2dw binaries the kind
+is not defined -- the encoding was legal there -- and the runner gates
+it on the 2dw pins only.
+
+`segwhole` grows FP/mix to seventeen: the legal contrast, `vl2r.v
+v8,(a0)` -- `0x22850407`, nf=1 but `f_whole_r` -- over 32 seeded bytes
+(0x2400-0x241F, the 01..20 pattern), spilling v8 to 0x2420 and v9 to
+0x2430.  ON reads
+
+    0bad 0000 0201 0403 0000 0000 0000 0000
+
+-- v8's first word read back (0x04030201), v9's two words zero; OFF
+reads all-zero, the documented switch-off vector non-completion (the
+mix rows' precedent).  The v9 gap is not this step's: the same partial
+row comes off the 2dv ON golden (`vtb_sw1_703adf34`), so the second
+register never filled before the deletion either -- the sequencer's
+one-vd, no-nf handling is the constraint, the trap comment's reason the
+segment forms trap.  Filling v9 is the deferred F8 candidate (the VTB
+entry mechanism plus the shadow traffic); when it lands, the row flips
+to `0bad 0000 0102 0403 1112 1314 1516 1718`.  At decode the op is
+untouched by the deletion, so the case doubles as the old/new A/B row.
+
+### The finding: measured model forensics, both pins
+
+Both pins moved, so both got the full measurement.  Build: ON BUILD_OK
+sw1 c780897d, full md5 `c780897d082592ec05bb4918b1686706`; OFF BUILD_OK
+sw0 174f9bf6, full md5 `174f9bf660e7d762c4ca4ef17a55b33e`.  Per-file
+bucketing is blinded by a DepSet repartition -- content moves between
+generated files, and the ON pair's reference is the 2dv-on wt2dv build
+`bcf0e571`, the path-leak artifact -- so the classification is
+corpus-level identifier accounting over the 97-file models, tree roots
+normalized on the ON pair: moved code cancels, and only real deletion
+and addition survive.
+
+* ON pair (`bcf0e571` -> `c780897d`): sseg 340 -> 6, data_trans 133 -> 0.
+* OFF pair (`bdaa7f72` -> `174f9bf6`): sseg 364 -> 6, data_trans 133 -> 0.
+* The six survivors, on both pairs, are one signal:
+  `...x_aq_vlsu_vtb__DOT__sseg_wb_sel`, unchanged 6 -> 6 -- the
+  retained writeback select above.  Every other sseg leaf went: 24 of
+  25 leaf names, the FSM (`sseg_cur_state`, 72 occurrences in the OFF
+  reference), the forwarding path (`sseg_fwd_data`, 84), the
+  create/merge cluster, the entry typing.
+* The leftovers are scheduling, not logic: the 8-leaf
+  `lfb_entry_bus_rdy_x` ready aggregation is now also evaluated in a
+  second NBA sub-pass (`___nba_comb__TOP__212` beside `__171`: 34 -> 42
+  occurrences of the same expression over the same leaves),
+  `mmu_xxu_pa_vld` gains one occurrence, and the decoder/IDU private
+  temporaries move by -1..-3 with unstable sign between the pairs --
+  Verilator re-scheduling the rewired LSU interface, behavior-neutral
+  by the batteries below.
+
+### The gates: everything fresh, both pins
+
+* ON, `vtb_sw1_c780897d`: FP/mix 17/17 (`F1FP_DONE 2dw_on`) -- the ten
+  FP rows bit-identical to the family's, segwhole on its pinned partial
+  row; kinds 12/12 (`KINDS_DONE 2dw_on`), segtrap on its row,
+  bit-identical across the switch states; ab-18 18/18, the
+  label-stripped rows identical to the `703adf34` ON record; the pcqdly
+  matrix 43/43 (`matrix_2dw_on`); `run_unit.sh` 73 passed / 0 failed /
+  0 skipped -- the decoder benches (`tb_aq_rvv_decd`,
+  `tb_aq_rvv_mem_legal`, `tb_aq_rvv_mem_sem`) grew the segment
+  expectations; `run_core_smoke.sh` rc=0 (`RVV_R2_PASS`, `RVV_R3_PASS`).
+* OFF, `vtb_sw0_174f9bf6`: FP/mix 17/17 (`F1FP_DONE 2dw_off`) -- the
+  ten FP rows bit-identical to the ON run's, the six mix rows and
+  segwhole reading all-zero, the documented switch-off non-completers;
+  kinds 12/12 (`KINDS_DONE 2dw_off`), segtrap on its row; ab-18 18/18,
+  the label-stripped rows identical to the `bdaa7f72` OFF record
+  (DIFF_EMPTY, zero NO-OUTPUT) -- the deletion changes no OFF behavior
+  either; `run_core_smoke.sh` rc=0 (`RVV_R2_PASS`, `RVV_R3_PASS`).
+
+No committed case moved; the generator grows additively (segtrap,
+segwhole), the runners grow their rows (kinds eleven -> twelve, FP/mix
+sixteen -> seventeen), and the pinned tables hold.  The documented
+residuals stay as they were: FP store page fault, flush during `FLD`.
+
+Next on the F-plan: nothing -- F0 through F7 are done and the P2 list
+is closed.  What the work names for later is F8, the VTB entry
+mechanism and the shadow traffic that fills v9, segwhole's measured
+gap.

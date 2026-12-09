@@ -24,12 +24,6 @@ module aq_vlsu_vtb(
   if_vlsu_fls_reg,
   if_vlsu_fls_wb_vld,
   if_vlsu_fwd_done,
-  if_vlsu_merge_data,
-  if_vlsu_merge_vld,
-  if_vlsu_sel0,
-  if_vlsu_sel1,
-  if_vlsu_sel2,
-  if_vlsu_sel3,
   if_vlsu_vl_update,
   if_vlsu_vl_upval,
   if_vlsu_vls_wb_abnormal,
@@ -42,18 +36,6 @@ module aq_vlsu_vtb(
   pad_yy_icg_scan_en,
   rtu_yy_xx_async_flush,
   rtu_yy_xx_flush,
-  sseg_abnormal_vld,
-  sseg_fwd_last,
-  sseg_fwd_vld,
-  sseg_nf,
-  sseg_split_pause,
-  sseg_vld,
-  sseg_vtb_all_vld,
-  sseg_vtb_all_wb,
-  sseg_vtb_fwd_pre,
-  sseg_vtb_fwd_start,
-  sseg_vtb_next_ready,
-  sseg_wb_vld,
   vlsu_fld_stall,
   vlsu_if_fof_vld,
   vlsu_if_fwd_vld,
@@ -68,8 +50,6 @@ module aq_vlsu_vtb(
   vlsu_if_split_cnt0_vld,
   vlsu_if_split_cnt1,
   vlsu_if_split_cnt1_vld,
-  vlsu_if_sseg_reg_data,
-  vlsu_if_vtb_round_bit,
   vlsu_index_stall,
   vlsu_index_up_mask,
   vlsu_rbus_fpr_wb_data,
@@ -115,12 +95,6 @@ input   [63:0]  if_vlsu_fls_data;
 input   [4 :0]  if_vlsu_fls_reg;                
 input           if_vlsu_fls_wb_vld;             
 input           if_vlsu_fwd_done;               
-input   [63:0]  if_vlsu_merge_data;             
-input           if_vlsu_merge_vld;              
-input   [3 :0]  if_vlsu_sel0;                   
-input   [3 :0]  if_vlsu_sel1;                   
-input   [3 :0]  if_vlsu_sel2;                   
-input   [3 :0]  if_vlsu_sel3;                   
 input           if_vlsu_vl_update;              
 input   [6 :0]  if_vlsu_vl_upval;               
 input           if_vlsu_vls_wb_abnormal;        
@@ -133,13 +107,6 @@ input           lsu_vlsu_dc_stall;
 input           pad_yy_icg_scan_en;             
 input           rtu_yy_xx_async_flush;          
 input           rtu_yy_xx_flush;                
-input           sseg_abnormal_vld;              
-input           sseg_fwd_last;                  
-input           sseg_fwd_vld;                   
-input   [2 :0]  sseg_nf;                        
-input           sseg_split_pause;               
-input           sseg_vld;                       
-input           sseg_wb_vld;                    
 input           vlsu_warm_up;                   
 input   [19:0]  vpu_group_3_xx_ex1_func;        
 input   [4 :0]  vpu_group_3_xx_ex1_imm;         
@@ -160,11 +127,6 @@ input           vpu_vlsu_ex1_lsu_inst_vld;
 input   [63:0]  vpu_vlsu_fp_wb_data;            
 input   [4 :0]  vpu_vlsu_fp_wb_reg;             
 input           vpu_vlsu_fp_wb_vld;             
-output          sseg_vtb_all_vld;               
-output          sseg_vtb_all_wb;                
-output          sseg_vtb_fwd_pre;               
-output          sseg_vtb_fwd_start;             
-output          sseg_vtb_next_ready;            
 output          vlsu_fld_stall;                 
 output          vlsu_if_fof_vld;                
 output          vlsu_if_fwd_vld;                
@@ -179,8 +141,6 @@ output  [9 :0]  vlsu_if_split_cnt0;
 output          vlsu_if_split_cnt0_vld;         
 output  [9 :0]  vlsu_if_split_cnt1;             
 output          vlsu_if_split_cnt1_vld;         
-output  [63:0]  vlsu_if_sseg_reg_data;          
-output  [1 :0]  vlsu_if_vtb_round_bit;          
 output          vlsu_index_stall;               
 output          vlsu_index_up_mask;             
 output  [63:0]  vlsu_rbus_fpr_wb_data;          
@@ -206,9 +166,7 @@ reg             last_reg_cnt;
 reg             pop_ptr;                        
 reg     [7 :0]  reg_cnt_mask;                   
 reg     [7 :0]  reg_cnt_mask_ori;               
-reg             split_last_reg;                 
-reg     [3 :0]  sseg_create0_sel;               
-reg     [63:0]  sseg_fwd_data;                  
+reg             split_last_reg;                   
 reg     [3 :0]  sseg_wb_sel;                    
 reg     [7 :0]  vm_byte_mask_ff;                
 reg             vm_ff_vld;                      
@@ -249,12 +207,6 @@ wire    [63:0]  if_vlsu_fls_data_ext;
 wire    [4 :0]  if_vlsu_fls_reg;                
 wire            if_vlsu_fls_wb_vld;             
 wire            if_vlsu_fwd_done;               
-wire    [63:0]  if_vlsu_merge_data;             
-wire            if_vlsu_merge_vld;              
-wire    [3 :0]  if_vlsu_sel0;                   
-wire    [3 :0]  if_vlsu_sel1;                   
-wire    [3 :0]  if_vlsu_sel2;                   
-wire    [3 :0]  if_vlsu_sel3;                   
 wire            if_vlsu_vl_update;              
 wire    [6 :0]  if_vlsu_vl_upval;               
 wire            if_vlsu_vls_wb_abnormal;        
@@ -265,12 +217,6 @@ wire            index_stall;
 wire            lsu_dc_stall;                   
 wire            lsu_fld_req;                    
 wire            lsu_fwd_done;                   
-wire    [63:0]  lsu_merge_data;                 
-wire            lsu_merge_vld;                  
-wire    [3 :0]  lsu_sel0;                       
-wire    [3 :0]  lsu_sel1;                       
-wire    [3 :0]  lsu_sel2;                       
-wire    [3 :0]  lsu_sel3;                       
 wire            lsu_vlsu_dc_fld_req;            
 wire            lsu_vlsu_dc_stall;              
 wire            lsu_vtb_quick_pop;              
@@ -278,18 +224,6 @@ wire            lsu_wb_abnormal;
 wire    [7 :0]  lsu_wb_bytes_vld;               
 wire    [63:0]  lsu_wb_data;                    
 wire            lsu_wb_vld;                     
-wire    [3 :0]  lsu_wen0;                       
-wire    [3 :0]  lsu_wen1;                       
-wire    [3 :0]  lsu_wen2;                       
-wire    [3 :0]  lsu_wen3;                       
-wire    [63:0]  lsu_wen_data_entry_0;           
-wire    [63:0]  lsu_wen_data_entry_1;           
-wire    [63:0]  lsu_wen_data_entry_2;           
-wire    [63:0]  lsu_wen_data_entry_3;           
-wire    [3 :0]  lsu_wen_entry_0;                
-wire    [3 :0]  lsu_wen_entry_1;                
-wire    [3 :0]  lsu_wen_entry_2;                
-wire    [3 :0]  lsu_wen_entry_3;                
 wire            pad_yy_icg_scan_en;             
 wire            pop_empty_vld;                  
 wire            pop_vld;                        
@@ -303,23 +237,6 @@ wire    [9 :0]  split_cnt1;
 wire            split_cnt1_vld;                 
 wire    [7 :0]  split_cnt_next;                 
 wire    [4 :0]  split_cnt_next_high;            
-wire            sseg_abnormal_vld;              
-wire    [3 :0]  sseg_create1_sel;               
-wire    [3 :0]  sseg_create_sel;                
-wire            sseg_create_stall;              
-wire            sseg_fwd_last;                  
-wire            sseg_fwd_vld;                   
-wire    [2 :0]  sseg_nf;                        
-wire            sseg_split_pause;               
-wire            sseg_vld;                       
-wire            sseg_vtb_all_vld;               
-wire            sseg_vtb_all_wb;                
-wire            sseg_vtb_fwd_pre;               
-wire            sseg_vtb_fwd_start;             
-wire            sseg_vtb_last;                  
-wire            sseg_vtb_next_ready;            
-wire            sseg_vtb_ready;                 
-wire            sseg_wb_vld;                    
 wire            vfst_create_bypass;             
 wire            vfst_create_bypass_success;     
 wire    [7 :0]  vl;                             
@@ -379,8 +296,6 @@ wire    [9 :0]  vlsu_if_split_cnt0;
 wire            vlsu_if_split_cnt0_vld;         
 wire    [9 :0]  vlsu_if_split_cnt1;             
 wire            vlsu_if_split_cnt1_vld;         
-wire    [63:0]  vlsu_if_sseg_reg_data;          
-wire    [1 :0]  vlsu_if_vtb_round_bit;          
 wire            vlsu_index_stall;               
 wire            vlsu_index_up_mask;             
 wire    [63:0]  vlsu_rbus_fpr_wb_data;          
@@ -391,7 +306,6 @@ wire    [6 :0]  vlsu_rbus_vpr_wb_index;
 wire            vlsu_rbus_vpr_wb_req;           
 wire    [7 :0]  vlsu_rtu_vl_updt_data;          
 wire            vlsu_rtu_vl_updt_vld;           
-wire            vlsu_sseg_create;               
 wire            vlsu_sseg_vm_clr;               
 wire            vlsu_sseg_vm_create;            
 wire            vlsu_sseg_vm_ff_vld;            
@@ -519,13 +433,11 @@ aq_vlsu_vtb_entry  x_aq_vlsu_vtb_entry_0 (
   .if_vlsu_fls_data           (if_vlsu_fls_data          ),
   .if_vlsu_fls_reg            (if_vlsu_fls_reg           ),
   .if_vlsu_fls_wb_vld         (if_vlsu_fls_wb_vld        ),
-  .lsu_wen_data_entry_v       (lsu_wen_data_entry_0      ),
-  .lsu_wen_entry_v            (lsu_wen_entry_0           ),
+  .lsu_wen_data_entry_v       (64'b0                     ),
+  .lsu_wen_entry_v            (4'b0                      ),
   .pad_yy_icg_scan_en         (pad_yy_icg_scan_en        ),
   .round_bit                  (round_bit                 ),
   .rtu_yy_xx_flush            (rtu_yy_xx_flush           ),
-  .sseg_abnormal_vld          (sseg_abnormal_vld         ),
-  .sseg_wb_vld                (sseg_wb_vld               ),
   .vlsu_create_data_v         (vlsu_create_data_0        ),
   .vlsu_create_ele_cnt        (vlsu_create_ele_cnt       ),
   .vlsu_create_fls            (vlsu_create_fls           ),
@@ -538,7 +450,6 @@ aq_vlsu_vtb_entry  x_aq_vlsu_vtb_entry_0 (
   .vlsu_create_vld_x          (vlsu_create_vld[0]        ),
   .vlsu_create_vreg           (vlsu_create_vreg          ),
   .vlsu_create_wready         (vlsu_create_wready        ),
-  .vlsu_sseg_create           (vlsu_sseg_create          ),
   .vlsu_warm_up               (vlsu_warm_up              ),
   .vpu_vlsu_fp_wb_data        (vpu_vlsu_fp_wb_data       ),
   .vpu_vlsu_fp_wb_reg         (vpu_vlsu_fp_wb_reg        ),
@@ -577,13 +488,11 @@ aq_vlsu_vtb_entry  x_aq_vlsu_vtb_entry_1 (
   .if_vlsu_fls_data           (if_vlsu_fls_data          ),
   .if_vlsu_fls_reg            (if_vlsu_fls_reg           ),
   .if_vlsu_fls_wb_vld         (if_vlsu_fls_wb_vld        ),
-  .lsu_wen_data_entry_v       (lsu_wen_data_entry_1      ),
-  .lsu_wen_entry_v            (lsu_wen_entry_1           ),
+  .lsu_wen_data_entry_v       (64'b0                     ),
+  .lsu_wen_entry_v            (4'b0                      ),
   .pad_yy_icg_scan_en         (pad_yy_icg_scan_en        ),
   .round_bit                  (round_bit                 ),
   .rtu_yy_xx_flush            (rtu_yy_xx_flush           ),
-  .sseg_abnormal_vld          (sseg_abnormal_vld         ),
-  .sseg_wb_vld                (sseg_wb_vld               ),
   .vlsu_create_data_v         (vlsu_create_data_1        ),
   .vlsu_create_ele_cnt        (vlsu_create_ele_cnt       ),
   .vlsu_create_fls            (vlsu_create_fls           ),
@@ -596,7 +505,6 @@ aq_vlsu_vtb_entry  x_aq_vlsu_vtb_entry_1 (
   .vlsu_create_vld_x          (vlsu_create_vld[1]        ),
   .vlsu_create_vreg           (vlsu_create_vreg          ),
   .vlsu_create_wready         (vlsu_create_wready        ),
-  .vlsu_sseg_create           (vlsu_sseg_create          ),
   .vlsu_warm_up               (vlsu_warm_up              ),
   .vpu_vlsu_fp_wb_data        (vpu_vlsu_fp_wb_data       ),
   .vpu_vlsu_fp_wb_reg         (vpu_vlsu_fp_wb_reg        ),
@@ -635,13 +543,11 @@ aq_vlsu_vtb_entry  x_aq_vlsu_vtb_entry_2 (
   .if_vlsu_fls_data           (if_vlsu_fls_data          ),
   .if_vlsu_fls_reg            (if_vlsu_fls_reg           ),
   .if_vlsu_fls_wb_vld         (if_vlsu_fls_wb_vld        ),
-  .lsu_wen_data_entry_v       (lsu_wen_data_entry_2      ),
-  .lsu_wen_entry_v            (lsu_wen_entry_2           ),
+  .lsu_wen_data_entry_v       (64'b0                     ),
+  .lsu_wen_entry_v            (4'b0                      ),
   .pad_yy_icg_scan_en         (pad_yy_icg_scan_en        ),
   .round_bit                  (round_bit                 ),
   .rtu_yy_xx_flush            (rtu_yy_xx_flush           ),
-  .sseg_abnormal_vld          (sseg_abnormal_vld         ),
-  .sseg_wb_vld                (sseg_wb_vld               ),
   .vlsu_create_data_v         (vlsu_create_data_2        ),
   .vlsu_create_ele_cnt        (vlsu_create_ele_cnt       ),
   .vlsu_create_fls            (vlsu_create_fls           ),
@@ -654,7 +560,6 @@ aq_vlsu_vtb_entry  x_aq_vlsu_vtb_entry_2 (
   .vlsu_create_vld_x          (vlsu_create_vld[2]        ),
   .vlsu_create_vreg           (vlsu_create_vreg          ),
   .vlsu_create_wready         (vlsu_create_wready        ),
-  .vlsu_sseg_create           (vlsu_sseg_create          ),
   .vlsu_warm_up               (vlsu_warm_up              ),
   .vpu_vlsu_fp_wb_data        (vpu_vlsu_fp_wb_data       ),
   .vpu_vlsu_fp_wb_reg         (vpu_vlsu_fp_wb_reg        ),
@@ -693,13 +598,11 @@ aq_vlsu_vtb_entry  x_aq_vlsu_vtb_entry_3 (
   .if_vlsu_fls_data           (if_vlsu_fls_data          ),
   .if_vlsu_fls_reg            (if_vlsu_fls_reg           ),
   .if_vlsu_fls_wb_vld         (if_vlsu_fls_wb_vld        ),
-  .lsu_wen_data_entry_v       (lsu_wen_data_entry_3      ),
-  .lsu_wen_entry_v            (lsu_wen_entry_3           ),
+  .lsu_wen_data_entry_v       (64'b0                     ),
+  .lsu_wen_entry_v            (4'b0                      ),
   .pad_yy_icg_scan_en         (pad_yy_icg_scan_en        ),
   .round_bit                  (round_bit                 ),
   .rtu_yy_xx_flush            (rtu_yy_xx_flush           ),
-  .sseg_abnormal_vld          (sseg_abnormal_vld         ),
-  .sseg_wb_vld                (sseg_wb_vld               ),
   .vlsu_create_data_v         (vlsu_create_data_3        ),
   .vlsu_create_ele_cnt        (vlsu_create_ele_cnt       ),
   .vlsu_create_fls            (vlsu_create_fls           ),
@@ -712,7 +615,6 @@ aq_vlsu_vtb_entry  x_aq_vlsu_vtb_entry_3 (
   .vlsu_create_vld_x          (vlsu_create_vld[3]        ),
   .vlsu_create_vreg           (vlsu_create_vreg          ),
   .vlsu_create_wready         (vlsu_create_wready        ),
-  .vlsu_sseg_create           (vlsu_sseg_create          ),
   .vlsu_warm_up               (vlsu_warm_up              ),
   .vpu_vlsu_fp_wb_data        (vpu_vlsu_fp_wb_data       ),
   .vpu_vlsu_fp_wb_reg         (vpu_vlsu_fp_wb_reg        ),
@@ -742,21 +644,11 @@ aq_vlsu_vtb_entry  x_aq_vlsu_vtb_entry_3 (
 //================================================
 //        input interface
 //================================================
-// &Force("bus","sseg_nf",2,0); @55
 //from lsu if
 assign lsu_wb_vld            = if_vlsu_vls_wb_vld;
 assign lsu_wb_abnormal       = if_vlsu_vls_wb_abnormal;
 assign lsu_wb_data[`LSU_DATAW-1:0]      = if_vlsu_vls_wb_data[`LSU_DATAW-1:0];
 assign lsu_wb_bytes_vld[`LSU_BYTEW-1:0] = if_vlsu_vls_wb_bytes_vld[`LSU_BYTEW-1:0];
-
-assign lsu_merge_vld             = if_vlsu_merge_vld;
-assign lsu_merge_data[`LSU_DATAW-1:0] = if_vlsu_merge_data[`LSU_DATAW-1:0];
-//assign lsu_merge_vreg[5:0]  = if_vlsu_merge_vreg[5:0];
-
-assign lsu_sel0[3:0] = if_vlsu_sel0[3:0];
-assign lsu_sel1[3:0] = if_vlsu_sel1[3:0];
-assign lsu_sel2[3:0] = if_vlsu_sel2[3:0];
-assign lsu_sel3[3:0] = if_vlsu_sel3[3:0];
 
 assign lsu_fwd_done    = if_vlsu_fwd_done;
 
@@ -856,37 +748,10 @@ begin
 end
 
 //---------------create-------------------
-//for sseg
-// &CombBeg; @167
-always @( vlsu_create_nf_cnt[1:0])
-begin
-  case(vlsu_create_nf_cnt[1:0])
-  2'b00: sseg_create0_sel[3:0] = 4'h1; 
-  2'b01: sseg_create0_sel[3:0] = 4'h2; 
-  2'b10: sseg_create0_sel[3:0] = 4'h4; 
-  2'b11: sseg_create0_sel[3:0] = 4'h8; 
-  default: sseg_create0_sel[3:0] = {4{1'bx}};
-  endcase
-// &CombEnd; @175
-end
-
-//to acclr sseg st fwd, create two entry one time
-assign sseg_create1_sel[3:0] = vlsu_create_st && !(vtb_entry_vld[1] && !vlsu_create_nf[0])
-                               ? vtb_entry_vld[1]
-                                 ? 4'h4
-                                 : 4'h1
-                               : 4'h0;
-
-assign sseg_create_sel[3:0] =  sseg_create0_sel[3:0] | sseg_create1_sel[3:0]; 
-
-assign vlsu_sseg_create = !vlsu_create_nf[2] && |vlsu_create_nf[1:0];
-
 //for zvamo,when wd valid,create two entry simultaneously
 assign vlsu_amo_create1 = vlsu_create_amo && !vlsu_create_no_wd;
 
-assign vlsu_create_sel[3:0] = vlsu_sseg_create
-                              ? sseg_create_sel[3:0] 
-                              : {2'b0,(crt_ptr || vlsu_amo_create1),!crt_ptr};
+assign vlsu_create_sel[3:0] = {2'b0,(crt_ptr || vlsu_amo_create1),!crt_ptr};
 
 assign vlsu_create_vld[3:0] = {4{create_vld}} & vlsu_create_sel[3:0];
 
@@ -927,12 +792,10 @@ begin
 // &CombEnd; @246
 end
 
-assign vlsu_create_split_last = |vlsu_create_nf[2:0]
-                                ? vlsu_create_nf[2]
-                                  ? split_last_reg 
-                                    && (vlsu_create_nf_cnt[2:0] == vlsu_create_nf[2:0])
-                                    && last_reg_cnt 
-                                  : split_last_reg && sseg_vtb_last
+assign vlsu_create_split_last = vlsu_create_nf[2]
+                                ? split_last_reg 
+                                  && (vlsu_create_nf_cnt[2:0] == vlsu_create_nf[2:0])
+                                  && last_reg_cnt 
                                 : split_last_reg;
 
 //for st align buffer, seq last will set fwd_vld when not bytes_vld full
@@ -1053,26 +916,6 @@ assign vlsu_create_mask_ext[63:0] = {{8{vlsu_create_mask[7]}},{8{vlsu_create_mas
                                      {8{vlsu_create_mask[1]}},{8{vlsu_create_mask[0]}}};
 
 //--------------twist-------------------------
-//for vtb entry
-assign lsu_wen_entry_0[3:0] = {lsu_wen3[0],lsu_wen2[0],lsu_wen1[0],lsu_wen0[0]};
-assign lsu_wen_entry_1[3:0] = {lsu_wen0[1],lsu_wen1[1],lsu_wen2[1],lsu_wen3[1]};
-assign lsu_wen_entry_2[3:0] = {lsu_wen2[2],lsu_wen3[2],lsu_wen0[2],lsu_wen1[2]};
-assign lsu_wen_entry_3[3:0] = {lsu_wen1[3],lsu_wen0[3],lsu_wen3[3],lsu_wen2[3]};
-
-assign lsu_wen_data_entry_0[`LSU_DATAW-1:0] = lsu_merge_data[`LSU_DATAW-1:0];
-assign lsu_wen_data_entry_1[`LSU_DATAW-1:0] = {lsu_merge_data[`VLSU_BLKW-1:0],
-                                          lsu_merge_data[2*`VLSU_BLKW-1:`VLSU_BLKW],
-                                          lsu_merge_data[3*`VLSU_BLKW-1:2*`VLSU_BLKW],
-                                          lsu_merge_data[`LSU_DATAW-1:3*`VLSU_BLKW]};
-assign lsu_wen_data_entry_2[`LSU_DATAW-1:0] = {lsu_merge_data[3*`VLSU_BLKW-1:2*`VLSU_BLKW],
-                                          lsu_merge_data[`LSU_DATAW-1:3*`VLSU_BLKW],
-                                          lsu_merge_data[`VLSU_BLKW-1:0],
-                                          lsu_merge_data[2*`VLSU_BLKW-1:`VLSU_BLKW]};
-assign lsu_wen_data_entry_3[`LSU_DATAW-1:0] = {lsu_merge_data[2*`VLSU_BLKW-1:`VLSU_BLKW],
-                                          lsu_merge_data[`VLSU_BLKW-1:0],
-                                          lsu_merge_data[`LSU_DATAW-1:3*`VLSU_BLKW],
-                                          lsu_merge_data[3*`VLSU_BLKW-1:2*`VLSU_BLKW]};
-
 //================================================
 //        round robin bit
 //================================================
@@ -1121,13 +964,8 @@ assign vlsu_sseg_vm_ff_vld = vm_ff_vld
 //================================================
 //        vector load
 //================================================
-assign lsu_wen0[3:0] = {4{lsu_merge_vld}} & lsu_sel0[3:0];
-assign lsu_wen1[3:0] = {4{lsu_merge_vld}} & lsu_sel1[3:0];
-assign lsu_wen2[3:0] = {4{lsu_merge_vld}} & lsu_sel2[3:0];
-assign lsu_wen3[3:0] = {4{lsu_merge_vld}} & lsu_sel3[3:0];
-
 //write back sel
-//for sseg
+//normal wb entry sel encode
 // &CombBeg; @546
 always @( vtb_entry_wb_vld[3:0])
 begin
@@ -1142,7 +980,7 @@ begin
 end
 
 assign vtb_wb_ready = |vtb_entry_wb_ready[3:0];
-assign vtb_wb_vld   = vtb_wb_ready || sseg_wb_vld;
+assign vtb_wb_vld   = vtb_wb_ready;
 
 assign entry1_wb_sel = pop_ptr && vtb_entry_vld[1] && !vtb_entry_st_vld[1]
                        || vtb_entry_st_vld[0] 
@@ -1239,81 +1077,13 @@ assign wb_data_bf_vl[`LSU_DATAW-1:0] = lsu_wb_vld
 
 assign wb_data_aft_vl[`LSU_DATAW-1:0] = wb_data_bf_vl[`LSU_DATAW-1:0] & wb_vl_mask_ext[`LSU_DATAW-1:0];
 
-assign wb_data_final[`LSU_DATAW-1:0] =  lsu_wb_abnormal || sseg_abnormal_vld
+assign wb_data_final[`LSU_DATAW-1:0] =  lsu_wb_abnormal
                                         ? wb_data_bf_vl[`LSU_DATAW-1:0]
                                         : wb_data_aft_vl[`LSU_DATAW-1:0];
 
 //================================================
 //        vector store
 //================================================
-// &CombBeg; @662
-always @( vtb_entry_data_0[15:0]
-       or vtb_entry_data_1[63:48 ]
-       or vtb_entry_data_2[31:16 ]
-       or vtb_entry_data_3[47:32 ]
-       or lsu_sel0[3:0])
-begin
-  case(lsu_sel0[3:0])
-  4'h1: sseg_fwd_data[`VLSU_BLKW-1:0] = vtb_entry_data_0[`VLSU_BLKW-1:0]; 
-  4'h2: sseg_fwd_data[`VLSU_BLKW-1:0] = vtb_entry_data_1[4*`VLSU_BLKW-1:3*`VLSU_BLKW]; 
-  4'h4: sseg_fwd_data[`VLSU_BLKW-1:0] = vtb_entry_data_2[2*`VLSU_BLKW-1:`VLSU_BLKW]; 
-  4'h8: sseg_fwd_data[`VLSU_BLKW-1:0] = vtb_entry_data_3[3*`VLSU_BLKW-1:2*`VLSU_BLKW]; 
-  default: sseg_fwd_data[`VLSU_BLKW-1:0] = {`VLSU_BLKW{1'bx}};
-  endcase
-// &CombEnd; @670
-end
-
-// &CombBeg; @672
-always @( vtb_entry_data_3[63:48 ]
-       or vtb_entry_data_1[47:32 ]
-       or vtb_entry_data_2[15:0]
-       or lsu_sel1[3:0]
-       or vtb_entry_data_0[31:16 ])
-begin
-  case(lsu_sel1[3:0])
-  4'h1: sseg_fwd_data[2*`VLSU_BLKW-1:`VLSU_BLKW] = vtb_entry_data_0[2*`VLSU_BLKW-1:`VLSU_BLKW]; 
-  4'h2: sseg_fwd_data[2*`VLSU_BLKW-1:`VLSU_BLKW] = vtb_entry_data_1[3*`VLSU_BLKW-1:2*`VLSU_BLKW]; 
-  4'h4: sseg_fwd_data[2*`VLSU_BLKW-1:`VLSU_BLKW] = vtb_entry_data_2[`VLSU_BLKW-1:0]; 
-  4'h8: sseg_fwd_data[2*`VLSU_BLKW-1:`VLSU_BLKW] = vtb_entry_data_3[4*`VLSU_BLKW-1:3*`VLSU_BLKW]; 
-  default: sseg_fwd_data[2*`VLSU_BLKW-1:`VLSU_BLKW] = {`VLSU_BLKW{1'bx}};
-  endcase
-// &CombEnd; @680
-end
-
-// &CombBeg; @682
-always @( vtb_entry_data_0[47:32 ]
-       or vtb_entry_data_3[15:0]
-       or lsu_sel2[3:0]
-       or vtb_entry_data_2[63:48 ]
-       or vtb_entry_data_1[31:16 ])
-begin
-  case(lsu_sel2[3:0])
-  4'h1: sseg_fwd_data[3*`VLSU_BLKW-1:2*`VLSU_BLKW] = vtb_entry_data_0[3*`VLSU_BLKW-1:2*`VLSU_BLKW]; 
-  4'h2: sseg_fwd_data[3*`VLSU_BLKW-1:2*`VLSU_BLKW] = vtb_entry_data_1[2*`VLSU_BLKW-1:`VLSU_BLKW]; 
-  4'h4: sseg_fwd_data[3*`VLSU_BLKW-1:2*`VLSU_BLKW] = vtb_entry_data_2[4*`VLSU_BLKW-1:3*`VLSU_BLKW]; 
-  4'h8: sseg_fwd_data[3*`VLSU_BLKW-1:2*`VLSU_BLKW] = vtb_entry_data_3[`VLSU_BLKW-1:0]; 
-  default: sseg_fwd_data[3*`VLSU_BLKW-1:2*`VLSU_BLKW] = {`VLSU_BLKW{1'bx}};
-  endcase
-// &CombEnd; @690
-end
-
-// &CombBeg; @692
-always @( lsu_sel3[3:0]
-       or vtb_entry_data_3[31:16 ]
-       or vtb_entry_data_2[47:32 ]
-       or vtb_entry_data_0[63:48 ]
-       or vtb_entry_data_1[15:0])
-begin
-  case(lsu_sel3[3:0])
-  4'h1: sseg_fwd_data[4*`VLSU_BLKW-1:3*`VLSU_BLKW] = vtb_entry_data_0[4*`VLSU_BLKW-1:3*`VLSU_BLKW]; 
-  4'h2: sseg_fwd_data[4*`VLSU_BLKW-1:3*`VLSU_BLKW] = vtb_entry_data_1[`VLSU_BLKW-1:0];
-  4'h4: sseg_fwd_data[4*`VLSU_BLKW-1:3*`VLSU_BLKW] = vtb_entry_data_2[3*`VLSU_BLKW-1:2*`VLSU_BLKW]; 
-  4'h8: sseg_fwd_data[4*`VLSU_BLKW-1:3*`VLSU_BLKW] = vtb_entry_data_3[2*`VLSU_BLKW-1:`VLSU_BLKW]; 
-  default: sseg_fwd_data[4*`VLSU_BLKW-1:3*`VLSU_BLKW] = {`VLSU_BLKW{1'bx}};
-  endcase
-// &CombEnd; @700
-end
-
 //--------------vtb reg fwd-----------------------------------------------
 assign vtb_fwd_ready = entry1_fwd_sel && vtb_entry_st_vld[1]
                        || entry0_fwd_sel && vtb_entry_st_vld[0];
@@ -1350,13 +1120,11 @@ assign vtb_fwd_vreg[4:0]   = entry1_fwd_sel
                              ? vtb_entry_vreg_1[6:2]
                              : vtb_entry_vreg_0[6:2];
 
-assign vtb_fwd_req = vtb_fwd_ready && !sseg_vld || sseg_fwd_vld;
+assign vtb_fwd_req = vtb_fwd_ready;
 
-assign vtb_fwd_success = vtb_fwd_req && lsu_fwd_done && (sseg_fwd_last || !sseg_fwd_vld);
+assign vtb_fwd_success = vtb_fwd_req && lsu_fwd_done;
 
-assign fwd_sel[3:0] = sseg_fwd_vld
-                      ? 4'hf
-                      : {2'b0,entry1_fwd_sel,!entry1_fwd_sel};
+assign fwd_sel[3:0] = {2'b0,entry1_fwd_sel,!entry1_fwd_sel};
 
 assign fwd_pop_sel[3:0] = fwd_sel[3:0];
 
@@ -1429,13 +1197,6 @@ assign vlsu_create_wready = vlsu_create_st
 //                                        : if_vlsu_fls_data[`LSU_DATAW-1:0]
 //                                      : vlsu_create_data0_ori[`LSU_DATAW-1:0];
 //
-//assign vlsu_create_data1[`LSU_DATAW-1:0] = vlsu_create_fwd_vld
-//                                      ? vlsu_create_fwd_fp_bus
-//                                        ? vpu_vlsu_fp_wb_data[`LSU_DATAW-1:0]
-//                                        : if_vlsu_fls_data[`LSU_DATAW-1:0]
-//                                      : vlsu_sseg_create && vlsu_create_st
-//                                        ? vlsu_create_data1_ori[`LSU_DATAW-1:0]
-//                                        : vlsu_create_data0_ori[`LSU_DATAW-1:0];
 assign if_vlsu_fls_data_ext[63:0]  = if_vlsu_fls_data[63:0];
 
 assign vlsu_create_data0[`LSU_DATAW-1:0] = vlsu_create_fwd_vld
@@ -1444,11 +1205,8 @@ assign vlsu_create_data0[`LSU_DATAW-1:0] = vlsu_create_fwd_vld
 
 assign vlsu_create_data1[`LSU_DATAW-1:0] = vlsu_create_fwd_vld
                                       ? if_vlsu_fls_data_ext[`LSU_DATAW-1:0]
-                                      : vlsu_sseg_create && vlsu_create_st
-                                        ? vlsu_create_data1_ori[`LSU_DATAW-1:0]
-                                        : vlsu_create_data0_ori[`LSU_DATAW-1:0];
+                                      : vlsu_create_data0_ori[`LSU_DATAW-1:0];
 
-//to acclr sseg data create,entry1/entry3 will use another source
 assign vlsu_create_data_0[`LSU_DATAW-1:0] = vlsu_create_data0[`LSU_DATAW-1:0];
 assign vlsu_create_data_1[`LSU_DATAW-1:0] = vlsu_create_data1[`LSU_DATAW-1:0];
 assign vlsu_create_data_2[`LSU_DATAW-1:0] = vlsu_create_data0_ori[`LSU_DATAW-1:0];
@@ -1475,7 +1233,6 @@ assign vst_create_bypass = vlsu_create_req
                            && vlsu_create_st
                            && !vlsu_create_fls
                            && !vlsu_create_amo
-                           && !vlsu_sseg_create
                            && vtb_no_pending_st;
 
 assign vfst_create_bypass = fst_create_bypass || vst_create_bypass;
@@ -1518,33 +1275,18 @@ assign vtb_all_wb = &vtb_entry_all_wb[3:0];
 //================================================
 //        for vidu split
 //================================================
-//----------------sseg full----------------------
-assign sseg_vtb_ready  = &sseg_nf[1:0]
-                         ? vtb_entry_vld[3]
-                         : sseg_nf[1]
-                           ? vtb_entry_vld[2]
-                           : vtb_entry_vld[1]; 
-
-assign sseg_vtb_last = (vlsu_create_nf_cnt[1:0] == vlsu_create_nf[1:0]);
-
 //----------------normal full----------------------
-//note zvamo and sseg st will both create two entry each cycle
-//since sseg data will at least offer two split inst in dc stage
-//hence no following fp inst when sseg st create,neglect it here 
+//note zvamo will create two entry each cycle
+//hence no following fp inst when zvamo st create,neglect it here
 assign vtb_full_for_fp = &vtb_entry_vld[1:0]
                          || vlsu_create_gate
                             && (|vtb_entry_vld[1:0] || vlsu_amo_create1);
 
 assign vtb_create_full = vlsu_create_gate
-                         && (vlsu_sseg_create
-                                && sseg_vtb_last
-                             || vlsu_amo_create1
-                             || !vlsu_sseg_create
-                                && |vtb_entry_vld[1:0]);
+                         && (vlsu_amo_create1
+                             || |vtb_entry_vld[1:0]);
 
-assign vtb_buffer_full = sseg_vld
-                         ? sseg_vtb_ready
-                         : &vtb_entry_vld[1:0]; 
+assign vtb_buffer_full = &vtb_entry_vld[1:0];
 
 assign vtb_full = vtb_create_full
                   || vtb_buffer_full;
@@ -1557,27 +1299,24 @@ assign vl_index_0_vld = 1'b0;
 //but for fof,for vl_depd simplicity,bypass is not supported
 assign lsu_vtb_quick_pop = lsu_wb_vld
                               && !(|vtb_entry_fof_vld[1:0])
-                           || vtb_wb_ready
-                           || sseg_fwd_vld 
-                              && sseg_fwd_last;
+                           || vtb_wb_ready;
 //================================================
 //        for lsu sync
 //================================================
 assign vlsu_create_split_cnt_vld = vpu_vlsu_ex1_lsu_inst_vld
                                    && !vlsu_stall
-                                   && !vlsu_sseg_create
                                    && !vlsu_create_fls
                                    && !vlsu_create_st; 
 
 assign split_cnt0_vld  = vtb_entry_split_cnt_vld[0] || vlsu_create_split_cnt_vld;
 assign split_cnt0[9:0] = vtb_entry_split_cnt_vld[0]
                          ? vtb_entry_split_cnt_0[9:0]
-                         : {round_bit[1:0],vlsu_create_ele_cnt[7:0]};
+                         : {2'b00,vlsu_create_ele_cnt[7:0]};
 
 assign split_cnt1_vld  = vtb_entry_split_cnt_vld[1] || vlsu_create_split_cnt_vld;
 assign split_cnt1[9:0] = vtb_entry_split_cnt_vld[1]
                          ? vtb_entry_split_cnt_1[9:0]
-                         : {round_bit[1:0],vlsu_create_ele_cnt[7:0]};  
+                         : {2'b00,vlsu_create_ele_cnt[7:0]};  
 
 //================================================
 //        for vidu stall
@@ -1586,28 +1325,20 @@ assign split_cnt1[9:0] = vtb_entry_split_cnt_vld[1]
 //in most situation,split pause will guarantee vtb not full when create
 //but in some corner situation,still need vpu stall
 //or for performance,split pause may release in advance
-assign sseg_create_stall = vlsu_create_gate
-                           && vlsu_sseg_create
-                           && |(sseg_create_sel[3:0] & vtb_entry_vld[3:0]); 
-
 assign vtb_create_stall = vlsu_create_gate
                           && !vlsu_create_fls
-                          && !vlsu_sseg_create
                           && (crt_ptr && vtb_entry_vld[1]
                               || !crt_ptr && vtb_entry_vld[0]
                               || vlsu_amo_create1 && |vtb_entry_vld[1:0]
                               || |vtb_entry_vld[3:2]);
 //----------------vlsu stall----------------------
-assign vlsu_stall = sseg_create_stall
-                    || vtb_create_stall
-                    || vlsu_create_gate && !vlsu_create_fls && sseg_split_pause
+assign vlsu_stall = vtb_create_stall
                     || index_stall;
 //================================================
 //        output interface
 //================================================
 //for lsu fwd
 assign vlsu_if_fwd_vld             = fwd_req;
-assign vlsu_if_sseg_reg_data[`LSU_DATAW-1:0] = sseg_fwd_data[`LSU_DATAW-1:0];
 assign vlsu_if_reg_data[`LSU_DATAW-1:0]      = fwd_data[`LSU_DATAW-1:0];
 assign vlsu_if_reg_seq_last        = fwd_seq_last;
 assign vlsu_if_reg_fls             = fwd_fls;
@@ -1621,7 +1352,6 @@ assign vlsu_if_split_cnt1_vld = split_cnt1_vld;
 assign vlsu_if_split_cnt0[9:0]= split_cnt0[9:0];
 assign vlsu_if_split_cnt1[9:0]= split_cnt1[9:0];
 assign vlsu_if_fof_vld        = vl_index_0_vld;
-assign vlsu_if_vtb_round_bit[1:0] = round_bit[1:0];
 
 //for vlsu write back
 assign vlsu_rbus_vpr_wb_req             = wb_req;
@@ -1632,31 +1362,8 @@ assign vlsu_rbus_fpr_wb_req             = if_vlsu_fls_wb_vld;
 assign vlsu_rbus_fpr_wb_data[63:0]      = if_vlsu_fls_data[63:0];
 assign vlsu_rbus_fpr_wb_index[4:0]      = if_vlsu_fls_reg[4:0];
 
-//for sseg
-assign sseg_vtb_fwd_pre  = vlsu_create_req
-                           && vlsu_create_st
-                           && vlsu_sseg_create
-                           && !vtb_entry_vld[0]; 
-assign sseg_vtb_fwd_start= vlsu_create_req
-                           && vlsu_create_st
-                           && vlsu_sseg_create
-                           && sseg_vtb_last;
-
-assign sseg_vtb_all_wb   = !(|vtb_entry_vload_vld[3:0]);
-assign sseg_vtb_all_vld  = sseg_vtb_ready;
-
-assign sseg_vtb_next_ready = &sseg_nf[1:0]
-                             ? vtb_entry_vld[3]
-                               && !vtb_entry_vld[0]
-                             : sseg_nf[1]
-                               ? vtb_entry_vld[2]
-                               : vtb_entry_vld[1];
-
-
 //for index update
-assign vlsu_index_up_mask = vlsu_sseg_create
-                               && vtb_entry_vld[0]
-                            || vlsu_create_nf[2]
+assign vlsu_index_up_mask = vlsu_create_nf[2]
                                && (|vlsu_create_reg_cnt[3:0]
                                    || |vlsu_create_nf_cnt[2:0]);
 
@@ -1675,13 +1382,12 @@ assign vlsu_rtu_vl_updt_data[7:0]  = {1'b0,if_vlsu_vl_upval[6:0]};
 assign vlsu_xx_no_op = vtb_all_wb;
 
 //for vpu split
-assign vlsu_vidu_split_pause  = vtb_full && !lsu_vtb_quick_pop || sseg_split_pause; 
+assign vlsu_vidu_split_pause  = vtb_full && !lsu_vtb_quick_pop;
 assign vlsu_vidu_split_cancel = 1'b0;
 assign vlsu_vex1_split_stall  = vlsu_stall;
 
 //for vpu stall
 assign vlsu_xx_ex1_fp_stall = fld_wait_ff && (vlsu_create_fld_req || fld_next_wait_ff)
-                              || sseg_split_pause
                               || vtb_full_for_fp; 
 
 

@@ -189,10 +189,8 @@ module aq_lsu_top(
   lsu_vlsu_dc_create_vld,
   lsu_vlsu_dc_fld_req,
   lsu_vlsu_dc_fof,
-  lsu_vlsu_dc_nf,
   lsu_vlsu_dc_sew,
   lsu_vlsu_dc_split_cnt,
-  lsu_vlsu_dc_sseg_first,
   lsu_vlsu_dc_stall,
   lsu_vlsu_dest_reg,
   lsu_vlsu_expt_vld,
@@ -469,10 +467,8 @@ output           lsu_vlsu_data_vld;
 output           lsu_vlsu_dc_create_vld;      
 output           lsu_vlsu_dc_fld_req;         
 output           lsu_vlsu_dc_fof;             
-output  [2  :0]  lsu_vlsu_dc_nf;              
 output  [1  :0]  lsu_vlsu_dc_sew;             
 output  [9  :0]  lsu_vlsu_dc_split_cnt;       
-output           lsu_vlsu_dc_sseg_first;      
 output           lsu_vlsu_dc_stall;           
 output  [4  :0]  lsu_vlsu_dest_reg;           
 output           lsu_vlsu_expt_vld;           
@@ -533,7 +529,6 @@ wire    [1  :0]  ag_dc_virt_idx;
 wire    [39 :0]  ag_dc_va;                    
 wire    [9  :0]  ag_dc_vlsu_split_cnt;        
 wire             ag_dc_vlsu_split_last;       
-wire             ag_dc_vlsu_sseg_first;       
 wire             ag_dc_vlsu_vl_update;        
 wire    [6  :0]  ag_dc_vlsu_vl_upval;         
 wire    [3  :0]  ag_dc_vlsu_wdata_shift;      
@@ -993,10 +988,8 @@ wire             lsu_vlsu_data_vld;
 wire             lsu_vlsu_dc_create_vld;      
 wire             lsu_vlsu_dc_fld_req;         
 wire             lsu_vlsu_dc_fof;             
-wire    [2  :0]  lsu_vlsu_dc_nf;              
 wire    [1  :0]  lsu_vlsu_dc_sew;             
 wire    [9  :0]  lsu_vlsu_dc_split_cnt;       
-wire             lsu_vlsu_dc_sseg_first;      
 wire             lsu_vlsu_dc_stall;           
 wire    [4  :0]  lsu_vlsu_dest_reg;           
 wire             lsu_vlsu_expt_vld;           
@@ -1210,7 +1203,6 @@ aq_lsu_ag  x_aq_lsu_ag (
   .ag_dc_va                    (ag_dc_va                   ),
   .ag_dc_vlsu_split_cnt        (ag_dc_vlsu_split_cnt       ),
   .ag_dc_vlsu_split_last       (ag_dc_vlsu_split_last      ),
-  .ag_dc_vlsu_sseg_first       (ag_dc_vlsu_sseg_first      ),
   .ag_dc_vlsu_vl_update        (ag_dc_vlsu_vl_update       ),
   .ag_dc_vlsu_vl_upval         (ag_dc_vlsu_vl_upval        ),
   .ag_dc_vlsu_wdata_shift      (ag_dc_vlsu_wdata_shift     ),
@@ -1354,7 +1346,6 @@ aq_lsu_dc  x_aq_lsu_dc (
   .ag_dc_va                    (ag_dc_va                   ),
   .ag_dc_vlsu_split_cnt        (ag_dc_vlsu_split_cnt       ),
   .ag_dc_vlsu_split_last       (ag_dc_vlsu_split_last      ),
-  .ag_dc_vlsu_sseg_first       (ag_dc_vlsu_sseg_first      ),
   .ag_dc_vlsu_vl_update        (ag_dc_vlsu_vl_update       ),
   .ag_dc_vlsu_vl_upval         (ag_dc_vlsu_vl_upval        ),
   .ag_dc_vlsu_wdata_shift      (ag_dc_vlsu_wdata_shift     ),
@@ -1566,10 +1557,8 @@ aq_lsu_dc  x_aq_lsu_dc (
   .lsu_vlsu_dc_create_vld      (lsu_vlsu_dc_create_vld     ),
   .lsu_vlsu_dc_fld_req         (lsu_vlsu_dc_fld_req        ),
   .lsu_vlsu_dc_fof             (lsu_vlsu_dc_fof            ),
-  .lsu_vlsu_dc_nf              (lsu_vlsu_dc_nf             ),
   .lsu_vlsu_dc_sew             (lsu_vlsu_dc_sew            ),
   .lsu_vlsu_dc_split_cnt       (lsu_vlsu_dc_split_cnt      ),
-  .lsu_vlsu_dc_sseg_first      (lsu_vlsu_dc_sseg_first     ),
   .lsu_vlsu_dc_stall           (lsu_vlsu_dc_stall          ),
   .lsu_vlsu_dest_reg           (lsu_vlsu_dest_reg          ),
   .lsu_vlsu_expt_vld           (lsu_vlsu_expt_vld          ),
@@ -2452,11 +2441,9 @@ assign lsu_dtu_debug_info[93:0] = {ag_dbginfo[7:0],dc_dbginfo[9:0],lfb_dbginfo[5
 // &Force("nonport", "lsu_vlsu_st_expt"); @71
 // &Force("nonport", "lsu_vlsu_dc_create_vld"); @73
 // &Force("nonport", "lsu_vlsu_dc_fld_req"); @74
-// &Force("nonport", "lsu_vlsu_dc_nf"); @75
 // &Force("nonport", "lsu_vlsu_dc_sew"); @76
 // &Force("nonport", "lsu_vlsu_dc_fof"); @77
 // &Force("nonport", "lsu_vlsu_dc_split_cnt"); @78
-// &Force("nonport", "lsu_vlsu_dc_sseg_first"); @79
 // &Force("nonport", "lsu_vlsu_dc_stall"); @80
 
 

@@ -29,8 +29,6 @@ module aq_vlsu_vtb_entry(
   pad_yy_icg_scan_en,
   round_bit,
   rtu_yy_xx_flush,
-  sseg_abnormal_vld,
-  sseg_wb_vld,
   vlsu_create_data_v,
   vlsu_create_ele_cnt,
   vlsu_create_fls,
@@ -43,7 +41,6 @@ module aq_vlsu_vtb_entry(
   vlsu_create_vld_x,
   vlsu_create_vreg,
   vlsu_create_wready,
-  vlsu_sseg_create,
   vlsu_warm_up,
   vpu_vlsu_fp_wb_data,
   vpu_vlsu_fp_wb_reg,
@@ -83,8 +80,6 @@ input   [3 :0]  lsu_wen_entry_v;
 input           pad_yy_icg_scan_en;       
 input   [1 :0]  round_bit;                
 input           rtu_yy_xx_flush;          
-input           sseg_abnormal_vld;        
-input           sseg_wb_vld;              
 input   [63:0]  vlsu_create_data_v;       
 input   [7 :0]  vlsu_create_ele_cnt;      
 input           vlsu_create_fls;          
@@ -97,7 +92,6 @@ input   [7 :0]  vlsu_create_vl_mask;
 input           vlsu_create_vld_x;        
 input   [6 :0]  vlsu_create_vreg;         
 input           vlsu_create_wready;       
-input           vlsu_sseg_create;         
 input           vlsu_warm_up;             
 input   [63:0]  vpu_vlsu_fp_wb_data;      
 input   [4 :0]  vpu_vlsu_fp_wb_reg;       
@@ -133,7 +127,6 @@ reg             entry_ready;
 reg     [1 :0]  entry_round_bit;          
 reg             entry_seq_last;           
 reg     [7 :0]  entry_split_cnt;          
-reg             entry_sseg_type;          
 reg             entry_st;                 
 reg     [7 :0]  entry_vl_mask;            
 reg             entry_vld;                
@@ -168,8 +161,6 @@ wire            lsu_wen_vld;
 wire            pad_yy_icg_scan_en;       
 wire    [1 :0]  round_bit;                
 wire            rtu_yy_xx_flush;          
-wire            sseg_abnormal_vld;        
-wire            sseg_wb_vld;              
 wire            st_fwd_fp_bus;            
 wire            st_fwd_lsu;               
 wire            st_fwd_vld;               
@@ -199,7 +190,6 @@ wire    [63:0]  vlsu_entry_data_aft_mask;
 wire    [7 :0]  vlsu_entry_merge_mask;    
 wire    [63:0]  vlsu_entry_merge_mask_ext; 
 wire    [63:0]  vlsu_fwd_data;            
-wire            vlsu_sseg_create;         
 wire            vlsu_warm_up;             
 wire    [63:0]  vpu_vlsu_fp_wb_data;      
 wire    [4 :0]  vpu_vlsu_fp_wb_reg;       
@@ -506,14 +496,8 @@ end
 always@(posedge entry_clk)
 begin
   if (vlsu_create_vld || vlsu_warm_up)
-    entry_sseg_type <= vlsu_sseg_create;
-end
-
-always@(posedge entry_clk)
-begin
-  if (vlsu_create_vld || vlsu_warm_up)
     entry_ready <= vlsu_create_ready;
-  else if (st_fwd_vld || sseg_wb_vld || sseg_abnormal_vld)
+  else if (st_fwd_vld)
     entry_ready <= 1'b1;
 end
 
@@ -576,10 +560,10 @@ assign vtb_entry_fls_x           = entry_fls;
 assign vtb_entry_wdata_ready_x   = entry_ready || st_fwd_vld;
 assign vtb_entry_wdata_vld_x     = entry_vld && entry_st && entry_ready;
 assign vtb_entry_wb_ready_x      = entry_vld && !entry_st && entry_ready;
-assign vtb_entry_wb_vld_x        = entry_vld && !entry_st && (entry_ready || sseg_wb_vld);
+assign vtb_entry_wb_vld_x        = entry_vld && !entry_st && entry_ready;
 assign vtb_entry_all_wb_x        = !(entry_vld && !entry_st);
 assign vtb_entry_vload_vld_x     = entry_vld && !entry_st && !entry_fls;
-assign vtb_entry_split_cnt_vld_x = entry_vld && !entry_st && !entry_fls && !entry_sseg_type; 
+assign vtb_entry_split_cnt_vld_x = entry_vld && !entry_st && !entry_fls;
 
 assign vtb_entry_data_v[`LSU_DATAW-1:0]   = entry_data[`LSU_DATAW-1:0];
 assign vtb_entry_vreg_v[6:0]          = entry_vreg[6:0];

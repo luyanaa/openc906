@@ -801,6 +801,16 @@ always @(*) begin
                     op_legal_r = 1'b0;
                 end
             end
+            // 2dw: the segmented forms are illegal in this fork.  nf spells
+            // the segment-field count on every form but the whole-register
+            // access, where it is the register count (nf 1/3/7 for
+            // vl2re/vl4re/vl8re) and stays legal.  The only vector memory
+            // engine is the sequencer (aq_rvv_lsu_seq: one vd, no nf
+            // handling), so a dispatched segment would silently execute as
+            // nf=0 and drop every field past the first; the trap makes it a
+            // visible illegal instead.
+            if (!f_whole_r)
+                op_legal_r = op_legal_r && (nf == 3'b0);
             // strided / indexed: inst[24:20] is rs2/vs2, not lumop/sumop
         end
     end

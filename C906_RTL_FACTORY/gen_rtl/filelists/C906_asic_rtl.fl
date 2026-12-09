@@ -274,7 +274,6 @@ ${CODE_BASE_PATH}/gen_rtl/vidu/rtl/aq_vidu_vid_rf_backend.v
 ${CODE_BASE_PATH}/gen_rtl/vidu/rtl/aq_vidu_vid_split_fp.v
 ${CODE_BASE_PATH}/gen_rtl/vidu/rtl/aq_vidu_vid_wbt.v
 ${CODE_BASE_PATH}/gen_rtl/vidu/rtl/aq_vidu_vid_wbt_entry.v
-${CODE_BASE_PATH}/gen_rtl/lsu/rtl/aq_vlsu_data_trans.v
 ${CODE_BASE_PATH}/gen_rtl/lsu/rtl/aq_vlsu_ld_align_buffer.v
 ${CODE_BASE_PATH}/gen_rtl/lsu/rtl/aq_vlsu_lsu_if.v
 ${CODE_BASE_PATH}/gen_rtl/lsu/rtl/aq_vlsu_rot_data.v

@@ -298,6 +298,13 @@ initial begin
                                            key_nf[i], rv,
                                            (key_mop[i] == 0) ? 5'd0 : ri,
                                            key_vm[i][0], key_store[i]);
+                    // 2dw: the fork's segment trap -- aq_rvv_decd makes nf>0
+                    // illegal outside the WHOLE family (fam 4, where nf is
+                    // the register count).  The model above stays the ISA
+                    // semantics; this overlay mirrors the trap so both
+                    // ratchets stay zero and the trap stays pinned.
+                    if (key_nf[i] != 0 && key_fam[i] != 4)
+                        exp_ill = 1'b1;
 
                     n_checked = n_checked + 1;
                     if (exp_ill) begin

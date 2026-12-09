@@ -30,10 +30,8 @@ module aq_vpu_top(
   lsu_vlsu_dc_create_vld,
   lsu_vlsu_dc_fld_req,
   lsu_vlsu_dc_fof,
-  lsu_vlsu_dc_nf,
   lsu_vlsu_dc_sew,
   lsu_vlsu_dc_split_cnt,
-  lsu_vlsu_dc_sseg_first,
   lsu_vlsu_dc_stall,
   lsu_vlsu_dest_reg,
   lsu_vlsu_expt_vld,
@@ -117,10 +115,8 @@ input           lsu_vlsu_data_vld;
 input           lsu_vlsu_dc_create_vld;           
 input           lsu_vlsu_dc_fld_req;              
 input           lsu_vlsu_dc_fof;                  
-input   [2 :0]  lsu_vlsu_dc_nf;                   
 input   [1 :0]  lsu_vlsu_dc_sew;                  
 input   [9 :0]  lsu_vlsu_dc_split_cnt;            
-input           lsu_vlsu_dc_sseg_first;           
 input           lsu_vlsu_dc_stall;                
 input   [4 :0]  lsu_vlsu_dest_reg;                
 input           lsu_vlsu_expt_vld;                
@@ -205,10 +201,8 @@ wire            lsu_vlsu_data_vld;
 wire            lsu_vlsu_dc_create_vld;           
 wire            lsu_vlsu_dc_fld_req;              
 wire            lsu_vlsu_dc_fof;                  
-wire    [2 :0]  lsu_vlsu_dc_nf;                   
 wire    [1 :0]  lsu_vlsu_dc_sew;                  
 wire    [9 :0]  lsu_vlsu_dc_split_cnt;            
-wire            lsu_vlsu_dc_sseg_first;           
 wire            lsu_vlsu_dc_stall;                
 wire    [4 :0]  lsu_vlsu_dest_reg;                
 wire            lsu_vlsu_expt_vld;                
@@ -689,10 +683,8 @@ aq_vlsu_top  x_aq_vlsu_top (
   .lsu_vlsu_dc_create_vld         (lsu_vlsu_dc_create_vld        ),
   .lsu_vlsu_dc_fld_req            (lsu_vlsu_dc_fld_req           ),
   .lsu_vlsu_dc_fof                (lsu_vlsu_dc_fof               ),
-  .lsu_vlsu_dc_nf                 (lsu_vlsu_dc_nf                ),
   .lsu_vlsu_dc_sew                (lsu_vlsu_dc_sew               ),
   .lsu_vlsu_dc_split_cnt          (lsu_vlsu_dc_split_cnt         ),
-  .lsu_vlsu_dc_sseg_first         (lsu_vlsu_dc_sseg_first        ),
   .lsu_vlsu_dc_stall              (lsu_vlsu_dc_stall             ),
   .lsu_vlsu_dest_reg              (lsu_vlsu_dest_reg             ),
   .lsu_vlsu_expt_vld              (lsu_vlsu_expt_vld             ),

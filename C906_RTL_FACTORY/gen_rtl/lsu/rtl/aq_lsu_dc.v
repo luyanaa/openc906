@@ -48,7 +48,6 @@ module aq_lsu_dc(
   ag_dc_va,
   ag_dc_vlsu_split_cnt,
   ag_dc_vlsu_split_last,
-  ag_dc_vlsu_sseg_first,
   ag_dc_vlsu_vl_update,
   ag_dc_vlsu_vl_upval,
   ag_dc_vlsu_wdata_shift,
@@ -260,10 +259,8 @@ module aq_lsu_dc(
   lsu_vlsu_dc_create_vld,
   lsu_vlsu_dc_fld_req,
   lsu_vlsu_dc_fof,
-  lsu_vlsu_dc_nf,
   lsu_vlsu_dc_sew,
   lsu_vlsu_dc_split_cnt,
-  lsu_vlsu_dc_sseg_first,
   lsu_vlsu_dc_stall,
   lsu_vlsu_dest_reg,
   lsu_vlsu_expt_vld,
@@ -347,7 +344,6 @@ input   [1  :0]  ag_dc_virt_idx;
 input   [39 :0]  ag_dc_va;                   
 input   [9  :0]  ag_dc_vlsu_split_cnt;       
 input            ag_dc_vlsu_split_last;      
-input            ag_dc_vlsu_sseg_first;      
 input            ag_dc_vlsu_vl_update;       
 input   [6  :0]  ag_dc_vlsu_vl_upval;        
 input   [3  :0]  ag_dc_vlsu_wdata_shift;     
@@ -597,10 +593,8 @@ output           lsu_vlsu_data_vld;
 output           lsu_vlsu_dc_create_vld;     
 output           lsu_vlsu_dc_fld_req;        
 output           lsu_vlsu_dc_fof;            
-output  [2  :0]  lsu_vlsu_dc_nf;             
 output  [1  :0]  lsu_vlsu_dc_sew;            
 output  [9  :0]  lsu_vlsu_dc_split_cnt;      
-output           lsu_vlsu_dc_sseg_first;     
 output           lsu_vlsu_dc_stall;          
 output  [4  :0]  lsu_vlsu_dest_reg;          
 output           lsu_vlsu_expt_vld;          
@@ -675,7 +669,6 @@ reg              dc_split;
 reg              dc_split_last;              
 reg              dc_src2_depd;               
 reg     [5  :0]  dc_src2_reg;                
-reg              dc_sseg_first;              
 reg     [63 :0]  dc_st_data_reg;             
 reg     [63 :0]  dc_stb_data;                
 reg     [7  :0]  dc_vfunc;                   
@@ -737,7 +730,6 @@ wire    [1  :0]  ag_dc_virt_idx;
 wire    [39 :0]  ag_dc_va;                   
 wire    [9  :0]  ag_dc_vlsu_split_cnt;       
 wire             ag_dc_vlsu_split_last;      
-wire             ag_dc_vlsu_sseg_first;      
 wire             ag_dc_vlsu_vl_update;       
 wire    [6  :0]  ag_dc_vlsu_vl_upval;        
 wire    [3  :0]  ag_dc_vlsu_wdata_shift;     
@@ -1093,10 +1085,8 @@ wire             lsu_vlsu_data_vld;
 wire             lsu_vlsu_dc_create_vld;     
 wire             lsu_vlsu_dc_fld_req;        
 wire             lsu_vlsu_dc_fof;            
-wire    [2  :0]  lsu_vlsu_dc_nf;             
 wire    [1  :0]  lsu_vlsu_dc_sew;            
 wire    [9  :0]  lsu_vlsu_dc_split_cnt;      
-wire             lsu_vlsu_dc_sseg_first;     
 wire             lsu_vlsu_dc_stall;          
 wire    [4  :0]  lsu_vlsu_dest_reg;          
 wire             lsu_vlsu_expt_vld;          
@@ -1582,7 +1572,6 @@ begin
     dc_vls_nop                  <= ag_dc_vec_nop;
     dc_wdata_shift[3:0]         <= ag_dc_vlsu_wdata_shift[3:0];
     dc_vsplit_cnt[9:0]          <= ag_dc_vlsu_split_cnt[9:0];
-    dc_sseg_first               <= ag_dc_vlsu_sseg_first;
     dc_vl_update                <= ag_dc_vlsu_vl_update;
     dc_vl_val[6:0]              <= ag_dc_vlsu_vl_upval[6:0];
     dc_vsplit_last              <= ag_dc_vlsu_split_last;
@@ -1726,13 +1715,11 @@ assign lsu_vlsu_st_sew[1:0]       = (dc_fls | dc_amo_inst) ? dc_ele_size[1:0] : 
 assign lsu_vlsu_st_expt           = dc_expt_vld;
 
 assign lsu_vlsu_dc_create_vld     = dc_inst_vld & dc_vls & dc_ld_inst;
-assign lsu_vlsu_dc_nf[2:0]        = dc_vfunc[6:4];
 assign lsu_vlsu_dc_sew[1:0]       = dc_sew[1:0];
 assign lsu_vlsu_dc_fof            = dc_vfunc[2];
 assign lsu_vlsu_dc_split_cnt[9:0] = dc_vfunc[6] || dc_expt_vld
                                     ? dc_vsplit_cnt[9:0]
                                     : {dc_vsplit_cnt[9:3],3'b0};
-assign lsu_vlsu_dc_sseg_first     = dc_sseg_first;
 
 // &Force("output","dc_ag_stall"); @599
 assign lsu_vlsu_dc_fld_req  = dc_inst_vld & dc_fls & dc_ld_inst;

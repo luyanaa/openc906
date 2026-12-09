@@ -29,10 +29,8 @@ module aq_vlsu_top(
   lsu_vlsu_dc_create_vld,
   lsu_vlsu_dc_fld_req,
   lsu_vlsu_dc_fof,
-  lsu_vlsu_dc_nf,
   lsu_vlsu_dc_sew,
   lsu_vlsu_dc_split_cnt,
-  lsu_vlsu_dc_sseg_first,
   lsu_vlsu_dc_stall,
   lsu_vlsu_dest_reg,
   lsu_vlsu_expt_vld,
@@ -92,10 +90,8 @@ input           lsu_vlsu_data_vld;
 input           lsu_vlsu_dc_create_vld;         
 input           lsu_vlsu_dc_fld_req;            
 input           lsu_vlsu_dc_fof;                
-input   [2 :0]  lsu_vlsu_dc_nf;                 
 input   [1 :0]  lsu_vlsu_dc_sew;                
 input   [9 :0]  lsu_vlsu_dc_split_cnt;          
-input           lsu_vlsu_dc_sseg_first;         
 input           lsu_vlsu_dc_stall;              
 input   [4 :0]  lsu_vlsu_dest_reg;              
 input           lsu_vlsu_expt_vld;              
@@ -152,12 +148,6 @@ wire    [63:0]  if_vlsu_fls_data;
 wire    [4 :0]  if_vlsu_fls_reg;                
 wire            if_vlsu_fls_wb_vld;             
 wire            if_vlsu_fwd_done;               
-wire    [63:0]  if_vlsu_merge_data;             
-wire            if_vlsu_merge_vld;              
-wire    [3 :0]  if_vlsu_sel0;                   
-wire    [3 :0]  if_vlsu_sel1;                   
-wire    [3 :0]  if_vlsu_sel2;                   
-wire    [3 :0]  if_vlsu_sel3;                   
 wire            if_vlsu_vl_update;              
 wire    [6 :0]  if_vlsu_vl_upval;               
 wire            if_vlsu_vls_wb_abnormal;        
@@ -173,10 +163,8 @@ wire            lsu_vlsu_data_vld;
 wire            lsu_vlsu_dc_create_vld;         
 wire            lsu_vlsu_dc_fld_req;            
 wire            lsu_vlsu_dc_fof;                
-wire    [2 :0]  lsu_vlsu_dc_nf;                 
 wire    [1 :0]  lsu_vlsu_dc_sew;                
 wire    [9 :0]  lsu_vlsu_dc_split_cnt;          
-wire            lsu_vlsu_dc_sseg_first;         
 wire            lsu_vlsu_dc_stall;              
 wire    [4 :0]  lsu_vlsu_dest_reg;              
 wire            lsu_vlsu_expt_vld;              
@@ -192,18 +180,6 @@ wire    [6 :0]  lsu_vlsu_vl_upval;
 wire            pad_yy_icg_scan_en;             
 wire            rtu_yy_xx_async_flush;          
 wire            rtu_yy_xx_flush;                
-wire            sseg_abnormal_vld;              
-wire            sseg_fwd_last;                  
-wire            sseg_fwd_vld;                   
-wire    [2 :0]  sseg_nf;                        
-wire            sseg_split_pause;               
-wire            sseg_vld;                       
-wire            sseg_vtb_all_vld;               
-wire            sseg_vtb_all_wb;                
-wire            sseg_vtb_fwd_pre;               
-wire            sseg_vtb_fwd_start;             
-wire            sseg_vtb_next_ready;            
-wire            sseg_wb_vld;                    
 wire            vlsu_buf_stall;                 
 wire    [63:0]  vlsu_dtu_data;                  
 wire            vlsu_dtu_data_vld;              
@@ -222,8 +198,6 @@ wire    [9 :0]  vlsu_if_split_cnt0;
 wire            vlsu_if_split_cnt0_vld;         
 wire    [9 :0]  vlsu_if_split_cnt1;             
 wire            vlsu_if_split_cnt1_vld;         
-wire    [63:0]  vlsu_if_sseg_reg_data;          
-wire    [1 :0]  vlsu_if_vtb_round_bit;          
 wire            vlsu_index_stall;               
 wire            vlsu_index_up_mask;             
 wire    [3 :0]  vlsu_lsu_data_shift;            
@@ -285,12 +259,6 @@ aq_vlsu_lsu_if  x_aq_vlsu_lsu_if (
   .if_vlsu_fls_reg          (if_vlsu_fls_reg         ),
   .if_vlsu_fls_wb_vld       (if_vlsu_fls_wb_vld      ),
   .if_vlsu_fwd_done         (if_vlsu_fwd_done        ),
-  .if_vlsu_merge_data       (if_vlsu_merge_data      ),
-  .if_vlsu_merge_vld        (if_vlsu_merge_vld       ),
-  .if_vlsu_sel0             (if_vlsu_sel0            ),
-  .if_vlsu_sel1             (if_vlsu_sel1            ),
-  .if_vlsu_sel2             (if_vlsu_sel2            ),
-  .if_vlsu_sel3             (if_vlsu_sel3            ),
   .if_vlsu_vl_update        (if_vlsu_vl_update       ),
   .if_vlsu_vl_upval         (if_vlsu_vl_upval        ),
   .if_vlsu_vls_wb_abnormal  (if_vlsu_vls_wb_abnormal ),
@@ -303,10 +271,8 @@ aq_vlsu_lsu_if  x_aq_vlsu_lsu_if (
   .lsu_vlsu_data_vld        (lsu_vlsu_data_vld       ),
   .lsu_vlsu_dc_create_vld   (lsu_vlsu_dc_create_vld  ),
   .lsu_vlsu_dc_fof          (lsu_vlsu_dc_fof         ),
-  .lsu_vlsu_dc_nf           (lsu_vlsu_dc_nf          ),
   .lsu_vlsu_dc_sew          (lsu_vlsu_dc_sew         ),
   .lsu_vlsu_dc_split_cnt    (lsu_vlsu_dc_split_cnt   ),
-  .lsu_vlsu_dc_sseg_first   (lsu_vlsu_dc_sseg_first  ),
   .lsu_vlsu_dc_stall        (lsu_vlsu_dc_stall       ),
   .lsu_vlsu_dest_reg        (lsu_vlsu_dest_reg       ),
   .lsu_vlsu_expt_vld        (lsu_vlsu_expt_vld       ),
@@ -321,18 +287,6 @@ aq_vlsu_lsu_if  x_aq_vlsu_lsu_if (
   .lsu_vlsu_vl_upval        (lsu_vlsu_vl_upval       ),
   .pad_yy_icg_scan_en       (pad_yy_icg_scan_en      ),
   .rtu_yy_xx_flush          (rtu_yy_xx_flush         ),
-  .sseg_abnormal_vld        (sseg_abnormal_vld       ),
-  .sseg_fwd_last            (sseg_fwd_last           ),
-  .sseg_fwd_vld             (sseg_fwd_vld            ),
-  .sseg_nf                  (sseg_nf                 ),
-  .sseg_split_pause         (sseg_split_pause        ),
-  .sseg_vld                 (sseg_vld                ),
-  .sseg_vtb_all_vld         (sseg_vtb_all_vld        ),
-  .sseg_vtb_all_wb          (sseg_vtb_all_wb         ),
-  .sseg_vtb_fwd_pre         (sseg_vtb_fwd_pre        ),
-  .sseg_vtb_fwd_start       (sseg_vtb_fwd_start      ),
-  .sseg_vtb_next_ready      (sseg_vtb_next_ready     ),
-  .sseg_wb_vld              (sseg_wb_vld             ),
   .vlsu_buf_stall           (vlsu_buf_stall          ),
   .vlsu_dtu_data            (vlsu_dtu_data           ),
   .vlsu_dtu_data_vld        (vlsu_dtu_data_vld       ),
@@ -351,8 +305,6 @@ aq_vlsu_lsu_if  x_aq_vlsu_lsu_if (
   .vlsu_if_split_cnt0_vld   (vlsu_if_split_cnt0_vld  ),
   .vlsu_if_split_cnt1       (vlsu_if_split_cnt1      ),
   .vlsu_if_split_cnt1_vld   (vlsu_if_split_cnt1_vld  ),
-  .vlsu_if_sseg_reg_data    (vlsu_if_sseg_reg_data   ),
-  .vlsu_if_vtb_round_bit    (vlsu_if_vtb_round_bit   ),
   .vlsu_lsu_data_shift      (vlsu_lsu_data_shift     ),
   .vlsu_lsu_data_vld        (vlsu_lsu_data_vld       ),
   .vlsu_lsu_fwd_data        (vlsu_lsu_fwd_data       ),
@@ -376,12 +328,6 @@ aq_vlsu_vtb  x_aq_vlsu_vtb (
   .if_vlsu_fls_reg                 (if_vlsu_fls_reg                ),
   .if_vlsu_fls_wb_vld              (if_vlsu_fls_wb_vld             ),
   .if_vlsu_fwd_done                (if_vlsu_fwd_done               ),
-  .if_vlsu_merge_data              (if_vlsu_merge_data             ),
-  .if_vlsu_merge_vld               (if_vlsu_merge_vld              ),
-  .if_vlsu_sel0                    (if_vlsu_sel0                   ),
-  .if_vlsu_sel1                    (if_vlsu_sel1                   ),
-  .if_vlsu_sel2                    (if_vlsu_sel2                   ),
-  .if_vlsu_sel3                    (if_vlsu_sel3                   ),
   .if_vlsu_vl_update               (if_vlsu_vl_update              ),
   .if_vlsu_vl_upval                (if_vlsu_vl_upval               ),
   .if_vlsu_vls_wb_abnormal         (if_vlsu_vls_wb_abnormal        ),
@@ -394,18 +340,6 @@ aq_vlsu_vtb  x_aq_vlsu_vtb (
   .pad_yy_icg_scan_en              (pad_yy_icg_scan_en             ),
   .rtu_yy_xx_async_flush           (rtu_yy_xx_async_flush          ),
   .rtu_yy_xx_flush                 (rtu_yy_xx_flush                ),
-  .sseg_abnormal_vld               (sseg_abnormal_vld              ),
-  .sseg_fwd_last                   (sseg_fwd_last                  ),
-  .sseg_fwd_vld                    (sseg_fwd_vld                   ),
-  .sseg_nf                         (sseg_nf                        ),
-  .sseg_split_pause                (sseg_split_pause               ),
-  .sseg_vld                        (sseg_vld                       ),
-  .sseg_vtb_all_vld                (sseg_vtb_all_vld               ),
-  .sseg_vtb_all_wb                 (sseg_vtb_all_wb                ),
-  .sseg_vtb_fwd_pre                (sseg_vtb_fwd_pre               ),
-  .sseg_vtb_fwd_start              (sseg_vtb_fwd_start             ),
-  .sseg_vtb_next_ready             (sseg_vtb_next_ready            ),
-  .sseg_wb_vld                     (sseg_wb_vld                    ),
   .vlsu_fld_stall                  (vlsu_fld_stall                 ),
   .vlsu_if_fof_vld                 (vlsu_if_fof_vld                ),
   .vlsu_if_fwd_vld                 (vlsu_if_fwd_vld                ),
@@ -420,8 +354,6 @@ aq_vlsu_vtb  x_aq_vlsu_vtb (
   .vlsu_if_split_cnt0_vld          (vlsu_if_split_cnt0_vld         ),
   .vlsu_if_split_cnt1              (vlsu_if_split_cnt1             ),
   .vlsu_if_split_cnt1_vld          (vlsu_if_split_cnt1_vld         ),
-  .vlsu_if_sseg_reg_data           (vlsu_if_sseg_reg_data          ),
-  .vlsu_if_vtb_round_bit           (vlsu_if_vtb_round_bit          ),
   .vlsu_index_stall                (vlsu_index_stall               ),
   .vlsu_index_up_mask              (vlsu_index_up_mask             ),
   .vlsu_rbus_fpr_wb_data           (vlsu_rbus_fpr_wb_data          ),

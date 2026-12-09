@@ -19,13 +19,11 @@ limitations under the License.
 module aq_vlsu_st_align_buffer(
   cp0_vpu_icg_en,
   cpurst_b,
-  data_read,
   forever_cpuclk,
   fwd_data,
   fwd_data_ready,
   fwd_data_shift,
   fwd_next,
-  last_merge,
   lsu_fwd_done,
   lsu_fwd_inst_size,
   lsu_fwd_rot,
@@ -33,8 +31,6 @@ module aq_vlsu_st_align_buffer(
   lsu_fwd_vld,
   pad_yy_icg_scan_en,
   rtu_yy_xx_flush,
-  sseg_active,
-  sseg_nf3_part,
   vlsu_fwd_vld,
   vlsu_reg_data,
   vlsu_reg_fls,
@@ -46,17 +42,13 @@ module aq_vlsu_st_align_buffer(
 // &Ports; @21
 input           cp0_vpu_icg_en;          
 input           cpurst_b;                
-input   [63:0]  data_read;               
 input           forever_cpuclk;          
-input           last_merge;              
 input           lsu_fwd_done;            
 input   [1 :0]  lsu_fwd_inst_size;       
 input   [3 :0]  lsu_fwd_rot;             
 input   [1 :0]  lsu_fwd_sew;             
 input           pad_yy_icg_scan_en;      
 input           rtu_yy_xx_flush;         
-input           sseg_active;             
-input           sseg_nf3_part;           
 input           vlsu_fwd_vld;            
 input   [63:0]  vlsu_reg_data;           
 input           vlsu_reg_fls;            
@@ -105,7 +97,6 @@ wire    [63:0]  data_create;
 wire    [63:0]  data_merge;              
 wire    [63:0]  data_merge_for_next;     
 wire    [63:0]  data_ori;                
-wire    [63:0]  data_read;               
 wire            data_vld;                
 wire            fls;                     
 wire            forever_cpuclk;          
@@ -115,16 +106,12 @@ wire    [3 :0]  fwd_data_shift;
 wire            fwd_done;                
 wire            fwd_next;                
 wire            fwd_vld;                 
-wire            last_merge;              
 wire            lsu_fwd_done;            
 wire    [1 :0]  lsu_fwd_inst_size;       
 wire    [3 :0]  lsu_fwd_rot;             
 wire    [1 :0]  lsu_fwd_sew;             
 wire            lsu_fwd_vld;             
 wire    [1 :0]  mem_size;                
-wire            nf3;                     
-wire            nf3_all_merged;          
-wire            nf3_first;               
 wire            pad_yy_icg_scan_en;      
 wire            part_fwd;                
 wire    [4 :0]  rot;                     
@@ -133,9 +120,7 @@ wire    [3 :0]  rot_ori;
 wire    [7 :0]  rot_sel_for_next;        
 wire            rtu_yy_xx_flush;         
 wire            seq_last;                
-wire    [1 :0]  sew;                     
-wire            sseg_active;             
-wire            sseg_nf3_part;           
+wire    [1 :0]  sew;                    
 wire            vlsu_fwd_vld;            
 wire    [63:0]  vlsu_reg_data;           
 wire            vlsu_reg_fls;            
@@ -153,19 +138,13 @@ parameter DWORD= 2'b11;
 //        input interface
 //================================================
 assign data_vld        = vlsu_fwd_vld;
-assign data_ori[`LSU_DATAW-1:0] = sseg_active
-                              ? data_read[`LSU_DATAW-1:0]
-                              : vlsu_reg_data[`LSU_DATAW-1:0];
+assign data_ori[`LSU_DATAW-1:0] = vlsu_reg_data[`LSU_DATAW-1:0];
 assign data_ack        = lsu_fwd_done;
 assign rot_ori[3:0]    = lsu_fwd_rot[3:0];
 assign mem_size[1:0]   = lsu_fwd_inst_size[1:0];
 assign sew[1:0]        = lsu_fwd_sew[1:0];
-assign seq_last        = sseg_active
-                         ? last_merge
-                         : vlsu_reg_seq_last;
-assign fls             = sseg_active
-                         ? 1'b0
-                         : vlsu_reg_fls;   
+assign seq_last        = vlsu_reg_seq_last;
+assign fls             = vlsu_reg_fls;   
 //================================================
 //        control
 //================================================
@@ -175,23 +154,15 @@ assign part_fwd = |rot_ori[2:0];
 assign rot[4:0] = fwd_done
                   ? {1'b0,!part_fwd,rot_ori[2:0]}
                   : 5'b0;
-//nf 3 read 48 bits one time
-assign nf3 = sseg_active && sseg_nf3_part;
-
-//nf3 first means first sseg read data and not ready for 64/128 bits
-assign nf3_first = nf3 && !(&bytes_vld[7:6]);
-
 assign ab_create_vld = data_vld
                        && !fls 
                        && (ab_vld
-                           || nf3_first
                            || data_ack
                               && part_fwd);
 
 assign ab_create_vld_gate = data_vld
                             && !fls 
                             && (ab_vld
-                                || nf3_first
                                 || part_fwd);
 
 assign ab_bytes_up = ab_create_vld || fwd_done;
@@ -277,15 +248,11 @@ aq_vlsu_rot_data  x_vlsu_st_data_next_rot (
 //          .data_in   (data_merge_for_next), @151
 //          .data_out  (data_aft_rot_for_next )); @152
 
-assign rot_sel_for_next[7:0] = nf3_all_merged
-                               ? 8'h04
-                               : 8'h01;
+assign rot_sel_for_next[7:0] = 8'h01;
 
 
 assign bytes_merge_for_next[7:0] = cur_data_all_merged
-                                   ? nf3
-                                     ? 8'hc0
-                                     : 8'h00
+                                   ? 8'h00
                                    : bytes_vld[7:0];
 
 assign bytes_merge_for_next_ext[63:0] = {{8{bytes_merge_for_next[7]}},{8{bytes_merge_for_next[6]}},
@@ -302,13 +269,10 @@ assign data_merge_for_next[`LSU_DATAW-1:0] = data_ori[`LSU_DATAW-1:0] & ~bytes_m
 // &CombEnd; @233
 assign rot_dis[4:0] = {1'b0,ab_rot[3:0]} + {1'b0,~rot[3:0]} + 5'h1; //ab_rot - rot
 
-assign cur_data_all_merged = !rot_dis[4] || (rot_dis[3:0] == 4'b0)
-                             || nf3 && (rot_dis[3:2] == 2'h0) && !(&rot_dis[1:0]); //<=2 
+assign cur_data_all_merged = !rot_dis[4] || (rot_dis[3:0] == 4'b0);
 
 assign cur_merge_cnt[3:0] = data_vld
-                            ? nf3
-                              ? 4'h6
-                              : 4'h8
+                            ? 4'h8
                             : 4'h0; 
 
 assign cur_data_rem_cnt[3:0] = cur_data_all_merged
@@ -334,8 +298,6 @@ endcase
 end
 
 assign bytes_next[`LSU_BYTEW-1:0]  = bytes_aft_rot[`LSU_BYTEW-1:0];
-
-assign nf3_all_merged = nf3 && cur_data_all_merged;
 
 //================================================
 //        data path
@@ -397,8 +359,7 @@ end
 
 assign fwd_vld = ab_vld
                  && ab_seq_last
-                 || data_vld
-                    && !nf3_first;
+                 || data_vld;
 
 //-----------------fwd data shift---------------
 // &CombBeg; @363

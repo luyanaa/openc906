@@ -115,10 +115,10 @@ the same invocation shape. Rebuilds: `bash gen_rtl/rvv/regress/b.sh`
 `vtb_<sw>_<md5-8>`). The switch is flipped separately with
 `programs/sw.py on|off`.
 
-## The trap-harness eleven (pinned 2dk)
+## The trap-harness twelve (pinned 2dk, grown 2dw)
 
 Not part of the 18-case gate, but part of every step's acceptance ("the trap
-harness's eleven kinds bit-identical in both switch states"), so their recipes
+harness's twelve kinds bit-identical in both switch states"), so their recipes
 and expected signatures are pinned here too. All commands run from
 `programs/`; `data.pat` is the same 147456 B zero-filled boilerplate as the 18
 cases, and the run shape is the same (`cd <kind-dir> &&
@@ -127,7 +127,7 @@ cases, and the run shape is the same (`cd <kind-dir> &&
 ```
 python3 mk_fpseq.py <out> <kind>
 # kinds: ecall rmbad zerobad1 fldbad fsdbad zero2gap fstap zerobad
-#        fsonly fsoffint trapok
+#        fsonly fsoffint trapok segtrap
 ```
 
 Expected `R2B sig 3000` (2dk-corrected generator; identical on
@@ -146,6 +146,7 @@ Expected `R2B sig 3000` (2dk-corrected generator; identical on
 | fsonly | `bad0 0000 6600 0000 0084 0000 7ac0 0000` | moved 2dk |
 | fsoffint | `bad0 0000 0600 0000 007c 0000 7ac0 0000` | moved 2dk |
 | trapok | `bad0 0000 6600 0000 007c 0000 7ac0 0000` | moved 2dk |
+| segtrap | `0002 0000 0068 0000 0407 2205 7ac0 0000` | added 2dw |
 
 2dk moved these five rows off the 2di table (`mk_fpseq.py`'s `csrw` built
 CSRRS; funct3 is 1 now, with an encoder self-test). The other six are
@@ -153,6 +154,19 @@ bit-identical to it because `mepc+4 == mepc|(mepc+4)` at every other trap PC
 in the set. The as-measured 2di values stay in `r2b_beat_delivery.md` (its
 table is marked superseded for these rows); the postmortem is the 2dk section
 there. Trap runs end in `$fatal` by design, same as the 18 cases.
+
+2dw grew the family to twelve with `segtrap` -- the decoder's segment
+trap: `vlseg2e8.v v8,(a0)` (`0x22050407`, nf=1) is illegal outside
+whole-register accesses now (`op_legal_r && nf == 3'b0` under
+`!f_whole_r`, `aq_rvv_decd.v`), and the row is the measured trap on both
+2dw pins (`vtb_sw1_c780897d`, `vtb_sw0_174f9bf6`): mcause 2, mepc 0x68,
+mtval the faulting encoding 0x22050407, the 7ac0 marker.  The row is
+switch-independent by construction -- the trap fires at decode, ahead of
+the LSU path the switch selects -- so the twelve stay bit-identical in
+both switch states.  Against pre-2dw binaries the kind is not defined:
+the encoding was legal there and the program runs a different path; the
+runner gates it on the 2dw pins only.  The postmortem is the 2dw section
+of `r2b_beat_delivery.md`.
 
 
 ## The pcqdly family (pinned 2dn, 2026-12-07)

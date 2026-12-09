@@ -36,7 +36,13 @@ mret; the preamble leaves 0xbad0 in 0x3000, the mstatus readback in 0x3004 and
 the mtvec readback in 0x3008, so "trapped" and "did not trap" stay distinct,
 and 0x300C carries a 0x7ac0 end marker that a hung program never writes.  The
 ecall kind is the positive control.  Kinds: fstap, fsonly, trapok, rmbad,
-fsoffint, zerobad, ecall.
+fsoffint, zerobad, ecall, and 2dw's segtrap -- an nf=001 unit-stride segment
+load, the fork's decoder trap, with its own encoding as mtval.
+
+segwhole (Step 2dw) is segtrap's contrast: the same nf=001 on the
+whole-register form (lumop 01000) stays legal, loads two registers from
+thirty-two seeded bytes (VLEN=128) and stores both back, so the trap's
+f_whole_r exemption shows as executed data, not just decode legality.
 
 The mix family (Step 2dh) puts a scalar FP access between vector accesses:
 
@@ -418,6 +424,10 @@ def skeleton(kind):
         emit(fld(0, a0, 0))            # FS=Off: does a load alone trap?
     elif kind == "fsdbad":
         emit(fsd(2, a0, 0x10))         # FS=Off: does a store alone trap?
+    elif kind == "segtrap":
+        emit(vle8(8, a0) | (1 << 29))  # 2dw: nf=001 unit-stride segment load,
+                                        # the fork's decoder trap; mtval must
+                                        # carry this very encoding
     li(p, t3, 0x7ac0)
     emit(sw(t3, a2, 12))               # end marker on every completing path
     emit(jal(x0, 0))                   # park
@@ -569,9 +579,47 @@ def mix():
     return p
 
 
+def segwhole():
+    """2dw: the whole-register contrast to segtrap.  The same nf=001 on the
+    whole-register form (lumop 01000) stays legal -- the fork's trap exempts
+    f_whole_r -- and executes: two registers load thirty-two seeded bytes
+    (VLEN=128, 16 bytes each) and are stored back and checked, so a datapath
+    that ignored nf fails the v9 words and a trap would never reach the
+    marker."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200)                # FS=3, VS=Initial
+    emit(0x3002a073)
+    li(p, a0, 0x2400)
+    li(p, a1, 0x2420)                # v8 stored back here (16 bytes)
+    li(p, a2, 0x3000)
+    for i, base in enumerate([0x01, 0x05, 0x09, 0x0d,       # bytes 0x01..0x20,
+                              0x11, 0x15, 0x19, 0x1d]):     # two registers' worth
+        li(p, t0, base | ((base + 1) << 8) | ((base + 2) << 16) | ((base + 3) << 24))
+        emit(sw(t0, a0, 4 * i))
+    emit(addi(t0, x0, 16))
+    emit(vsetvli(x0, t0, vt(0, 0)))  # e8, m1
+    li(p, a3, 0x2430)                # v9 stored back here (after v8's 16)
+    emit(FENCE_IORW)
+    emit(vle8(8, a0) | (1 << 29) | (8 << 20))  # whole-register, nf=001: v8,v9
+    emit(vse8(8, a1))                # the first register back
+    emit(vse8(9, a3))                # the second: proves nf was honored
+    emit(FENCE_IORW)
+    emit(lw(t3, a1, 0))
+    emit(sw(t3, a2, 4))              # 0x3004 = 04030201 (v8)
+    emit(lw(t3, a3, 0))
+    emit(sw(t3, a2, 8))              # 0x3008 = 14131211 (v9 low)
+    emit(lw(t3, a3, 4))
+    emit(sw(t3, a2, 12))             # 0x300C = 18171615 (v9 high)
+    li(p, t3, 0xbad)
+    emit(sw(t3, a2, 0))              # the marker: no trap, program complete
+    emit(jal(x0, 0))
+    return p
+
+
 FP_MODES = ("flwfsw", "fmvdx", "fadd", "f0case", "twowrites", "fmadd", "fmadd2", "fsw32")
 TRAP_MODES = ("fstap", "fsonly", "trapok", "rmbad", "fsoffint", "zerobad",
-              "zerobad1", "zero2gap", "fldbad", "fsdbad", "ecall")
+              "zerobad1", "zero2gap", "fldbad", "fsdbad", "ecall", "segtrap")
 MIX_MODES = ("mixv", "mixl", "mixf", "mixv200", "mixl200")
 
 mode = sys.argv[2]
@@ -593,6 +641,8 @@ elif mode == "twofsd":
     words = twofsd()
 elif mode == "ldpress":
     words = ldpress()
+elif mode == "segwhole":
+    words = segwhole()
 else:
     raise SystemExit("unknown mode %s" % mode)
 out = sys.argv[1]
