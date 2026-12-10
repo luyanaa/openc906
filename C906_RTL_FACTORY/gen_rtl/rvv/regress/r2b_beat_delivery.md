@@ -5909,7 +5909,7 @@ register never filled before the deletion either -- the sequencer's
 one-vd, no-nf handling is the constraint, the trap comment's reason the
 segment forms trap.  Filling v9 is the deferred F8 candidate (the VTB
 entry mechanism plus the shadow traffic); when it lands, the row flips
-to `0bad 0000 0102 0403 1112 1314 1516 1718`.  At decode the op is
+to `0bad 0000 0201 0403 1211 1413 1615 1817`.  At decode the op is
 untouched by the deletion, so the case doubles as the old/new A/B row.
 
 ### The finding: measured model forensics, both pins
@@ -5969,3 +5969,148 @@ Next on the F-plan: nothing -- F0 through F7 are done and the P2 list
 is closed.  What the work names for later is F8, the VTB entry
 mechanism and the shadow traffic that fills v9, segwhole's measured
 gap.
+
+## 2dx. F8: the whole-register forms walk their full register count; the sequencer takes the form's own bound at its own EEW, EEW!=SEW traps at decode, and both pins re-pin
+
+The map's F-plan F8, the follow-on 2dw's measurement named: fill the
+register the whole-register load skipped.  The 2dw guess at the
+mechanism -- "the VTB entry mechanism plus the shadow traffic" -- was
+wrong; the entries and the traffic were fine, and the gap was one
+number.  This step finds the number, feeds it to the sequencer at the
+same strobe it captures everything else, traps the one corner the
+number cannot cover, and pins the store side with a new case.
+
+### The finding: the bound the sequencer captured
+
+The walk's inputs came straight from cp0 -- the `aq_rvv_lsu_seq`
+instance read `.sew (cp0_idu_vsew[1:0])`, `.vl (cp0_idu_vl)`,
+`.vstart (cp0_idu_vstart)`, the same source the AG's splitter steps.
+The whole-register forms ignore vtype by architecture -- no vl, no
+vstart, no tail, nf the register count, the EEW in the encoding's
+width field -- so cp0's vl is whatever the last `vset*` left behind:
+`vl2r.v v8` after `vsetvli x0, 16, e8 m1` walks vl=16 at SEW=8,
+sixteen bytes, one register, and v9 keeps its reset zeros --
+segwhole's 2dw row, word for word.  Nothing else in the path knows a
+register count: the merge already crosses registers (`vreg = vd +
+off/16`, `aq_rvv_lsu_merge.v`), the beat handshake is
+register-blind, and the AG's splitter steps the vl/vstart the
+sequencer captured (`aq_lsu_ag.v:1636-1637`).  The bound is the whole
+fix.
+
+### The fix: one mux ahead of the instance, one trap at decode
+
+`aq_core.v`, one block ahead of the instance (:3062-3091), the same
+live re-decode shape as the store bit at :3059 -- the sequencer
+captures its inputs on the start strobe, so the re-decode names the
+walk's bound the same way it names the direction.  `rvv_mem_whole`
+detects the forms (mop 00, lumop/sumop 01000, both opcodes; mop 00 is
+part of the re-decode because on the strided and indexed forms
+inst[24:20] is rs2/vs2, and a stride register x8 would otherwise read
+as lumop 01000), and the three inputs mux:
+
+    wire [7:0]  rvv_lsu_seq_vl_in     = rvv_mem_whole
+                                        ? (rvv_whole_bytes >> rvv_mem_eew)
+                                        : cp0_idu_vl;
+    wire [1:0]  rvv_lsu_seq_sew_in    = rvv_mem_whole ? rvv_mem_eew
+                                                      : cp0_idu_vsew[1:0];
+    wire [6:0]  rvv_lsu_seq_vstart_in = rvv_mem_whole ? 7'd0
+                                                      : cp0_idu_vstart;
+
+with `rvv_whole_bytes = (nf+1) << 4` (VLEN=128) and the instance's
+`.sew/.vl/.vstart` rewired to the `_in` wires.  The bound is
+`(nf+1)*16` bytes expressed in EEW elements: `vl2r.v` e8 walks 32,
+`vl1re16.v` e16 walks 8, `vl8re8.v` walks 128 -- the 8-bit counter's
+ceiling holds, the LMUL8 precedent.  seq, merge, AG, DC, VTB:
+untouched.
+
+The corner the bound cannot cover: the walk runs at the form's own
+EEW while the AG's splitter steps vtype's SEW, and the two beat
+counts agree only while EEW == SEW.  Anything else leaves the
+splitter short of its last beat, and the next vector access waits on
+a walk that never ends.  Muxing the AG's `vlsu_lsu_vsew` instead is
+not safe -- scalar traffic flows through EX1 during the walk and
+clears `rvv_idu_ex1_inst`, so a real-time mux loses the form's EEW
+mid-walk -- so the mismatch traps at decode, one line in
+`aq_rvv_decd.v`'s whole branch (:795):
+
+    op_legal_r = op_legal_r && (width[1:0] == rvv_vsew[1:0]);
+
+The trap turns the would-hang corner into a visible illegal, the 2dw
+segment-trap precedent, and it makes the invariant total: a legal
+form's EEW equals the cp0 SEW the AG steps, in every state -- vill
+(the whole forms are vtype-independent, so the vill merge exempts
+them, and `rvv_vsew` holds the last good value, the one the matching
+row ran under), the reserved vsew values, all of it -- so nothing
+hangs.  The cost is stated plainly: the ISA's whole forms are legal
+at any vtype, and this decoder now requires the matching SEW -- an
+implementation constraint made visible, carried in the benches'
+fork/overlay layers, not the generated oracles.
+
+### The two rows: segwhole flips, segwholest is new
+
+`segwhole`'s ON row flips to
+
+    0bad 0000 0201 0403 1211 1413 1615 1817
+
+-- v9's two words fill (0x3008 = 0x14131211, 0x300C = 0x18171615),
+v8's word and the marker unchanged, OFF still all-zero (the
+non-completer precedent).  2dw's forward-look row above had the v9
+words' byte order transposed and v8's first word mistyped (`0102` for
+`0201`); corrected in place to the measured row.
+
+`segwholest` is new, the store-side mirror -- `mk_fpseq.py` mode,
+segwhole's shape: the fill stays with the plain unit-stride `vle8`
+(two loads, v8 and v9, decoupled from F8), then `vs2r.v v8` (nf=1,
+sumop 01000) stores both registers, and scalar `lw` reads the target
+back.  Seeds 0x21..0x40 at 0x2440-0x245F, target 0x2460.  ON reads
+
+    0bad 0000 2221 2423 3231 3433 3635 3837
+
+-- v8's word, v9's two words, the marker; OFF reads all-zero.
+FP/mix grows to eighteen.
+
+The decoder unit benches grow with the trap, all three in the
+coverage layer over the untouched generated oracles (`gen_rvv_* --check`
+PASS).  `tb_aq_rvv_decd`'s whole rows now run each under its matching
+SEW -- the block opens on an e16 `setv` for the vl1re16/vill rows, an
+e8 `setv` carries the vl2r/vl4re8/vs1r/vs2r rows, an e32 `setv`
+ahead of the vs1r-width row (the 2dw width rule fires alone, not the
+new trap), and the late `vl4re8 vd+nreg>32` illegal gains an e8
+`setv` ahead of it so the trap stays out of its way -- with three new
+rows: `vl2r.v`, `vs2r.v`, and `vl1re8` at SEW != EEW, the new
+illegal.  `tb_aq_rvv_mem_legal`'s `legal_fork` grows the 2dx conjunct
+(`width[1:0] == vsew[1:0]` on the whole keys; the 5120-key sweep pins
+vsew=e32, so the whole keys that stay legal are the e32 loads
+`vl1re32/vl2re32/vl4re32/vl8re32`, and every whole store traps).
+`tb_aq_rvv_mem_sem`'s sweep gains the coverage line beside the 2dw
+precedent (`key_fam == 4 && eew_l2 != sew_l2` => exp_ill).
+
+### The gates: everything fresh, both pins
+
+Build: ON BUILD_OK sw1 39c7449a, full md5
+`39c7449a31a4b13069baf61bd069e3d7`; OFF BUILD_OK sw0 2e9015bd, full
+md5 `2e9015bdc4a10fd800b2523dd45f85e4`.
+
+* ON, `vtb_sw1_39c7449a`: FP/mix 18/18 (`F1FP_DONE 2dx_on`) -- the
+  ten FP rows bit-identical to the family's, the six mix rows on
+  their rows, segwhole on its flipped row, segwholest on its new row;
+  kinds 12/12 (`KINDS_DONE 2dx_on`), segtrap on its row; ab-18 18/18,
+  the label-stripped rows identical to the `c780897d` ON record; the
+  pcqdly matrix 43/43 (`MATRIX_DONE 2dx_on`); `run_unit.sh` 73 passed
+  / 0 failed / 0 skipped; `run_core_smoke.sh` rc=0 (`RVV_R2_PASS`,
+  `RVV_R3_PASS`).
+* OFF, `vtb_sw0_2e9015bd`: FP/mix 18/18 (`F1FP_DONE 2dx_off`) -- the
+  ten FP rows bit-identical to the ON run's, the six mix rows and
+  segwhole and segwholest reading all-zero, the documented switch-off
+  non-completers; kinds 12/12 (`KINDS_DONE 2dx_off`), segtrap on its
+  row; ab-18 18/18, the label-stripped rows identical to the
+  `174f9bf6` OFF record (DIFF_EMPTY) -- the bound changes no OFF
+  behavior; `run_core_smoke.sh` rc=0 (`RVV_R2_PASS`, `RVV_R3_PASS`).
+
+No committed case moved; the generator grows additively (segwholest),
+the runner grows its rows (FP/mix seventeen -> eighteen), and the
+pinned tables hold.  The documented residuals stay as they were: FP
+store page fault, flush during `FLD`.
+
+Next on the F-plan: nothing -- F8, the one item 2dw named, is done,
+and the P2 list and its follow-on are closed.

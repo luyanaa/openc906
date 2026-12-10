@@ -945,6 +945,7 @@ and the legacy 0.7.1 VPU/VLSU is not restored.  Staged plan, as agreed:
 | F5 | FP writeback arbiter | migrate the FLD/FLW response, keep the WBT contract -- **done, 2du, verified in r2b_beat_delivery.md** |
 | F6 | RF backend | allow legacy FPR / future Unified Math RF to swap behind one interface -- **done, 2dv, verified in r2b_beat_delivery.md** |
 | F7 | legacy VLSU | delete the VTB/SSEG resources no longer used -- **done, 2dw, verified in r2b_beat_delivery.md** |
+| F8 | `aq_core.v` + `aq_rvv_decd.v` | the whole-register forms walk their full register count: the sequencer takes the form's own bound ((nf+1) x VLEN/8 at its EEW, vstart 0), and EEW != SEW traps at decode -- **done, 2dx, verified in r2b_beat_delivery.md** |
 
 F0/F1 are the cheap ones and F0 is now done.  Regression list to grow alongside (all under both
 `rvv_mem_via_lsu` settings): `fld`->`fsd`, `flw`->`fsw` (32-bit moves and NaN-boxing), `fmv.d.x`->

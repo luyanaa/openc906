@@ -78,7 +78,17 @@ module tb_aq_rvv_mem_legal;
     // ratchets also pin the trap itself -- a decoder that re-accepts
     // segments turns them back into over-accepts.
     wire legal_fork = legal && ((o_nf == 3'd0) ||
-                                (o_mop == 2'b00 && o_lu == 5'd8));
+                                (o_mop == 2'b00 && o_lu == 5'd8))
+                      // 2dx: the whole walk runs at the form's own EEW
+                      // while the AG's splitter steps vtype's SEW, so the
+                      // beat counts agree only while EEW == SEW; the
+                      // decoder traps the mismatch.  The sweep pins
+                      // vsew=e32, so the whole keys that stay legal are
+                      // the e32 loads (vl1re32/vl2re32/vl4re32/vl8re32,
+                      // width 110); every whole store traps (width 000:
+                      // EEW 8 != SEW 32).
+                      && ((o_mop != 2'b00 || o_lu != 5'd8) ||
+                          (o_wd[1:0] == vsew[1:0]));
 
     aq_rvv_mem_legal u_oracle (
         .store(o_st), .mop(o_mop), .lumop(o_lu), .width(o_wd),

@@ -617,6 +617,44 @@ def segwhole():
     return p
 
 
+def segwholest():
+    """2dx: segwhole's store-side mirror.  The whole-register store
+    (sumop 01000, the same nf=001 re-decode) walks vs2r.v v8: two
+    registers store thirty-two seeded bytes (VLEN=128, 16 bytes each) and
+    the target is read back, so a datapath that ignored nf fails the v9
+    words.  The fill stays with the plain unit-stride vle8 -- segwhole
+    pins the whole load, this pins the whole store."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200)                # FS=3, VS=Initial
+    emit(0x3002a073)
+    li(p, a0, 0x2440)
+    li(p, a1, 0x2460)                # vs2r's target (32 bytes)
+    li(p, a2, 0x3000)
+    for i, base in enumerate([0x21, 0x25, 0x29, 0x2d,       # bytes 0x21..0x40,
+                              0x31, 0x35, 0x39, 0x3d]):     # two registers' worth
+        li(p, t0, base | ((base + 1) << 8) | ((base + 2) << 16) | ((base + 3) << 24))
+        emit(sw(t0, a0, 4 * i))
+    emit(addi(t0, x0, 16))
+    emit(vsetvli(x0, t0, vt(0, 0)))  # e8, m1
+    li(p, a3, 0x2450)                # v9's source (after v8's 16)
+    emit(FENCE_IORW)
+    emit(vle8(8, a0))                # v8 = 21..30
+    emit(vle8(9, a3))                # v9 = 31..40
+    emit(vse8(8, a1) | (1 << 29) | (8 << 20))  # whole-register store, nf=001: v8,v9
+    emit(FENCE_IORW)
+    emit(lw(t3, a1, 0))
+    emit(sw(t3, a2, 4))              # 0x3004 = 24232221 (v8)
+    emit(lw(t3, a1, 16))
+    emit(sw(t3, a2, 8))              # 0x3008 = 34333231 (v9 low)
+    emit(lw(t3, a1, 20))
+    emit(sw(t3, a2, 12))             # 0x300C = 38373635 (v9 high)
+    li(p, t3, 0xbad)
+    emit(sw(t3, a2, 0))              # the marker: no trap, program complete
+    emit(jal(x0, 0))
+    return p
+
+
 FP_MODES = ("flwfsw", "fmvdx", "fadd", "f0case", "twowrites", "fmadd", "fmadd2", "fsw32")
 TRAP_MODES = ("fstap", "fsonly", "trapok", "rmbad", "fsoffint", "zerobad",
               "zerobad1", "zero2gap", "fldbad", "fsdbad", "ecall", "segtrap")
@@ -643,6 +681,8 @@ elif mode == "ldpress":
     words = ldpress()
 elif mode == "segwhole":
     words = segwhole()
+elif mode == "segwholest":
+    words = segwholest()
 else:
     raise SystemExit("unknown mode %s" % mode)
 out = sys.argv[1]

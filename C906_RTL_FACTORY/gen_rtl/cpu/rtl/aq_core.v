@@ -3059,6 +3059,37 @@ assign rvv_lsu_seq_req = rvv_lsu_ex1_vec && rvv_vec_score_ok;
 wire rvv_mem_is_store = (rvv_idu_ex1_inst[6:0] == 7'b0100111);
 assign rvv_lsu_seq_store = rvv_mem_is_store;
 
+// F8 (2dx): the whole-register forms (mop 00, lumop/sumop 01000, both
+// directions) walk (nf+1) registers of VLEN/8 bytes at the form's own EEW,
+// not at vtype's vl/vstart/sew.  The two views disagree on `vl2r.v v8` after
+// `vsetvli x0, 16, e8 m1`: cp0's vl is 16, the walk stops at v8's last byte,
+// and v9 keeps its reset zeros (segwhole's 2dw row).  The sequencer captures
+// its inputs on the start strobe, so the same live re-decode that names
+// `store` above names the walk bound here: the whole form's bound is its own
+// byte count ((nf+1) * 16, VLEN=128) expressed in EEW elements.  Nothing
+// else in the path knows a register count -- the merge already crosses
+// registers (vreg = vd + off/16, aq_rvv_lsu_merge.v), the beat handshake is
+// register-blind, and the AG's splitter steps the sequencer's captured
+// vl/vstart (aq_lsu_ag.v:1636-1637) -- so the bound is the whole fix.
+// mop 00 is part of the re-decode: on the strided and indexed forms
+// inst[24:20] is rs2/vs2, and a stride register x8 would otherwise read as
+// lumop 01000 here.
+wire        rvv_mem_whole   = rvv_lsu_ex1_vec
+                              && (rvv_idu_ex1_inst[27:26] == 2'b00)
+                              && (rvv_idu_ex1_inst[24:20] == 5'b01000)
+                              && ((rvv_idu_ex1_inst[6:0] == 7'b0000111)
+                                  || (rvv_idu_ex1_inst[6:0] == 7'b0100111));
+wire [2:0]  rvv_mem_nf      = rvv_idu_ex1_inst[31:29];
+wire [1:0]  rvv_mem_eew     = rvv_idu_ex1_inst[13:12];
+wire [7:0]  rvv_whole_bytes = {{1'b0, rvv_mem_nf} + 4'd1, 4'b0};
+wire [7:0]  rvv_lsu_seq_vl_in     = rvv_mem_whole
+                                    ? (rvv_whole_bytes >> rvv_mem_eew)
+                                    : cp0_idu_vl;
+wire [1:0]  rvv_lsu_seq_sew_in    = rvv_mem_whole ? rvv_mem_eew
+                                                    : cp0_idu_vsew[1:0];
+wire [6:0]  rvv_lsu_seq_vstart_in = rvv_mem_whole ? 7'd0
+                                                    : cp0_idu_vstart;
+
 aq_rvv_lsu_seq x_aq_rvv_lsu_seq (
     .rvv_clk              (forever_cpuclk      ),
     .cpurst_b             (cpurst_b            ),
@@ -3067,9 +3098,9 @@ aq_rvv_lsu_seq x_aq_rvv_lsu_seq (
     .ag_idle              (rvv_vs_idle         ),
     .eng_idle             (!rvv_unit_busy      ),
     .store                (rvv_lsu_seq_store   ),
-    .sew                  (cp0_idu_vsew[1:0]   ),
-    .vl                   (cp0_idu_vl          ),
-    .vstart               (cp0_idu_vstart      ),
+    .sew                  (rvv_lsu_seq_sew_in ),
+    .vl                   (rvv_lsu_seq_vl_in  ),
+    .vstart               (rvv_lsu_seq_vstart_in),
     .vd                   (rvv_idu_ex1_inst[11:7]),
     .seq_start            (rvv_lsu_seq_start   ),
     .seq_vl               (rvv_lsu_seq_vl      ),

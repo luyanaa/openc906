@@ -306,6 +306,14 @@ initial begin
                     if (key_nf[i] != 0 && key_fam[i] != 4)
                         exp_ill = 1'b1;
 
+                    // 2dx: the whole walk runs at the form's own EEW
+                    // while the AG's splitter steps vtype's SEW, so the
+                    // beat counts agree only while EEW == SEW; the
+                    // decoder traps the mismatch.  The model above stays
+                    // the ISA semantics; this overlay mirrors the trap.
+                    if (key_fam[i] == 4 && eew_l2 != sew_l2)
+                        exp_ill = 1'b1;
+
                     n_checked = n_checked + 1;
                     if (exp_ill) begin
                         n_rej = n_rej + 1;
