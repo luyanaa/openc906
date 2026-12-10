@@ -6114,3 +6114,53 @@ store page fault, flush during `FLD`.
 
 Next on the F-plan: nothing -- F8, the one item 2dw named, is done,
 and the P2 list and its follow-on are closed.
+
+## 2dy. The post-2dx review: F8 re-marked datapath-done/semantics-open, the whole-form deviations recorded, and the M/A mainlines pinned
+
+Doc-only: no RTL, no case, no build -- the pins stay `39c7449a` on /
+`2e9015bd` off, every table above holds.  This step is the record of
+the review between 2dx and the next code step.
+
+F8's datapath is done (2dx above); its semantics are not.  Two spec
+deviations, both on the 2dx pins' record, are now the open items:
+
+* The store lock: whole-register stores execute only at SEW=8.  The
+  2dx decode line (width[1:0] == rvv_vsew[1:0], `aq_rvv_decd.v:795`)
+  meets the store's width==000 line, so `vs1r/vs2r/vs4r/vs8r` are
+  e16/e32/e64 illegal.  The spec's whole forms consult no vtype: the
+  Linux vector context save shape -- `vsetivli` e32 then `vs8r.v` --
+  is rejected today.
+* The vstart zero: the 2dx mux forces the whole walk's vstart to 0.
+  The spec moves EVL = NFIELDS x VLEN/EEW elements from vstart to
+  EVL-1, and nothing at vstart >= EVL; the implementation full-walks
+  -- a restart after a mid-walk trap would re-execute completed
+  elements, and vstart >= EVL writes instead of no-op.
+
+The M1 acceptance, six rows, four red on the 2dx pins:
+
+| row | spec | 2dx pins |
+| --- | --- | --- |
+| `vs8r.v` at e32 | 128 B written | illegal (red) |
+| `vl2re8.v` at e64 | 32 B read | illegal (red) |
+| `vl1re8.v` at VL=0 | 16 B read | 16 B read (green) |
+| whole form at vill | accepted | accepted (green) |
+| `vl2re8.v`, vstart=16 | second register only | both overwritten (red) |
+| `vs2r.v`, vstart=32 | no memory write | full write (red) |
+
+The direction is the review's diagnosis, now the map's M-plan: the
+LSU has no memory descriptor of its own -- `vlsu_lsu_vsew` is cp0's
+SEW, the sequencer walks cp0's vl/sew/vstart, and 2dx's whole-form
+mux (`aq_core.v:3062-3091`) is the first per-opcode special case on
+that road.  M0 latches one descriptor at dispatch (data/index EEW,
+EVL/vstart/mask, base/stride/NFIELDS, instruction PC/epoch,
+load/store/FOF) and drives the sequencer and the AG splitter from
+it: the 2dx mux is its first deletion, the EEW!=SEW trap and the
+vstart zero dissolve with it, mixed-EEW unit-stride (`vle8.v` at
+e32 must read 4 B, not 16) is the same fix, and the
+precise-exception restart (M4) needs the descriptor's vstart/EVL to
+close.  The map pins the M0-M6 and A0-A6 mainlines, the P0-P4
+priorities and the B0-B5 PPA baselines (B4 = b9f9508).
+
+Next on the F-plan: superseded -- the M-plan and the A-plan are the
+plan (`r2b_investigation_map.md`); M0's design sketch comes before
+any RTL.

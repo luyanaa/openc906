@@ -945,7 +945,7 @@ and the legacy 0.7.1 VPU/VLSU is not restored.  Staged plan, as agreed:
 | F5 | FP writeback arbiter | migrate the FLD/FLW response, keep the WBT contract -- **done, 2du, verified in r2b_beat_delivery.md** |
 | F6 | RF backend | allow legacy FPR / future Unified Math RF to swap behind one interface -- **done, 2dv, verified in r2b_beat_delivery.md** |
 | F7 | legacy VLSU | delete the VTB/SSEG resources no longer used -- **done, 2dw, verified in r2b_beat_delivery.md** |
-| F8 | `aq_core.v` + `aq_rvv_decd.v` | the whole-register forms walk their full register count: the sequencer takes the form's own bound ((nf+1) x VLEN/8 at its EEW, vstart 0), and EEW != SEW traps at decode -- **done, 2dx, verified in r2b_beat_delivery.md** |
+| F8 | `aq_core.v` + `aq_rvv_decd.v` | the whole-register forms walk their full register count: the sequencer takes the form's own bound ((nf+1) x VLEN/8 at its EEW), and EEW != SEW traps at decode -- **datapath done 2dx; semantics open (the store SEW=8 lock, the vstart zero; r2b_beat_delivery.md 2dy) -- closed by M0/M1** |
 
 F0/F1 are the cheap ones and F0 is now done.  Regression list to grow alongside (all under both
 `rvv_mem_via_lsu` settings): `fld`->`fsd`, `flw`->`fsw` (32-bit moves and NaN-boxing), `fmv.d.x`->
@@ -1645,3 +1645,55 @@ only place the boundary exists (real under iverilog, inlined to
 nothing under Verilator).  No new sim case -- zero behavior
 change; the residuals stay.  Next on the F-plan: F7 (2dw) --
 delete the legacy VLSU VTB/SSEG resources no longer used.
+
+## The post-2dx review: the M-plan and the A-plan (2dy, 2026-12-10)
+
+The F-plan closed at F8 (2dx, datapath); the review after 2dx re-marks F8's
+semantics open -- the whole-form store executes only at SEW=8 and the walk
+forces vstart=0, two spec deviations with a six-row M1 acceptance (four red
+on the 2dx pins, r2b_beat_delivery.md 2dy).  The live plan is two mainlines;
+the F-plan table above stays as history.
+
+Mainline M (memory/system), the review's ordering:
+
+| step | content |
+| ---- | ------- |
+| M0 | the latched memory descriptor: one dispatch-latched descriptor (data/index EEW, EVL/vstart/mask, base/stride/NFIELDS, instruction PC/epoch, load/store/FOF) drives the RF address generator and the memory AGU/splitter alike -- no live instruction or cp0 SEW read during execution; the 2dx whole-form mux in `aq_core.v` is its first deletion |
+| M1 | whole-register full semantics: the EEW!=SEW trap and the vstart zero dissolve; the 2dy six rows green |
+| M2 | mixed-EEW unit-stride + alignment (`vle8.v` at e32 reads 4 B, not 16) |
+| M3 | mask / strided / index: independent EVL, the index-supply contract |
+| M4 | precise exception / restart: the seq's `trap`/`vl_upval` into the architectural path, vstart on fault, FOF's vl update, the RTU bridge off `rvv_mem_trap` |
+| M5 | segment / FOF -- F7's decode trap was development protection, not ISA closure |
+| M6 | Linux vector context save/restore |
+
+Mainline A (unified math): A0 per-operand descriptor, A1 mixed-EEW gearbox,
+A2 raw product kernel, A3 widen/narrow/vsmul, A4 scalar FP MUL/FMA, A5 vector
+FP / Zfh, A6 unified math RF.  Before the generators (P3): the LSU and the
+math engine hold their own instruction PC/length/epoch and
+completion/exception valids -- the 2dn/2do PC fix is a fixed-pipeline repair,
+not an interface, and no more global-PC-counter compensation.
+
+Priorities: **P0** whole-register EEW/vstart (M0/M1), LSU precise exception
+(M4 -- the seq outputs exist but dangle, `aq_core.v:3139`), FP FIFO/response
+safety (the adapter's silent full-drop, `aq_fp_lsu_adapter.v:94-101`; the
+arbiter's sim-only overflow check; the missing flush/epoch -- the FP store
+page fault and flush-during-`FLD` residuals stand); **P1** the memory and
+arithmetic descriptors, the mixed-EEW gearbox, the raw product kernel, the
+full-core PPA baseline; **P2** scalar FP arithmetic cut-over, RVV FP / Zfh;
+**P3** the RF/BPU/cache/pipeline generators; **P4** the P extension and RVA22
+closure (the `csrr 0xfff` non-illegal among them).
+
+The PPA baselines: B0 the original C906; B1 `50084a2` shared integer MDU;
+B2 `45e3a80` pre-shared-LSU; B3 `5f693b3` shared LSU default-on; B4
+`b9f9508` FP LSU migration + SSEG deletion (through 2dx); B5 the future FP
+cut-over.  Measure full-core and per-module area, register count, critical
+path, Fmax, memory stall, FP load/store latency, vector beat II; watch the
+two FP queues' 628 bits vs data-MUX amplification, the old VTB's surviving
+combinational logic, the FP WB arbitration's place in the VIDU critical
+path, the default-ON pruning of the old simulation memory path, and the R2b
+path's hit latency against the old scalar access.  No synthesis data yet:
+no net-area claim for the migration.
+
+M0 starts with a design sketch (descriptor fields, latch point, the
+sequencer/AG/merge read points, the 2dx mux deletion point, the M1 rows as
+acceptance) before any RTL.
