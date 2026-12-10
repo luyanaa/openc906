@@ -33,6 +33,7 @@ module tb_aq_rvv_lsu_seq;
     wire seq_start;
     wire [7:0] seq_vl;
     wire [6:0] seq_vstart;
+    wire [1:0] seq_sew;
     wire seq_ack;
     reg [63:0] lsu_data;
     reg [7:0] lsu_bytes_vld;
@@ -72,6 +73,7 @@ module tb_aq_rvv_lsu_seq;
         .store (store), .sew (sew), .vl (vl), .vstart (vstart),
         .vd (vd),
         .seq_start (seq_start), .seq_vl (seq_vl), .seq_vstart (seq_vstart),
+        .seq_sew (seq_sew),
         .seq_ack (seq_ack),
         .beat_req (beat_req), .beat_store (beat_store),
         .beat_tag (beat_tag), .stage_tag (stage_tag),

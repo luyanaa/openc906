@@ -6164,3 +6164,72 @@ priorities and the B0-B5 PPA baselines (B4 = b9f9508).
 Next on the F-plan: superseded -- the M-plan and the A-plan are the
 plan (`r2b_investigation_map.md`); M0's design sketch comes before
 any RTL.
+
+## 2dz. M0: the memory descriptor's one live leak closes; the sequencer exports its captured EEW and both pins re-pin
+
+The sketch 2dy promised found the descriptor already in the tree, in
+two halves, one wire short of the review's diagram.  The element half
+is the sequencer's pend capture (pend_sew/vl/vstart/vd/store at the
+IDU handover strobe, aq_rvv_lsu_seq.v:327-334, installed at fire), and
+its vl and vstart already flow captured: seq_vl/seq_vstart feed the
+LSU (aq_core.v:1954, :1959) and the AG's splitter steps them
+(aq_lsu_ag.v:1636-1637).  The address half is the AG's request
+buffer: vs_start latches src0/src2/func/pc/sew/lmul (aq_lsu_ag.v:1001)
+and the beats run out of it (ag_pipe_*, :1139/:1155).  The one live
+leak was SEW -- aq_core.v:2936 drove vlsu_lsu_vsew from cp0_idu_vsew,
+the AG's request-buffer create read it live (ag_sew's vector arm,
+:756, latched :1001), and from there the element lane mask (:688),
+the vsplit (:1635), the wdata shift (:1804) and the DC (:1968) all ran
+at vtype's size.  That one live read is the whole-form trap's one-line
+reason (aq_rvv_decd.v:795) -- 2dy's cost, now one wire.
+
+The fix is the leak's size.  Three files, +25/-5, zero behavior
+change.  The sequencer grows one output -- seq_sew[1:0], assigned
+pend_sew beside the seq_vl/seq_vstart exports (aq_rvv_lsu_seq.v:73,
+:207) -- and aq_core routes it: one wire, one instance port, and the
+:2936 assign becomes `vlsu_lsu_vsew = rvv_lsu_seq_sew`.  The timing
+holds by construction: the AG reads the wire only while a vector
+access is in flight (ag_vec_inflight, :756), the create strobe is the
+seq's own fire, and at that cycle pend_sew holds this access --
+captured at the handover, held through the walk (fire clears pend_vld,
+not the pend data).  With nothing in flight the AG's scalar arm runs
+and the value is don't-care.  The unit tb grows the port
+(tb_aq_rvv_lsu_seq.v, +2).
+
+The pins prove the zero in its strongest form: every row identical,
+both sides, new and old binaries run fresh the same session.
+
+* ON, `vtb_sw1_79def287` (full md5 79def287aaf93709eb61c418cb2cbc62):
+  FP/mix 18/18 (`F1FP_DONE 2dz_on`) -- segwhole on its flipped row,
+  segwholest on its new row; kinds 12/12 (`KINDS_DONE 2dz_on`); the
+  pcqdly matrix 43/43 (`MATRIX_DONE 2dz_on`); ab-18 18/18, the
+  label-stripped rows identical to the 2dx ON record; `run_unit.sh` 73
+  passed / 0 failed / 0 skipped; `run_core_smoke.sh` rc=0
+  (`RVV_R2_PASS`, `RVV_R3_PASS`).
+* OFF, `vtb_sw0_f1f6d0eb` (full md5 f1f6d0ebc5be4ca3006e61f833c88e1b):
+  FP/mix 18/18 (`F1FP_DONE 2dz_off`) -- the six mix rows and segwhole
+  and segwholest reading all-zero, the documented non-completers;
+  kinds 12/12 (`KINDS_DONE 2dz_off`); ab-18 18/18 identical to the 2dx
+  OFF record (DIFF_EMPTY); `run_core_smoke.sh` rc=0 (`RVV_R2_PASS`,
+  `RVV_R3_PASS`).
+
+No case moves, no oracle moves, the generator is untouched; the
+residuals stay (FP store page fault, flush during `FLD`).
+
+Two reframings the step records.  The 2dx whole-form mux
+(aq_core.v:3086-3099) is not deleted, in M0 or later: it is the
+descriptor's capture decode, the one place the per-form entries live --
+the whole forms' EEW/EVL/vstart today, M2's unit-stride/strided EEW
+entry and M3's mask/index entries in the same block.  And the review's
+named mem_desc module is not built: the descriptor is the pend capture
+plus the AG's request buffer, and re-homing those registers in a new
+module is a new path beside an old one -- churn without a behavior or
+verification win.  A VLEN256 generator that wants an explicit
+interface extracts at the pend_* seam; the map carries the note.
+
+Next: M1 -- the two deletions (the trap, aq_rvv_decd.v:795; the
+vstart zero, the mux's vstart arm at aq_core.v:3099) and the six-row
+acceptance.  The mechanism the vstart rows need is in place and
+commented: the walk starts at the captured vstart
+(aq_rvv_lsu_seq.v:362), and `vl <= vstart` retires without a beat and
+never touches memory (:368-369).

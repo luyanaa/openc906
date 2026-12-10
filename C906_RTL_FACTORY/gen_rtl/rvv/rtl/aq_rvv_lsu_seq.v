@@ -64,6 +64,13 @@ module aq_rvv_lsu_seq(
     output            seq_start,
     output     [7:0]  seq_vl,
     output     [6:0]  seq_vstart,
+    // M0 (2dz): the captured EEW, the third field of the captured access the
+    // two above already carry.  The AG's request-buffer create is its reader
+    // (ag_sew's vector arm, aq_lsu_ag.v:756), strobed by this block's own
+    // fire, so the whole memory path -- the split's layout, the lane mask,
+    // the DC -- runs at the size this access was captured with, and no live
+    // vtype read remains in it.
+    output     [1:0]  seq_sew,
     output reg        seq_ack,
     // The beat handshake with the AG and the DC.
     //   beat_req   this beat's access may be created now
@@ -197,6 +204,7 @@ module aq_rvv_lsu_seq(
 
     assign seq_vl     = pend_vl;
     assign seq_vstart = pend_vstart;
+    assign seq_sew    = pend_sew;
     assign vl_upval   = ele;
 
     // ---- the beat handshake ----------------------------------------------

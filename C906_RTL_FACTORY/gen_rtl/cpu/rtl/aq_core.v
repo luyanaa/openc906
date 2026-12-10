@@ -2612,6 +2612,7 @@ wire                 rvv_lsu_seq_start;      // the sequencer's own AG start
 wire                 rvv_lsu_seq_store;
 wire [7:0]           rvv_lsu_seq_vl;
 wire [6:0]           rvv_lsu_seq_vstart;
+wire [1:0]           rvv_lsu_seq_sew;    // M0 (2dz): the descriptor's captured EEW
 wire                 rvv_lsu_seq_ack;
 wire                 rvv_lsu_seq_busy;
 wire                 rvv_lsu_seq_pend;
@@ -2929,11 +2930,19 @@ assign rvv_mem_v0_data = rvv_mem_via_lsu ? rvv_seq_wr_dw : rvv_memu_v0_data;
 wire rvv_owns_lsu_wdata = rvv_mem_via_lsu & (idu_rvv_lsu_owns_ex1 | rvv_lsu_seq_busy);
 assign vlsu_lsu_data_vld     = rvv_owns_lsu_wdata ? rvv_seq_st_vld   : vpu_vlsu_data_vld;
 assign vlsu_lsu_wdata        = rvv_owns_lsu_wdata ? rvv_seq_st_wdata : vpu_vlsu_wdata;
-// The vector element size the AG must lay its walk out in.  cp0_idu_vsew is the
-// RVV vtype.vsew (0=e8 .. 3=e64) and is what the decoder/beat sequencer already
-// use; the LSU's own EX1 slot carries only the legacy VPU 2-bit view and is stale
-// when the access comes from the RVV side, which is exactly the case here.
-assign vlsu_lsu_vsew         = cp0_idu_vsew[1:0];
+// The vector element size the AG must lay its walk out in.  M0 (2dz): the
+// sequencer's captured EEW, not live vtype.  The AG's only reader of this wire
+// is the request-buffer create's ag_sew vector arm (aq_lsu_ag.v:756, latched
+// :1001), strobed by the seq's own fire -- at which cycle pend_sew holds this
+// access, captured at the IDU handover and held through the walk -- so the
+// split, the lane mask and the DC all run at the captured size for the whole
+// access, and the last live cp0 read in the vector memory path closes.  The
+// old source was cp0_idu_vsew, correct only while every legal form's EEW
+// equals vtype's SEW -- the one-line reason the whole-form trap exists
+// (aq_rvv_decd.v:795; M1 deletes it).  Zero behavior change on the pins: the
+// trap holds EEW==SEW for the whole forms, and the normal forms capture
+// cp0's vsew at the same strobe the old wire read it.
+assign vlsu_lsu_vsew         = rvv_lsu_seq_sew;
 assign vlsu_lsu_data_shift   = rvv_owns_lsu_wdata ? rvv_seq_st_shift : vpu_vlsu_data_shift;
 assign vlsu_lsu_src2_reg     = rvv_owns_lsu_wdata ? rvv_seq_st_reg   : vpu_vlsu_src2_reg;
 assign vlsu_lsu_src2_depd    = rvv_owns_lsu_wdata ? 1'b0             : vpu_vlsu_src2_depd;
@@ -3105,6 +3114,7 @@ aq_rvv_lsu_seq x_aq_rvv_lsu_seq (
     .seq_start            (rvv_lsu_seq_start   ),
     .seq_vl               (rvv_lsu_seq_vl      ),
     .seq_vstart           (rvv_lsu_seq_vstart  ),
+    .seq_sew              (rvv_lsu_seq_sew     ),
     .beat_req             (rvv_seq_beat_req    ),
     .beat_store           (rvv_seq_beat_store  ),
     .beat_tag             (rvv_seq_beat_tag    ),
