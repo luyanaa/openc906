@@ -6233,3 +6233,125 @@ acceptance.  The mechanism the vstart rows need is in place and
 commented: the walk starts at the captured vstart
 (aq_rvv_lsu_seq.v:362), and `vl <= vstart` retires without a beat and
 never touches memory (:368-369).
+
+## 2e0. M1: the whole forms run at full semantics -- two deletions, three fixes, six rows green
+
+The step the 2dy review ordered: `whole-register full semantics: the
+EEW!=SEW trap and the vstart zero dissolve; the six rows green`.  Both
+deletions land (the decd trap at aq_rvv_decd.v, the mux's vstart-zero
+arm at aq_core.v:3105 -- `rvv_lsu_seq_vstart_in` is `cp0_idu_vstart`
+unconditionally), and the acceptance needed three mechanisms fixed,
+each measured before it was touched.
+
+### The fixes, in the order they were found
+
+**Fix 1 -- the entry's sew is captured at the access's own time, not the
+walker's** (aq_lsu_ag.v).  `ag_req_buffer_sew` sat in the shared
+capture block clocked by `ag_clk`, whose enable is `gateclk_sel ||
+warm_up` -- dead during a vector create.  An arm-N fire whose `dp_sel`
+was low never re-captured, so the entry's sew was whatever the vtype
+write left: `vl2re8.v` at e64 inherited esew=3, sized its beats at 8
+elements and never matched the sequencer's counting; a whole-store fire
+saw the sew flip mid-flight.  The sew now lives in its own always block
+on `ag_pipe_clk`, captured at `create_dp || warm_up || vlsu_vs_start`,
+and `ag_pipe_clk_en` gained the `vlsu_vs_start` arm.
+
+**Fix 2 -- `start` is a level, so a parked instruction re-fires the
+walk** (aq_rvv_lsu_seq.v).  The vector instruction waits in EX1 for its
+whole walk; every time the sequencer fell back to S_IDLE in that window
+it re-accepted the level and re-fired (measured: 9 fires for one
+vs2r.v, 2 for a vl1re8.v), and the re-fire's pend fields are garbage.
+A `start_consumed` register latches at fire, clears when `start` drops
+(and on reset/flush); the accept condition requires `!start_consumed`.
+The user-approved consequence: fire counts go from race-dependent to
+exactly one per instruction; no signature moves.
+
+**Fix 3 -- the LFB's reply is anonymous; the beat's identity now rides
+the entry** (aq_lsu_lfb_entry.v, aq_lsu_lfb.v, aq_lsu_top.v,
+aq_lsu_dc.v).  A miss beat pipes down in the same cycle its LFB entry
+is allocated, so when the refill data returns the DC stage may hold a
+later access -- and `da_stage_tag` was latched unconditionally from the
+*live* stage.  Measured (wholevstst): a vle8 walk sat frozen with its
+beat's data in hand tagged one beat off (`hit=1` data delivered,
+`beat_idx=1` against `beat_no=0`, never consumed).  The entry now
+captures `dc_stage_tag` at create (re-captured on a same-doubleword
+merge, exactly like `lfb_dc_a3`), carries it on the vldbus in the new
+VLD_BTAG field, and `da_stage_tag` selects it under `lfb_data_sel` --
+the RTL's own note at aq_lsu_dc.v:2501-2509 said the tag "must instead
+carry the tag through the LFB entry"; now it does.  The scalar and hit
+paths are untouched (they never look at the tag).
+
+**Fix 4 -- a vector instruction was created as a scalar access in its
+own dp-capture window** (aq_lsu_ag.v).  `idu_lsu_ex1_dp_sel` captures
+the operands a cycle or more before `idu_lsu_ex1_sel` validates the
+issue; in that window `rvv_lsu_ex1_vec` (sel-qualified) is still 0, so
+`vlsu_owns_ex1` is 0, `vector_beat_only` is 0 -- and `ag_dc_inst_vld_dp`
+never asked for `ag_pipe_inst_vld` at all.  Measured (wholevstst,
+pc=0108/010c): vs2r.v at vstart=EVL was dp-captured in exactly that
+window behind a fence, and a phantom vector *store* with the
+instruction's raw function bits was created in the DC.  The sequencer
+correctly ran no walk for the null case, so no beat ever owned the
+phantom and `dc_st_reply` held forever (`dc_wakeup_imm`'s
+`dc_st_inst & !dc_st_wdata_ready` makes the loop self-sustaining:
+reply and wakeup both high, DCS<->REPLY for ever).  The same phantom
+fires for loads too (wholevstld's malformed `pa=2420 bv=1` access) --
+loads are fire-and-forget so they merely polluted the stage.  The gate
+now includes `ag_pipe_inst_vld`: every legitimate create already
+carries it (scalar presentation, the live vector slot, and the replayed
+request-buffer entry), and nothing valid is lost.
+
+### Acceptance
+
+The six-row table, ON, `vtb_sw1_28f77078`:
+
+| row | case | result |
+| --- | ---- | ------ |
+| 1 | vs8r.v at e32 writes 128 B | green since 2dx family (wholest8r `0201 0403 3e3d 403f 7e7d 807f`, bit-identical after the fixes) |
+| 2 | vl2re8.v at e64 reads 32 B | green (wholee64ld `4241 4443 5251 5453 5655 5857`) |
+| 3 | vl1re8.v at vl=0 reads nothing | green (wholev0 `6261 6463 6665 6867 6e6d 706f`) |
+| 4 | whole at vill traps | pinned in the decd unit tb |
+| 5 | vl2re8.v at vstart=16 loads v9 only | **green this step** (wholevstld `7271 7473 9291 9493 9695 9897` -- v8 keeps its seeds, v9 loads) |
+| 6 | vs2r.v at vstart=32 stores nothing | **green this step** (wholevstst `b2b1 b4b3 cecd d0cf c2c1 c4c3` -- all three readback words are the seed's bytes) |
+
+Row 6's pin is the measured correct signature, not the generator's
+original docstring value: the docstring computed `0x300C` from a1+20
+(`cccbcac9`) while `lw(t3, a1, 16)` reads a1+16, whose seed bytes are
+c1-c4.  The comment is corrected in mk_fpseq.py; the machine was right
+and the arithmetic in the comment was wrong.
+
+The batteries, `vtb_sw1_28f77078` against `vtb_sw1_9c7a411f`
+(pre-Fix-3/4, same Fix 1/2):
+
+* fpseq 39 modes: 37 bit-identical, the two exceptions exactly the two
+  repaired rows above; `wholest8r`/`wholee64ld`/`wholev0` bit-identical
+  (the fixes did not move the green rows).
+* pcqdly matrix: 43/43 PASS on both binaries, zero row diffs
+  (reconstructed runner at /tmp/opencode/pcqdly/matrix/, recipes from
+  r2b_caseset.md).
+* trap kinds: 12/12 bit-identical modulo the tb.v line number in the
+  `$fatal` banner (the testbench grew; the assert text is identical).
+* ab-18: identical in both switch states (ON vs 9c7a411f, OFF
+  `vtb_sw0_cca2f8a6` vs the 2dz pin `vtb_sw0_f1f6d0eb`).
+* fpseq 39 modes under OFF: 39/39 identical to the OFF baseline --
+  including the whole rows reading all-zero on both, the legacy VPU's
+  non-completer reading, unchanged.
+* `run_unit.sh` 73 passed / 0 failed / 0 skipped; `run_core_smoke.sh`
+  rc=0 (`RVV_R2_PASS`, `RVV_R3_PASS`).
+
+### What this closes and what it does not
+
+M1 is done: the whole forms execute at their architectural EEW and
+vstart, empty walks retire without touching memory, and a whole-form
+vstart in mid-register walks only the tail.  The LFB's reply identity
+is now structural, so the late-reply race cannot return -- the data
+names its beat regardless of what the DC stage is doing.
+
+Not in this step, still open: the D-cache remains globally disabled in
+this environment (`cp0_lsu_dcache_en` resets to 0, no boot writes
+MHCR), so vector misses never install a line -- correct but
+re-miss-per-access; scalar and vector share that cost today and the
+decision to enable the cache is a PPA/boot-software question, not an
+M1 item.  The `vlsu_buf_stall` tie-off, the phantom-create window's
+root cause inside the IDU's dp_sel/sel split, and the P0 residuals
+(seq trap/vl_upval dangling, FP adapter full-drop, no flush/epoch) are
+untouched.

@@ -3070,7 +3070,7 @@ assign rvv_lsu_seq_store = rvv_mem_is_store;
 
 // F8 (2dx): the whole-register forms (mop 00, lumop/sumop 01000, both
 // directions) walk (nf+1) registers of VLEN/8 bytes at the form's own EEW,
-// not at vtype's vl/vstart/sew.  The two views disagree on `vl2r.v v8` after
+// not at vtype's vl/sew.  The two views disagree on `vl2r.v v8` after
 // `vsetvli x0, 16, e8 m1`: cp0's vl is 16, the walk stops at v8's last byte,
 // and v9 keeps its reset zeros (segwhole's 2dw row).  The sequencer captures
 // its inputs on the start strobe, so the same live re-decode that names
@@ -3080,6 +3080,12 @@ assign rvv_lsu_seq_store = rvv_mem_is_store;
 // registers (vreg = vd + off/16, aq_rvv_lsu_merge.v), the beat handshake is
 // register-blind, and the AG's splitter steps the sequencer's captured
 // vl/vstart (aq_lsu_ag.v:1636-1637) -- so the bound is the whole fix.
+// M1 (2e0): vstart is vtype's own for every form.  The whole forms honor it
+// -- EVL = NFIELDS x VLEN/EEW elements from vstart to EVL-1, nothing at
+// vstart >= EVL -- and the seq retires the empty walk without a beat
+// (aq_rvv_lsu_seq.v:368).  The 2dx zero is gone together with the trap it
+// paired with: after 2dz the AG runs at the captured EEW, so an EEW != SEW
+// walk is consistent end to end and no longer hangs on the splitter.
 // mop 00 is part of the re-decode: on the strided and indexed forms
 // inst[24:20] is rs2/vs2, and a stride register x8 would otherwise read as
 // lumop 01000 here.
@@ -3096,8 +3102,7 @@ wire [7:0]  rvv_lsu_seq_vl_in     = rvv_mem_whole
                                     : cp0_idu_vl;
 wire [1:0]  rvv_lsu_seq_sew_in    = rvv_mem_whole ? rvv_mem_eew
                                                     : cp0_idu_vsew[1:0];
-wire [6:0]  rvv_lsu_seq_vstart_in = rvv_mem_whole ? 7'd0
-                                                    : cp0_idu_vstart;
+wire [6:0]  rvv_lsu_seq_vstart_in = cp0_idu_vstart;
 
 aq_rvv_lsu_seq x_aq_rvv_lsu_seq (
     .rvv_clk              (forever_cpuclk      ),

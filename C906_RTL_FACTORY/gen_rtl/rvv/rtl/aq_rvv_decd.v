@@ -785,14 +785,13 @@ always @(*) begin
             if (mop == 2'b00) begin
                 if (lumop == 5'b01000) begin          // whole register
                     f_whole_r = 1'b1; f_vm1_r = 1'b1;
+                    // M1 (2e0): the 2dx EEW==SEW trap is gone.  Its reason was
+                    // the AG's one live cp0 SEW read, closed by 2dz (the seq's
+                    // seq_sew export, aq_core.v:2936): the walk, the split and
+                    // the merge now run at the captured EEW end to end, so
+                    // EEW != SEW walks consistently instead of hanging, and the
+                    // whole forms are vtype-independent the way the ISA says.
                     if (is_store_op) op_legal_r = op_legal_r && (width == 3'b000);
-                    // 2dx: the whole walk runs at the form's own EEW while the
-                    // AG's splitter steps vtype's SEW, so the beat counts agree
-                    // only while EEW == SEW.  Anything else leaves the splitter
-                    // short of its last beat, and the next vector access waits
-                    // on a walk that never ends -- a visible illegal instead,
-                    // the 2dw segment-trap precedent.
-                    op_legal_r = op_legal_r && (width[1:0] == rvv_vsew[1:0]);
                 end
                 else if (lumop == 5'b01011) begin      // mask load/store
                     f_maskmem_r = 1'b1; f_vm1_r = 1'b1;

@@ -651,6 +651,7 @@ wire             dc_lfb_split_last;
 wire    [1  :0]  dc_lfb_st_id;                
 wire    [7  :0]  dc_lfb_vfunc;                
 wire    [1  :0]  dc_lfb_virt_idx;             
+wire    [7  :0]  dc_lfb_beat_tag;           
 wire    [6  :0]  dc_lfb_vl_val;               
 wire             dc_lfb_vls;                  
 wire             dc_lfb_vsplit_last;          
@@ -847,6 +848,7 @@ wire    [1  :0]  lfb_dc_stb_id;
 wire             lfb_dc_uncmplt_vreg;         
 wire    [7  :0]  lfb_dc_vfunc;                
 wire             lfb_dc_vl_update;            
+wire    [7  :0]  lfb_dc_beat_tag;           
 wire    [6  :0]  lfb_dc_vl_val;               
 wire             lfb_dc_vls;                  
 wire             lfb_dc_vsplit_last;          
@@ -1416,6 +1418,7 @@ aq_lsu_dc  x_aq_lsu_dc (
   .dc_lfb_st_id                (dc_lfb_st_id               ),
   .dc_lfb_vfunc                (dc_lfb_vfunc               ),
   .dc_lfb_virt_idx             (dc_lfb_virt_idx            ),
+  .dc_lfb_beat_tag             (dc_lfb_beat_tag            ),
   .dc_lfb_vl_val               (dc_lfb_vl_val              ),
   .dc_lfb_vls                  (dc_lfb_vls                 ),
   .dc_lfb_vsplit_last          (dc_lfb_vsplit_last         ),
@@ -1521,6 +1524,7 @@ aq_lsu_dc  x_aq_lsu_dc (
   .lfb_dc_uncmplt_vreg         (lfb_dc_uncmplt_vreg        ),
   .lfb_dc_vfunc                (lfb_dc_vfunc               ),
   .lfb_dc_vl_update            (lfb_dc_vl_update           ),
+  .lfb_dc_beat_tag             (lfb_dc_beat_tag            ),
   .lfb_dc_vl_val               (lfb_dc_vl_val              ),
   .lfb_dc_vls                  (lfb_dc_vls                 ),
   .lfb_dc_vsplit_last          (lfb_dc_vsplit_last         ),
@@ -1650,6 +1654,7 @@ aq_lsu_lfb  x_aq_lsu_lfb (
   .dc_lfb_st_id          (dc_lfb_st_id         ),
   .dc_lfb_vfunc          (dc_lfb_vfunc         ),
   .dc_lfb_virt_idx       (dc_lfb_virt_idx      ),
+  .dc_lfb_beat_tag       (dc_lfb_beat_tag      ),
   .dc_lfb_vl_val         (dc_lfb_vl_val        ),
   .dc_lfb_vls            (dc_lfb_vls           ),
   .dc_lfb_vsplit_last    (dc_lfb_vsplit_last   ),
@@ -1707,6 +1712,7 @@ aq_lsu_lfb  x_aq_lsu_lfb (
   .lfb_dc_uncmplt_vreg   (lfb_dc_uncmplt_vreg  ),
   .lfb_dc_vfunc          (lfb_dc_vfunc         ),
   .lfb_dc_vl_update      (lfb_dc_vl_update     ),
+  .lfb_dc_beat_tag       (lfb_dc_beat_tag      ),
   .lfb_dc_vl_val         (lfb_dc_vl_val        ),
   .lfb_dc_vls            (lfb_dc_vls           ),
   .lfb_dc_vsplit_last    (lfb_dc_vsplit_last   ),

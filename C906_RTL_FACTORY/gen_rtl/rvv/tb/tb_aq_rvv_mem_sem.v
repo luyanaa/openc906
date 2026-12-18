@@ -306,13 +306,14 @@ initial begin
                     if (key_nf[i] != 0 && key_fam[i] != 4)
                         exp_ill = 1'b1;
 
-                    // 2dx: the whole walk runs at the form's own EEW
-                    // while the AG's splitter steps vtype's SEW, so the
-                    // beat counts agree only while EEW == SEW; the
-                    // decoder traps the mismatch.  The model above stays
-                    // the ISA semantics; this overlay mirrors the trap.
-                    if (key_fam[i] == 4 && eew_l2 != sew_l2)
-                        exp_ill = 1'b1;
+                    // M1 (2e0): the 2dx EEW==SEW overlay for the whole
+                    // family (fam 4) is deleted.  2dz closed the AG's
+                    // live SEW read (the seq's seq_sew export,
+                    // aq_core.v:2936), so the walk, the split and the
+                    // merge run at the captured EEW and the decoder no
+                    // longer traps EEW != SEW; the model above -- the
+                    // family's register-count group, SEW-independent by
+                    // construction -- stands alone for fam 4 again.
 
                     n_checked = n_checked + 1;
                     if (exp_ill) begin

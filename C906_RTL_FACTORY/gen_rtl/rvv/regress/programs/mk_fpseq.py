@@ -44,6 +44,15 @@ whole-register form (lumop 01000) stays legal, loads two registers from
 thirty-two seeded bytes (VLEN=128) and stores both back, so the trap's
 f_whole_r exemption shows as executed data, not just decode legality.
 
+The M1 five (Step 2e0, the 2dy six-row acceptance's case rows; row four,
+whole at vill, stays with the decd bench):
+
+  wholest8r  vs8r.v at e32: eight registers store 128 B at EEW=8 (row 1)
+  wholee64ld vl2re8.v at e64: two registers read 32 B at EEW=8 (row 2)
+  wholev0    vl1re8.v at vl=0: 16 B, vtype consulted nowhere (row 3)
+  wholevstld vl2re8.v at vstart=16 (csrw 0x008): v9 only, v8 keeps (row 5)
+  wholevstst vs2r.v at vstart=32: EVL reached, no memory write (row 6)
+
 The mix family (Step 2dh) puts a scalar FP access between vector accesses:
 
   mixv       vle8 -> vse8, then an integer load of the store's target
@@ -655,6 +664,215 @@ def segwholest():
     return p
 
 
+def wholest8r():
+    """2e0: the M1 row 1 -- vs8r.v at e32.  The Linux context-save shape:
+    eight registers (nf=111) store 128 B at EEW=8 while vtype says e32;
+    the 2dx pins rejected it (the store lock plus the EEW!=SEW trap).
+    The fill is eight plain e8 loads at e8 -- known-good, decoupled from
+    the row -- carrying 128 distinct bytes, and three scalar words of the
+    target (offsets 0/60/124) read back: a partial store leaves zeros."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200)                # FS=3, VS=Initial
+    emit(0x3002a073)
+    li(p, a0, 0x2400)
+    li(p, a1, 0x2500)                # vs8r's target (128 bytes)
+    li(p, a2, 0x3000)
+    for i in range(32):              # bytes 0x01..0x80 at the source
+        b = 4 * i + 1
+        li(p, t0, b | ((b + 1) << 8) | ((b + 2) << 16) | ((b + 3) << 24))
+        emit(sw(t0, a0, 4 * i))
+    emit(addi(t0, x0, 16))
+    emit(vsetvli(x0, t0, vt(0, 0)))  # e8, m1, vl=16: the fill's vtype
+    li(p, a5, 0x2400)                # a moving base: one register per load
+    for r in range(8, 16):
+        emit(vle8(r, a5))
+        emit(addi(a5, a5, 16))
+    emit(addi(t0, x0, 4))
+    emit(vsetvli(x0, t0, vt(2, 0)))  # e32, m1: the row's vtype
+    emit(FENCE_IORW)
+    emit(vse8(8, a1) | (7 << 29) | (8 << 20))  # vs8r.v: nf=111, sumop 01000
+    emit(FENCE_IORW)
+    emit(lw(t3, a1, 0))
+    emit(sw(t3, a2, 4))              # 0x3004 = 04030201 (v8)
+    emit(lw(t3, a1, 60))
+    emit(sw(t3, a2, 8))              # 0x3008 = 403f3e3d (v11's last word)
+    emit(lw(t3, a1, 124))
+    emit(sw(t3, a2, 12))             # 0x300C = 807f7e7d (v15's last word)
+    li(p, t3, 0xbad)
+    emit(sw(t3, a2, 0))              # the marker: no trap, program complete
+    emit(jal(x0, 0))
+    return p
+
+
+def wholee64ld():
+    """2e0: the M1 row 2 -- vl2re8.v at e64.  Two registers (nf=001)
+    read 32 B at EEW=8 while vtype says e64; the 2dx pins rejected it
+    (EEW!=SEW).  The readback is the plain e8 stores, known-good at e8:
+    v8's and v9's words prove the 32 B."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200)                # FS=3, VS=Initial
+    emit(0x3002a073)
+    li(p, a0, 0x2400)
+    li(p, a1, 0x2420)                # v8 stored back here (16 bytes)
+    li(p, a2, 0x3000)
+    li(p, a3, 0x2430)                # v9 stored back here
+    for i in range(8):               # bytes 0x41..0x60 at the source
+        b = 4 * i + 0x41
+        li(p, t0, b | ((b + 1) << 8) | ((b + 2) << 16) | ((b + 3) << 24))
+        emit(sw(t0, a0, 4 * i))
+    emit(addi(t0, x0, 2))
+    emit(vsetvli(x0, t0, vt(3, 0)))  # e64, m1: the row's vtype
+    emit(FENCE_IORW)
+    emit(vle8(8, a0) | (1 << 29) | (8 << 20))  # vl2re8.v: nf=001, lumop 01000
+    emit(addi(t0, x0, 16))
+    emit(vsetvli(x0, t0, vt(0, 0)))  # e8, m1: the readback's vtype
+    emit(FENCE_IORW)
+    emit(vse8(8, a1))                # v8 = 41..50
+    emit(vse8(9, a3))                # v9 = 51..60
+    emit(FENCE_IORW)
+    emit(lw(t3, a1, 0))
+    emit(sw(t3, a2, 4))              # 0x3004 = 44434241
+    emit(lw(t3, a3, 0))
+    emit(sw(t3, a2, 8))              # 0x3008 = 54535251
+    emit(lw(t3, a3, 4))
+    emit(sw(t3, a2, 12))             # 0x300C = 58575655
+    li(p, t3, 0xbad)
+    emit(sw(t3, a2, 0))              # the marker: no trap, program complete
+    emit(jal(x0, 0))
+    return p
+
+
+def wholev0():
+    """2e0: the M1 row 3 -- vl1re8.v at vl=0.  The whole form consults no
+    vtype, so cp0's vl=0 must not shrink the 16 B walk -- green on the
+    2dx pins, pinned here so it stays green through M1's deletions."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200)                # FS=3, VS=Initial
+    emit(0x3002a073)
+    li(p, a0, 0x2400)
+    li(p, a1, 0x2420)                # v8 stored back here (16 bytes)
+    li(p, a2, 0x3000)
+    for i in range(4):               # bytes 0x61..0x70 at the source
+        b = 4 * i + 0x61
+        li(p, t0, b | ((b + 1) << 8) | ((b + 2) << 16) | ((b + 3) << 24))
+        emit(sw(t0, a0, 4 * i))
+    emit(addi(t0, x0, 0))
+    emit(vsetvli(x0, t0, vt(0, 0)))  # e8, m1, vl=0: the row's vtype
+    emit(FENCE_IORW)
+    emit(vle8(8, a0) | (8 << 20))    # vl1re8.v: nf=000, lumop 01000
+    emit(addi(t0, x0, 16))
+    emit(vsetvli(x0, t0, vt(0, 0)))  # e8, m1, vl=16: the readback's vtype
+    emit(FENCE_IORW)
+    emit(vse8(8, a1))                # v8 = 61..70
+    emit(FENCE_IORW)
+    emit(lw(t3, a1, 0))
+    emit(sw(t3, a2, 4))              # 0x3004 = 64636261
+    emit(lw(t3, a1, 4))
+    emit(sw(t3, a2, 8))              # 0x3008 = 68676665
+    emit(lw(t3, a1, 12))
+    emit(sw(t3, a2, 12))             # 0x300C = 706f6e6d
+    li(p, t3, 0xbad)
+    emit(sw(t3, a2, 0))              # the marker: no trap, program complete
+    emit(jal(x0, 0))
+    return p
+
+
+def wholevstld():
+    """2e0: the M1 row 5 -- vl2re8.v at vstart=16.  The whole walk honors
+    vtype's vstart: elements 16..31 load, so only v9 changes and v8 keeps
+    its pre-fill; the 2dx pins forced vstart to 0 and overwrote both.
+    The vstart comes from the CSR (csrw 0x008) -- the only architectural
+    write path, first exercised here."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200)                # FS=3, VS=Initial
+    emit(0x3002a073)
+    li(p, a0, 0x2400)
+    li(p, a1, 0x2420)                # v8 stored back here (16 bytes)
+    li(p, a2, 0x3000)
+    li(p, a3, 0x2430)                # v9 stored back here
+    li(p, a4, 0x2440)                # the whole load's source (32 bytes)
+    for i in range(4):               # bytes 0x71..0x80: v8's pre-fill
+        b = 4 * i + 0x71
+        li(p, t0, b | ((b + 1) << 8) | ((b + 2) << 16) | ((b + 3) << 24))
+        emit(sw(t0, a0, 4 * i))
+    for i in range(8):               # bytes 0x81..0xa0: the source
+        b = 4 * i + 0x81
+        li(p, t0, b | ((b + 1) << 8) | ((b + 2) << 16) | ((b + 3) << 24))
+        emit(sw(t0, a4, 4 * i))
+    emit(addi(t0, x0, 16))
+    emit(vsetvli(x0, t0, vt(0, 0)))  # e8, m1, vl=16
+    emit(FENCE_IORW)
+    emit(vle8(8, a0))                # v8 = 71..80: the pre-fill
+    emit(addi(t0, x0, 16))
+    emit(csrw(0x008, t0))            # vstart = 16
+    emit(FENCE_IORW)
+    emit(vle8(8, a4) | (1 << 29) | (8 << 20))  # vl2re8.v: elements 16..31
+    emit(csrw(0x008, x0))            # vstart = 0
+    emit(FENCE_IORW)
+    emit(vse8(8, a1))                # v8 keeps 71..80: the row's claim
+    emit(vse8(9, a3))                # v9 = 91..a0
+    emit(FENCE_IORW)
+    emit(lw(t3, a1, 0))
+    emit(sw(t3, a2, 4))              # 0x3004 = 74737271 (v8 kept)
+    emit(lw(t3, a3, 0))
+    emit(sw(t3, a2, 8))              # 0x3008 = 94939291
+    emit(lw(t3, a3, 4))
+    emit(sw(t3, a2, 12))             # 0x300C = 98979695
+    li(p, t3, 0xbad)
+    emit(sw(t3, a2, 0))              # the marker: no trap, program complete
+    emit(jal(x0, 0))
+    return p
+
+
+def wholevstst():
+    """2e0: the M1 row 6 -- vs2r.v at vstart=32.  EVL is 32 elements, so
+    vstart = EVL stores nothing and the target keeps its scalar seed; the
+    2dx pins forced vstart to 0 and wrote the full 32 B.  The readback
+    words are the seed's, and a full write shows as the registers'
+    bytes."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200)                # FS=3, VS=Initial
+    emit(0x3002a073)
+    li(p, a0, 0x2400)                # v8/v9's fill source (32 bytes)
+    li(p, a1, 0x2420)                # vs2r's target (32 bytes), pre-seeded
+    li(p, a2, 0x3000)
+    li(p, a5, 0x2410)                # v9's source
+    for i in range(8):               # bytes 0x41..0x60: the registers' fill
+        b = 4 * i + 0x41
+        li(p, t0, b | ((b + 1) << 8) | ((b + 2) << 16) | ((b + 3) << 24))
+        emit(sw(t0, a0, 4 * i))
+    for i in range(8):               # bytes 0xb1..0xd0: the target's seed
+        b = 4 * i + 0xb1
+        li(p, t0, b | ((b + 1) << 8) | ((b + 2) << 16) | ((b + 3) << 24))
+        emit(sw(t0, a1, 4 * i))
+    emit(addi(t0, x0, 16))
+    emit(vsetvli(x0, t0, vt(0, 0)))  # e8, m1, vl=16
+    emit(FENCE_IORW)
+    emit(vle8(8, a0))                # v8 = 41..50
+    emit(vle8(9, a5))                # v9 = 51..60
+    emit(addi(t0, x0, 32))
+    emit(csrw(0x008, t0))            # vstart = 32 = EVL
+    emit(FENCE_IORW)
+    emit(vse8(8, a1) | (1 << 29) | (8 << 20))  # vs2r.v: no element stores
+    emit(csrw(0x008, x0))            # vstart = 0
+    emit(FENCE_IORW)
+    emit(lw(t3, a1, 0))
+    emit(sw(t3, a2, 4))              # 0x3004 = b4b3b2b1 (the seed kept)
+    emit(lw(t3, a1, 28))
+    emit(sw(t3, a2, 8))              # 0x3008 = d0cfcecd
+    emit(lw(t3, a1, 16))
+    emit(sw(t3, a2, 12))             # 0x300C = c4c3c2c1 (a1+16, the seed kept)
+    li(p, t3, 0xbad)
+    emit(sw(t3, a2, 0))              # the marker: no trap, program complete
+    emit(jal(x0, 0))
+    return p
+
+
 FP_MODES = ("flwfsw", "fmvdx", "fadd", "f0case", "twowrites", "fmadd", "fmadd2", "fsw32")
 TRAP_MODES = ("fstap", "fsonly", "trapok", "rmbad", "fsoffint", "zerobad",
               "zerobad1", "zero2gap", "fldbad", "fsdbad", "ecall", "segtrap")
@@ -683,6 +901,16 @@ elif mode == "segwhole":
     words = segwhole()
 elif mode == "segwholest":
     words = segwholest()
+elif mode == "wholest8r":
+    words = wholest8r()
+elif mode == "wholee64ld":
+    words = wholee64ld()
+elif mode == "wholev0":
+    words = wholev0()
+elif mode == "wholevstld":
+    words = wholevstld()
+elif mode == "wholevstst":
+    words = wholevstst()
 else:
     raise SystemExit("unknown mode %s" % mode)
 out = sys.argv[1]

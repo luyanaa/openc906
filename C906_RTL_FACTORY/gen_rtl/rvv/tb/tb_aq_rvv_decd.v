@@ -624,20 +624,20 @@ initial begin
     inst = memop(1, 3'd0, 1'b0, 2'b00, 1'b1, 5'b01011, 5'd5, 3'b000, 5'd1);
     chk_ef("vsm.v", 0, EU_VLSU, {1'b1,3'd0,1'b0,1'b0,2'b00,3'b000,1'b0,7'b0,1'b1});
 
-    // whole-register load/store.  2dx: the walk runs at the form's own
-    // EEW while the AG's splitter steps vtype's SEW, so the two agree
-    // only while EEW == SEW; the decoder traps the mismatch (the 2dw
-    // segment-trap precedent), and every legal row below runs under the
-    // matching SEW.
-    setv(3'd1, 3'd0, 7'd0);           // SEW=16: vl1re16 walks e16 elements
+    // whole-register load/store.  M1 (2e0): the whole forms are
+    // vtype-independent the way the ISA says -- the 2dx EEW==SEW trap is
+    // gone together with its reason (2dz closed the AG's live SEW read:
+    // the seq's seq_sew export, aq_core.v:2936, so the walk, the split
+    // and the merge run at the captured EEW), and the e8 rows below run
+    // under SEW=16 on purpose: EEW != SEW is the covered case now.
+    setv(3'd1, 3'd0, 7'd0);           // SEW=16: vl1re16, then the e8 rows
     inst = memop(0, 3'd0, 1'b0, 2'b00, 1'b1, 5'b01000, 5'd5, 3'b101, 5'd1);
     chk_ef("vl1re16.v", 0, EU_VLSU, {1'b1,3'd0,1'b0,1'b0,2'b00,3'b101,1'b0,7'b0,1'b0});
     vill = 1'b1;
     chk_ef("vl1re16.v vill ok", 0, EU_VLSU, {1'b1,3'd0,1'b0,1'b0,2'b00,3'b101,1'b0,7'b0,1'b0});
     vill = 1'b0;
     inst = memop(0, 3'd0, 1'b0, 2'b00, 1'b1, 5'b01000, 5'd5, 3'b000, 5'd1);
-    chk_ef("vl1re8 SEW!=EEW illegal (2dx)", 1, EU_VLSU, 20'h0);
-    setv(3'd0, 3'd0, 7'd0);           // SEW=8: the e8 whole forms
+    chk_ef("vl1re8 SEW!=EEW legal (2e0)", 0, EU_VLSU, {1'b1,3'd0,1'b0,1'b0,2'b00,3'b000,1'b0,7'b0,1'b0});
     inst = memop(0, 3'd1, 1'b0, 2'b00, 1'b1, 5'b01000, 5'd5, 3'b000, 5'd8);
     chk_ef("vl2r.v", 0, EU_VLSU, {1'b1,3'd1,1'b0,1'b0,2'b00,3'b000,1'b0,7'b0,1'b0});
     inst = memop(0, 3'd3, 1'b0, 2'b00, 1'b1, 5'b01000, 5'd5, 3'b000, 5'd4);
@@ -683,7 +683,6 @@ initial begin
     inst = memop(0, 3'd0, 1'b0, 2'b01, 1'b1, 5'd4, 5'd5, 3'b111, 5'd1);
     chk_ef("vluxei64 index ok", 0, EU_VLSU,
           {1'b1,3'd0,1'b0,1'b0,2'b01,3'b111,1'b0,7'b0,1'b0});
-    setv(3'd0, 3'd0, 7'd0);  // 2dx: SEW=8 so the trap stays out of the way
     inst = memop(0, 3'd3, 1'b0, 2'b00, 1'b1, 5'b01000, 5'd5, 3'b000, 5'd30);
     chk_ef("vl4re8 vd+nreg>32 illegal", 1, EU_VLSU, 20'h0);
     inst = memop(0, 3'd0, 1'b0, 2'b00, 1'b1, 5'b01011, 5'd5, 3'b000, 5'd1);

@@ -139,6 +139,7 @@ module aq_rvv_lsu_seq(
 );
     // ---- the captured access --------------------------------------------
     reg        pend_vld;
+    reg        start_consumed; // one instruction, one acceptance
     reg [4:0]  pend_vd;
     reg        pend_store;
     reg [1:0]  pend_sew;
@@ -297,6 +298,7 @@ module aq_rvv_lsu_seq(
             busy_q <= 1'b0;
             pend_vld <= 1'b0; pend_vd <= 5'd0; pend_store <= 1'b0;
             pend_sew <= 2'd0; pend_vl <= 8'd0; pend_vstart <= 7'd0;
+            start_consumed <= 1'b0;
             ele <= 8'd0; vl_r <= 8'd0;
             sew_r <= 2'd0; store_r <= 1'b0; vd_r <= 5'd0;
             pres_data <= 64'b0; data_seen <= 1'b0; beat_created <= 1'b0;
@@ -309,6 +311,7 @@ module aq_rvv_lsu_seq(
             state <= S_IDLE; seq_ack <= 1'b0;
             busy <= 1'b0; done <= 1'b0; trap <= 1'b0;
             pend_vld <= 1'b0;
+            start_consumed <= 1'b0;
             data_seen <= 1'b0; beat_created <= 1'b0;
             st_accepted_r <= 1'b0;
         end
@@ -324,7 +327,8 @@ module aq_rvv_lsu_seq(
             else begin
                 // the access's own fields, at the cycle the IDU is giving it to
                 // the LSU -- they name the instruction only then
-                if (start && !pend_vld && !busy && (state == S_IDLE)) begin
+                if (start && !pend_vld && !busy && (state == S_IDLE)
+                    && !start_consumed) begin
                     pend_vld     <= 1'b1;
                     pend_vd      <= vd;
                     pend_store   <= store;
@@ -332,6 +336,23 @@ module aq_rvv_lsu_seq(
                     pend_vl      <= vl;
                     pend_vstart  <= vstart;
                 end
+                // One instruction fires exactly one walk.  `start` is a level
+                // here -- it stays high for as long as the instruction sits in
+                // the LSU's EX1 slot, and nothing in the slot's release path
+                // is ordered against this block -- so without the consumed
+                // flag every return to S_IDLE re-accepted and re-fired the
+                // walk.  Measured: vs8r.v fired nine walks and a plain vse8.v
+                // fired two, the count a race against the slot's release, and
+                // the later fires walked with the slot's fields already dead
+                // (the vl2re8/vs8r hangs).  The flag sets at the fire itself,
+                // so a flush that clears the pending capture before it fired
+                // can still accept again, and it clears when start drops: the
+                // drop is the only proof the instruction left the slot, and a
+                // later rise is then a genuinely new acceptance.
+                if (fire)
+                    start_consumed <= 1'b1;
+                if (!start)
+                    start_consumed <= 1'b0;
                 lsu_data_vld_q <= lsu_data_vld;
             busy_q <= busy;
                 // this beat's access exists from the cycle the stage is ours

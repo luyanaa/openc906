@@ -1940,6 +1940,76 @@ always @(posedge clk) begin
 end
 
 
+// The request-buffer entry's whole life: every pop gate, every sew source, the
+// create arms and the DC state.  Change-triggered and NOT gated on the
+// sequencer's busy -- the wholest8r/wholeyvstst freezes sit after the walk,
+// where every busy-gated print has already stopped.  +RVV_DBG100
+wire [31:0] dbg100_sig = {`VAG.ag_req_buffer_vld, `VAG.ag_req_buffer_create_vld,
+                          `VAG.ag_req_buffer_pop_vld, `VAG.ag_stall,
+                          `VAG.dt_fsm_idle, `VAG.dt_cmplt_ready,
+                          `VAG.vec_last_acked, `VAG.vec_acc_vld, `VAG.vec_rb,
+                          `VAG.vsplit_busy, `VAG.vsplit_done, `VAG.vlsu_vs_start,
+                          `VAG.vlsu_beat_req, `VAG.ag_dp_sel, `VAG.ag_pipe_dp_sel,
+                          `VAG.ag_inst_vld, `VAG.vlsu_owns_ex1, `VAG.ag_func[11:10],
+                          `VAG.ag_req_buffer_sew[1:0], `VAG.ag_pipe_sew[1:0],
+                          `VAG.vlsu_lsu_vsew[1:0], `VAG.idu_lsu_ex1_vsew[1:0],
+                          `VDC.dc_cur_state, `VDC.dc_reply, `VDC.dc_wakeup,
+                          `VDC.dc_stage_pipedown};
+reg [31:0] dbg100_q;
+always @(posedge clk) begin
+  dbg100_q <= dbg100_sig;
+  if ($test$plusargs("RVV_DBG100") && (dbg100_sig != dbg100_q))
+    $display("%0t P0 rbv=%b crt=%b pop=%b agst=%b dtid=%b dtcr=%b la=%b vacc=%b vrb=%b vsb=%b vdn=%b vst=%b breq=%b dps=%b pdps=%b aiv=%b owns=%b fn=%b esew=%0d psew=%0d vssew=%0d isew=%0d dcst=%0d dcr=%b dcw=%b pdn=%b",
+      $time, `VAG.ag_req_buffer_vld, `VAG.ag_req_buffer_create_vld,
+      `VAG.ag_req_buffer_pop_vld, `VAG.ag_stall,
+      `VAG.dt_fsm_idle, `VAG.dt_cmplt_ready,
+      `VAG.vec_last_acked, `VAG.vec_acc_vld, `VAG.vec_rb,
+      `VAG.vsplit_busy, `VAG.vsplit_done, `VAG.vlsu_vs_start,
+      `VAG.vlsu_beat_req, `VAG.ag_dp_sel, `VAG.ag_pipe_dp_sel,
+      `VAG.ag_inst_vld, `VAG.vlsu_owns_ex1, `VAG.ag_func[11:10],
+      `VAG.ag_req_buffer_sew, `VAG.ag_pipe_sew,
+      `VAG.vlsu_lsu_vsew, `VAG.idu_lsu_ex1_vsew,
+      `VDC.dc_cur_state, `VDC.dc_reply, `VDC.dc_wakeup,
+      `VDC.dc_stage_pipedown);
+end
+
+
+// The DC stage's replay inputs, one bit per hazard term of dc_ld_reply plus
+// the wakeup sources.  The wholevstst/wholevstld freezes are a beat access
+// replaying in the DC stage forever with the walk already done; the question
+// is which hazard never clears.  Change-triggered, un-gated.  +RVV_DBG101
+wire [23:0] dbg101_sig = {`VDC.dc_cache_hit, `VDC.dc_cache_miss,
+                          `VDC.lfb_dc_full, `VDC.lfb_dc_hit_idx,
+                          `VDC.stb_dc_hit_idx, `VDC.vb_dc_hit_idx,
+                          `VDC.stb_dc_multi_or_part_hit, `VDC.stb_dc_hit_not_ready,
+                          `VDC.lfb_dc_hit_preg, `VDC.lfb_dc_uncmplt_vreg,
+                          `VDC.lfb_dc_data_vld, `VDC.stb_dc_hit_dca,
+                          `VDC.lfb_dc_pop_en, `VDC.stb_dc_pop_en,
+                          `VDC.stb_dc_fwd_vld, `VDC.vb_dc_pop_en,
+                          `VDC.dc_vfls, `VDC.vlsu_buf_stall,
+                          `VDC.dc_ld_reply, `VDC.dc_st_reply,
+                          `VDC.dc_ld_amo_inst, `VDC.dc_st_inst,
+                          `VDC.dc_cache_hit_raw, `VDC.dc_alias_hit_raw};
+reg [23:0] dbg101_q;
+always @(posedge clk) begin
+  dbg101_q <= dbg101_sig;
+  if ($test$plusargs("RVV_DBG101") && (dbg101_sig != dbg101_q))
+    $display("%0t R1 hit=%b miss=%b | lfull=%b lhidx=%b shidx=%b vhidx=%b smlt=%b snrdy=%b lpreg=%b uvreg=%b ldvl=%b shdca=%b | lpop=%b spop=%b sfwd=%b vpop=%b | vfls=%b vbst=%b | lrep=%b srep=%b | ldamo=%b stin=%b | hitraw=%b alraw=%b",
+      $time, `VDC.dc_cache_hit, `VDC.dc_cache_miss,
+      `VDC.lfb_dc_full, `VDC.lfb_dc_hit_idx,
+      `VDC.stb_dc_hit_idx, `VDC.vb_dc_hit_idx,
+      `VDC.stb_dc_multi_or_part_hit, `VDC.stb_dc_hit_not_ready,
+      `VDC.lfb_dc_hit_preg, `VDC.lfb_dc_uncmplt_vreg,
+      `VDC.lfb_dc_data_vld, `VDC.stb_dc_hit_dca,
+      `VDC.lfb_dc_pop_en, `VDC.stb_dc_pop_en,
+      `VDC.stb_dc_fwd_vld, `VDC.vb_dc_pop_en,
+      `VDC.dc_vfls, `VDC.vlsu_buf_stall,
+      `VDC.dc_ld_reply, `VDC.dc_st_reply,
+      `VDC.dc_ld_amo_inst, `VDC.dc_st_inst,
+      `VDC.dc_cache_hit_raw, `VDC.dc_alias_hit_raw);
+end
+
+
 // The mover's side of the float store.  +RVV_DBGA.  Gate is the DC's own
 // instruction valid, the gate that worked; the fields are the VLSU store
 // hand-off and the data it is supposed to present.
@@ -1968,6 +2038,48 @@ always @(posedge clk) begin
       `VCORE.vlsu_lsu_src2_depd,
       `VCORE.vpu_vlsu_data_vld);
   end
+end
+
+
+// Every access the DC stage is given, with the creating pipe's identity.
+// Creates are rare events (one per memory instruction plus replays), so this
+// prints unconditionally, no cap: the wholevstst freeze is a vector store in
+// the DC stage that no vector walk ever created, and the question is whose
+// create carried which func/address.  +RVV_DBG102
+always @(posedge clk) begin
+  if ($test$plusargs("RVV_DBG102") && `VDC.ag_dc_create_vld)
+    $display("%0t C2 pc=%h addr=%h func=%h fvls=%b ffls=%b st=%b | pipevls=%b beatstore=%b seqbusy=%b seqstt=%0h store_r=%b | rbv=%b owns=%b mcic=%b | agf=%h entf=%h rep1=%b rep2=%b vsbusy=%b",
+      $time, `VDC.ag_dc_inst_pc[15:0], `VDC.ag_dc_addr[15:0],
+      `VDC.ag_dc_func[19:0], `VDC.ag_dc_func[11], `VDC.ag_dc_func[10],
+      `VDC.ag_dc_func[0],
+      `VAG.ag_pipe_vls, `VAG.vlsu_beat_store, `VSEQ.busy, `VSEQ.state,
+      `VRW.store_r,
+      `VAG.ag_req_buffer_vld, `VAG.vlsu_owns_ex1, `VDC.mcic_dc_req,
+      `VAG.ag_func[19:0], `VAG.ag_req_buffer_func[19:0],
+      `VAG.ag_req_buffer_vld_rep1, `VAG.ag_req_buffer_vld_rep2, `VAG.vsplit_busy);
+end
+
+
+// The EX1 vector slot and the IDU's genuine LSU issues, change-triggered.
+// The wholevstst ghost carries pc=0108 -- the fence between csrw vstart and
+// vs2r.v -- yet fence executes in CP0 and never enters the LSU pipe.  The
+// question is what occupied EX1 and what the IDU really issued in the cycles
+// around the ghost create.  +RVV_DBG103
+wire [63:0] dbg103_sig = {`VCORE.rvv_lsu_seq_req, `VCORE.rvv_idu_ex1_inst[31:0],
+                          `VAG.idu_lsu_ex1_sel, `VAG.idu_lsu_ex1_dp_sel,
+                          `VAG.ag_dp_sel, `VAG.ag_pipe_dp_sel,
+                          `VAG.ag_pipe_pc[15:0], `VCORE.rvv_vlsu_owns_ex1,
+                          `VAG.ag_pipe_func[19:0]};
+reg [63:0] dbg103_q;
+always @(posedge clk) begin
+  dbg103_q <= dbg103_sig;
+  if ($test$plusargs("RVV_DBG103") && (dbg103_sig != dbg103_q))
+    $display("%0t E3 req=%b inst=%h sel=%b dsel=%b adps=%b apdps=%b pipepc=%h owns=%b pipefunc=%h",
+      $time, `VCORE.rvv_lsu_seq_req, `VCORE.rvv_idu_ex1_inst[31:0],
+      `VAG.idu_lsu_ex1_sel, `VAG.idu_lsu_ex1_dp_sel,
+      `VAG.ag_dp_sel, `VAG.ag_pipe_dp_sel,
+      `VAG.ag_pipe_pc[15:0], `VCORE.rvv_vlsu_owns_ex1,
+      `VAG.ag_pipe_func[19:0]);
 end
 
 

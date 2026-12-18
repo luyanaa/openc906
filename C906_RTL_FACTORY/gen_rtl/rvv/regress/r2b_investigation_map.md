@@ -1659,7 +1659,7 @@ Mainline M (memory/system), the review's ordering:
 | step | content |
 | ---- | ------- |
 | M0 | the latched memory descriptor: one dispatch-latched descriptor (data/index EEW, EVL/vstart/mask, base/stride/NFIELDS, instruction PC/epoch, load/store/FOF) drives the RF address generator and the memory AGU/splitter alike -- no live instruction or cp0 SEW read during execution; the 2dx whole-form mux in `aq_core.v` is its first deletion -- **done 2dz: the descriptor was already the seq's pend capture plus the AG's request buffer (vl/vstart already flowed captured); the one live leak (`vlsu_lsu_vsew` = cp0 vsew, `aq_core.v:2936`) closed by the seq's `seq_sew` export -- zero behavior change, every row identical on both pins; the 2dx mux is not deleted, it is the descriptor's capture decode, where M2/M3's per-form entries grow (r2b_beat_delivery.md 2dz)** |
-| M1 | whole-register full semantics: the EEW!=SEW trap and the vstart zero dissolve; the 2dy six rows green |
+| M1 | whole-register full semantics: the EEW!=SEW trap and the vstart zero dissolve; the 2dy six rows green -- **done 2e0: both deletions in, plus the entry-sew capture (aq_lsu_ag.v), the level-start re-fire guard (aq_rvv_lsu_seq.v), the LFB beat-tag identity (aq_lsu_lfb_entry.v/aq_lsu_dc.v), and the dp-capture-window phantom gate (ag_dc_inst_vld_dp); rows 5/6 green, all batteries bit-identical (r2b_beat_delivery.md 2e0)** |
 | M2 | mixed-EEW unit-stride + alignment (`vle8.v` at e32 reads 4 B, not 16) |
 | M3 | mask / strided / index: independent EVL, the index-supply contract |
 | M4 | precise exception / restart: the seq's `trap`/`vl_upval` into the architectural path, vstart on fault, FOF's vl update, the RTU bridge off `rvv_mem_trap` |

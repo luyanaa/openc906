@@ -38,6 +38,7 @@ module aq_lsu_lfb_entry(
   lfb_create_amo_func,
   lfb_create_amo_inst,
   lfb_create_attr,
+  lfb_create_beat_tag,
   lfb_create_bytes_vld,
   lfb_create_ca,
   lfb_create_dest_reg,
@@ -109,6 +110,7 @@ input   [3 :0]  lfb_create_alias_way;
 input   [4 :0]  lfb_create_amo_func;    
 input           lfb_create_amo_inst;    
 input   [2 :0]  lfb_create_attr;        
+input   [7 :0]  lfb_create_beat_tag;    
 input   [7 :0]  lfb_create_bytes_vld;   
 input           lfb_create_ca;          
 input   [5 :0]  lfb_create_dest_reg;    
@@ -198,6 +200,7 @@ reg     [1 :0]  lfb_size;
 reg             lfb_split;              
 reg             lfb_split_last;         
 reg     [1 :0]  lfb_stbid;              
+reg     [7 :0]  lfb_beat_tag;           
 reg     [7 :0]  lfb_vfunc;              
 reg     [1 :0]  lfb_virt_idx;           
 reg     [6 :0]  lfb_vl_val;             
@@ -230,6 +233,7 @@ wire    [3 :0]  lfb_create_alias_way;
 wire    [4 :0]  lfb_create_amo_func;    
 wire            lfb_create_amo_inst;    
 wire    [2 :0]  lfb_create_attr;        
+wire    [7 :0]  lfb_create_beat_tag;    
 wire    [7 :0]  lfb_create_bytes_vld;   
 wire            lfb_create_ca;          
 wire    [5 :0]  lfb_create_dest_reg;    
@@ -468,6 +472,23 @@ begin
   end
 end
 
+// The fill reply is anonymous on the bus side -- rid_final names the entry,
+// nothing names the walk's beat.  The DC used to answer "which beat is this
+// data for" with whatever access occupied its stage in the return cycle, and
+// the vector walk breaks the assumption behind that: a beat whose reply is
+// late can return while the stage has moved on (or while the loop is
+// re-missing under it), so the sequencer saw another beat's number on the
+// delivery and never accepted it -- measured, vl2re8/vle8 walks froze with
+// the data in hand tagged one beat off.  The beat's identity is the DC stage
+// tag at the entry's create, and like the doubleword half (lfb_dc_a3) it
+// follows the waiter when a later access of the same doubleword merges into
+// this entry.
+always@(posedge lfb_dp_clk)
+begin
+  if (lfb_create_en_gate_x | dc_hit_lfb_vreg_x | ifu_lsu_warm_up)
+    lfb_beat_tag[7:0] <= lfb_create_beat_tag[7:0];
+end
+
 always@(posedge lfb_fsm_clk or negedge cpurst_b)
 begin
   if (!cpurst_b)
@@ -615,7 +636,7 @@ assign lfb_entry_wb_en_x = wb_en & lfb_ld_inst & !lfb_ptw;
 
 assign lfb_wb_en = wb_en & (lfb_cur_state == LFB_REF_1);
 
-parameter VLD_WIDTH = 21;
+parameter VLD_WIDTH = 29;
 
 assign lfb_entryx_ldbus[`LSU_LD_WIDTH-1:0] 
                        = {lfb_amo_func[4:0],
@@ -651,7 +672,8 @@ begin
 end
 
 assign lfb_entryx_vldbus[VLD_WIDTH-1:0] 
-                       = {lfb_vsplit_last,
+                       = {lfb_beat_tag[7:0],
+                          lfb_vsplit_last,
                           lfb_vl_val[6:0],
                           1'b0,
                           lfb_vfunc[7:0],

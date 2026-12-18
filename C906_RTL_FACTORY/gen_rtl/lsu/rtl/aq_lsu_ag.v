@@ -841,6 +841,7 @@ gated_clk_cell  x_aq_lsu_ag_gated_clk (
 
 assign ag_pipe_clk_en = ag_gateclk_sel
                         || ag_warm_up 
+                        || vlsu_vs_start
                         || ag_req_buffer_expt_ff
                         || ag_req_buffer_vld
                         || ag_req_buffer_vld_rep1;
@@ -998,11 +999,29 @@ begin
      ag_req_buffer_inst_len         <= ag_inst_len;
      ag_req_buffer_src1_imm[7:0]    <= ag_src1_data[7:0];
      ag_req_buffer_pc[15:0]         <= ag_pc[15:0];
-     ag_req_buffer_sew[1:0]         <= ag_sew[1:0];
      ag_req_buffer_lmul[1:0]        <= ag_lmul[1:0];
      ag_req_buffer_priv_mode[1:0]   <= ag_priv_mode[1:0];
   end
 end
+// The vector entry's sew is the sequencer's captured EEW at the fire pulse,
+// not the dispatch-time slot value.  The shared capture above is enabled by
+// the dp-select cycle, which a vector create never has (measured: dps=0 at
+// every vs_start create), so without this the entry inherited whatever the
+// last scalar/EX1 dispatch left behind -- a whole-form walk at EEW != SEW
+// then ran the splitter at vtype's width: measured, vl2re8.v at e64 walked
+// the elements eight bytes apart (asz=8) and the walker's count never met
+// the sequencer's, and vs8r.v at e32 ran its re-fired walk at asz=4 for the
+// same reason.  The fire pulse is exactly the cycle the entry is validated
+// and ag_vec_inflight already routes ag_sew to the sequencer there, so the
+// capture lands the correct EEW with no race.  Between fire and the walk's
+// end any rewrite is benign: ag_vec_inflight is high for the whole walk, so
+// ag_sew is the same vlsu_lsu_vsew the fire captured.
+always@(posedge ag_pipe_clk)
+begin
+  if(ag_req_buffer_create_dp || ag_warm_up || vlsu_vs_start)
+     ag_req_buffer_sew[1:0]         <= ag_sew[1:0];
+end
+
 //for src0/src1, address should be unpdated for split
 always@(posedge ag_pipe_clk)
 begin
@@ -1894,7 +1913,21 @@ assign ag_dc_inst_vld            = ag_pipe_inst_vld
 // (aq_lsu_dc.v:1346, :1448), so this only decides *when* an access is created --
 // unlike vsplit_no_inst, which feeds both this and ag_dc_inst_vld and therefore
 // also drops the validity of an access already in the stage.
+// The presentation also needs an instruction: idu_lsu_ex1_dp_sel captures the
+// operands a cycle or more before idu_lsu_ex1_sel says the op may issue, and
+// in that window a vector memory instruction sits in the slot with neither
+// vlsu_owns_ex1 (that is rvv_lsu_ex1_vec, sel-qualified) nor the sequencer's
+// request.  Measured (wholevstst): vs2r.v at vstart=EVL was dp-captured in
+// exactly that window, vector_beat_only was still 0, and a phantom vector
+// *store* access with the instruction's raw function bits was created in the
+// DC -- the sequencer correctly ran no walk for the null case, so no beat
+// ever owned the phantom and its store data never arrived, dc_st_reply held
+// forever.  Every legitimate create carries its own validity: scalar and
+// vector-beat access presentation are inst-qualified already (ag_pipe_inst_vld
+// covers both the live slot and the replayed entry), and the unaligned and
+// vector replays hold their own request-buffer entry valid.
 assign ag_dc_inst_vld_dp         = ag_pipe_dp_sel
+                                   && ag_pipe_inst_vld
                                    && !vsplit_no_inst
                                    // a vector access is created only when the
                                    // sequencer asks for that beat

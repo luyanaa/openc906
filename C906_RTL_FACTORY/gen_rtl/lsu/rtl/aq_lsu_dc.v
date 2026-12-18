@@ -118,6 +118,7 @@ module aq_lsu_dc(
   dc_lfb_st_id,
   dc_lfb_vfunc,
   dc_lfb_virt_idx,
+  dc_lfb_beat_tag,
   dc_lfb_vl_val,
   dc_lfb_vls,
   dc_lfb_vsplit_last,
@@ -221,6 +222,7 @@ module aq_lsu_dc(
   lfb_dc_split_second,
   lfb_dc_stb_id,
   lfb_dc_uncmplt_vreg,
+  lfb_dc_beat_tag,
   lfb_dc_vfunc,
   lfb_dc_vl_update,
   lfb_dc_vl_val,
@@ -397,6 +399,7 @@ input            lfb_dc_split_first;
 input            lfb_dc_split_second;        
 input   [1  :0]  lfb_dc_stb_id;              
 input            lfb_dc_uncmplt_vreg;        
+input   [7  :0]  lfb_dc_beat_tag;           
 input   [7  :0]  lfb_dc_vfunc;               
 input            lfb_dc_vl_update;           
 input   [6  :0]  lfb_dc_vl_val;              
@@ -501,6 +504,7 @@ output           dc_lfb_split_last;
 output  [1  :0]  dc_lfb_st_id;               
 output  [7  :0]  dc_lfb_vfunc;               
 output  [1  :0]  dc_lfb_virt_idx;            
+output  [7  :0]  dc_lfb_beat_tag;           
 output  [6  :0]  dc_lfb_vl_val;              
 output           dc_lfb_vls;                 
 output           dc_lfb_vsplit_last;         
@@ -891,6 +895,7 @@ wire             dc_lfb_split_last;
 wire    [1  :0]  dc_lfb_st_id;               
 wire    [7  :0]  dc_lfb_vfunc;               
 wire    [1  :0]  dc_lfb_virt_idx;            
+wire    [7  :0]  dc_lfb_beat_tag;           
 wire    [6  :0]  dc_lfb_vl_val;              
 wire             dc_lfb_vls;                 
 wire             dc_lfb_vsplit_last;         
@@ -1051,6 +1056,7 @@ wire             lfb_dc_split_first;
 wire             lfb_dc_split_second;        
 wire    [1  :0]  lfb_dc_stb_id;              
 wire             lfb_dc_uncmplt_vreg;        
+wire    [7  :0]  lfb_dc_beat_tag;           
 wire    [7  :0]  lfb_dc_vfunc;               
 wire             lfb_dc_vl_update;           
 wire    [6  :0]  lfb_dc_vl_val;              
@@ -1905,6 +1911,11 @@ assign dc_lfb_shift[3:0]    = dc_rdata_shift[3:0];
 assign dc_lfb_hit_way[3:0]  = dc_alias_way[3:0];
 assign dc_lfb_vl_val[6:0]   = dc_vl_val[6:0];
 assign dc_lfb_vsplit_last   = dc_vsplit_last;
+// The creating access's beat identity.  At the entry's create cycle the stage
+// holds exactly the access being allocated, so the live stage tag is the
+// entry's beat; the entry also re-latches this on a same-doubleword merge,
+// where the live stage is the waiter the entry will actually serve.
+assign dc_lfb_beat_tag[7:0] = dc_stage_tag[7:0];
 assign dc_lfb_priv_mode[1:0]= dc_priv_mode[1:0];
 assign dc_lfb_amo_inst      = dc_amo_inst;
 assign dc_lfb_amo_func[4:0] = dc_amo_func[4:0];
@@ -2499,15 +2510,17 @@ begin
     da_amo_func[4:0]   <= dc_da_amo_func[4:0];
     da_stb_id[1:0]     <= dc_da_stb_id[1:0];
     // The reply's identity (mem_complete names its transaction): the beat
-    // number the sequencer wrote into the access at create, still held by the
-    // stage when the reply is latched.  Both reply roads are covered by the
-    // same sample because the walk is single-outstanding -- aq_rvv_lsu_rw
-    // blocks the walk until this beat's reply, so no later beat's access can
-    // have been created between this reply's access and its return, and the
-    // IDU is held off for the whole walk.  A pipelined (multi-outstanding)
-    // walk must instead carry the tag through the LFB entry: an LFB return
-    // landing after the stage moved on would sample the wrong beat here.
-    da_stage_tag[7:0]  <= dc_stage_tag[7:0];
+    // number the sequencer wrote into the access at create.  A hit reply is
+    // the stage's own access, so the live stage tag is right there.  An LFB
+    // reply is the entry's, and it can land after the stage has moved on --
+    // the walk is nominally single-outstanding, but a reply lost once puts
+    // the DC into a re-miss loop in which every later return would otherwise
+    // be labeled with whatever the stage then holds: measured, a vle8 walk
+    // sat frozen with its beat's data in hand tagged one beat off.  The
+    // entry now carries the tag it was created with, so the return names
+    // its beat regardless of what the stage is doing.
+    da_stage_tag[7:0]  <= lfb_data_sel ? lfb_dc_beat_tag[7:0]
+                                       : dc_stage_tag[7:0];
   end  
 end
 
