@@ -53,6 +53,15 @@ whole at vill, stays with the decd bench):
   wholevstld vl2re8.v at vstart=16 (csrw 0x008): v9 only, v8 keeps (row 5)
   wholevstst vs2r.v at vstart=32: EVL reached, no memory write (row 6)
 
+The M2 four (Step 2e1, the mixed-EEW unit-stride acceptance; the unit
+forms size their memory elements at the instruction's EEW, not vtype's
+SEW, and vl/vstart stay cp0's element counts):
+
+  eewld8   vle8.v at e32, vl=4: 4 B packed low, pre-fill beyond kept
+  eewst8   vse8.v at e32, vl=4: 4 B written, the seed beyond kept
+  eewld64  vle64.v at e8, vl=4: 32 B across v8/v9 (EMUL m8)
+  eewvst   vle8.v at e32, vstart=1: elements 1..3 = memory bytes +1..+3
+
 The mix family (Step 2dh) puts a scalar FP access between vector accesses:
 
   mixv       vle8 -> vse8, then an integer load of the store's target
@@ -873,6 +882,189 @@ def wholevstst():
     return p
 
 
+def vle16(vd, rs1):               return (1 << 25) | (rs1 << 15) | (5 << 12) | (vd << 7) | 0x07
+def vle64(vd, rs1):               return (1 << 25) | (rs1 << 15) | (7 << 12) | (vd << 7) | 0x07
+def vse64(vs3, rs1):              return (1 << 25) | (rs1 << 15) | (7 << 12) | (vs3 << 7) | 0x27
+
+
+def eewld8():
+    """2e1: the M2 row 1 -- vle8.v at e32, vl=4 reads 4 B, not 16.  The
+    unit-stride forms size their memory elements at the instruction's EEW,
+    not vtype's SEW: four byte-elements land packed in v8's low lanes and
+    the pre-fill beyond them is untouched.  The pre-M2 machine walked vl
+    32-bit slots (16 B), so its bytes 4..7 would be the source's 25..28
+    where the correct machine keeps the pre-fill's 15..18."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200)                # FS=3, VS=Initial
+    emit(0x3002a073)
+    li(p, a0, 0x2400)                # the load's source (16 bytes)
+    li(p, a4, 0x2410)                # v8's pre-fill source
+    li(p, a1, 0x2440)                # the readback destination
+    li(p, a2, 0x3000)
+    for i in range(4):               # bytes 0x21..0x30: the load's source
+        b = 4 * i + 0x21
+        li(p, t0, b | ((b + 1) << 8) | ((b + 2) << 16) | ((b + 3) << 24))
+        emit(sw(t0, a0, 4 * i))
+    for i in range(4):               # bytes 0x11..0x20: v8's pre-fill
+        b = 4 * i + 0x11
+        li(p, t0, b | ((b + 1) << 8) | ((b + 2) << 16) | ((b + 3) << 24))
+        emit(sw(t0, a4, 4 * i))
+    emit(addi(t0, x0, 16))
+    emit(vsetvli(x0, t0, vt(0, 0)))  # e8, m1, vl=16: the fill's vtype
+    emit(FENCE_IORW)
+    emit(vle8(8, a4))                # v8 = 11..20: the pre-fill
+    emit(addi(t0, x0, 4))
+    emit(vsetvli(x0, t0, vt(2, 0)))  # e32, m1, vl=4: the row's vtype
+    emit(FENCE_IORW)
+    emit(vle8(8, a0))                # vle8.v at e32: elements 0..3, 4 bytes
+    emit(addi(t0, x0, 16))
+    emit(vsetvli(x0, t0, vt(0, 0)))  # e8, m1, vl=16: the readback's vtype
+    emit(FENCE_IORW)
+    emit(vse8(8, a1))                # v8, all sixteen bytes
+    emit(FENCE_IORW)
+    emit(lw(t3, a1, 0))
+    emit(sw(t3, a2, 4))              # 0x3004 = 24232221 (the four loaded bytes)
+    emit(lw(t3, a1, 4))
+    emit(sw(t3, a2, 8))              # 0x3008 = 18171615 (pre-fill kept, not 25..28)
+    emit(lw(t3, a1, 8))
+    emit(sw(t3, a2, 12))             # 0x300C = 1c1b1a19 (pre-fill kept)
+    li(p, t3, 0xbad)
+    emit(sw(t3, a2, 0))              # the marker: no trap, program complete
+    emit(jal(x0, 0))
+    return p
+
+
+def eewst8():
+    """2e1: the M2 row 2 -- vse8.v at e32, vl=4 writes 4 B, not 16.  The
+    target beyond the four byte-elements keeps its scalar seed; the pre-M2
+    machine wrote sixteen bytes (four 32-bit slots' worth of lanes)."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200)                # FS=3, VS=Initial
+    emit(0x3002a073)
+    li(p, a0, 0x2400)                # v8's fill source
+    li(p, a1, 0x2440)                # the store's target (16 bytes), pre-seeded
+    li(p, a2, 0x3000)
+    for i in range(4):               # bytes 0x21..0x30: the registers' fill
+        b = 4 * i + 0x21
+        li(p, t0, b | ((b + 1) << 8) | ((b + 2) << 16) | ((b + 3) << 24))
+        emit(sw(t0, a0, 4 * i))
+    li(p, t0, 0xaaaaaaaa)
+    for i in range(4):               # the target's seed: sixteen aa bytes
+        emit(sw(t0, a1, 4 * i))
+    emit(addi(t0, x0, 16))
+    emit(vsetvli(x0, t0, vt(0, 0)))  # e8, m1, vl=16: the fill's vtype
+    emit(FENCE_IORW)
+    emit(vle8(8, a0))                # v8 = 21..30
+    emit(addi(t0, x0, 4))
+    emit(vsetvli(x0, t0, vt(2, 0)))  # e32, m1, vl=4: the row's vtype
+    emit(FENCE_IORW)
+    emit(vse8(8, a1))                # vse8.v at e32: elements 0..3, 4 bytes
+    emit(FENCE_IORW)
+    emit(lw(t3, a1, 0))
+    emit(sw(t3, a2, 4))              # 0x3004 = 24232221 (the four stored bytes)
+    emit(lw(t3, a1, 4))
+    emit(sw(t3, a2, 8))              # 0x3008 = aaaaaaaa (the seed kept)
+    emit(lw(t3, a1, 8))
+    emit(sw(t3, a2, 12))             # 0x300C = aaaaaaaa (the seed kept)
+    li(p, t3, 0xbad)
+    emit(sw(t3, a2, 0))              # the marker: no trap, program complete
+    emit(jal(x0, 0))
+    return p
+
+
+def eewld64():
+    """2e1: the M2 row 3 -- vle64.v at e8, vl=4 reads 32 B across v8 and
+    v9.  EMUL = m1 x 64/8 = m8, so the four doublewords are the unit-stride
+    counterpart of vl2re8.v's crossing; the pre-M2 machine sized the
+    elements at e8 and moved four bytes into v8's low lanes."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200)                # FS=3, VS=Initial
+    emit(0x3002a073)
+    li(p, a0, 0x2400)                # the load's source (32 bytes)
+    li(p, a1, 0x2440)                # v8 stored back here
+    li(p, a2, 0x3000)
+    li(p, a3, 0x2450)                # v9 stored back here
+    for i in range(8):               # bytes 0x21..0x40: the load's source
+        b = 4 * i + 0x21
+        li(p, t0, b | ((b + 1) << 8) | ((b + 2) << 16) | ((b + 3) << 24))
+        emit(sw(t0, a0, 4 * i))
+    emit(addi(t0, x0, 4))
+    emit(vsetvli(x0, t0, vt(0, 0)))  # e8, m1, vl=4: the row's vtype
+    emit(FENCE_IORW)
+    emit(vle64(8, a0))               # vle64.v at e8: 4 x 8 B across v8,v9
+    emit(addi(t0, x0, 16))
+    emit(vsetvli(x0, t0, vt(0, 0)))  # e8, m1, vl=16: the readback's vtype
+    emit(FENCE_IORW)
+    emit(vse8(8, a1))                # v8 = 21..30
+    emit(vse8(9, a3))                # v9 = 31..40
+    emit(FENCE_IORW)
+    emit(lw(t3, a1, 0))
+    emit(sw(t3, a2, 4))              # 0x3004 = 24232221 (v8 low)
+    emit(lw(t3, a1, 12))
+    emit(sw(t3, a2, 8))              # 0x3008 = 302f2e2d (v8 high)
+    emit(lw(t3, a3, 0))
+    emit(sw(t3, a2, 12))             # 0x300C = 34333231 (v9 low)
+    li(p, t3, 0xbad)
+    emit(sw(t3, a2, 0))              # the marker: no trap, program complete
+    emit(jal(x0, 0))
+    return p
+
+
+def eewvst():
+    """2e1: the M2 row 4 -- vle8.v at e32 with vstart=1: the element
+    alignment.  Elements 1..3 load from memory bytes base+1..base+3 --
+    the EEW-scaled address -- into RF bytes 1..3; only RF byte 0 (the
+    pre-start element) keeps its pre-fill, so the first word is
+    24232211, not 24232221.  The pre-M2 machine placed element i at
+    memory byte 4i and RF byte 4i (SEW-scaled): its bytes 1..3 keep the
+    pre-fill and the loaded data lands at bytes 4..12."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200)                # FS=3, VS=Initial
+    emit(0x3002a073)
+    li(p, a0, 0x2400)                # the load's source
+    li(p, a4, 0x2410)                # v8's pre-fill source
+    li(p, a1, 0x2440)                # the readback destination
+    li(p, a2, 0x3000)
+    for i in range(4):               # bytes 0x21..0x30: the load's source
+        b = 4 * i + 0x21
+        li(p, t0, b | ((b + 1) << 8) | ((b + 2) << 16) | ((b + 3) << 24))
+        emit(sw(t0, a0, 4 * i))
+    for i in range(4):               # bytes 0x11..0x20: v8's pre-fill
+        b = 4 * i + 0x11
+        li(p, t0, b | ((b + 1) << 8) | ((b + 2) << 16) | ((b + 3) << 24))
+        emit(sw(t0, a4, 4 * i))
+    emit(addi(t0, x0, 16))
+    emit(vsetvli(x0, t0, vt(0, 0)))  # e8, m1, vl=16: the fill's vtype
+    emit(FENCE_IORW)
+    emit(vle8(8, a4))                # v8 = 11..20: the pre-fill
+    emit(addi(t0, x0, 4))
+    emit(vsetvli(x0, t0, vt(2, 0)))  # e32, m1, vl=4: the row's vtype
+    emit(addi(t0, x0, 1))
+    emit(csrw(0x008, t0))            # vstart = 1
+    emit(FENCE_IORW)
+    emit(vle8(8, a0))                # elements 1..3 = memory bytes +1..+3
+    emit(csrw(0x008, x0))            # vstart = 0
+    emit(addi(t0, x0, 16))
+    emit(vsetvli(x0, t0, vt(0, 0)))  # e8, m1, vl=16: the readback's vtype
+    emit(FENCE_IORW)
+    emit(vse8(8, a1))
+    emit(FENCE_IORW)
+    emit(lw(t3, a1, 0))
+    emit(sw(t3, a2, 4))              # 0x3004 = 24232211 (byte 0 kept, 1..3 loaded)
+    emit(lw(t3, a1, 4))
+    emit(sw(t3, a2, 8))              # 0x3008 = 18171615 (pre-fill kept)
+    emit(lw(t3, a1, 8))
+    emit(sw(t3, a2, 12))             # 0x300C = 1c1b1a19 (pre-fill kept)
+    li(p, t3, 0xbad)
+    emit(sw(t3, a2, 0))              # the marker: no trap, program complete
+    emit(jal(x0, 0))
+    return p
+
+
 FP_MODES = ("flwfsw", "fmvdx", "fadd", "f0case", "twowrites", "fmadd", "fmadd2", "fsw32")
 TRAP_MODES = ("fstap", "fsonly", "trapok", "rmbad", "fsoffint", "zerobad",
               "zerobad1", "zero2gap", "fldbad", "fsdbad", "ecall", "segtrap")
@@ -911,6 +1103,14 @@ elif mode == "wholevstld":
     words = wholevstld()
 elif mode == "wholevstst":
     words = wholevstst()
+elif mode == "eewld8":
+    words = eewld8()
+elif mode == "eewst8":
+    words = eewst8()
+elif mode == "eewld64":
+    words = eewld64()
+elif mode == "eewvst":
+    words = eewvst()
 else:
     raise SystemExit("unknown mode %s" % mode)
 out = sys.argv[1]

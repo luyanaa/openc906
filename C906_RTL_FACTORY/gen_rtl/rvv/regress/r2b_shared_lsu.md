@@ -282,10 +282,10 @@ RVV 01 meant strided, and `tb_aq_rvv_lsu_func` -- which did compare against the
 and bench agreed and both were wrong.  The fix came from wiring it up and
 reading the family table in the oracle instead of trusting the argument names.
 
-The width comes from the vtype SEW, not from the mnemonic.  For a legal
-unit-stride access the two are the same by definition, and the pair is a reserved
-encoding otherwise, which is why `tb_aq_idu_id_decd` has to set the vtype to e8
-for its `vse8.v` case rather than leaving it at the default e32.
+The width was the vtype SEW when this step landed; the "same by definition"
+reading that justified it was never true -- the decoder accepts EEW != SEW
+for the unit forms (tb_aq_rvv_decd.v:592-625) -- and M2 (2e1) moved the func
+width to the instruction's own EEW, which is what the mnemonic encodes.
 
 `tb_aq_rvv_lsu_func` now has two independent ties: the 20-bit func against the
 `aq_idu_cfig.h` macros, and the family against the oracle's mop/lumop table --

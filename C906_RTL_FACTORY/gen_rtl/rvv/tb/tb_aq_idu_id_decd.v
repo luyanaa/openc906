@@ -136,9 +136,10 @@ initial begin
         errors = errors + 1;
     end
 
-    // vse8.v: store data is vs3 at inst[11:7].  The func width is the vtype
-    // SEW -- for a legal unit-stride access that is the instruction's own EEW,
-    // so the vtype has to be e8 here or the pair is a reserved encoding.
+    // vse8.v: store data is vs3 at inst[11:7].  The func width is the
+    // instruction's own EEW (M2), so FUNC_VSB pins the byte width whatever
+    // vtype the case runs at; vtype stays e8 here so the encoding is the
+    // simplest legal one.
     inst = 32'h020500a7;
     vsew = 3'd0;
     check("vse8.v trap", 1, `EU_VLSU, `FUNC_VSB);

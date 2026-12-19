@@ -15,7 +15,7 @@
 //      indexed access the X family, and swapping the two codes fails.
 //
 // Plus the invariants the LSU depends on directly: FVLS set, FFLS clear,
-// exactly one direction bit, and the width field equal to the SEW.
+// exactly one direction bit, and the width field equal to the instruction EEW.
 //
 // Negative controls (outside this file): `signed` held at 1 fails the B/H/W
 // equalities; exchanging the strided and indexed codes fails those two
@@ -26,7 +26,7 @@
 
 module tb_aq_rvv_lsu_func;
 
-    reg  [1:0]  sew;
+    reg  [1:0]  eew;
     reg  [1:0]  mop;
     reg  [4:0]  lumop;
     reg         store;
@@ -37,7 +37,7 @@ module tb_aq_rvv_lsu_func;
     integer checks;
 
     aq_rvv_lsu_func dut (
-        .sew   (sew),
+        .eew   (eew),
         .mop   (mop),
         .lumop (lumop),
         .store (store),
@@ -51,8 +51,8 @@ module tb_aq_rvv_lsu_func;
         begin
             errors = errors + 1;
             if (errors < 12)
-                $display("FAIL %0s: sew=%0d mop=%0d lumop=%0d st=%b ff=%b func=%h exp=%h",
-                         what, sew, mop, lumop, store, ff, func, exp);
+                $display("FAIL %0s: eew=%0d mop=%0d lumop=%0d st=%b ff=%b func=%h exp=%h",
+                         what, eew, mop, lumop, store, ff, func, exp);
         end
     endtask
 
@@ -64,7 +64,7 @@ module tb_aq_rvv_lsu_func;
         input         f;
         input [19:0]  exp;
         begin
-            sew = s; mop = m; lumop = lu; store = st; ff = f;
+            eew = s; mop = m; lumop = lu; store = st; ff = f;
             #1;
             checks = checks + 1;
             if (func !== exp) fail("func", exp);

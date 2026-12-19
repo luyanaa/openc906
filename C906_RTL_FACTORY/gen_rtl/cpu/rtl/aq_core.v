@@ -2941,7 +2941,9 @@ assign vlsu_lsu_wdata        = rvv_owns_lsu_wdata ? rvv_seq_st_wdata : vpu_vlsu_
 // equals vtype's SEW -- the one-line reason the whole-form trap exists
 // (aq_rvv_decd.v:795; M1 deletes it).  Zero behavior change on the pins: the
 // trap holds EEW==SEW for the whole forms, and the normal forms capture
-// cp0's vsew at the same strobe the old wire read it.
+// cp0's vsew at the same strobe the old wire read it.  M2 (2e1): the sew the
+// capture holds is now the instruction's own EEW for every memory form, not
+// just the whole ones -- rvv_lsu_seq_sew_in below.
 assign vlsu_lsu_vsew         = rvv_lsu_seq_sew;
 assign vlsu_lsu_data_shift   = rvv_owns_lsu_wdata ? rvv_seq_st_shift : vpu_vlsu_data_shift;
 assign vlsu_lsu_src2_reg     = rvv_owns_lsu_wdata ? rvv_seq_st_reg   : vpu_vlsu_src2_reg;
@@ -3095,13 +3097,26 @@ wire        rvv_mem_whole   = rvv_lsu_ex1_vec
                               && ((rvv_idu_ex1_inst[6:0] == 7'b0000111)
                                   || (rvv_idu_ex1_inst[6:0] == 7'b0100111));
 wire [2:0]  rvv_mem_nf      = rvv_idu_ex1_inst[31:29];
+// M2: the instruction's own EEW for every memory form, not just the whole
+// ones.  The legal width encodings (000/101/110/111 -> e8/e16/e32/e64) are
+// injective in their low two bits, so inst[13:12] is the EEW code itself; a
+// reserved width traps in decode before it reaches the LSU.  The unit forms
+// size their memory elements at this EEW regardless of vtype: `vle8.v` at
+// e32 with vl = 4 reads four bytes packed into the destination's low lanes,
+// not four 32-bit slots of sixteen bytes.  The one sew the walk carries is
+// then consistent end to end -- the RF slot arithmetic, the splitter's
+// element stepping, the lane masks and the DC's element-size tables all see
+// the same width (element_size == sew for every vector access, so the 0.7.1
+// re-spacing tables at aq_lsu_dc.v:2244/:2302 pass the packed bytes
+// untouched).  vtype's SEW remains in charge only where the architecture
+// puts it: vl/vlmax/vstart are element counts from cp0, and the indexed
+// forms' index operand is SEW-sized -- M3's index supply, not this path.
 wire [1:0]  rvv_mem_eew     = rvv_idu_ex1_inst[13:12];
 wire [7:0]  rvv_whole_bytes = {{1'b0, rvv_mem_nf} + 4'd1, 4'b0};
 wire [7:0]  rvv_lsu_seq_vl_in     = rvv_mem_whole
                                     ? (rvv_whole_bytes >> rvv_mem_eew)
                                     : cp0_idu_vl;
-wire [1:0]  rvv_lsu_seq_sew_in    = rvv_mem_whole ? rvv_mem_eew
-                                                    : cp0_idu_vsew[1:0];
+wire [1:0]  rvv_lsu_seq_sew_in    = rvv_mem_eew;
 wire [6:0]  rvv_lsu_seq_vstart_in = cp0_idu_vstart;
 
 aq_rvv_lsu_seq x_aq_rvv_lsu_seq (

@@ -3680,7 +3680,11 @@ wire [19:0] vec_lsu_func;
 wire        vec_lsu_sel;
 
 aq_rvv_lsu_func u_aq_rvv_lsu_func (
-    .sew   (x_vsew[1:0]),
+    // M2: the func width is the instruction's own EEW, not vtype's SEW.  The
+    // legal width encodings (000/101/110/111 -> e8/e16/e32/e64) are injective
+    // in their low two bits, so vec_width[1:0] is the EEW code itself; a
+    // reserved width never reaches the LSU because the decode traps it.
+    .eew   (vec_width[1:0]),
     .mop   (vec_mop[1:0]),
     .lumop (vec_lumop[4:0]),
     .store (vec_lsu_store),

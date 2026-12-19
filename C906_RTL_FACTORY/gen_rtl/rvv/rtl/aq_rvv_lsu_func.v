@@ -23,7 +23,19 @@
 //   mop   = 000 unit, 001 strided, 010 indexed, 100 fault-only-first
 //
 // so this block maps RVV 1.0 onto it instead of inventing a second convention.
-// `sew` goes to `width` unchanged.
+// `eew` goes to `width` unchanged.
+//
+// M2 (the mixed-EEW step): the width is the instruction's own EEW, never
+// vtype's SEW.  The unit/strided/whole forms size their memory elements from
+// their encoded width (000/101/110/111 -> 8/16/32/64), and the decoder
+// accepts EEW != SEW for exactly those forms (tb_aq_rvv_decd.v:592-625).
+// With the func width at the same EEW the DC's legacy element-size tables
+// (aq_lsu_dc.v:2244, :2302) see element_size == sew on every vector access
+// and pass the packed bytes through untouched -- they exist for the 0.7.1
+// VPU's SEW-slotted layout, which this path does not implement.  The
+// sequencer's own EEW walk sizes the memory footprint
+// (aq_core.v:rvv_lsu_seq_sew_in), so an EEW < SEW access reads vl EEW-sized
+// elements, not vl SEW-sized ones.
 //
 // The access-pattern codes are NOT the RVV encoding of the same name, and that
 // is the one place this mapping can go wrong silently.  RVV 1.0 lays out the
@@ -40,7 +52,7 @@
 // that VLSU produced extended data for the VPU.
 //======================================================================
 module aq_rvv_lsu_func(
-    input      [1:0]  sew,          // vtype vsew: 00=8 01=16 10=32 11=64
+    input      [1:0]  eew,          // the instruction's EEW: 00=8 01=16 10=32 11=64
     input      [1:0]  mop,          // RVV mop: 00 unit, 10 strided, 01/11 indexed
     input      [4:0]  lumop,        // only meaningful for mop = 00
     input             store,
@@ -77,7 +89,7 @@ module aq_rvv_lsu_func(
     assign func[11]    = 1'b1;              // FVLS
     assign func[10]    = 1'b0;              // FFLS
     assign func[9:4]   = 6'b0;
-    assign func[3:2]   = sew;               // width: B H W E
+    assign func[3:2]   = eew;               // width: B H W E, the instruction's EEW
     assign func[1]     = 1'b0;              // signed: RVV needs no extension
     assign func[0]     = store;
 endmodule

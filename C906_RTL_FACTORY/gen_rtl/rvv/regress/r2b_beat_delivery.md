@@ -6355,3 +6355,97 @@ M1 item.  The `vlsu_buf_stall` tie-off, the phantom-create window's
 root cause inside the IDU's dp_sel/sel split, and the P0 residuals
 (seq trap/vl_upval dangling, FP adapter full-drop, no flush/epoch) are
 untouched.
+
+## 2e1. M2: mixed-EEW unit-stride -- the memory forms run at the instruction's own EEW, and the four rows pin it
+
+The step the M-plan's second row names: `vle8.v` at e32 reads 4 B, not 16.
+After M0/M1 the whole forms already proved an EEW != SEW walk consistent
+end to end, so M2 is not a mechanism, it is the removal of the SEW
+assumption from the two places it survived: the sequencer's input mux and
+the LSU func's width field.
+
+### The two edits, and why they are one change
+
+**`aq_core.v` -- the seq's sew is the instruction's EEW for every memory
+form.**  `rvv_lsu_seq_sew_in` was `whole ? inst_eew : cp0_vsew`; it is now
+`rvv_mem_eew` unconditionally.  inst[13:12] is the EEW code itself because
+the legal width encodings (000/101/110/111) are injective in their low two
+bits, and a reserved width traps in decode before the LSU sees it.  The
+mux is not deleted, it is the descriptor's capture decode exactly as 2dz
+framed it: the whole forms' EVL entry stays, and what changed is that the
+sew no longer has a cp0 arm at all.
+
+**`aq_idu_id_decd.v` / `aq_rvv_lsu_func` -- the func width is the same
+EEW.**  `aq_rvv_lsu_func`'s input was vtype SEW (`x_vsew`, cp0's), so a
+`vle8.v` at e32 reached the LSU claiming element_size = 4 bytes.  It is
+now `vec_width[1:0]` -- the instruction's encoded width, same injective
+low bits.  This matters beyond cosmetics because the DC's legacy element
+tables (`aq_lsu_dc.v:2244` load re-spacing, `:2302` byte-mask expansion)
+fire exactly when element_size != sew: they implement the 0.7.1 VPU's
+SEW-slotted register layout, which this path does not implement.  With
+func width == seq sew == the instruction's EEW on every vector access,
+both tables take their default passthrough and the packed bytes flow
+untouched to the sequencer's own lane-mask merge -- the same arrangement
+the whole forms already ran green under.  The port is renamed `eew`; the
+comment that called the vtype reading "the same by definition" was wrong
+the day it was written (the decoder has always accepted EEW != SEW for the
+unit forms, tb_aq_rvv_decd.v:592-625) and is corrected.
+
+### What does not change
+
+vl, vlmax and vstart stay cp0's element counts -- VLMAX is per-vtype-SEW
+exactly as the spec writes it, and the clamp cases in the battery do not
+move.  The indexed forms' data width is EEW too (the mux is uniform), but
+their index operand is SEW-sized and the index supply itself is M3's
+contract, not this step's.  The decoder's legality is untouched: EMUL =
+LMUL x EEW/SEW was already the rule, so nothing newly traps and nothing
+newly executes at decode time -- every behavior change is downstream of a
+legal encoding that used to execute at the wrong size.
+
+### Acceptance
+
+The four rows, ON, `vtb_sw1_f5a760b0` -- each is a signature only the
+EEW-sized machine can produce, and each was first run on the pre-M2 binary
+(`vtb_sw1_28f77078`) as a negative control, where it produced the SEW-sized
+reading instead:
+
+| row | case | signature | what the pre-M2 machine said |
+| --- | ---- | --------- | ---------------------------- |
+| 1 | `eewld8`: vle8.v at e32, vl=4 | `2221 2423 1615 1817 1a19 1c1b` | 16 B read: `2625 2827 2a29 2c2b` in bytes 4..15 |
+| 2 | `eewst8`: vse8.v at e32, vl=4 | `2221 2423 aaaa aaaa aaaa aaaa` | 16 B written over the aa seed |
+| 3 | `eewld64`: vle64.v at e8, vl=4 | `2221 2423 2e2d 302f 3231 3433` | 4 B into v8 only, v9 untouched zeros |
+| 4 | `eewvst`: vle8.v at e32, vstart=1 | `2211 2423 1615 1817 1a19 1c1b` | SEW-scaled: prefill kept at 1..3, data at 4..12 |
+
+Row 1 is the M2 row's own claim read two ways: the footprint is 4 B
+(bytes 4.. keep the register's pre-fill, not the source's next bytes) and
+the elements are packed at EEW in order.  Row 3 is the crossing: EMUL =
+m1 x 64/8 = m8, so the four doublewords span v8 and v9 -- the unit-stride
+counterpart of wholee64ld, driven by the same machinery.  Row 4 is the
+alignment half of the M2 row: element i sits at memory byte base+i and RF
+byte i (EEW-scaled), vstart skips pre-start elements in both axes, and a
+mid-doubleword first beat carries lanes `00001110`.  Row 4's pin `2211`
+is the measured correct first halfword: elements 1..3 load into bytes
+1..3, only byte 0 keeps the pre-fill -- the generator comment's first
+draft expected byte 1 kept too, which misread vstart as a byte shift
+rather than an element skip; the machine was right.
+
+The batteries, `vtb_sw1_f5a760b0` against `vtb_sw1_28f77078` (pre-M2, the
+M1 final):
+
+* fpseq 43 modes: the 39 legacy modes bit-identical (sig + markers + rc),
+  the four eew rows moving exactly onto their pins above.
+* pcqdly matrix: 43/43 PASS, zero row diffs.
+* trap kinds: 12/12 bit-identical.
+* ab-18: bit-identical (label-stripped).
+* `run_unit.sh` 73 passed / 0 failed / 0 skipped, `tb_aq_rvv_lsu_func`
+  included (the port rename is behaviorally empty at EEW==SEW, which is
+  what its vectors encode).
+* `run_core_smoke.sh` rc=0 (`RVV_R2_PASS`, `RVV_R3_PASS`).
+
+OFF, `vtb_sw0_5bd35b4f` (full md5 5bd35b4fc3eec5ea805faa129e09e8b7)
+against the 2dz pin `vtb_sw0_f1f6d0eb`: fpseq 43/43 identical -- the 39
+legacy modes and the four eew rows all reading their legacy non-completer
+zeros on both binaries, unchanged -- and ab-18 identical.  The comparison
+goes straight to the pin rather than to M1's `vtb_sw0_cca2f8a6`: that
+binary was itself pin-identical on exactly these rows in 2e0, so the
+pin comparison is the stronger statement and needs no middle link.
