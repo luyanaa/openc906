@@ -984,8 +984,19 @@ wire             lsu_idu_full_lsu;                // the LSU's own answer
 // v9 kept the value it had.  A vector access must not be accepted while the
 // sequencer still owes beats, so the sequencer's busy stalls the slot the same
 // way occupancy does.
+// M4 (2e3): a vector access may not be accepted into the LSU while a
+// previous vector arithmetic write is still in flight (the scoreboard is
+// busy): rvv_lsu_seq_req is gated by rvv_vec_score_ok, so the one-cycle
+// EX1 accept strobe would be consumed with no sequencer capture and the
+// access silently dropped.  With the IDU frozen during the previous walk
+// (rvv_lsu_freeze) the old accidental overlap that hid this is gone: the
+// access arrives in EX1 with score_ok low and no walk busy to hold the
+// slot.  Hold the vector-memory slot in EX1 until the scoreboard clears;
+// scalar accesses and vector arithmetic are untouched.
 assign lsu_idu_full = lsu_idu_full_lsu
-                      | (rvv_mem_via_lsu & (rvv_lsu_seq_busy | rvv_lsu_seq_pend));
+                      | (rvv_mem_via_lsu & (rvv_lsu_seq_busy | rvv_lsu_seq_pend))
+                      | (rvv_mem_via_lsu & idu_rvv_lsu_owns_ex1
+                         && rvv_mem_inst && !rvv_vec_score_ok);
 wire             lsu_idu_global_full;             
 wire    [63 :0]  lsu_iu_ex2_data;                 
 wire             lsu_iu_ex2_data_vld;             
@@ -1041,6 +1052,9 @@ wire    [9  :0]  lsu_vlsu_dc_split_cnt;
 wire             lsu_vlsu_dc_stall;               
 wire    [4  :0]  lsu_vlsu_dest_reg;               
 wire             lsu_vlsu_expt_vld;               
+wire             lsu_fp_squash;                  
+wire    [39 :0]  lsu_vlsu_expt_tval;              
+wire    [4  :0]  lsu_vlsu_expt_vec;               
 wire    [19 :0]  lsu_vlsu_func;                   
 wire    [1  :0]  lsu_vlsu_sew;                    
 wire             lsu_vlsu_split_last;             
@@ -1185,6 +1199,7 @@ wire    [4  :0]  fp_lsu_src2_reg;
 // off-build story live at the adapter instance below).
 wire             lsu_fp_data_grant;
 wire             fp_lsu_data_vld_gated;
+wire             fp_lsu_adapter_full;
 wire             vidu_idu_fp_full;                
 wire             vidu_idu_vec_full;               
 wire             vidu_rtu_no_op;                  
@@ -1561,7 +1576,7 @@ aq_idu_top  x_aq_idu_top (
   .rvv_mem_via_lsu              (rvv_mem_via_lsu             ),
   .idu_rvv_lsu_owns_ex1         (idu_rvv_lsu_owns_ex1        ),
   .lsu_idu_full                 (lsu_idu_full                ),
-  .lsu_idu_global_full          (lsu_idu_global_full         ),
+  .lsu_idu_global_full          (lsu_idu_global_full | rvv_lsu_freeze),
   .pad_yy_icg_scan_en           (pad_yy_icg_scan_en          ),
   .rtu_idu_commit               (rtu_idu_commit              ),
   .rtu_idu_commit_for_bju       (rtu_idu_commit_for_bju      ),
@@ -2053,6 +2068,7 @@ aq_lsu_top  x_aq_lsu_top (
   .lsu_rtu_ex1_vstart_vld       (lsu_rtu_ex1_vstart_vld      ),
   .lsu_rtu_ex1_wb_dp            (lsu_rtu_ex1_wb_dp           ),
   .lsu_rtu_ex1_wb_vld           (lsu_rtu_ex1_wb_vld          ),
+  .lsu_fp_squash                (lsu_fp_squash                ),
   .lsu_rtu_ex2_data             (lsu_rtu_ex2_data            ),
   .lsu_rtu_ex2_data_vld         (lsu_rtu_ex2_data_vld        ),
   .lsu_rtu_ex2_dest_reg         (lsu_rtu_ex2_dest_reg        ),
@@ -2074,6 +2090,8 @@ aq_lsu_top  x_aq_lsu_top (
   .lsu_vlsu_dc_stall            (lsu_vlsu_dc_stall           ),
   .lsu_vlsu_dest_reg            (lsu_vlsu_dest_reg           ),
   .lsu_vlsu_expt_vld            (lsu_vlsu_expt_vld           ),
+  .lsu_vlsu_expt_tval           (lsu_vlsu_expt_tval          ),
+  .lsu_vlsu_expt_vec            (lsu_vlsu_expt_vec           ),
   .lsu_vlsu_func                (lsu_vlsu_func               ),
   .lsu_vlsu_sew                 (lsu_vlsu_sew                ),
   .lsu_vlsu_split_last          (lsu_vlsu_split_last         ),
@@ -2081,6 +2099,7 @@ aq_lsu_top  x_aq_lsu_top (
   .lsu_vlsu_st_offset           (lsu_vlsu_st_offset          ),
   .lsu_vlsu_st_sew              (lsu_vlsu_st_sew             ),
   .lsu_vlsu_st_size             (lsu_vlsu_st_size            ),
+  .vlsu_abort                   (rvv_lsu_seq_abort           ),
   .vlsu_beat_tag                (rvv_seq_beat_tag            ),
   .vlsu_stage_tag               (rvv_seq_stage_tag           ),
   .vlsu_beat_create             (rvv_seq_beat_create         ),
@@ -2333,6 +2352,8 @@ aq_cp0_top  x_aq_cp0_top (
   .rtu_cp0_vxsat_vld            (rtu_cp0_vxsat_vld           ),
   .rvv_vxsat_set                (rvv_unit_vxsat_set          ),
   .rvv_vstart_clear             (rvv_normal_complete         ),
+  .rvv_lsu_vl_we                (rvv_lsu_seq_fof_vl_we && rvv_mem_via_lsu),
+  .rvv_lsu_vl_data              (rvv_lsu_seq_fof_vl_data     ),
   .rtu_yy_xx_dbgon              (rtu_yy_xx_dbgon             ),
   .rtu_yy_xx_expt_int           (rtu_yy_xx_expt_int          ),
   .rtu_yy_xx_expt_vec           (rtu_yy_xx_expt_vec          ),
@@ -2413,7 +2434,7 @@ aq_rtu_top  x_aq_rtu_top (
   .iu_rtu_ex1_bju_wb_dp          (iu_rtu_ex1_bju_wb_dp         ),
   .iu_rtu_ex1_bju_wb_vld         (iu_rtu_ex1_bju_wb_vld        ),
   .iu_rtu_ex1_branch_inst        (iu_rtu_ex1_branch_inst       ),
-  .iu_rtu_ex1_cur_pc             (iu_rtu_ex1_cur_pc            ),
+  .iu_rtu_ex1_cur_pc             (iu_rtu_ex1_cur_pc_rtu       ),
   .iu_rtu_ex1_div_cmplt          (iu_rtu_ex1_div_cmplt         ),
   .iu_rtu_ex1_div_cmplt_dp       (iu_rtu_ex1_div_cmplt_dp      ),
   .iu_rtu_ex1_mul_cmplt          (iu_rtu_ex1_mul_cmplt         ),
@@ -2428,29 +2449,29 @@ aq_rtu_top  x_aq_rtu_top (
   .lsu_rtu_async_ld_inst         (lsu_rtu_async_ld_inst        ),
   .lsu_rtu_async_tval            (lsu_rtu_async_tval           ),
   .lsu_rtu_ex1_buffer_vld        (lsu_rtu_ex1_buffer_vld       ),
-  .lsu_rtu_ex1_cmplt             (lsu_rtu_ex1_cmplt            ),
-  .lsu_rtu_ex1_cmplt_dp          (lsu_rtu_ex1_cmplt_dp         ),
-  .lsu_rtu_ex1_cmplt_for_pcgen   (lsu_rtu_ex1_cmplt_for_pcgen  ),
+  .lsu_rtu_ex1_cmplt             (lsu_rtu_ex1_cmplt_eff       ),
+  .lsu_rtu_ex1_cmplt_dp          (lsu_rtu_ex1_cmplt_dp_eff    ),
+  .lsu_rtu_ex1_cmplt_for_pcgen   (lsu_rtu_ex1_cmplt_for_pcgen_eff),
   .lsu_rtu_ex1_data              (lsu_rtu_ex1_data             ),
   .lsu_rtu_ex1_dest_reg          (lsu_rtu_ex1_dest_reg         ),
-  .lsu_rtu_ex1_expt_tval         (lsu_rtu_ex1_expt_tval        ),
-  .lsu_rtu_ex1_expt_vec          (lsu_rtu_ex1_expt_vec         ),
-  .lsu_rtu_ex1_expt_vld          (lsu_rtu_ex1_expt_vld         ),
-  .lsu_rtu_ex1_fs_dirty          (lsu_rtu_ex1_fs_dirty         ),
-  .lsu_rtu_ex1_halt_info         (lsu_rtu_ex1_halt_info        ),
-  .lsu_rtu_ex1_inst_len          (lsu_rtu_ex1_inst_len         ),
-  .lsu_rtu_ex1_inst_split        (lsu_rtu_ex1_inst_split       ),
-  .lsu_rtu_ex1_tval2_vld         (lsu_rtu_ex1_tval2_vld        ),
-  .lsu_rtu_ex1_vs_dirty          (lsu_rtu_ex1_vs_dirty         ),
-  .lsu_rtu_ex1_vstart            (lsu_rtu_ex1_vstart           ),
-  .lsu_rtu_ex1_vstart_vld        (lsu_rtu_ex1_vstart_vld       ),
+  .lsu_rtu_ex1_expt_tval         (lsu_rtu_ex1_expt_tval_eff   ),
+  .lsu_rtu_ex1_expt_vec          (lsu_rtu_ex1_expt_vec_eff    ),
+  .lsu_rtu_ex1_expt_vld          (lsu_rtu_ex1_expt_vld_eff    ),
+  .lsu_rtu_ex1_fs_dirty          (lsu_rtu_ex1_fs_dirty_eff    ),
+  .lsu_rtu_ex1_halt_info         (lsu_rtu_ex1_halt_info_eff   ),
+  .lsu_rtu_ex1_inst_len          (lsu_rtu_ex1_inst_len_eff    ),
+  .lsu_rtu_ex1_inst_split        (lsu_rtu_ex1_inst_split_eff  ),
+  .lsu_rtu_ex1_tval2_vld         (lsu_rtu_ex1_tval2_vld_eff   ),
+  .lsu_rtu_ex1_vs_dirty          (lsu_rtu_ex1_vs_dirty_eff    ),
+  .lsu_rtu_ex1_vstart            (lsu_rtu_ex1_vstart_eff      ),
+  .lsu_rtu_ex1_vstart_vld        (lsu_rtu_ex1_vstart_vld_eff  ),
   .lsu_rtu_ex1_wb_dp             (lsu_rtu_ex1_wb_dp            ),
   .lsu_rtu_ex1_wb_vld            (lsu_rtu_ex1_wb_vld           ),
   .lsu_rtu_ex2_data              (lsu_rtu_ex2_data             ),
   .lsu_rtu_ex2_data_vld          (lsu_rtu_ex2_data_vld         ),
   .lsu_rtu_ex2_dest_reg          (lsu_rtu_ex2_dest_reg         ),
   .lsu_rtu_ex2_tval2             (lsu_rtu_ex2_tval2            ),
-  .lsu_rtu_no_op                 (lsu_rtu_no_op                ),
+  .lsu_rtu_no_op                 (lsu_rtu_no_op & !fp_ld_arb_hold_busy & !fp_ld_arb_wb_vld),
   .lsu_rtu_wb_data               (lsu_rtu_wb_data              ),
   .lsu_rtu_wb_dest_reg           (lsu_rtu_wb_dest_reg          ),
   .lsu_rtu_wb_vld                (lsu_rtu_wb_vld               ),
@@ -2628,6 +2649,31 @@ wire                 rvv_vs_idle;
 wire                 rvv_lsu_seq_done;
 wire                 rvv_lsu_seq_trap;
 wire [7:0]           rvv_lsu_seq_vl_upval;
+// M4 (2e3): the sequencer's fault packet and local walk abort.
+wire [4:0]           rvv_lsu_seq_trap_cause;
+wire [39:0]          rvv_lsu_seq_trap_tval;
+wire [39:0]          rvv_lsu_seq_pc;
+wire                 rvv_lsu_seq_abort;
+wire                 rvv_lsu_seq_fof_vl_we;
+wire [7:0]           rvv_lsu_seq_fof_vl_data;
+wire                 rvv_lsu_trap_pkt;
+wire                 rvv_lsu_freeze;
+reg                  rvv_lsu_trap_hold;
+wire [39:0]          iu_rtu_ex1_cur_pc_rtu;
+wire                 lsu_rtu_ex1_cmplt_eff;
+wire                 lsu_rtu_ex1_cmplt_dp_eff;
+wire                 lsu_rtu_ex1_cmplt_for_pcgen_eff;
+wire                 lsu_rtu_ex1_expt_vld_eff;
+wire [4:0]           lsu_rtu_ex1_expt_vec_eff;
+wire [39:0]          lsu_rtu_ex1_expt_tval_eff;
+wire [6:0]           lsu_rtu_ex1_vstart_eff;
+wire                 lsu_rtu_ex1_vstart_vld_eff;
+wire                 lsu_rtu_ex1_inst_len_eff;
+wire                 lsu_rtu_ex1_inst_split_eff;
+wire                 lsu_rtu_ex1_tval2_vld_eff;
+wire                 lsu_rtu_ex1_fs_dirty_eff;
+wire                 lsu_rtu_ex1_vs_dirty_eff;
+wire [21:0]          lsu_rtu_ex1_halt_info_eff;
 wire                 rvv_unit_trap_valid;
 wire [63:0]          rvv_unit_mcause;
 wire [63:0]          rvv_unit_mepc;
@@ -2934,6 +2980,98 @@ assign rvv_mem_v0_data = rvv_mem_via_lsu ? rvv_seq_wr_dw : rvv_memu_v0_data;
 // two complete.  Ownership for the slot is idu_rvv_lsu_owns_ex1; the sequencer's
 // own busy keeps its data source for the rest of a walk, after EX1 has moved on.
 wire rvv_owns_lsu_wdata = rvv_mem_via_lsu & (idu_rvv_lsu_owns_ex1 | rvv_lsu_seq_busy);
+
+// M4 (2e3): the sequencer's walk owns the architectural pipeline while it is
+// running.  The vector memory instruction itself still completes at its AG
+// handover (2dj/2dn) and the next instruction is already in IDU EX1 one cycle
+// later; freezing the IDU dispatch from that cycle until the walk finishes
+// (or its trap is flushed) means the walk is the only transaction in flight,
+// so a later beat's fault can retire as a precise exception for the vector
+// instruction itself.  trap_hold carries the freeze from the trap packet
+// until flush_fe clears the held EX1 instruction.
+assign rvv_lsu_freeze = rvv_mem_via_lsu && (rvv_lsu_seq_pend || rvv_lsu_seq_busy
+                         || rvv_lsu_seq_trap || rvv_lsu_trap_hold
+                         || rvv_lsu_seq_fof_vl_we);
+always @(posedge forever_cpuclk or negedge cpurst_b)
+begin
+    if (!cpurst_b)
+        rvv_lsu_trap_hold <= 1'b0;
+    else if (rvv_lsu_seq_trap)
+        rvv_lsu_trap_hold <= 1'b1;
+    else if (rtu_yy_xx_flush_fe || rtu_yy_xx_flush)
+        rvv_lsu_trap_hold <= 1'b0;
+end
+// The fault packet rides the LSU ex1 exception road: one completion pulse,
+// the latched cause/address, the captured vector instruction PC (EPC), and
+// vl_upval as the resume vstart.  The effective-bus muxes below sit in front
+// of the RTU instance only; the raw LSU outputs keep feeding the rest of the
+// core unchanged.
+// P0 FP/response safety: a scalar FP access is issued with a squash tag.
+// The window is clear in normal operation and set from the cycle a
+// trap/exception is detected until the architectural BE flush completes
+// (generic CSR/branch/mret flush FE does not open it: the correct-path
+// instruction after such a flush must execute, not be dropped; only trap
+// squashing is tagged here).  An
+// older committed access was tagged 0 at issue and still writes FPR; an
+// access accepted in the window is tagged 1 and the DC drops it without
+// LFB/STB/DA/FPR side effects.  rtu_yy_xx_flush (BE) clears the window so
+// the handler's own FP accesses run normally.  The current LSU exception
+// pulse is left out of the combinational term so a faulting unaligned
+// access still reaches the DA exception path with tag 0; the register
+// catches every instruction issued later.  Only the architectural trap
+// pulses are terms: the raw IDU/CP0 decode-exception flags are levels that
+// can stay asserted on non-trapping instructions, and the vector DA pulse
+// also fires for fault-only-first partial completion.  The trap retire and
+// the sequencer/unit trap pulses name real traps; the scalar pipeline's
+// commit-clear and the vector freeze keep younger instructions from being
+// issued before the registered window rises.
+wire lsu_fp_squash_set = rtu_yy_xx_expt_vld
+                       | rvv_unit_trap_valid
+                       | (rvv_mem_via_lsu && rvv_lsu_seq_trap);
+reg lsu_fp_squash_window;
+always @(posedge forever_cpuclk or negedge cpurst_b)
+begin
+    if (!cpurst_b)
+        lsu_fp_squash_window <= 1'b0;
+    else if (rtu_yy_xx_flush)
+        lsu_fp_squash_window <= 1'b0;
+    else if (lsu_fp_squash_set)
+        lsu_fp_squash_window <= 1'b1;
+end
+assign lsu_fp_squash = lsu_fp_squash_window
+                     | rtu_yy_xx_expt_vld
+                     | rvv_unit_trap_valid
+                     | (rvv_mem_via_lsu && rvv_lsu_seq_trap);
+
+assign rvv_lsu_trap_pkt = rvv_mem_via_lsu && rvv_lsu_seq_trap;
+assign iu_rtu_ex1_cur_pc_rtu = rvv_lsu_trap_pkt ? rvv_lsu_seq_pc : iu_rtu_ex1_cur_pc;
+assign lsu_rtu_ex1_cmplt_eff = lsu_rtu_ex1_cmplt | rvv_lsu_trap_pkt;
+assign lsu_rtu_ex1_cmplt_dp_eff = lsu_rtu_ex1_cmplt_dp | rvv_lsu_trap_pkt;
+assign lsu_rtu_ex1_cmplt_for_pcgen_eff = rvv_lsu_trap_pkt ? 1'b0
+                                                          : lsu_rtu_ex1_cmplt_for_pcgen;
+assign lsu_rtu_ex1_expt_vld_eff = rvv_lsu_trap_pkt ? 1'b1
+                                                   : lsu_rtu_ex1_expt_vld;
+assign lsu_rtu_ex1_expt_vec_eff = rvv_lsu_trap_pkt ? rvv_lsu_seq_trap_cause
+                                                   : lsu_rtu_ex1_expt_vec;
+assign lsu_rtu_ex1_expt_tval_eff = rvv_lsu_trap_pkt ? rvv_lsu_seq_trap_tval
+                                                    : lsu_rtu_ex1_expt_tval;
+assign lsu_rtu_ex1_vstart_vld_eff = rvv_lsu_trap_pkt ? 1'b1
+                                                     : lsu_rtu_ex1_vstart_vld;
+assign lsu_rtu_ex1_vstart_eff = rvv_lsu_trap_pkt ? rvv_lsu_seq_vl_upval[6:0]
+                                                 : lsu_rtu_ex1_vstart;
+assign lsu_rtu_ex1_inst_len_eff = rvv_lsu_trap_pkt ? 1'b1
+                                                   : lsu_rtu_ex1_inst_len;
+assign lsu_rtu_ex1_inst_split_eff = rvv_lsu_trap_pkt ? 1'b0
+                                                     : lsu_rtu_ex1_inst_split;
+assign lsu_rtu_ex1_tval2_vld_eff = rvv_lsu_trap_pkt ? 1'b0
+                                                    : lsu_rtu_ex1_tval2_vld;
+assign lsu_rtu_ex1_fs_dirty_eff = rvv_lsu_trap_pkt ? 1'b0
+                                                   : lsu_rtu_ex1_fs_dirty;
+assign lsu_rtu_ex1_vs_dirty_eff = rvv_lsu_trap_pkt ? 1'b0
+                                                   : lsu_rtu_ex1_vs_dirty;
+assign lsu_rtu_ex1_halt_info_eff = rvv_lsu_trap_pkt ? 22'b0
+                                                    : lsu_rtu_ex1_halt_info;
+
 assign vlsu_lsu_data_vld     = rvv_owns_lsu_wdata ? rvv_seq_st_vld   : vpu_vlsu_data_vld;
 assign vlsu_lsu_wdata        = rvv_owns_lsu_wdata ? rvv_seq_st_wdata : vpu_vlsu_wdata;
 // The vector element size the AG must lay its walk out in.  M0 (2dz): the
@@ -3032,7 +3170,8 @@ assign vpu_vidu_fp_wb_vld      = legacy_fp_wb_vld  | fp_ld_arb_wb_vld;
 assign vpu_vidu_wbt_fp_wb1_reg = fp_ld_arb_fwd_vld ? fp_ld_arb_fwd_reg  : legacy_fp_wb1_reg;
 assign vpu_vidu_wbt_fp_wb1_vld = legacy_fp_wb1_vld | fp_ld_arb_fwd_vld;
 // a held response freezes FP dispatch until it presents
-assign vpu_vidu_vex1_fp_stall  = legacy_fp_vex1_stall | fp_ld_arb_hold_busy;
+assign vpu_vidu_vex1_fp_stall  = legacy_fp_vex1_stall | fp_ld_arb_hold_busy
+                               | fp_lsu_adapter_full;
 
 //==============================================================================
 // R2b step 1 -- vector element sequencer wiring.
@@ -3138,6 +3277,13 @@ wire        rvv_mem_maskmem = rvv_lsu_ex1_vec
                               && (rvv_idu_ex1_inst[24:20] == 5'b01011)
                               && ((rvv_idu_ex1_inst[6:0] == 7'b0000111)
                                   || (rvv_idu_ex1_inst[6:0] == 7'b0100111));
+// M4 (2e3): fault-only-first unit-stride load -- mop 00 with lumop 10000 on
+// the load opcode.  It keeps the unit-stride beat walk; a fault at element
+// index > 0 reduces vl to that index and completes without a trap.
+wire        rvv_mem_fof = rvv_lsu_ex1_vec
+                          && (rvv_idu_ex1_inst[6:0] == 7'b0000111)
+                          && (rvv_mem_mop == 2'b00)
+                          && (rvv_idu_ex1_inst[24:20] == 5'b10000);
 wire [7:0]  rvv_whole_bytes = {{1'b0, rvv_mem_nf} + 4'd1, 4'b0};
 wire [7:0]  rvv_maskm_bytes = (cp0_idu_vl + 8'd7) >> 3;
 wire [7:0]  rvv_lsu_seq_vl_in     = rvv_mem_whole
@@ -3170,6 +3316,10 @@ aq_rvv_lsu_seq x_aq_rvv_lsu_seq (
     .idx_sew              (rvv_mem_eew        ),
     .idx_vs2              (rvv_idu_ex1_inst[24:20]),
     .stride               (rvv_lsu_seq_stride_in),
+    .fof                  (rvv_mem_fof        ),
+    .inst_pc              (iu_rtu_ex1_cur_pc   ),
+    .expt_cause           (lsu_vlsu_expt_vec  ),
+    .expt_tval            (lsu_vlsu_expt_tval ),
     .seq_start            (rvv_lsu_seq_start   ),
     .seq_vl               (rvv_lsu_seq_vl      ),
     .seq_vstart           (rvv_lsu_seq_vstart  ),
@@ -3210,7 +3360,13 @@ aq_rvv_lsu_seq x_aq_rvv_lsu_seq (
     .trap                 (rvv_lsu_seq_trap    ),
     .handover             (rvv_lsu_seq_handover),
     .drift                (rvv_lsu_seq_drift    ),
-    .vl_upval             (rvv_lsu_seq_vl_upval)
+    .vl_upval             (rvv_lsu_seq_vl_upval),
+    .trap_cause           (rvv_lsu_seq_trap_cause),
+    .trap_tval            (rvv_lsu_seq_trap_tval ),
+    .inst_pc_out          (rvv_lsu_seq_pc      ),
+    .seq_abort            (rvv_lsu_seq_abort   ),
+    .fof_vl_we            (rvv_lsu_seq_fof_vl_we),
+    .fof_vl_data          (rvv_lsu_seq_fof_vl_data)
 );
 
 
@@ -3247,14 +3403,18 @@ aq_fp_lsu_adapter x_aq_fp_lsu_adapter (
     .forever_cpuclk         (forever_cpuclk        ),
     .cpurst_b               (cpurst_b              ),
     .flush                  (rtu_yy_xx_flush       ),
-    .vidu_fp_st_operand_vld (vidu_fp_st_operand_vld),
+    // P0: the adapter serves the shared-LSU scalar FP store path only; the
+    // OFF build's legacy VLSU delivers its own operand, so the FIFO must not
+    // capture (and fill to full) there.
+    .vidu_fp_st_operand_vld (vidu_fp_st_operand_vld & rvv_mem_via_lsu),
     .vidu_fp_st_operand_data(vidu_fp_st_operand_data),
     .vidu_fp_st_operand_reg (vidu_fp_st_operand_reg ),
     .vidu_fp_st_operand_rdy (vidu_fp_st_operand_rdy ),
     .fp_lsu_data_vld        (fp_lsu_data_vld       ),
     .fp_lsu_wdata           (fp_lsu_wdata          ),
     .fp_lsu_src2_reg        (fp_lsu_src2_reg       ),
-    .fp_lsu_data_grant      (lsu_fp_data_grant     )
+    .fp_lsu_data_grant      (lsu_fp_data_grant     ),
+    .fp_lsu_full            (fp_lsu_adapter_full   )
 );
 
 
@@ -3265,10 +3425,16 @@ aq_rvv_vpu_rtu_bridge x_aq_rvv_vpu_rtu_bridge (
     // counter (dr_2).  The native (switch-OFF) mem path keeps its completion.
     .inst_done            (rvv_unit_inst_done
                            || (rvv_mem_via_lsu ? 1'b0 : rvv_mem_done)),
-    .trap_valid           (rvv_unit_trap_valid || rvv_mem_trap),
-    .trap_cause           (rvv_mem_trap ? 4'd2 : rvv_unit_mcause[3:0]),
-    .trap_tval            (rvv_mem_trap ? {32'b0, rvv_idu_ex1_inst} :
-                                            rvv_unit_mtval),
+    // M4 (2e3): rvv_mem_trap is the dead 0.7.1 memory unit's illegal-instruction
+    // trap; under the shared LSU the vector access is issued there and its
+    // faults ride the LSU ex1 exception road (rvv_lsu_trap_pkt), so the bridge
+    // takes only the arithmetic engine's trap on the ON build.
+    .trap_valid           (rvv_unit_trap_valid ||
+                           (rvv_mem_via_lsu ? 1'b0 : rvv_mem_trap)),
+    .trap_cause           ((rvv_mem_trap && !rvv_mem_via_lsu) ? 4'd2
+                                                               : rvv_unit_mcause[3:0]),
+    .trap_tval            ((rvv_mem_trap && !rvv_mem_via_lsu)
+                           ? {32'b0, rvv_idu_ex1_inst} : rvv_unit_mtval),
     .busy                 (rvv_unit_busy || rvv_mem_busy),
     .vec_dirty            (rvv_unit_inst_done || rvv_mem_done),
     .fp_dirty             (1'b0                ),

@@ -52,6 +52,8 @@ aq_rvv_csr dut (
   .vset_avl         (vset_avl),
   .vset_vtype       (vset_vtype),
   .csr_vstart_we    (csr_vstart_we),
+  .csr_vl_we        (1'b0),
+  .csr_vl_data      (8'b0),
   .csr_vxrm_we      (csr_vxrm_we),
   .csr_vxsat_we     (csr_vxsat_we),
   .csr_vcsr_we      (csr_vcsr_we),

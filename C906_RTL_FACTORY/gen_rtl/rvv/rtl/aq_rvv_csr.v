@@ -76,6 +76,8 @@ module aq_rvv_csr(
   vset_avl,
   vset_vtype,
   csr_vstart_we,
+  csr_vl_we,
+  csr_vl_data,
   csr_vxrm_we,
   csr_vxsat_we,
   csr_vxsat_set,
@@ -110,6 +112,8 @@ input   [4 :0]  vset_uimm;
 input   [63:0]  vset_avl;
 input   [63:0]  vset_vtype;
 input           csr_vstart_we;
+input           csr_vl_we;
+input   [7 :0]  csr_vl_data;
 input           csr_vxrm_we;
 input           csr_vxsat_we;
 input           csr_vxsat_set;   // hardware sticky set (saturation)
@@ -154,6 +158,8 @@ wire    [4 :0]  vset_uimm;
 wire    [63:0]  vset_avl;
 wire    [63:0]  vset_vtype;
 wire            csr_vstart_we;
+wire            csr_vl_we;
+wire    [7 :0]  csr_vl_data;
 wire            csr_vxrm_we;
 wire            csr_vxsat_we;
 wire            csr_vcsr_we;
@@ -269,6 +275,11 @@ begin
   else begin
     if (csr_vstart_we)
       vstart_vstart[6:0] <= csr_wdata[6:0];
+    // M4 (2e3): fault-only-first partial completion reduces the architectural
+    // vl to the faulting element index.  The IDU is frozen for the walk, so
+    // this never races a vset_vld (which keeps its outer priority above).
+    if (csr_vl_we)
+      vl_vl[7:0] <= csr_vl_data[7:0];
     if (csr_vxrm_we)
       vxrm_vxrm[1:0]     <= csr_wdata[1:0];
     if (csr_vxsat_we)

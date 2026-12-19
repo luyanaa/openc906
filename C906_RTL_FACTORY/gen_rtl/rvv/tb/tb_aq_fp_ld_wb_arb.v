@@ -14,10 +14,11 @@
 //                 queues, hold_busy rises the cycle after the capture
 //                 (it is combinational on the count), and the head
 //                 presents on the first idle cycle, in arrival order;
-//   fill/drain    the four-slot arithmetic up to the depth, including
+//   fill/drain    the FIFO arithmetic up to the depth (16), including
 //                 the enqueue that shares a cycle with the head's
-//                 dequeue at a full skid (the accept arm that keeps
-//                 the fifth response from tripping the $fatal);
+//                 dequeue at a full skid;
+//   deep-stress   eleven and twelve held responses (the structural
+//                 ceiling is eleven; depth 16 keeps overflow unreachable);
 //   back-to-back  two responses on consecutive idle cycles both pass
 //                 through (a pass never enqueues, so the skid stays
 //                 empty at the unblocked rate).
@@ -41,6 +42,9 @@ wire [4:0] wb_reg;
 wire hold_busy;
 
 integer errors, checks, cycles;
+integer i;
+reg [63:0] t_data;
+reg [4:0]  t_reg;
 
 aq_fp_ld_wb_arb dut(
     .forever_cpuclk(clk), .cpurst_b(rst_b),
@@ -160,6 +164,21 @@ initial begin
   cyc(0, 64'b0, 5'b0, 0, 1, 64'hcccc_0000_0000_6666, 5'd14, 1);
   cyc(0, 64'b0, 5'b0, 0, 1, 64'hdddd_0000_0000_7777, 5'd15, 1);
   cyc(0, 64'b0, 5'b0, 0, 1, 64'heeee_0000_0000_8888, 5'd16, 1);
+  cyc(0, 64'b0, 5'b0, 0, 0, 64'b0, 5'b0, 0);
+
+  // ---- deep stress: the structural ceiling is eleven held responses
+  //      (two create-window, eight LFB, one DC); twelve queued responses
+  //      must fit and drain in order without tripping the overflow net
+  for (i = 0; i < 12; i = i + 1) begin
+    t_data = 64'hd000_0000_0000_0000 + i;
+    t_reg  = i[4:0] + 5'd3;
+    cyc(1, t_data, t_reg, 1, 0, 64'b0, 5'b0, (i == 0) ? 1'b0 : 1'b1);
+  end
+  for (i = 0; i < 12; i = i + 1) begin
+    t_data = 64'hd000_0000_0000_0000 + i;
+    t_reg  = i[4:0] + 5'd3;
+    cyc(0, 64'b0, 5'b0, 0, 1, t_data, t_reg, 1);
+  end
   cyc(0, 64'b0, 5'b0, 0, 0, 64'b0, 5'b0, 0);
 
   // ---- back-to-back pass-throughs: a pass never enqueues, so the

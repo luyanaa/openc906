@@ -97,60 +97,49 @@ module aq_fp_ld_wb_arb(
     output            hold_busy
 );
 
-// One slot is {the FPR index, the 64 bits}.  q0 is the head; fills
-// land at the tail, the head shifts out when it presents.
-reg [68:0] q0;
-reg [68:0] q1;
-reg [68:0] q2;
-reg [68:0] q3;
-reg [2:0]  cnt;
+// P0: depth 16 circular FIFO.  The structural ceiling of held FLD responses
+// is eleven in flight (two in the create window, eight LFB entries, one DC
+// stage); sixteen slots put the skid overflow out of reach of the hardware
+// rather than relying on a simulation-only $fatal.  The tripwire stays as a
+// loud safety net below.
+localparam DEPTH = 16;
+reg [68:0] mem [0:DEPTH-1];
+reg [3:0]  rd_ptr;
+reg [3:0]  wr_ptr;
+reg [4:0]  cnt;
 
 reg        wb_vld_r;
 reg [63:0] wb_data_r;
 reg [4:0]  wb_reg_r;
 
-// Present when the legacy side is idle: the head when one is held,
-// the pulse itself when the skid is empty (the legacy 0-cycle
-// latency).  Both terms need ~vpu_fwd_vld, so nothing presents
-// under contention and the exclusivity holds by construction.
-wire       head_present = (cnt != 3'd0) & ~vpu_fwd_vld;
-wire       pass         = resp_vld & ~vpu_fwd_vld & (cnt == 3'd0);
-// A pulse that does not pass through queues behind the skid, in
-// order: no reordering across the head, same-register or not.
+// Present when the legacy side is idle: the head when one is held, the
+// pulse itself when the skid is empty (the legacy 0-cycle latency).
+wire       head_present = (cnt != 5'd0) & ~vpu_fwd_vld;
+wire       pass         = resp_vld & ~vpu_fwd_vld & (cnt == 5'd0);
+// A pulse that does not pass through queues, in arrival order.
 wire       enq          = resp_vld & ~pass;
 wire       deq          = head_present;
-wire       accept       = enq & (deq | cnt != 3'd4);
-wire [2:0] wr_idx       = cnt - {2'b0, deq};
+wire       accept       = enq & (deq | (cnt != 5'd16));
+wire [4:0] wr_idx       = cnt; // display/assert only
 wire [68:0] wr_val      = {resp_reg, resp_data};
 
 always @(posedge forever_cpuclk or negedge cpurst_b) begin
     if (!cpurst_b) begin
-        q0        <= 69'b0;
-        q1        <= 69'b0;
-        q2        <= 69'b0;
-        q3        <= 69'b0;
-        cnt       <= 3'd0;
+        rd_ptr    <= 4'd0;
+        wr_ptr    <= 4'd0;
+        cnt       <= 5'd0;
         wb_vld_r  <= 1'b0;
         wb_data_r <= 64'b0;
         wb_reg_r  <= 5'b0;
     end
     else begin
-        if (deq) begin
-            q0 <= q1;
-            q1 <= q2;
-            q2 <= q3;
-        end
+        if (deq)
+            rd_ptr <= rd_ptr + 4'd1;
         if (accept) begin
-            case (wr_idx)
-                3'd0: q0 <= wr_val;
-                3'd1: q1 <= wr_val;
-                3'd2: q2 <= wr_val;
-                default: q3 <= wr_val;
-            endcase
+            mem[wr_ptr] <= wr_val;
+            wr_ptr <= wr_ptr + 4'd1;
         end
-        cnt <= cnt + {2'b0, accept} - {2'b0, deq};
-        // the registered half of the presentation: whatever fwd
-        // presented this cycle, one cycle later
+        cnt <= cnt + {4'b0, accept} - {4'b0, deq};
         wb_vld_r  <= fwd_vld;
         wb_data_r <= fwd_data;
         wb_reg_r  <= fwd_reg;
@@ -158,27 +147,22 @@ always @(posedge forever_cpuclk or negedge cpurst_b) begin
 end
 
 assign fwd_vld    = pass | head_present;
-assign fwd_data   = (cnt != 3'd0) ? q0[63:0]  : resp_data;
-assign fwd_reg    = (cnt != 3'd0) ? q0[68:64] : resp_reg;
+assign fwd_data   = (cnt != 5'd0) ? mem[rd_ptr][63:0]  : resp_data;
+assign fwd_reg    = (cnt != 5'd0) ? mem[rd_ptr][68:64] : resp_reg;
 assign wb_vld     = wb_vld_r;
 assign wb_data    = wb_data_r;
 assign wb_reg     = wb_reg_r;
-assign hold_busy  = (cnt != 3'd0);
+assign hold_busy  = (cnt != 5'd0);
 
-// The tripwire: a fifth concurrent held response.  Not exercised by
-// the unit bench on purpose -- it fires, the sim dies, and the run
-// fails; it is the safety net, not a tested behaviour.
+// The tripwire: a seventeenth concurrent held response.  The depth is above
+// the eleven-response structural ceiling; this fires only on a protocol breach.
 always @(posedge forever_cpuclk) begin
-    if (enq & ~deq & (cnt == 3'd4)) begin
-        $fatal(1, "aq_fp_ld_wb_arb: skid overflow, five concurrent held FLD responses");
+    if (enq & ~deq & (cnt == 5'd16)) begin
+        $fatal(1, "aq_fp_ld_wb_arb: skid overflow, seventeen concurrent held FLD responses");
     end
 end
 
 // The second tripwire: the exclusivity the aq_core.v merge relies on.
-// fwd_vld is built from ~vpu_fwd_vld terms only, so this cannot fire as
-// written; it is here so a future edit that breaks the construction dies
-// loudly instead of double-driving the merged forward -- the same
-// assert-the-exclusion remedy aq_rvv_vpu_rtu_arb took.
 always @(posedge forever_cpuclk) begin
     if (fwd_vld && vpu_fwd_vld) begin
         $fatal(1, "aq_fp_ld_wb_arb: presented into the VPU's own forward");

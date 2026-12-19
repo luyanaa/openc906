@@ -1662,7 +1662,7 @@ Mainline M (memory/system), the review's ordering:
 | M1 | whole-register full semantics: the EEW!=SEW trap and the vstart zero dissolve; the 2dy six rows green -- **done 2e0: both deletions in, plus the entry-sew capture (aq_lsu_ag.v), the level-start re-fire guard (aq_rvv_lsu_seq.v), the LFB beat-tag identity (aq_lsu_lfb_entry.v/aq_lsu_dc.v), and the dp-capture-window phantom gate (ag_dc_inst_vld_dp); rows 5/6 green, all batteries bit-identical (r2b_beat_delivery.md 2e0)** |
 | M2 | mixed-EEW unit-stride + alignment (`vle8.v` at e32 reads 4 B, not 16) -- **done 2e1: the seq's sew and the LSU func width are both the instruction's EEW (aq_core.v rvv_lsu_seq_sew_in, aq_idu_id_decd.v/aq_rvv_lsu_func eew port), so element_size == sew on every vector access and the 0.7.1 re-spacing tables pass packed bytes untouched; vl/vstart stay cp0's element counts; the four rows pin it (eewld8/eewst8/eewld64/eewvst), the 39 legacy modes and every other battery bit-identical (r2b_beat_delivery.md 2e1)** |
 | M3 | mask / strided / index: independent EVL, the index-supply contract -- **done 2e2: the shared per-element walk (aq_rvv_lsu_seq/vsplit/AG elem_mode, one slot per beat, mask bits from v0, stride from x[rs2] via the scalar src1 read, index from vs2 at its own EEW while data stays SEW/LMUL), vlm/vsm as byte walks at ceil(vl/8), and the LFB/beat-tag identity fixes (monotonic 0..254 beat tags, tag-matched delivery capture, no create after stage_mine, non-vector stage tag 0xff, create pulse respects vlsu_vs_stall); sixteen rows green, every battery bit-identical (r2b_beat_delivery.md 2e2)** |
-| M4 | precise exception / restart: the seq's `trap`/`vl_upval` into the architectural path, vstart on fault, FOF's vl update, the RTU bridge off `rvv_mem_trap` |
+| M4 | precise exception / restart: the seq's `trap`/`vl_upval` into the architectural path, vstart on fault, FOF's vl update, the RTU bridge off `rvv_mem_trap` -- **done 2e3: the IDU freeze while the walk owns the pipeline, the sequencer trap/vl_upval packet on the LSU ex1 exception road (effective mux at the RTU port only), vstart via the existing `retire_vstart_updt`, fault-only-first vl update through the CP0 vl port, `seq_abort` releasing AG/vsplit/rw, the DA expt pulse + DCS fast-path + phantom-expt gate, the bridge off `rvv_mem_trap` under the switch, and the `lsu_idu_full` scoreboard gate (the R3 drop); eight rows pinned and pre-M4 negative-controlled (r2b_beat_delivery.md 2e3)** |
 | M5 | segment / FOF -- F7's decode trap was development protection, not ISA closure |
 | M6 | Linux vector context save/restore |
 
@@ -1673,11 +1673,16 @@ math engine hold their own instruction PC/length/epoch and
 completion/exception valids -- the 2dn/2do PC fix is a fixed-pipeline repair,
 not an interface, and no more global-PC-counter compensation.
 
-Priorities: **P0** whole-register EEW/vstart (M0/M1), LSU precise exception
-(M4 -- the seq outputs exist but dangle, `aq_core.v:3139`), FP FIFO/response
-safety (the adapter's silent full-drop, `aq_fp_lsu_adapter.v:94-101`; the
-arbiter's sim-only overflow check; the missing flush/epoch -- the FP store
-page fault and flush-during-`FLD` residuals stand); **P1** the memory and
+Priorities: **P0** whole-register EEW/vstart (M0/M1 -- **done 2dz/2e0**),
+LSU precise exception (M4 -- **done 2e3**: the seq trap/vl_upval/trap packet
+into the architectural path, vstart/FOF vl, the abort and DA pulse paths),
+FP FIFO/response safety (**done 2e3**: the adapter's full flag into the VIDU
+stall with its tripwire, the arbiter's depth-16 circular FIFO over the
+eleven-response ceiling, and the squash-tag window dropping only younger
+trapped FP accesses while older committed responses land -- the FP store
+page fault and flush-during-`FLD` residuals are closed and pinned by
+`mk_fpseq.py`'s fpstfault/fpfsdfull/fpldflush/fpldtrap/fpsquash rows);
+**P1** the memory and
 arithmetic descriptors, the mixed-EEW gearbox, the raw product kernel, the
 full-core PPA baseline; **P2** scalar FP arithmetic cut-over, RVV FP / Zfh;
 **P3** the RF/BPU/cache/pipeline generators; **P4** the P extension and RVA22

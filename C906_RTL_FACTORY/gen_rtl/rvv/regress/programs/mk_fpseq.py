@@ -83,6 +83,13 @@ address, mask bits from v0, stride from x[rs2] or offsets from vs2):
   idxvst   vluxei8.v at vstart=1: prestart element kept, index[1..3] load words 2,1,3
   idxld64  vluxei64.v at SEW=e32: index EMUL m2 spans v10/v11, gathers the same words as idxld8
 
+The M4/P0 family (Step 2e3): eight vector precise-exception/restart rows
+(faultldfirst, faultstr, faultstrst, faultmask, faultidx, faultrestart, fofld,
+foffirst -- the last four fault-only-first: partial completion reduces vl and
+does not trap, a first-element fault traps) and five scalar FP response-safety
+rows (fpstfault, fpfsdfull, fpldflush, fpldtrap, fpsquash).  The details and
+the trap-handler convention are in the block comment above M4_MODES.
+
 The mix family (Step 2dh) puts a scalar FP access between vector accesses:
 
   mixv       vle8 -> vse8, then an integer load of the store's target
@@ -1807,6 +1814,374 @@ def str64x():
     emit(jal(x0, 0))
     return p
 
+# ============================================================================
+# M4 (2e3): precise exception / restart / FOF, and P0 FP response safety rows.
+#
+# The M4 family ports the directed probes to the committed generator:
+#   faultldfirst  vector load, first element denied -> cause 5, mtval 0x8000,
+#                 vstart 0; handler records and skips the instruction
+#   faultstr      strided load stride 0x400 reaches denied 0x8000 at element 3
+#   faultstrst    strided store stride 0x400 reaches denied 0x8000 at element 3
+#   faultmask     masked unit-stride load, active elements 0..2 across 0x7ff8;
+#                 element 2 at 0x8000 faults, vstart 2
+#   faultidx      indexed load: indices [0,4,8,4] from 0x7ff8; element 2
+#                 at 0x8000 faults, vstart 2
+#   faultrestart  strided load stride 1, element 1 at 0x7401 misaligned
+#                 (cause 4, mtval 0x7401, vstart 1); handler fixes base to
+#                 0x7403 and mrets to the same PC; restart resumes at element 1
+#                 (0x7404), vstart clears, both words are loaded
+#   fofld         fault-only-first load from 0x7ff8: elements 0,1 load,
+#                 element 2 faults -> vl becomes 2, no trap, vstart 0
+#   foffirst      fault-only-first load from denied 0x8000: element 0 faults,
+#                 trap cause 5 mtval 0x8000 vstart 0
+#
+# The P0 family:
+#   fpstfault     scalar FSD to denied 0x8000 traps cause 7 mtval 0x8000;
+#                 handler skips it and the following legal FSD executes/verifies
+#   fpfsdfull     eight back-to-back FSDs, every word checked; the adapter's
+#                 four slots fill and the full backpressure holds dispatch
+#   fpldflush     scalar FLD then CSR write (CSR-write flush) then dependent
+#                 FSD: the older committed FLD response still lands in FPR
+#   fpldtrap      older scalar FLD then ECALL trap, response pending during
+#                 FLUSH_WAIT: the FLD result still lands in FPR
+#   fpsquash      older FLD, then a page-faulting FSD, then a younger FLD;
+#                 handler skips both (mepc+8): older FLD lands, younger
+#                 squashed FLD must not overwrite its marker
+#
+# Trap-window convention: the handler records the trap fields into the
+# signature and the body writes a completion marker to 0x2000 (the low byte
+# printed by R2B dst 2000 is 0xc0; the handler's cause byte is 0x07 in the
+# squash row).  The runner compares the R2B sig and dst lines together.
+# ============================================================================
+
+VSTART = 0x008
+VLADDR = 0xc20
+PMPCFG0, PMPADDR0 = 0x3a0, 0x3b0
+
+
+def _m4_pmp_deny(p, addr):
+    li(p, t0, ((addr >> 12) & 0xfffff) << 10)
+    p.append(csrw(PMPADDR0, t0))
+    li(p, t0, 0x98)                  # L=1, NAPOT, no RWX
+    p.append(csrw(PMPCFG0, t0))
+
+
+def _m4_preamble(p, deny=True):
+    emit = p.append
+    li(p, t0, 0x6200)                # FS=3, VS=Initial
+    emit(csrw(MSTATUS, t0))
+    emit(addi(t0, x0, 16))
+    emit(vsetvli(x0, t0, vt(0, 0)))
+    li(p, a2, 0x3000)
+    li(p, a0, 0x7400)                # allowed page
+    li(p, a1, 0x8000)                # denied page
+    mtvec_slot = len(p)
+    p.extend([0, 0, 0])
+    if deny:
+        _m4_pmp_deny(p, 0x8000)
+    return emit, mtvec_slot
+
+
+def _m4_seed(p, addr_reg, base_idx=0):
+    for i, w in enumerate([0x11111111, 0x22222222, 0x33333333,
+                           0x44444444, 0x55555555, 0x66666666,
+                           0x77777777, 0x88888888]):
+        li(p, t0, w)
+        p.append(sw(t0, addr_reg, 4 * (base_idx + i)))
+
+
+def _m4_marker(p, addr_word=0x2010):
+    li(p, a5, addr_word)
+    li(p, t0, 0x7ac0)
+    p.append(sw(t0, a5, 0))
+
+
+def _m4_handler(p, mtvec_slot, skip=4):
+    emit = p.append
+    handler = len(p)
+    emit(csrr(t0, MCAUSE)); emit(sw(t0, a2, 0))
+    emit(csrr(t0, MEPC));   emit(sw(t0, a2, 4))
+    emit(csrr(t0, MTVAL));  emit(sw(t0, a2, 8))
+    emit(csrr(t0, VSTART)); emit(sw(t0, a2, 12))
+    emit(csrr(t0, MEPC));   emit(addi(t0, t0, skip)); emit(csrw(MEPC, t0))
+    emit(MRET); emit(jal(x0, 0))
+    p[mtvec_slot]     = lui(t3, 0)
+    p[mtvec_slot + 1] = addi(t3, x0, handler * 4)
+    p[mtvec_slot + 2] = csrw(MTVEC, t3)
+
+
+def vle32ff(vd, rs1, vm=1):
+    return (vm << 25) | (0x10 << 20) | (rs1 << 15) | (6 << 12) | (vd << 7) | 0x07
+
+
+def m4_probe(mode):
+    p = []
+    emit, mtvec_slot = _m4_preamble(p)
+    _m4_seed(p, a0)
+    emit(addi(t0, x0, 4))
+    emit(vsetvli(x0, t0, vt(2, 0)))   # e32, m1, vl=4
+    if mode == "faultldfirst":
+        emit(vle32_m(8, a1, vm=1))
+    elif mode == "faultstr":
+        li(p, t1, 0x400)
+        emit(vlse32(8, a0, t1))
+    elif mode == "faultstrst":
+        li(p, t1, 0x400)
+        emit(vsse32(8, a0, t1))
+    elif mode == "faultmask":
+        li(p, a3, 0x7ff8)
+        li(p, a4, 0x7440)
+        li(p, t0, 0x11111111); emit(sw(t0, a3, 0))
+        li(p, t0, 0x22222222); emit(sw(t0, a3, 4))
+        li(p, t0, 0x00000007); emit(sw(t0, a4, 0))  # bits 0,1,2
+        emit(addi(t0, x0, 16)); emit(vsetvli(x0, t0, vt(0, 0)))
+        emit(vle8_m(0, a4, vm=1))
+        emit(addi(t0, x0, 4)); emit(vsetvli(x0, t0, vt(2, 0)))
+        emit(vle32_m(8, a3, vm=0))
+    elif mode == "faultidx":
+        li(p, a3, 0x7ff8)
+        li(p, a4, 0x7440)
+        li(p, t0, 0x11111111); emit(sw(t0, a3, 0))
+        li(p, t0, 0x22222222); emit(sw(t0, a3, 4))
+        li(p, t0, 0x04080400); emit(sw(t0, a4, 0))  # bytes 00 04 08 04
+        emit(addi(t0, x0, 16)); emit(vsetvli(x0, t0, vt(0, 0)))
+        emit(vle8(10, a4))
+        emit(addi(t0, x0, 4)); emit(vsetvli(x0, t0, vt(2, 0)))
+        emit(vluxei8(8, a3, 10))
+    elif mode == "foffirst":
+        li(p, a3, 0x8000)
+        emit(vle32ff(8, a3))
+    else:
+        raise SystemExit("bad m4_probe mode %s" % mode)
+    _m4_marker(p, 0x2010)
+    emit(jal(x0, 0))
+    _m4_handler(p, mtvec_slot, skip=4)
+    return p
+
+
+def faultrestart():
+    p = []
+    emit, mtvec_slot = _m4_preamble(p)
+    li(p, a3, 0x7440)
+    li(p, a4, 0x7420)
+    li(p, t0, 0x12345678); emit(sw(t0, a0, 0))
+    li(p, t0, 0x9abcdef0); emit(sw(t0, a0, 4))
+    li(p, t1, 1)                      # stride = 1
+    emit(addi(t0, x0, 2))
+    emit(vsetvli(x0, t0, vt(2, 0)))   # e32, vl=2
+    emit(FENCE_IORW)
+    emit(vlse32(8, a0, t1))           # element 1 at 0x7401 misaligned
+    emit(FENCE_IORW)
+    emit(vse32_m(8, a3, vm=1))        # after restart: stores elements 0,1
+    emit(FENCE_IORW)
+    emit(lw(t0, a3, 0)); emit(sw(t0, a2, 0))    # loaded word 0
+    emit(lw(t0, a3, 4)); emit(sw(t0, a2, 4))    # loaded word 1
+    emit(csrr(t0, VSTART)); emit(sw(t0, a2, 8)) # vstart cleared
+    li(p, t0, 0x7ac0); emit(sw(t0, a2, 12))
+    emit(jal(x0, 0))
+    handler = len(p)
+    # Record trap summary low bytes into dst 2010 line: cause, mtval,
+    # vstart, handler marker.  Fix the base register and mret to the same PC.
+    li(p, a4, 0x2010)
+    emit(csrr(t0, MCAUSE)); emit(sw(t0, a4, 0))
+    emit(csrr(t0, MTVAL));  emit(sw(t0, a4, 4))
+    emit(csrr(t0, VSTART)); emit(sw(t0, a4, 8))
+    li(p, t0, 0x7ac0); emit(sw(t0, a4, 12))
+    li(p, t0, 0x7403); emit(addi(a0, t0, 0))
+    emit(MRET)
+    emit(jal(x0, 0))
+    p[mtvec_slot]     = lui(t3, 0)
+    p[mtvec_slot + 1] = addi(t3, x0, handler * 4)
+    p[mtvec_slot + 2] = csrw(MTVEC, t3)
+    return p
+
+
+def fofld():
+    p = []
+    emit, mtvec_slot = _m4_preamble(p)
+    li(p, a3, 0x7ff8)
+    li(p, a5, 0x7440)
+    li(p, t0, 0x11111111); emit(sw(t0, a3, 0))
+    li(p, t0, 0x22222222); emit(sw(t0, a3, 4))
+    emit(addi(t0, x0, 4))
+    emit(vsetvli(x0, t0, vt(2, 0)))   # e32, m1, vl=4
+    emit(FENCE_IORW)
+    emit(vle32ff(8, a3))              # partial: elements 0,1; vl -> 2
+    emit(FENCE_IORW)
+    emit(csrr(t0, VLADDR)); emit(sw(t0, a2, 0))
+    emit(csrr(t0, VSTART)); emit(sw(t0, a2, 4))
+    emit(vse32_m(8, a5, vm=1))        # store the two loaded elements
+    emit(FENCE_IORW)
+    emit(lw(t0, a5, 0)); emit(sw(t0, a2, 8))
+    emit(lw(t0, a5, 4)); emit(sw(t0, a2, 12))
+    _m4_marker(p, 0x2010)
+    emit(jal(x0, 0))
+    _m4_handler(p, mtvec_slot, skip=4)
+    return p
+
+
+def fpstfault():
+    p = []
+    emit, mtvec_slot = _m4_preamble(p)
+    li(p, t0, 0x12345678); emit(sw(t0, a0, 0))
+    li(p, t0, 0x9abcdef0); emit(sw(t0, a0, 4))
+    li(p, t0, 0x11223344); emit(fmv_d_x(2, t0))
+    li(p, t0, 0x55667788); emit(fmv_d_x(1, t0))
+    emit(FENCE_IORW)
+    emit(fsd(2, a1, 0))              # denied 0x8000 -> cause 7, mtval 0x8000
+    emit(fsd(1, a0, 0))              # after handler skip: legal store
+    emit(FENCE_IORW)
+    emit(addi(a5, x0, 0))
+    emit(lw(t0, a0, 0)); li(p, t1, 0x55667788); emit(xor_(t0, t0, t1)); emit(or_(a5, a5, t0))
+    emit(lw(t0, a0, 4)); emit(or_(a5, a5, t0))
+    emit(sw(a5, a2, 12))             # sig 0x300C = mismatch (expect 0)
+    _m4_marker(p, 0x2010)
+    emit(jal(x0, 0))
+    handler = len(p)
+    emit(csrr(t0, MCAUSE)); emit(sw(t0, a2, 0))
+    emit(csrr(t0, MTVAL));  emit(sw(t0, a2, 4))
+    emit(csrr(t0, VSTART)); emit(sw(t0, a2, 8))
+    emit(csrr(t0, MEPC));   emit(addi(t0, t0, 4)); emit(csrw(MEPC, t0))
+    emit(MRET); emit(jal(x0, 0))
+    p[mtvec_slot]     = lui(t3, 0)
+    p[mtvec_slot + 1] = addi(t3, x0, handler * 4)
+    p[mtvec_slot + 2] = csrw(MTVEC, t3)
+    return p
+
+
+def p0_fpfsdfull():
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200); emit(csrw(MSTATUS, t0))
+    emit(addi(t0, x0, 16)); emit(vsetvli(x0, t0, vt(0, 0)))
+    li(p, a0, 0x7440)
+    li(p, a2, 0x3000)
+    emit(addi(a1, x0, 0))
+    consts = [0x10101010 + 0x10 * i for i in range(8)]
+    for i, c in enumerate(consts):
+        li(p, t1, c)
+        emit(fmv_d_x(3 + i, t1))
+    for i in range(8):
+        emit(fsd(3 + i, a0, 8 * i))
+    emit(FENCE_IORW)
+    for i, c in enumerate(consts):
+        emit(lw(t3, a0, 8 * i))
+        li(p, t1, c)
+        emit(xor_(t3, t3, t1))
+        emit(or_(a1, a1, t3))
+        emit(lw(t3, a0, 8 * i + 4))
+        emit(or_(a1, a1, t3))
+    emit(lw(t3, a0, 0)); emit(sw(t3, a2, 0))
+    emit(lw(t3, a0, 4)); emit(sw(t3, a2, 4))
+    emit(sw(a1, a2, 8))
+    li(p, t3, 16); emit(sw(t3, a2, 12))
+    emit(jal(x0, 0))
+    return p
+
+
+def fpldflush():
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200); emit(csrw(MSTATUS, t0))
+    emit(addi(t0, x0, 16)); emit(vsetvli(x0, t0, vt(0, 0)))
+    li(p, a0, 0x7400)
+    li(p, a3, 0x7440)
+    li(p, a2, 0x3000)
+    li(p, t0, 0x12345678); emit(sw(t0, a0, 0))
+    li(p, t0, 0x9abcdef0); emit(sw(t0, a0, 4))
+    li(p, t0, 0x55667788); emit(fmv_d_x(1, t0))  # marker
+    emit(addi(t1, x0, 0))
+    emit(FENCE_IORW)
+    emit(fld(1, a0, 0))              # older FLD, response in flight
+    emit(csrw(MEPC, t1))             # CSR write -> flush FE/BE
+    emit(FENCE_IORW)
+    emit(fsd(1, a3, 0))
+    emit(FENCE_IORW)
+    emit(addi(a5, x0, 0))
+    emit(lw(t0, a3, 0)); emit(sw(t0, a2, 0))
+    li(p, t1, 0x12345678); emit(xor_(t0, t0, t1)); emit(or_(a5, a5, t0))
+    emit(lw(t0, a3, 4)); emit(sw(t0, a2, 4))
+    li(p, t1, 0x9abcdef0); emit(xor_(t0, t0, t1)); emit(or_(a5, a5, t0))
+    emit(sw(a5, a2, 8))
+    li(p, t0, 0x7ac0); emit(sw(t0, a2, 12))
+    emit(jal(x0, 0))
+    return p
+
+
+def fpldtrap():
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200); emit(csrw(MSTATUS, t0))
+    emit(addi(t0, x0, 16)); emit(vsetvli(x0, t0, vt(0, 0)))
+    li(p, a0, 0x7400)
+    li(p, a3, 0x7440)
+    li(p, a2, 0x3000)
+    li(p, t0, 0x12345678); emit(sw(t0, a0, 0))
+    li(p, t0, 0x9abcdef0); emit(sw(t0, a0, 4))
+    li(p, t0, 0x55667788); emit(fmv_d_x(1, t0))
+    mtvec_slot = len(p); p.extend([0, 0, 0])
+    emit(FENCE_IORW)
+    emit(fld(1, a0, 0))              # older FLD
+    emit(ECALL)                      # trap while response pending
+    emit(FENCE_IORW)
+    emit(fsd(1, a3, 0))
+    emit(FENCE_IORW)
+    emit(addi(a5, x0, 0))
+    emit(lw(t0, a3, 0)); emit(sw(t0, a2, 0))
+    li(p, t1, 0x12345678); emit(xor_(t0, t0, t1)); emit(or_(a5, a5, t0))
+    emit(lw(t0, a3, 4)); emit(sw(t0, a2, 4))
+    li(p, t1, 0x9abcdef0); emit(xor_(t0, t0, t1)); emit(or_(a5, a5, t0))
+    emit(sw(a5, a2, 8))
+    li(p, t0, 0x7ac0); emit(sw(t0, a2, 12))
+    emit(jal(x0, 0))
+    handler = len(p)
+    li(p, a4, 0x2010)
+    emit(csrr(t0, MCAUSE)); emit(sw(t0, a4, 0))
+    emit(csrr(t0, MEPC)); emit(addi(t0, t0, 4)); emit(csrw(MEPC, t0))
+    emit(MRET); emit(jal(x0, 0))
+    p[mtvec_slot]     = lui(t3, 0)
+    p[mtvec_slot + 1] = addi(t3, x0, handler * 4)
+    p[mtvec_slot + 2] = csrw(MTVEC, t3)
+    return p
+
+
+def fpsquash():
+    p = []
+    emit, mtvec_slot = _m4_preamble(p)
+    li(p, a3, 0x7440)
+    li(p, a4, 0x7420)
+    li(p, t0, 0x12345678); emit(sw(t0, a0, 0))
+    li(p, t0, 0x9abcdef0); emit(sw(t0, a0, 4))
+    li(p, t0, 0x11112222); emit(fmv_d_x(2, t0))  # f2 marker
+    li(p, t0, 0x33334444); emit(fmv_d_x(3, t0))  # f3 marker
+    li(p, t0, 0x55556666); emit(fmv_d_x(4, t0))  # failing store data
+    emit(FENCE_IORW)
+    emit(fld(2, a0, 0))              # older committed FLD -> f2
+    emit(fsd(4, a1, 0))              # faulting FSD -> cause 7
+    emit(fld(3, a0, 0))              # younger squashed FLD -> must drop
+    emit(FENCE_IORW)
+    emit(fsd(2, a3, 0)); emit(fsd(3, a3, 8))
+    emit(FENCE_IORW)
+    emit(lw(t0, a3, 0)); emit(sw(t0, a2, 0))
+    emit(lw(t0, a3, 8)); emit(sw(t0, a2, 4))
+    emit(lw(t0, a0, 0)); emit(sw(t0, a2, 8))
+    li(p, t0, 0x7ac0); emit(sw(t0, a2, 12))
+    emit(jal(x0, 0))
+    handler = len(p)
+    # cause low bytes in dst 2000 (0x07), skip faulting FSD + younger FLD
+    li(p, a4, 0x2000)
+    emit(csrr(t0, MCAUSE)); emit(sw(t0, a4, 0))
+    emit(csrr(t0, MEPC)); emit(addi(t0, t0, 8)); emit(csrw(MEPC, t0))
+    emit(MRET); emit(jal(x0, 0))
+    p[mtvec_slot]     = lui(t3, 0)
+    p[mtvec_slot + 1] = addi(t3, x0, handler * 4)
+    p[mtvec_slot + 2] = csrw(MTVEC, t3)
+    return p
+
+
+M4_MODES = ("faultldfirst", "faultstr", "faultstrst", "faultmask",
+            "faultidx", "faultrestart", "fofld", "foffirst")
+P0_MODES = ("fpstfault", "fpfsdfull", "fpldflush", "fpldtrap", "fpsquash")
 
 FP_MODES = ("flwfsw", "fmvdx", "fadd", "f0case", "twowrites", "fmadd", "fmadd2", "fsw32")
 TRAP_MODES = ("fstap", "fsonly", "trapok", "rmbad", "fsoffint", "zerobad",
@@ -1886,6 +2261,23 @@ elif mode == "str64x":
     words = str64x()
 elif mode == "idxld64":
     words = idxld64()
+elif mode in M4_MODES or mode in ("foffirst",):
+    if mode == "faultrestart":
+        words = faultrestart()
+    elif mode == "fofld":
+        words = fofld()
+    else:
+        words = m4_probe(mode)
+elif mode == "fpstfault":
+    words = fpstfault()
+elif mode == "fpfsdfull":
+    words = p0_fpfsdfull()
+elif mode == "fpldflush":
+    words = fpldflush()
+elif mode == "fpldtrap":
+    words = fpldtrap()
+elif mode == "fpsquash":
+    words = fpsquash()
 else:
     raise SystemExit("unknown mode %s" % mode)
 out = sys.argv[1]

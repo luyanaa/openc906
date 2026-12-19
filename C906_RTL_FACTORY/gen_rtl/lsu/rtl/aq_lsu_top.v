@@ -173,6 +173,7 @@ module aq_lsu_top(
   lsu_rtu_ex1_vstart_vld,
   lsu_rtu_ex1_wb_dp,
   lsu_rtu_ex1_wb_vld,
+  lsu_fp_squash,
   lsu_rtu_ex2_data,
   lsu_rtu_ex2_data_vld,
   lsu_rtu_ex2_dest_reg,
@@ -194,6 +195,8 @@ module aq_lsu_top(
   lsu_vlsu_dc_stall,
   lsu_vlsu_dest_reg,
   lsu_vlsu_expt_vld,
+  lsu_vlsu_expt_tval,
+  lsu_vlsu_expt_vec,
   lsu_vlsu_func,
   lsu_vlsu_sew,
   lsu_vlsu_split_last,
@@ -245,6 +248,7 @@ module aq_lsu_top(
   vlsu_lsu_wdata,
   vlsu_beat_req,
   vlsu_beat_store,
+  vlsu_abort,
   vlsu_vl,
   vlsu_vs_ack,
   vlsu_vs_start,
@@ -353,6 +357,7 @@ input   [63 :0]  vlsu_elem_offset;
 input   [63 :0]  vlsu_lsu_wdata;              
 input            vlsu_beat_req;               
 input            vlsu_beat_store;             
+input            vlsu_abort;                   
 input   [7  :0]  vlsu_vl;                     
 input            vlsu_vs_ack;                 
 input            vlsu_vs_start;               
@@ -455,6 +460,7 @@ output  [6  :0]  lsu_rtu_ex1_vstart;
 output           lsu_rtu_ex1_vstart_vld;      
 output           lsu_rtu_ex1_wb_dp;           
 output           lsu_rtu_ex1_wb_vld;          
+input            lsu_fp_squash;                 
 output  [63 :0]  lsu_rtu_ex2_data;            
 output           lsu_rtu_ex2_data_vld;        
 output  [5  :0]  lsu_rtu_ex2_dest_reg;        
@@ -476,6 +482,8 @@ output  [9  :0]  lsu_vlsu_dc_split_cnt;
 output           lsu_vlsu_dc_stall;           
 output  [4  :0]  lsu_vlsu_dest_reg;           
 output           lsu_vlsu_expt_vld;           
+output  [39 :0]  lsu_vlsu_expt_tval;          
+output  [4  :0]  lsu_vlsu_expt_vec;           
 output  [19 :0]  lsu_vlsu_func;               
 output  [1  :0]  lsu_vlsu_sew;                
 output           lsu_vlsu_split_last;         
@@ -511,6 +519,9 @@ wire             ag_dc_ca;
 wire    [3  :0]  ag_dc_data_shift;            
 wire    [5  :0]  ag_dc_dest_reg;              
 wire             ag_dc_expt_vld;              
+wire             ag_dc_fp_squashed;             
+wire    [39 :0]  ag_dc_expt_tval;             
+wire    [4  :0]  ag_dc_expt_vec;              
 wire    [19 :0]  ag_dc_func;                  
 wire    [4  :0]  ag_dc_hint_size;             
 wire    [15 :0]  ag_dc_inst_pc;               
@@ -978,6 +989,7 @@ wire    [6  :0]  lsu_rtu_ex1_vstart;
 wire             lsu_rtu_ex1_vstart_vld;      
 wire             lsu_rtu_ex1_wb_dp;           
 wire             lsu_rtu_ex1_wb_vld;          
+wire             lsu_fp_squash;                 
 wire    [63 :0]  lsu_rtu_ex2_data;            
 wire             lsu_rtu_ex2_data_vld;        
 wire    [5  :0]  lsu_rtu_ex2_dest_reg;        
@@ -999,6 +1011,8 @@ wire    [9  :0]  lsu_vlsu_dc_split_cnt;
 wire             lsu_vlsu_dc_stall;           
 wire    [4  :0]  lsu_vlsu_dest_reg;           
 wire             lsu_vlsu_expt_vld;           
+wire    [39 :0]  lsu_vlsu_expt_tval;          
+wire    [4  :0]  lsu_vlsu_expt_vec;           
 wire    [19 :0]  lsu_vlsu_func;               
 wire    [1  :0]  lsu_vlsu_sew;                
 wire             lsu_vlsu_split_last;         
@@ -1161,6 +1175,7 @@ wire    [63 :0]  vlsu_elem_offset;
 wire    [63 :0]  vlsu_lsu_wdata;              
 wire             vlsu_beat_req;               
 wire             vlsu_beat_store;             
+wire             vlsu_abort;                   
 wire    [7  :0]  vlsu_vl;                     
 wire             vlsu_vs_ack;                 
 wire             vlsu_vs_start;               
@@ -1189,6 +1204,9 @@ aq_lsu_ag  x_aq_lsu_ag (
   .ag_dc_data_shift            (ag_dc_data_shift           ),
   .ag_dc_dest_reg              (ag_dc_dest_reg             ),
   .ag_dc_expt_vld              (ag_dc_expt_vld             ),
+  .ag_dc_expt_tval             (ag_dc_expt_tval            ),
+  .ag_dc_expt_vec              (ag_dc_expt_vec             ),
+  .ag_dc_fp_squashed           (ag_dc_fp_squashed          ),
   .ag_dc_func                  (ag_dc_func                 ),
   .ag_dc_hint_size             (ag_dc_hint_size            ),
   .ag_dc_inst_pc               (ag_dc_inst_pc              ),
@@ -1275,6 +1293,8 @@ aq_lsu_ag  x_aq_lsu_ag (
   .vlsu_beat_req               (vlsu_beat_req              ),
   .vlsu_owns_ex1               (vlsu_owns_ex1              ),
   .vlsu_beat_store             (vlsu_beat_store            ),
+  .vlsu_abort                  (vlsu_abort                 ),
+  .lsu_fp_squash               (lsu_fp_squash              ),
   .vlsu_vl                     (vlsu_vl                    ),
   .vlsu_vs_ack                 (vlsu_vs_ack                ),
   .vlsu_vs_start               (vlsu_vs_start              ),
@@ -1334,6 +1354,9 @@ aq_lsu_dc  x_aq_lsu_dc (
   .ag_dc_data_shift            (ag_dc_data_shift           ),
   .ag_dc_dest_reg              (ag_dc_dest_reg             ),
   .ag_dc_expt_vld              (ag_dc_expt_vld             ),
+  .ag_dc_expt_tval             (ag_dc_expt_tval            ),
+  .ag_dc_expt_vec              (ag_dc_expt_vec             ),
+  .ag_dc_fp_squashed           (ag_dc_fp_squashed          ),
   .ag_dc_func                  (ag_dc_func                 ),
   .ag_dc_hint_size             (ag_dc_hint_size            ),
   .ag_dc_inst_pc               (ag_dc_inst_pc              ),
@@ -1574,6 +1597,8 @@ aq_lsu_dc  x_aq_lsu_dc (
   .lsu_vlsu_dc_stall           (lsu_vlsu_dc_stall          ),
   .lsu_vlsu_dest_reg           (lsu_vlsu_dest_reg          ),
   .lsu_vlsu_expt_vld           (lsu_vlsu_expt_vld          ),
+  .lsu_vlsu_expt_tval          (lsu_vlsu_expt_tval         ),
+  .lsu_vlsu_expt_vec           (lsu_vlsu_expt_vec          ),
   .lsu_vlsu_func               (lsu_vlsu_func              ),
   .lsu_vlsu_sew                (lsu_vlsu_sew               ),
   .lsu_vlsu_split_last         (lsu_vlsu_split_last        ),

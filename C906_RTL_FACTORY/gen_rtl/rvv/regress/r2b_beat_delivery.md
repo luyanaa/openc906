@@ -6646,3 +6646,214 @@ and segments (M5), misaligned bases (the seq header's known limit; the
 alignment rows here are element-in-beat alignment at EEW and vstart), and
 the D-cache enable question (the duplicate-LFB identity is now held by
 tags even with the cache disabled; enabling it is the PPA/boot item).
+
+## 2e3. M4: precise exception / restart, FOF partial completion, and P0 FP FIFO/response safety
+
+The M-plan's fourth row and the two remaining P0 items land together: the
+vector fault packet is also what opens the scalar FP squash window, so both
+halves share the trap/flush timing.  M4 turns the sequencer's dangling
+`trap`/`vl_upval` pair into an architectural precise exception: the walk
+freezes dispatch, the faulting instruction retires with the seq's cause,
+faulting address, captured instruction PC and resume element, and no younger
+instruction can enter EX1 behind it.  P0 closes the three structural holes
+found by the FP audit: the adapter's silent full-drop, the writeback
+arbiter's sim-only overflow check, and the missing squash/epoch for scalar
+FP accesses around traps and flushes.
+
+### M4: the walk owns the pipeline; the fault rides the LSU ex1 road
+
+`rvv_lsu_freeze` (aq_core.v) is `rvv_mem_via_lsu && (seq_pend ||
+seq_busy || seq_trap || trap_hold || fof_vl_we)` and is ORed into
+`lsu_idu_global_full`.  An access still completes at its AG handover (the
+2dj/2dn tenant), and the next instruction reaches IDU EX1 one cycle later;
+the freeze holds that instruction in EX1 from the accept until the walk
+finishes, its FOF vl update lands, or its trap is flushed.  `trap_hold`
+holds the freeze from the registered `rvv_lsu_seq_trap` through the
+architectural flush (`rtu_yy_xx_flush_fe || rtu_yy_xx_flush` releases it)
+so the fault packet can retire before any handler fetch.  The IDU full
+gate also keeps a vector memory instruction in EX1 while the scoreboard
+is busy (see the R3 fix below).
+
+The accepted access's instruction PC is the IDU EX1 PC at the accept
+strobe; the sequencer captures it into `pend_pc` and then into `pc_r`
+(exported as `inst_pc_out`).  On the fault edge the sequencer latches the
+DA packet's cause/address (`expt_cause`/`expt_tval` = the LSU's
+`lsu_vlsu_expt_vec`/`lsu_vlsu_expt_tval`, carried from the AG through the DC
+and DA stages) into `trap_cause`/`trap_tval`; `vl_upval` is the faulting
+element index and becomes the resume vstart.  The core presents the whole
+packet through effective muxes in front of the RTU instance only
+(`rvv_lsu_trap_pkt = rvv_mem_via_lsu && rvv_lsu_seq_trap`):
+`iu_rtu_ex1_cur_pc_rtu` picks `rvv_lsu_seq_pc`; `lsu_rtu_ex1_cmplt`/`_dp`
+are forced for the packet while `lsu_rtu_ex1_cmplt_for_pcgen` is forced 0
+(the walk already folded the PC); `expt_vld` is forced 1 with the packet's
+cause/tval; `vstart_vld` is forced 1 with `vl_upval[6:0]` and the existing
+`retire_vstart_updt` writeback stores it into the vstart CSR; inst_len=1,
+inst_split=0, tval2_vld=0, fs/vs_dirty=0, halt_info=0.  The raw LSU outputs
+keep feeding the rest of the core unchanged.
+
+Fault-only-first is a unit-stride load form (`rvv_mem_fof` = vector load
+opcode, mop 00, lumop 10000).  The sequencer's fault handling now consumes
+the fault itself: it clears the beat identity (`beat_ok_r`, `data_seen`,
+`beat_created`, `st_accepted_r`) and advances the monotonic beat tag, drops
+`busy` and returns to IDLE; when `fof_r && ele != 0` it instead pulses
+`done`, writes the reduced `vl = ele` through the new CP0 vl write port
+(`rvv_lsu_vl_we/data` gated by `rvv_mem_via_lsu`, through
+`aq_rvv_cp0_vset_exec` into `aq_rvv_csr`'s new `csr_vl_we/data`, with the
+outer vset priority keeping its own write first), and does not trap.  A
+first-element fault (`ele == 0`) still traps with the captured cause/address
+and `vstart = 0`.  `seq_abort = lsu_expt_vld && state != S_IDLE` is
+combinational in the fault cycle and releases every walk resource without
+waiting for the architectural flush: the RF rw engine flushes, the AG
+clears its request buffer / duplicate valids / expt_ff / vec_last_acked /
+vec_rb / vec_acc_vld, and the splitter flushes.
+
+Four shared-path fixes came out of bringing the directed probes up:
+
+1. The DA exception is now a pulse, not the held `da_expt_vld`.  Vector
+   stores have no DA `inst_vld` writeback, so a faulting vector store left
+   `lsu_vlsu_expt_vld` high forever and poisoned the next access; a
+   registered `da_expt_pulse` (cleared by `rtu_yy_xx_async_flush`) makes
+   `lsu_vlsu_expt_vld = da_expt_pulse & da_expt_vld`.  In the DC, a vector
+   beat that arrives with an exception (or is a vector nop) owns no cache/
+   LFB/STB transaction and `dc_next_state` returns straight to IDLE from
+   DCS; without that a faulting vector store cycled DCS<->REPLY forever.
+   `lfb_dc_vls` is also excluded from `dc_async_vld`; the LFB vector fault
+   reaches the DA packet instead (`lfb_data_sel` picks cause 5/7 and the LFB
+   mtval).
+2. `ag_pipe_expt_vld` is gated by `(!ag_pipe_vls || vlsu_beat_req)`: between
+   beats the request buffer keeps presenting the instruction's base (offset
+   0) to the AG, so an unaligned restart base would raise a phantom
+   exception, latch `ag_req_buffer_expt_ff` and nop every later beat.
+3. The R3 drop: `lsu_idu_full` could accept a vector load into EX1 while a
+   vector arithmetic write was still in the scoreboard; `rvv_lsu_seq_req`
+   is gated by `rvv_vec_score_ok`, so the one-cycle accept strobe was
+   consumed with no sequencer capture and the access was silently dropped.
+   With the IDU frozen during the previous walk the old accidental overlap
+   that hid this is gone.  `lsu_idu_full` now holds the slot while
+   `rvv_mem_via_lsu && idu_rvv_lsu_owns_ex1 && rvv_mem_inst &&
+   !rvv_vec_score_ok`.
+4. The VPU-RTU bridge takes only the arithmetic engine's trap under ON:
+   `rvv_mem_trap` is the dead 0.7.1 memory unit's illegal-instruction trap,
+   so `trap_valid` includes it only when `!rvv_mem_via_lsu` (same for its
+   cause/tval selection).  The ON memory faults ride the LSU ex1 road.
+
+### P0: adapter full backpressure, depth-16 arbitration, and the squash tag
+
+The scalar FP store operand adapter (`aq_fp_lsu_adapter.v`) exports the
+`full` flag as a new output, wired in `aq_core.v` into
+`vpu_vidu_vex1_fp_stall` alongside the legacy stall and the hold-busy stall.
+A fifth store cannot dispatch while four operands wait; a fill arriving in
+the full cycle the DC consumes the head is the one legal simultaneous case,
+and a `fill & full & ~consume` tripwire stays as a loud safety net.  The
+fill input is gated by `rvv_mem_via_lsu`: the OFF build's legacy VLSU
+delivers its own operand and never drains the shared adapter, so un-gated
+fills filled the queue and the new full stall hung the fifth legacy FSD
+(measured as the OFF `ldpress` move) -- gating restores OFF bit-identity
+and folds away under ON.
+
+The FLD writeback arbiter (`aq_fp_ld_wb_arb.v`) replaces its four-slot
+shift queue with a depth-16 circular FIFO (`mem[rd_ptr/wr_ptr]`, 5-bit
+count).  The structural ceiling of held FLD responses is eleven (two in the
+create window, eight LFB entries, one DC stage); the seventeenth enqueue
+keeps the `$fatal` tripwire, now unreachable in the integrated hardware
+rather than a simulation-only guard on the fifth.  The presentation timing
+is unchanged: a pass-through on an empty skid under an idle legacy forward,
+the head one cycle later, the registered `wb_vld_r` half still never
+flushed (a held response is a committed load's data and must land in the
+FPR whatever flushed behind it).
+
+The squash-tag window replaces a full epoch: `lsu_fp_squash_set` is
+`rtu_yy_xx_expt_vld | rvv_unit_trap_valid | (rvv_mem_via_lsu &&
+rvv_lsu_seq_trap)`, a registered `lsu_fp_squash_window` is set from that
+cycle and cleared only by the architectural BE flush `rtu_yy_xx_flush`, and
+`lsu_fp_squash = window | set`.  Two choices are load-bearing and were
+falsified during bring-up: the generic flush-FE term is not in the window
+(a CSR/branch/mret flush FE does not squash the correct-path instruction
+after it -- including it broke the post-CSR FLD in `csr_fld`), and the raw
+vector DA pulse is not either (fault-only-first partial completion pulses
+it without trapping); only the architectural trap pulses are terms, while
+the commit-clear and M4's freeze keep younger instructions from issuing
+before the registered window rises.  The current LSU exception pulse is
+deliberately absent so a faulting unaligned access still reaches the DA
+exception path with tag 0; the register catches later instructions.
+
+The AG latches `ag_req_buffer_squashed` at request-buffer create and
+exports `ag_dc_fp_squashed` (live window when the buffer is invalid); the
+DC latches `dc_squashed` from the AG/PTW stage.  `dc_squash_now =
+dc_squashed & dc_fls & ~dc_vls` is a scalar-FP-only drop: the DC takes the
+squashed store/load straight back to IDLE with every side effect gated off
+(`fp_create_wdata_en`, `vlsu_create_wdata_en`, LFB create/gates, STB
+req/clr, cache/prefetch/DCA/AMR, DA data vld, pfb/amr/fld_req, etc.), so a
+younger trapped FP access creates no LFB/STB and writes no FPR.  Older
+committed (tag 0) accesses finish normally.  The RTU's `lsu_rtu_no_op` is
+also qualified by `!fp_ld_arb_hold_busy & !fp_ld_arb_wb_vld` so FLUSH_WAIT
+waits for a held committed FLD response to present and land in the FPR
+before the handler starts.
+
+### The thirteen new rows
+
+Every M4 row is a new `mk_fpseq.py` mode; the battery runner compares the
+R2B sig line and the 2000/2010 dst lines together.  The pre-M4 reading is
+`vtb_sw1_c4a9e32a` (the 2e2 binary) as the negative control; `all zero`
+means no completion signature and no dst marker.
+
+| row | case | pin: sig 3000 / dst 2000 / dst 2010 | pre-M4 |
+| --- | --- | --- | --- |
+| faultldfirst | vector load element 0 denied (0x8000) | `0005 0000 00b8 0000 8000 0000 0000 0000` / `00 00 00 00` / `c0 00 00 00` | all zero |
+| faultstr | strided load stride 0x400, element 3 at 0x8000 | `0005 0000 00c0 0000 8000 0000 0003 0000` / `00 00 00 00` / `c0 00 00 00` | all zero |
+| faultstrst | strided store stride 0x400, element 3 at 0x8000 | `0007 0000 00c0 0000 8000 0000 0003 0000` / `00 00 00 00` / `c0 00 00 00` | all zero |
+| faultmask | masked load active 0..2 across 0x7ff8; element 2 faults, vstart 2 | `0005 0000 0100 0000 8000 0000 0002 0000` / `00 00 00 00` / `c0 00 00 00` | all zero |
+| faultidx | indexed load indices [0,4,8,4]; element 2 at 0x8000, vstart 2 | `0005 0000 0100 0000 8000 0000 0002 0000` / `00 00 00 00` / `c0 00 00 00` | all zero |
+| faultrestart | strided load stride 1 faults misaligned at 0x7401 (cause 4, vstart 1); handler fixes base to 0x7403 and mrets to the same PC; element 1 resumes, both words load | `5678 1234 def0 9abc 0000 0000 7ac0 0000` / `00 00 00 00` / `04 01 01 c0` | all zero |
+| fofld | FOF load from 0x7ff8: two elements load, the third faults silently, vl becomes 2, vstart 0 | `0002 0000 0000 0000 1111 1111 2222 2222` / `00 00 00 00` / `c0 00 00 00` | all zero |
+| foffirst | FOF load from denied 0x8000: element 0 faults, trap cause 5, mtval 0x8000, vstart 0 | `0005 0000 00c0 0000 8000 0000 0000 0000` / `00 00 00 00` / `c0 00 00 00` | all zero |
+| fpstfault | scalar FSD to denied 0x8000 traps cause 7; handler skips it and the following legal FSD stores/verifies | `0007 0000 8000 0000 0000 0000 0000 0000` / `00 00 00 00` / `c0 00 00 00` | same pin |
+| fpfsdfull | eight back-to-back FSDs, every word verified; adapter fills/backpressures | `1010 1010 0000 0000 0000 0000 0010 0000` / `00 00 00 00` / `00 00 00 00` | same pin |
+| fpldflush | FLD then CSR write flush then dependent FSD: the older committed FLD response still lands in FPR | `5678 1234 def0 9abc 0000 0000 7ac0 0000` / `00 00 00 00` / `00 00 00 00` | same pin |
+| fpldtrap | FLD then ECALL: response pending in FLUSH_WAIT still lands in FPR, cause 11 recorded | `5678 1234 def0 9abc 0000 0000 7ac0 0000` / `00 00 00 00` / `0b 00 00 00` | same pin |
+| fpsquash | older FLD, faulting FSD, younger FLD: handler skips both FP instructions (mepc+8); older FLD lands, the younger squashed FLD does not overwrite its marker | `5678 1234 4444 3333 5678 1234 7ac0 0000` / `07 00 00 00` / `00 00 00 00` | same pin |
+
+The five P0 rows already pass on the pre-M4 binary: those shapes were
+handled correctly by the legacy path, and the P0 work closes the structural
+hazards (a fifth operand arriving at a full adapter, a >4-held burst in the
+arbiter, a younger FP access issued after a trap) that the directed rows
+probe through construction and the new unit benches, not through an old
+wrong signature.
+
+### Batteries
+
+ON `vtb_sw1_af54e2d6` (full md5 af54e2d6e70e6d484d071cab879e96ff), against
+the 2e2 pin `vtb_sw1_c4a9e32a` (full md5
+c4a9e32a1d0c685a88ec8d4f60d1f27c):
+
+* fpseq 72 modes: the 39 legacy modes bit-identical on sig, markers, dst and
+  rc; the 4 M2 eew, 16 M3 and 13 M4/P0 rows all exactly on their pins
+  (33 PIN-OK, 0 failures).
+* pcqdly matrix: 43/43 PASS, zero row diffs.
+* trap kinds: 12/12 bit-identical.
+* ab-18: bit-identical (label-stripped).
+* `run_unit.sh`: 74 passed / 0 failed / 0 skipped (the new
+  `tb_aq_fp_lsu_adapter.v` plus the depth-16 deep-stress update to
+  `tb_aq_fp_ld_wb_arb.v`; the port-grown benches tied off the new vl/fault
+  ports).
+* `run_core_smoke.sh` rc=0 (`RVV_R2_PASS`, `RVV_R3_PASS`).
+
+Direct probe forms (the generators that directed the design before they
+were folded into `mk_fpseq.py`: genprobe2's seven modes, genre restart,
+genfof fof_ok/fof_first, the six CSR/FLD interleavings, the seven FLD/FSD
+interleavings, the five branch/FLD modes and fp_split's unaligned split
+store) all read the same pins or the legacy readings on this build; the six
+CSR/FLD interleavings are bit-identical to their pre-2e3 records after the
+window-term correction.
+
+OFF `vtb_sw0_2ebb9f5a` (full md5 2ebb9f5a69c60f61221292a00946d465) against
+the 2e2 pin `vtb_sw0_97d15828` (full md5
+97d15828d11c2926fc1f903f768038bb): fpseq 59/59 identical (legacy + eew + M3
+rows all read their non-completer signatures on both) and ab-18 identical.
+The first OFF build (`31ef5318`) caught the un-gated adapter full stall as
+an `ldpress` move; gating the fill by `rvv_mem_via_lsu` restored the OFF
+gate and leaves the ON build byte-identical at `af54e2d6`.
+
+Not in this step: M5 (segment forms / the remaining FOF shapes still behind
+F7's decode trap), M6 (Linux vector context), the P1+ mainlines, and the
+D-cache enable question.

@@ -35,6 +35,9 @@ module aq_lsu_ag(
   ag_dc_data_shift,
   ag_dc_dest_reg,
   ag_dc_expt_vld,
+  ag_dc_expt_tval,
+  ag_dc_expt_vec,
+  ag_dc_fp_squashed,
   ag_dc_func,
   ag_dc_hint_size,
   ag_dc_inst_pc,
@@ -119,6 +122,8 @@ module aq_lsu_ag(
   vlsu_beat_req,
   vlsu_owns_ex1,
   vlsu_beat_store,
+  vlsu_abort,
+  lsu_fp_squash,
   vlsu_vl,
   vlsu_vs_ack,
   vlsu_vs_stall,
@@ -227,6 +232,12 @@ input           vlsu_beat_req;
 // conditioned on the switch, so "RVV memory off" did not protect the float path.
 input           vlsu_owns_ex1;                 
 input           vlsu_beat_store;               
+// M4 (2e3): the sequencer hit an exception and leaves the walk; clear the
+// vector request entry / splitter without waiting for the architectural flush.
+input           vlsu_abort;                   
+// P0: flush/trap squash window: a scalar FP access accepted while the
+// pipeline is being flushed is tagged and dropped at the DC without side effects.
+input           lsu_fp_squash;
 input   [7 :0]  vlsu_vl;                       
 input           vlsu_vs_ack;                   
 input           vlsu_vs_stall;                 
@@ -262,6 +273,9 @@ output          ag_dc_ca;
 output  [3 :0]  ag_dc_data_shift;              
 output  [5 :0]  ag_dc_dest_reg;                
 output          ag_dc_expt_vld;                
+output  [39:0]  ag_dc_expt_tval;               
+output  [4 :0]  ag_dc_expt_vec;
+output          ag_dc_fp_squashed;                
 output  [19:0]  ag_dc_func;                    
 output  [4 :0]  ag_dc_hint_size;               
 output  [15:0]  ag_dc_inst_pc;                 
@@ -370,7 +384,8 @@ reg     [63:0]  ag_req_buffer_src2_data_ori;
 reg             ag_req_buffer_src2_depd;       
 reg     [5 :0]  ag_req_buffer_src2_reg;        
 reg     [39:0]  ag_req_buffer_tval2;           
-reg             ag_req_buffer_vld;             
+reg             ag_req_buffer_vld;
+reg             ag_req_buffer_squashed;             
 reg             ag_req_buffer_vld_rep1;        
 reg             ag_req_buffer_vld_rep2;        
 reg     [3 :0]  hint_addr_low;                 
@@ -403,6 +418,9 @@ wire            ag_dc_ca;
 wire    [3 :0]  ag_dc_data_shift;              
 wire    [5 :0]  ag_dc_dest_reg;                
 wire            ag_dc_expt_vld;                
+wire    [39:0]  ag_dc_expt_tval;               
+wire    [4 :0]  ag_dc_expt_vec;
+wire             ag_dc_fp_squashed;                
 wire    [19:0]  ag_dc_func;                    
 wire    [4 :0]  ag_dc_hint_size;               
 wire    [15:0]  ag_dc_inst_pc;                 
@@ -601,6 +619,8 @@ wire            vlsu_elem_mode;
 wire    [63:0]  vlsu_elem_offset;
 wire            vlsu_beat_req;                 
 wire            vlsu_beat_store;               
+wire            vlsu_abort;                    
+wire             lsu_fp_squash;
 wire    [7 :0]  vlsu_vl;                       
 wire            vlsu_vs_ack;                   
 wire            vlsu_vs_stall;                 
@@ -926,7 +946,7 @@ always@(posedge ag_pipe_clk or negedge cpurst_b)
 begin
   if (!cpurst_b)
     vec_last_acked <= 1'b0;
-  else if (ag_req_buffer_pop_vld || vlsu_vs_start)
+  else if (ag_req_buffer_pop_vld || vlsu_vs_start || vlsu_abort)
     vec_last_acked <= 1'b0;
   else if (vlsu_vs_ack && vsplit_last)
     vec_last_acked <= 1'b1;
@@ -958,11 +978,19 @@ assign ag_req_buffer_pop_vld = ag_req_buffer_vld
 // does not have vec_acc_vld set, so it keeps the old condition unchanged.
 
 //for expt flush,should mask cmplt until flush
+always@(posedge ag_pipe_clk)
+begin
+  if (ag_req_buffer_create_vld || ag_req_buffer_create_dp || ag_warm_up)
+    ag_req_buffer_squashed <= lsu_fp_squash;
+end
+assign ag_dc_fp_squashed = ag_req_buffer_vld ? ag_req_buffer_squashed
+                                            : lsu_fp_squash;
+
 always@(posedge ag_pipe_clk or negedge cpurst_b)
 begin
   if (!cpurst_b)
     ag_req_buffer_expt_ff <= 1'b0;
-  else if (rtu_yy_xx_flush) 
+  else if (rtu_yy_xx_flush || vlsu_abort) 
     ag_req_buffer_expt_ff <= 1'b0;
   else if (ag_pipe_cmplt_req && ag_pipe_expt_vld) 
     ag_req_buffer_expt_ff <= 1'b1;
@@ -972,7 +1000,7 @@ always@(posedge ag_pipe_clk or negedge cpurst_b)
 begin
   if (!cpurst_b)
     ag_req_buffer_vld <= 1'b0;
-  else if (rtu_yy_xx_flush) 
+  else if (rtu_yy_xx_flush || vlsu_abort) 
     ag_req_buffer_vld <= 1'b0;
   else if (ag_req_buffer_create_vld) 
     ag_req_buffer_vld <= 1'b1;
@@ -984,7 +1012,7 @@ always@(posedge ag_pipe_clk or negedge cpurst_b)
 begin
   if (!cpurst_b)
     ag_req_buffer_vld_rep1 <= 1'b0;
-  else if (rtu_yy_xx_flush) 
+  else if (rtu_yy_xx_flush || vlsu_abort) 
     ag_req_buffer_vld_rep1 <= 1'b0;
   else if (ag_req_buffer_create_vld) 
     ag_req_buffer_vld_rep1 <= 1'b1;
@@ -996,7 +1024,7 @@ always@(posedge ag_pipe_clk or negedge cpurst_b)
 begin
   if (!cpurst_b)
     ag_req_buffer_vld_rep2 <= 1'b0;
-  else if (rtu_yy_xx_flush) 
+  else if (rtu_yy_xx_flush || vlsu_abort) 
     ag_req_buffer_vld_rep2 <= 1'b0;
   else if (ag_req_buffer_create_vld) 
     ag_req_buffer_vld_rep2 <= 1'b1;
@@ -1590,9 +1618,17 @@ assign ag_pipe_fof_not_first = ag_pipe_inst_fof
                                && !ag_pipe_dt_cancel
                                && !first_element_active; 
 
+// M4 (2e3): a vector beat may only raise the exception while the sequencer
+// is actually asking for that beat.  Between beats the request buffer stays
+// valid and presents the instruction's base (element offset 0) to the AG; a
+// restart base that is not aligned to the raw EEW (indexed/strided forms, or
+// a handler-fixed base) would otherwise fire a phantom exception during the
+// sequencer's setup states, set ag_req_buffer_expt_ff and nop every later
+// vector beat.  Scalar accesses keep ag_pipe_vls=0 and are untouched.
 assign ag_pipe_expt_vld = ag_pipe_expt_vld_ori
                           && !vector_nop
-                          && !ag_pipe_fof_not_first;
+                          && !ag_pipe_fof_not_first
+                          && (!ag_pipe_vls || vlsu_beat_req);
 
 // &CombBeg; @775
 always @( ag_pipe_inst_st
@@ -1677,7 +1713,7 @@ assign vsplit_access_size[3:0] = vsew_elem_bytes[3:0];
 aq_lsu_vsplit  x_aq_lsu_vsplit (
   .rvv_clk    (ag_pipe_clk     ),
   .rst_b      (cpurst_b        ),
-  .flush      (rtu_yy_xx_flush ),
+  .flush      (rtu_yy_xx_flush | vlsu_abort),
   .start      (vlsu_vs_start   ),
   .beat_ack   (vlsu_vs_ack     ),
   .sew        (ag_pipe_sew[1:0]),
@@ -1737,7 +1773,7 @@ always @(posedge ag_pipe_clk or negedge cpurst_b) begin
         vec_rb <= 1'b0;
     else if (vlsu_vs_start)
         vec_rb <= 1'b1;
-    else if (ag_req_buffer_pop_vld)
+    else if (ag_req_buffer_pop_vld || vlsu_abort || rtu_yy_xx_flush)
         vec_rb <= 1'b0;
 end
 assign vsplit_no_inst = 1'b0;
@@ -1764,7 +1800,7 @@ always @(posedge ag_pipe_clk or negedge cpurst_b) begin
     // flush, or as soon as a scalar instruction arrives in the IDU slot: that
     // one is proof the pipe does not hold a vector access any more, and it does
     // not depend on the walk's own end being visible in one cycle.
-    else if (rtu_yy_xx_flush
+    else if (rtu_yy_xx_flush || vlsu_abort
              || (vsplit_done && !vsplit_busy && !ag_req_buffer_vld)
              || (ag_inst_vld && !(ag_func[11] | ag_func[10])))
         vec_acc_vld <= 1'b0;
@@ -2055,6 +2091,9 @@ assign ag_dc_expt_vld  = ag_pipe_vls
                          || ag_pipe_unalign_last
                             && ag_pipe_inst_ld
                             && ag_pipe_expt_vld;
+// M4 (2e3): the faulting address/cause of the beat reaching the DC stage.
+assign ag_dc_expt_tval[39:0] = ag_pipe_expt_tval[39:0];
+assign ag_dc_expt_vec[4:0]   = ag_pipe_expt_vec[4:0];
 assign ag_dc_vlsu_vl_update = ag_pipe_expt_vld_ori
                               && !ag_req_buffer_expt_ff 
                               && ag_pipe_fof_not_first

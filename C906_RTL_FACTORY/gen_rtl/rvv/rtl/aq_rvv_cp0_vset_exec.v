@@ -18,6 +18,8 @@ module aq_rvv_cp0_vset_exec (
     input      [4:0]  uimm,
     input             vstart_we,
     input      [6:0]  vstart_data,
+    input             vl_we,
+    input      [7:0]  vl_data,
     input             vxrm_we,
     input             vxsat_we,
     input             vxsat_set,   // hardware sticky set from a saturating op
@@ -59,7 +61,8 @@ module aq_rvv_cp0_vset_exec (
         .vset_keep_vl(vset_keep_vl),
         .vset_avl_x0(avl_x0), .vset_imm_vld(imm_vld), .vset_uimm(uimm_i),
         .vset_avl(avl), .vset_vtype(vtype_i),
-        .csr_vstart_we(vstart_we), .csr_vxrm_we(vxrm_we),
+        .csr_vstart_we(vstart_we), .csr_vl_we(vl_we),
+        .csr_vl_data(vl_data), .csr_vxrm_we(vxrm_we),
         .csr_vxsat_we(vxsat_we), .csr_vcsr_we(vcsr_we),
         .csr_vxsat_set(vxsat_set),
         .csr_wdata(csr_wdata_i),

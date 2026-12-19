@@ -76,6 +76,10 @@ module tb_aq_rvv_lsu_seq;
         // form; the element-walk ports are tied off until their own tests.
         .masked (1'b0), .strided (1'b0), .indexed (1'b0),
         .idx_sew (2'b0), .idx_vs2 (5'b0), .stride (64'b0),
+        // M4 (2e3): the fault-only-first and fault-packet ports are tied off
+        // here; the directed fault cases live in the mk_fpseq family.
+        .fof (1'b0), .inst_pc (40'b0),
+        .expt_cause (5'b0), .expt_tval (40'b0),
         .seq_start (seq_start), .seq_vl (seq_vl), .seq_vstart (seq_vstart),
         .seq_sew (seq_sew),
         .seq_elem_mode (), .seq_elem_offset (),
@@ -94,7 +98,9 @@ module tb_aq_rvv_lsu_seq;
         .wr_bytes (wr_bytes),
         .st_vld (st_vld), .st_wdata (st_wdata), .st_shift (st_shift),
         .st_reg (st_reg), .st_bytes (st_bytes), .st_accepted (st_accepted),
-        .busy (busy), .done (done), .trap (trap), .vl_upval (vl_upval)
+        .busy (busy), .done (done), .trap (trap), .vl_upval (vl_upval),
+        .trap_cause (), .trap_tval (), .inst_pc_out (), .seq_abort (),
+        .fof_vl_we (), .fof_vl_data ()
     );
 
     always #5 clk = ~clk;

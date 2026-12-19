@@ -99,6 +99,12 @@ module aq_rvv_lsu_seq(
     input      [1:0]  idx_sew,    // index EEW (the instruction's width)
     input      [4:0]  idx_vs2,    // vs2 index register group
     input      [63:0] stride,     // signed byte stride (strided forms)
+    // M4 (2e3): the instruction's fault-only-first bit, its PC captured at the
+    // accept strobe, and the fault packet that rides the DA exception pulse.
+    input             fof,
+    input      [39:0] inst_pc,
+    input      [4:0]  expt_cause,
+    input      [39:0] expt_tval,
     // AG side
     output            seq_start,
     output     [7:0]  seq_vl,
@@ -180,7 +186,15 @@ module aq_rvv_lsu_seq(
     // aq_core qualifies it with rvv_mem_via_lsu and routes it to the bju as
     // rvv_lsu_ex1_drift.
     output            drift,
-    output     [7:0]  vl_upval
+    output     [7:0]  vl_upval,
+    // M4 (2e3): the fault packet for the architectural path, the walk's local
+    // abort (AG/vsplit/rw), and the fault-only-first vl update.
+    output reg [4:0]  trap_cause,
+    output reg [39:0] trap_tval,
+    output     [39:0] inst_pc_out,
+    output            seq_abort,
+    output reg        fof_vl_we,
+    output reg [7:0]  fof_vl_data
 );
     // ---- the captured access --------------------------------------------
     reg        pend_vld;
@@ -197,6 +211,11 @@ module aq_rvv_lsu_seq(
     reg [1:0]  pend_idx_sew;
     reg [4:0]  pend_idx_vs2;
     reg [63:0] pend_stride;
+    // M4 (2e3): the accepted access's fault-only-first bit and its PC.
+    reg        pend_fof;
+    reg [39:0] pend_pc;
+    reg [39:0] pc_r;
+    reg        fof_r;
     reg        busy_q;         // 2dn: one cycle behind busy, for the walk edge
     assign req_pend = pend_vld;
     // 2dn: fire retires the access (pend clears exactly there), so pend_vld is
@@ -311,6 +330,14 @@ module aq_rvv_lsu_seq(
     assign seq_elem_offset = (elem_walk_r && elem_req_phase) ? elem_off_now
                                                               : 64'd0;
     assign vl_upval   = ele;
+    // M4 (2e3): a DA fault pulse is the walk's last event either way: the AG's
+    // request buffer / splitter and the RF rw engine must be released on the
+    // same edge the sequencer leaves the walk (the architectural flush only
+    // arrives later, and a fault-only-first partial completion never flushes).
+    // seq_abort is combinational in the pulse's own cycle; the registered
+    // trap / done and the fault packet are presented the cycle after.
+    assign seq_abort  = lsu_expt_vld && (state != S_IDLE);
+    assign inst_pc_out = pc_r;
 
     // ---- the beat handshake ----------------------------------------------
     // vlsu_create_wdata_en (aq_lsu_dc.v:1526) includes dc_stage_vld, so a vector
@@ -403,7 +430,7 @@ module aq_rvv_lsu_seq(
     wire [2:0]  rw_beat_shift = elem_walk_r ? shift_b3 : 3'b000;
 
     aq_rvv_lsu_rw u_rw (
-        .rvv_clk  (rvv_clk), .cpurst_b (cpurst_b), .flush (flush),
+        .rvv_clk  (rvv_clk), .cpurst_b (cpurst_b), .flush (flush | seq_abort),
         .req_vld  (rw_req_vld), .req_store (rw_req_store),
         .sew      (rw_req_sew), .ele (rw_req_ele), .vd (rw_req_vd),
         .ld_data  (beat_data_r), .ld_bytes (rw_ld_bytes), .ld_vld (beat_hit),
@@ -441,6 +468,9 @@ module aq_rvv_lsu_seq(
             pend_sew <= 2'd0; pend_vl <= 8'd0; pend_vstart <= 7'd0;
             pend_masked <= 1'b0; pend_strided <= 1'b0; pend_indexed <= 1'b0;
             pend_idx_sew <= 2'd0; pend_idx_vs2 <= 5'd0; pend_stride <= 64'd0;
+            pend_fof <= 1'b0; pend_pc <= 40'd0; pc_r <= 40'd0; fof_r <= 1'b0;
+            trap_cause <= 5'd0; trap_tval <= 40'd0;
+            fof_vl_we <= 1'b0; fof_vl_data <= 8'd0;
             start_consumed <= 1'b0;
             ele <= 8'd0; vl_r <= 8'd0;
             sew_r <= 2'd0; store_r <= 1'b0; vd_r <= 5'd0;
@@ -464,15 +494,35 @@ module aq_rvv_lsu_seq(
             start_consumed <= 1'b0;
             data_seen <= 1'b0; beat_created <= 1'b0;
             st_accepted_r <= 1'b0;
+            fof_vl_we <= 1'b0;
         end
         else begin
             seq_ack <= 1'b0;
             if (lsu_expt_vld && (state != S_IDLE)) begin
                 // fault: stop where we are.  `ele` is the first element that was
                 // not completed, which is exactly the resume point.
-                trap     <= 1'b1;
-                busy     <= 1'b0;
-                state    <= S_IDLE;
+                // M4 (2e3): take the beat identity out of the reply stream and
+                // consume the fault here -> one packet.  Fault-only-first with a
+                // non-zero element index completes normally and reports the new
+                // vl; every other fault traps with the latched cause/address,
+                // the instruction's captured PC and the resume element.
+                beat_ok_r   <= 1'b0;
+                data_seen   <= 1'b0;
+                beat_created <= 1'b0;
+                st_accepted_r <= 1'b0;
+                beat_no <= (beat_no == 8'd254) ? 8'd0 : beat_no + 8'd1;
+                busy  <= 1'b0;
+                state <= S_IDLE;
+                if (fof_r && (ele != 8'd0)) begin
+                    done        <= 1'b1;
+                    fof_vl_we   <= 1'b1;
+                    fof_vl_data <= ele;
+                end
+                else begin
+                    trap       <= 1'b1;
+                    trap_cause <= expt_cause;
+                    trap_tval  <= expt_tval;
+                end
             end
             else begin
                 // the access's own fields, at the cycle the IDU is giving it to
@@ -491,6 +541,8 @@ module aq_rvv_lsu_seq(
                     pend_idx_sew <= idx_sew;
                     pend_idx_vs2 <= idx_vs2;
                     pend_stride  <= stride;
+                    pend_fof     <= fof;
+                    pend_pc      <= inst_pc;
                 end
                 // One instruction fires exactly one walk.  `start` is a level
                 // here -- it stays high for as long as the instruction sits in
@@ -524,7 +576,8 @@ module aq_rvv_lsu_seq(
                 // not the beat in flight is a late reply for an earlier beat
                 // (the duplicated-entry hazard); it is dropped here so it
                 // cannot overwrite a fresh capture either.
-                if (lsu_data_vld && !lsu_data_vld_q
+                if (lsu_data_vld && !lsu_data_vld_q && !lsu_expt_vld
+                    && (state != S_IDLE)
                     && (lsu_data_tag == beat_no)) begin
                     beat_data_r <= lsu_data;
                     beat_idx_r  <= lsu_data_tag;
@@ -532,13 +585,15 @@ module aq_rvv_lsu_seq(
                 end
                 case (state)
                 S_IDLE: begin
-                    done <= 1'b0; trap <= 1'b0;
+                    done <= 1'b0; trap <= 1'b0; fof_vl_we <= 1'b0;
                     if (fire) begin
                         pend_vld <= 1'b0;
                         sew_r    <= pend_sew;
                         store_r  <= pend_store;
                         vd_r     <= pend_vd;
                         vl_r     <= pend_vl;
+                        pc_r     <= pend_pc;
+                        fof_r    <= pend_fof;
 
                         ele      <= {1'b0, pend_vstart};
                         beat_ok_r  <= 1'b0;

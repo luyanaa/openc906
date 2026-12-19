@@ -216,6 +216,8 @@ module aq_cp0_top(
   rtu_cp0_vxsat,
   rtu_cp0_vxsat_vld,
   rvv_vstart_clear,
+  rvv_lsu_vl_we,
+  rvv_lsu_vl_data,
   rtu_yy_xx_dbgon,
   rtu_yy_xx_expt_int,
   rtu_yy_xx_expt_vec,
@@ -296,6 +298,8 @@ input            rtu_cp0_vxsat;
 input            rtu_cp0_vxsat_vld;            
 input            rvv_vxsat_set;                // vector saturation, sticky
 input            rvv_vstart_clear;             
+input            rvv_lsu_vl_we;                
+input   [7  :0]  rvv_lsu_vl_data;              
 input            rtu_yy_xx_dbgon;              
 input            rtu_yy_xx_expt_int;           
 input   [4  :0]  rtu_yy_xx_expt_vec;           
@@ -1050,6 +1054,8 @@ aq_rvv_cp0_vset_exec x_aq_rvv_cp0_vset_exec (
   .csr_wdata      (iui_regs_wdata   ),
   .vstart_we      (vstart_we        ),
   .vstart_data    (vstart_wdata     ),
+  .vl_we          (rvv_lsu_vl_we     ),
+  .vl_data        (rvv_lsu_vl_data   ),
   .vset_vld       (rvv_vset_vld     ),
   .rd_value       (rvv_vset_rd      ),
   .vtype_value    (rvv_vtype_value  ),

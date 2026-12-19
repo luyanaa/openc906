@@ -77,7 +77,10 @@ module aq_fp_lsu_adapter(
     output            fp_lsu_data_vld,
     output     [63:0] fp_lsu_wdata,
     output     [4:0]  fp_lsu_src2_reg,
-    input             fp_lsu_data_grant
+    input             fp_lsu_data_grant,
+    // P0: queue full -- fed into vpu_vidu_vex1_fp_stall in aq_core.v so the
+    // VIDU cannot dispatch a fifth FP store while the adapter cannot accept it.
+    output            fp_lsu_full
 );
 
 // One queue slot is {the operand's FPR index, its 64 bits}.  The head
@@ -95,9 +98,11 @@ wire        fill    = vidu_fp_st_operand_vld;
 wire        full    = cnt == 3'd4;
 wire        present = cnt != 3'd0;
 wire        consume = fp_lsu_data_grant & present;
-// a fill lands in the slot the consume frees in the same cycle; when
-// the queue is full and nothing leaves, the fill is dropped -- the
-// head is preserved, so the in-order contract holds.
+// a fill lands in the slot the consume frees in the same cycle.  P0: the
+// full flag is exported to the VIDU pipedown stall, so a fifth fill cannot
+// arrive while the queue is full -- the legal case is a simultaneous
+// consume and fill; the old silent drop is now an unreachable corner and
+// keeps its tripwire below.
 wire        accept  = fill & (~full | consume);
 wire [2:0]  wr_idx  = cnt - {2'b0, consume};
 wire [68:0] wr_val  = {vidu_fp_st_operand_reg, vidu_fp_st_operand_data};
@@ -134,5 +139,14 @@ end
 assign fp_lsu_data_vld = present;
 assign fp_lsu_wdata    = q0[63:0];
 assign fp_lsu_src2_reg = q0[68:64];
+assign fp_lsu_full     = full;
+
+// The tripwire: with the VIDU stalled on full, fill & full & !consume cannot
+// happen in the integrated core.  Kept as a loud safety net.
+always @(posedge forever_cpuclk) begin
+    if (fill & full & ~consume) begin
+        $fatal(1, "aq_fp_lsu_adapter: full-drop, store operand arrived while full");
+    end
+end
 
 endmodule

@@ -26,6 +26,9 @@ module aq_lsu_dc(
   ag_dc_data_shift,
   ag_dc_dest_reg,
   ag_dc_expt_vld,
+  ag_dc_expt_tval,
+  ag_dc_expt_vec,
+  ag_dc_fp_squashed,
   ag_dc_func,
   ag_dc_hint_size,
   ag_dc_inst_pc,
@@ -266,6 +269,8 @@ module aq_lsu_dc(
   lsu_vlsu_dc_stall,
   lsu_vlsu_dest_reg,
   lsu_vlsu_expt_vld,
+  lsu_vlsu_expt_tval,
+  lsu_vlsu_expt_vec,
   lsu_vlsu_func,
   lsu_vlsu_sew,
   lsu_vlsu_split_last,
@@ -324,6 +329,9 @@ input            ag_dc_ca;
 input   [3  :0]  ag_dc_data_shift;           
 input   [5  :0]  ag_dc_dest_reg;             
 input            ag_dc_expt_vld;             
+input            ag_dc_fp_squashed;         
+input   [39 :0]  ag_dc_expt_tval;            
+input   [4  :0]  ag_dc_expt_vec;             
 input   [19 :0]  ag_dc_func;                 
 input   [4  :0]  ag_dc_hint_size;            
 input   [15 :0]  ag_dc_inst_pc;              
@@ -602,6 +610,8 @@ output  [9  :0]  lsu_vlsu_dc_split_cnt;
 output           lsu_vlsu_dc_stall;          
 output  [4  :0]  lsu_vlsu_dest_reg;          
 output           lsu_vlsu_expt_vld;          
+output  [39 :0]  lsu_vlsu_expt_tval;         
+output  [4  :0]  lsu_vlsu_expt_vec;          
 output  [19 :0]  lsu_vlsu_func;              
 output  [1  :0]  lsu_vlsu_sew;               
 output           lsu_vlsu_split_last;        
@@ -624,6 +634,9 @@ reg     [63 :0]  da_data;
 reg     [5  :0]  da_dest_reg;                
 reg     [1  :0]  da_ele_size;                
 reg              da_expt_vld;                
+reg     [39 :0]  da_expt_tval;               
+reg     [4  :0]  da_expt_vec;                
+reg              da_expt_pulse;              
 reg              da_fls;                     
 reg              da_inst_vld;                
 reg     [7  :0]  da_stage_tag;               
@@ -654,6 +667,9 @@ reg     [1  :0]  dc_dca_type;
 reg     [5  :0]  dc_dest_reg;                
 reg     [1  :0]  dc_ele_size;                
 reg              dc_expt_vld;                
+reg              dc_squashed;                
+reg     [39 :0]  dc_expt_tval;               
+reg     [4  :0]  dc_expt_vec;                
 reg              dc_fls;                     
 reg     [3  :0]  dc_func;                    
 reg     [4  :0]  dc_hint_size;               
@@ -712,6 +728,9 @@ wire             ag_dc_create_vld;
 wire    [3  :0]  ag_dc_data_shift;           
 wire    [5  :0]  ag_dc_dest_reg;             
 wire             ag_dc_expt_vld;             
+wire             ag_dc_fp_squashed;         
+wire    [39 :0]  ag_dc_expt_tval;            
+wire    [4  :0]  ag_dc_expt_vec;             
 wire    [19 :0]  ag_dc_func;                 
 wire    [4  :0]  ag_dc_hint_size;            
 wire    [15 :0]  ag_dc_inst_pc;              
@@ -744,6 +763,9 @@ wire    [7  :0]  ag_ptw_bytes_vld;
 wire    [3  :0]  ag_ptw_data_shift;          
 wire    [5  :0]  ag_ptw_dest_reg;            
 wire             ag_ptw_expt_vld;            
+wire             ag_ptw_squashed;           
+wire    [39 :0]  ag_ptw_expt_tval;           
+wire    [4  :0]  ag_ptw_expt_vec;            
 wire    [19 :0]  ag_ptw_func;                
 wire    [15 :0]  ag_ptw_inst_pc;             
 wire    [39 :0]  ag_ptw_pa;                  
@@ -831,6 +853,8 @@ wire             dc_da_data_vld_dp;
 wire    [5  :0]  dc_da_dest_reg;             
 wire    [1  :0]  dc_da_element_size;         
 wire             dc_da_expt_vld;             
+wire    [39 :0]  dc_da_expt_tval;            
+wire    [4  :0]  dc_da_expt_vec;             
 wire             dc_da_fls;                  
 wire             dc_da_lock;                 
 wire             dc_da_merge_vld;            
@@ -1096,6 +1120,8 @@ wire    [9  :0]  lsu_vlsu_dc_split_cnt;
 wire             lsu_vlsu_dc_stall;          
 wire    [4  :0]  lsu_vlsu_dest_reg;          
 wire             lsu_vlsu_expt_vld;          
+wire    [39 :0]  lsu_vlsu_expt_tval;         
+wire    [4  :0]  lsu_vlsu_expt_vec;          
 wire    [19 :0]  lsu_vlsu_func;              
 wire    [1  :0]  lsu_vlsu_sew;               
 wire             lsu_vlsu_split_last;        
@@ -1375,6 +1401,9 @@ assign ag_ptw_dest_reg[5:0]             = mcic_dc_req ? 6'b0 : ag_dc_dest_reg[5:
 assign ag_ptw_split                     = mcic_dc_req ? 1'b0 : ag_dc_unalign;
 assign ag_ptw_split_last                = mcic_dc_req ? 1'b1 : ag_dc_unalign_last;
 assign ag_ptw_expt_vld                  = mcic_dc_req ? 1'b0 : ag_dc_expt_vld;
+assign ag_ptw_expt_tval[39:0]           = mcic_dc_req ? 40'b0 : ag_dc_expt_tval[39:0];
+assign ag_ptw_expt_vec[4:0]             = mcic_dc_req ? 5'b0  : ag_dc_expt_vec[4:0];
+assign ag_ptw_squashed                  = mcic_dc_req ? 1'b0  : ag_dc_fp_squashed;
 assign ag_ptw_data_shift[3:0]           = mcic_dc_req ? 4'b0000 : ag_dc_data_shift[3:0];
 assign ag_ptw_inst_pc[15:0]             = mcic_dc_req ? 16'b0: ag_dc_inst_pc[15:0];
 assign ag_ptw_priv_mode[1:0]            = mcic_dc_req ? mcic_dc_priv_mode[1:0] : ag_dc_priv_mode[1:0];
@@ -1403,7 +1432,11 @@ always @( ag_ptw_vld
        or dc_wakeup
        or dc_reply
        or arb_dc_grant
-       or dc_cur_state)
+       or dc_cur_state
+       or dc_vls
+       or dc_expt_vld
+       or dc_vec_nop
+       or dc_squash_now)
 begin
   case(dc_cur_state)
   IDLE: begin
@@ -1413,7 +1446,15 @@ begin
       dc_next_state = IDLE;
   end
   DCS: begin
-    if (dc_reply & dc_wakeup)
+    // M4 (2e3): a vector beat that arrives with an exception (or is a vector
+    // nop) owns no cache/LFB/STB transaction: it delivers its DA packet once
+    // and the stage goes straight back to IDLE.  Without this a faulting
+    // vector store's dc_reply/dc_wakeup pair cycled DCS<->REPLY forever.
+    if (dc_squash_now)
+      dc_next_state = IDLE;
+    else if (dc_vls & (dc_expt_vld | dc_vec_nop))
+      dc_next_state = IDLE;
+    else if (dc_reply & dc_wakeup)
       dc_next_state = REPLY;
     else if (dc_reply)
       dc_next_state = FRZ;
@@ -1547,6 +1588,9 @@ begin
     dc_split                  <= ag_ptw_split;
     dc_split_last             <= ag_ptw_split_last;
     dc_expt_vld               <= ag_ptw_expt_vld;
+    dc_expt_tval[39:0]        <= ag_ptw_expt_tval[39:0];
+    dc_expt_vec[4:0]          <= ag_ptw_expt_vec[4:0];
+    dc_squashed               <= ag_ptw_squashed;
     dc_ld_pc[15:0]            <= ag_ptw_inst_pc[15:0];
     dc_priv_mode[1:0]         <= ag_ptw_priv_mode[1:0];
     dc_pf_amr_mask            <= ag_ptw_pf_amr_mask;
@@ -1592,6 +1636,12 @@ begin
 end
 
 assign dc_vec_nop = dc_vls & dc_vls_nop;
+// P0: a scalar FP memory access issued in the squash window (trap/flush
+// pending) owns no transaction: the DC takes it straight back to IDLE with
+// all side effects gated off (no LFB, no STB, no cache/prefetch request, no
+// adapter pop, no DA packet).  Older committed FP loads were tagged 0 at
+// issue and follow the normal path; younger squashed ones never write FPR.
+wire dc_squash_now = dc_squashed & dc_fls & ~dc_vls;
 
 assign ag_dc_st_create_vld = ag_dc_create_vld & ag_st_inst;
 
@@ -1604,10 +1654,10 @@ assign ag_dc_st_create_vld = ag_dc_create_vld & ag_st_inst;
 // presenter capture below; the presenter's identical-value presentation is
 // still granted and dropped by dc_data_grant further below.
 assign fp_create_wdata_en = dc_stage_vld & dc_st_inst & dc_fls &
-                            !dc_wdata_vld & fp_lsu_data_vld;
+                            !dc_wdata_vld & fp_lsu_data_vld & !dc_squash_now;
 
 assign vlsu_create_wdata_en = dc_stage_vld & dc_vfls & 
-                             !dc_wdata_vld &
+                             !dc_wdata_vld & !dc_squash_now &
                               vlsu_lsu_data_vld & !fp_create_wdata_en;
 
 always@(posedge dc_st_dp_clk)
@@ -1735,7 +1785,7 @@ assign lsu_vlsu_dc_split_cnt[9:0] = dc_vfunc[6] || dc_expt_vld
                                     : {dc_vsplit_cnt[9:3],3'b0};
 
 // &Force("output","dc_ag_stall"); @599
-assign lsu_vlsu_dc_fld_req  = dc_inst_vld & dc_fls & dc_ld_inst;
+assign lsu_vlsu_dc_fld_req  = dc_inst_vld & dc_fls & dc_ld_inst & !dc_squash_now;
 assign lsu_vlsu_dc_stall    = dc_ag_stall | dc_split & !dc_split_last;
 //================================================
 //   local monitor
@@ -1867,8 +1917,8 @@ assign dc_wakeup_imm = dc_st_inst & !dc_st_wdata_ready |
 //================================================
 //  dc_data_vld
 //================================================
-assign dc_ld_data_vld = dc_inst_vld & dc_ld_amo_inst & (dc_cache_hit | dc_expt_vld | dc_vec_nop) & !dc_reply;
-assign dc_sc_data_vld = dc_inst_vld & dc_sc_inst & !dc_st_reply;
+assign dc_ld_data_vld = dc_inst_vld & dc_ld_amo_inst & (dc_cache_hit | dc_expt_vld | dc_vec_nop) & !dc_reply & !dc_squash_now;
+assign dc_sc_data_vld = dc_inst_vld & dc_sc_inst & !dc_st_reply & !dc_squash_now;
 
 
 //================================================
@@ -1877,14 +1927,14 @@ assign dc_sc_data_vld = dc_inst_vld & dc_sc_inst & !dc_st_reply;
 // 1.ld cache miss
 // 2.st cache miss in alct_mode
 // &Force("output","dc_lfb_create_en"); @748
-assign dc_lfb_create_en = dc_req_vld & !dc_expt_vld & !dc_vec_nop &
+assign dc_lfb_create_en = dc_req_vld & !dc_expt_vld & !dc_vec_nop & !dc_squash_now &
                          !dc_reply &
                           dc_cache_miss &
                          (dc_ld_amo_inst | 
                          (dc_st_inst & !dc_sc_inst | 
                           dc_sc_inst & dc_lm_pass) & (dc_st_alct | dc_alias_hit) & !stb_dc_merge_en);
 
-assign dc_lfb_create_en_gate = dc_req_vld & !dc_expt_vld & !dc_vec_nop &
+assign dc_lfb_create_en_gate = dc_req_vld & !dc_expt_vld & !dc_vec_nop & !dc_squash_now &
                                dc_cache_miss &
                               (dc_ld_amo_inst | 
                               (dc_st_inst & !dc_sc_inst | 
@@ -1932,12 +1982,12 @@ assign dc_lfb_amo_func[4:0] = dc_amo_func[4:0];
 //================================================
 // &Force("output","dc_stb_req_gate"); @794
 
-assign dc_stb_req = dc_req_vld & !dc_reply & !dc_expt_vld & !dc_vec_nop &
+assign dc_stb_req = dc_req_vld & !dc_reply & !dc_expt_vld & !dc_vec_nop & !dc_squash_now &
                    (dc_st_inst  & !dc_sc_inst | 
                     dc_sc_inst  & dc_lm_pass |
                     dc_dca_inst & (dc_cache_hit_raw | dc_alias_hit_raw));
 
-assign dc_stb_req_gate = dc_req_vld & !dc_expt_vld & !dc_vec_nop &
+assign dc_stb_req_gate = dc_req_vld & !dc_expt_vld & !dc_vec_nop & !dc_squash_now &
                         (dc_st_inst & !dc_sc_inst | 
                          dc_sc_inst & dc_lm_pass |
                          dc_dca_inst);
@@ -2008,6 +2058,7 @@ end
 assign dc_pfb_vld = dc_inst_vld & 
                    !dc_expt_vld & 
                    !dc_vec_nop & 
+                   !dc_squash_now & 
                    !dc_reply & 
                     dc_ld_inst & 
                    !dc_lock_trans & 
@@ -2018,6 +2069,7 @@ assign dc_pfb_ld_vld  = dc_pfb_vld;
 assign dc_pfb_ld_vld_gate = dc_inst_vld &
                            !dc_expt_vld & 
                            !dc_vec_nop & 
+                           !dc_squash_now & 
                             dc_ld_inst & 
                            !dc_lock_trans & 
                             dc_ca_after;
@@ -2029,7 +2081,7 @@ assign dc_pfb_ld_chk_pa[PADDR-1:0]  = dc_pf_amr_pa[PADDR-1:0];
 assign dc_pfb_ld_chk_virt_idx[1:0]  = dc_pf_virt_idx[1:0];
 assign dc_pfb_ld_init_pa[PADDR-1:0] = dc_pa[PADDR-1:0];
 assign dc_pfb_ld_init_virt_idx[1:0] = dc_virt_idx[1:0];
-assign dc_pfb_dca_vld               = dc_inst_vld & dc_dca_inst;
+assign dc_pfb_dca_vld               = dc_inst_vld & dc_dca_inst & !dc_squash_now;
 assign dc_pfb_ld_pc[15:0]           = dc_ld_pc[15:0];
 assign dc_pfb_priv_mode[1:0]        = dc_priv_mode[1:0];
 
@@ -2040,17 +2092,20 @@ assign dc_pfb_hit_idx = pfb_xx_pa[`D_TAG_INDEX_WIDTH+6-1:6] == dc_pa[`D_TAG_INDE
 //================================================
 assign dc_amr_st_req = dc_inst_vld & 
                       !dc_vec_nop & 
+                      !dc_squash_now & 
                       !dc_reply & 
                        dc_st_inst & 
                       !dc_lock_trans & 
                        dc_ca_after;
 assign dc_amr_cancel = dc_inst_vld &
                       !dc_reply & 
+                      !dc_squash_now & 
                        dc_st_inst & 
                       (dc_lock_trans | !dc_ca_after);
 
 assign dc_amr_st_req_gate = dc_inst_vld &
                            !dc_vec_nop & 
+                           !dc_squash_now & 
                             dc_st_inst & 
                            !dc_lock_trans & 
                             dc_ca_after;
@@ -2358,7 +2413,7 @@ assign dc_da_data_vld    = dc_ld_data_vld & (!dc_split | dc_split_second) |
                            lfb_dc_data_vld & !lfb_dc_ptw & (!lfb_dc_split | lfb_dc_split_second) |
                            dc_sc_data_vld;
 
-assign dc_da_data_vld_dp = dc_inst_vld & (!dc_split | dc_split_second) |
+assign dc_da_data_vld_dp = dc_inst_vld & (!dc_split | dc_split_second) & !dc_squash_now |
                            lfb_dc_data_vld & !lfb_dc_ptw & (!lfb_dc_split | lfb_dc_split_second);
 
 assign dc_da_dest_reg[5:0]             = dest_reg[5:0];
@@ -2370,6 +2425,10 @@ assign dc_da_lock              = lock;
 assign dc_da_sign_ext          = sign_ext;
 assign dc_da_size[1:0]         = size[1:0];
 assign dc_da_expt_vld          = expt_vld;
+assign dc_da_expt_vec[4:0]     = lfb_data_sel ? (lfb_dc_vls ? (dc_ld_inst ? 5'd5 : 5'd7)
+                                                       : dc_expt_vec[4:0])
+                                              : dc_expt_vec[4:0];
+assign dc_da_expt_tval[39:0]   = lfb_data_sel ? lfb_dc_mtval[39:0] : dc_expt_tval[39:0];
 assign dc_da_sew[1:0]          = sew[1:0];
 assign dc_da_element_size[1:0] = element_size[1:0];
 assign dc_da_vfunc[7:0]        = vfunc[7:0];
@@ -2395,7 +2454,7 @@ assign dc_mcic_bus_err            = lfb_dc_data_vld & lfb_dc_ptw & lfb_dc_bus_er
 //================================================
 //  DC TO LFB/STB/VB to check dependency
 //================================================
-assign dc_stb_clr_vld       = dc_stage_vld & 
+assign dc_stb_clr_vld       = dc_stage_vld & !dc_squash_now & 
                               (dc_req_vld & dc_ld_amo_inst & dc_cache_miss & stb_dc_hit_idx |
                                dc_ld_amo_inst & stb_dc_multi_or_part_hit |
                                dc_req_vld & dc_st_inst & dc_cache_miss & (dc_st_alct | dc_alias_hit) & !stb_dc_merge_en & stb_dc_hit_idx |
@@ -2410,6 +2469,7 @@ assign dc_xx_dest_preg[5:0] = dc_dest_reg[5:0];
 assign dc_xx_bytes_vld[`LSU_BYTEW-1:0] = dc_bytes_vld[`LSU_BYTEW-1:0];
 
 assign dc_async_vld              = lfb_dc_data_vld & !lfb_dc_ptw & lfb_dc_bus_err & 
+                                   !lfb_dc_vls &
                                    (!lfb_dc_split | lfb_dc_split_first | lfb_dc_split_second & !(mb_vld & mb_bus_err));
 assign dc_async_ld_inst          = !lfb_dc_lock;
 assign dc_async_mtval[PADDR-1:0] = lfb_dc_mtval[PADDR-1:0];
@@ -2472,6 +2532,21 @@ assign lsu_rtu_async_expt_vld   = async_expt_vld & !rtu_yy_xx_dbgon | debug_mode
 assign lsu_rtu_async_ld_inst    = async_ld_inst;
 assign lsu_rtu_async_tval[PADDR-1:0] = async_mtval[PADDR-1:0];
 
+// M4 (2e3): the DA exception packet is a pulse, not the held da_expt_vld.
+// da_expt_vld only updates on dc_da_data_vld_dp and otherwise keeps its old
+// value; for a vector store (whose DA transfer has no da_inst_vld writeback)
+// that left lsu_vlsu_expt_vld high forever, so the next vector access would
+// see a stale fault.  da_expt_pulse marks the one cycle the packet is fresh.
+always@(posedge forever_cpuclk or negedge cpurst_b)
+begin
+  if (!cpurst_b)
+    da_expt_pulse <= 1'b0;
+  else if (rtu_yy_xx_async_flush)
+    da_expt_pulse <= 1'b0;
+  else
+    da_expt_pulse <= dc_da_data_vld_dp;
+end
+
 //==============================================================================
 //  DA stage
 //==============================================================================
@@ -2511,6 +2586,8 @@ begin
     da_size[1:0]       <= dc_da_size[1:0];
     da_dest_reg[5:0]   <= dc_da_dest_reg[5:0];
     da_expt_vld        <= dc_da_expt_vld;
+    da_expt_vec[4:0]   <= dc_da_expt_vec[4:0];
+    da_expt_tval[39:0] <= dc_da_expt_tval[39:0];
     da_sc_inst         <= dc_sc_data_vld;
 //    da_ld_inst         <= dc_da_ld_inst;
     da_amo_inst        <= dc_da_amo_inst;
@@ -2590,7 +2667,9 @@ assign lsu_vlsu_data_tag[7:0]             = da_stage_tag[7:0];
 assign lsu_vlsu_vl_update                 = da_vl_update;
 assign lsu_vlsu_vl_upval[6:0]             = da_vl_val[6:0];
 assign lsu_vlsu_split_last                = da_vsplit_last;
-assign lsu_vlsu_expt_vld                  = da_expt_vld;
+assign lsu_vlsu_expt_vld                  = da_expt_pulse & da_expt_vld;
+assign lsu_vlsu_expt_vec[4:0]             = da_expt_vec[4:0];
+assign lsu_vlsu_expt_tval[39:0]           = da_expt_tval[39:0];
 
 assign da_xx_no_op = !da_inst_vld;
 

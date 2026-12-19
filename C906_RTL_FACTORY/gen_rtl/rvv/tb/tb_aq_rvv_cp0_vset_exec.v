@@ -11,6 +11,7 @@ aq_rvv_cp0_vset_exec dut(
  .vset_kind(vset_kind),.rs1_is_x0(rs1_is_x0),.rd_is_x0(rd_is_x0),
  .avl_value(avl_value),.requested_vtype(requested_vtype),.uimm(uimm),
  .vstart_we(vstart_we),.vstart_data(vstart_data),
+ .vl_we(1'b0),.vl_data(8'b0),
  .vxrm_we(vxrm_we),.vxsat_we(vxsat_we),.vcsr_we(vcsr_we),.csr_wdata(csr_wdata),
  .vset_vld(vset_vld),.rd_value(rd_value),.vtype_value(vtype_value),.vill(vill),
  .vsew(vsew),.vlmul(vlmul),.vl(vl),.vlmax(vlmax),.vstart(vstart),
