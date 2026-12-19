@@ -25,17 +25,20 @@
 // so this block maps RVV 1.0 onto it instead of inventing a second convention.
 // `eew` goes to `width` unchanged.
 //
-// M2 (the mixed-EEW step): the width is the instruction's own EEW, never
-// vtype's SEW.  The unit/strided/whole forms size their memory elements from
-// their encoded width (000/101/110/111 -> 8/16/32/64), and the decoder
-// accepts EEW != SEW for exactly those forms (tb_aq_rvv_decd.v:592-625).
-// With the func width at the same EEW the DC's legacy element-size tables
-// (aq_lsu_dc.v:2244, :2302) see element_size == sew on every vector access
-// and pass the packed bytes through untouched -- they exist for the 0.7.1
-// VPU's SEW-slotted layout, which this path does not implement.  The
-// sequencer's own EEW walk sizes the memory footprint
-// (aq_core.v:rvv_lsu_seq_sew_in), so an EEW < SEW access reads vl EEW-sized
-// elements, not vl SEW-sized ones.
+// M2 (the mixed-EEW step): the width is the DATA element width of the
+// access.  Unit-strided, strided and whole forms size their memory elements
+// from the encoded width (000/101/110/111 -> 8/16/32/64), so their eew is
+// the instruction's own width; indexed forms (M3) encode the INDEX width
+// there and keep the data at vtype's SEW/LMUL, so their eew is SEW.  The
+// decoder accepts EEW != SEW for the unit/strided forms
+// (tb_aq_rvv_decd.v:592-625).  With the func width at this data width the
+// DC's legacy element-size tables (aq_lsu_dc.v:2244, :2302) see
+// element_size == sew on every vector access and pass the packed bytes
+// through untouched -- they exist for the 0.7.1 VPU's SEW-slotted layout,
+// which this path does not implement.  The sequencer's own walk sizes the
+// memory footprint at the same data width (aq_core.v:rvv_lsu_seq_sew_in),
+// so an EEW < SEW unit access reads vl EEW-sized elements, not vl SEW-sized
+// ones.
 //
 // The access-pattern codes are NOT the RVV encoding of the same name, and that
 // is the one place this mapping can go wrong silently.  RVV 1.0 lays out the

@@ -1519,11 +1519,18 @@ begin
     // ag_dc_va 是同一拍的 VA），供 LFB 生成 mtval/stval。
     dc_va[PADDR-1:0]          <= ag_dc_va[PADDR-1:0];
     dc_virt_idx[1:0]        <= ag_ptw_virt_idx[1:0];
-    // The identity of the access now in the stage: the beat number from the
-    // vector sequencer, or a value no beat can hold for a warm-up access
-    // (beat numbers in flight are 0..254, one per element at most).
-    dc_stage_tag[7:0]       <= ag_dc_create_vld ? dc_vlsu_beat_tag[7:0]
-                                                : 8'hff;
+    // The identity of the access now in the stage: only a vector access
+    // carries the sequencer's beat number.  A scalar create used to latch
+    // dc_vlsu_beat_tag as well -- while the sequencer is idle its beat_tag is
+    // whatever beat it last sent -- so with monotonic beat tags a scalar
+    // access in the stage could answer stage_mine for the next vector beat
+    // (measured in maskm: a scalar store stage tagged with the sequencer's
+    // next beat number suppressed the masked load's first create forever).
+    // Every non-vector (and warm-up) access gets 8'hff, a value no beat can
+    // hold (beat tags are 0..254, one per element/slot at most).
+    dc_stage_tag[7:0]       <= (ag_dc_create_vld && ag_vls)
+                               ? dc_vlsu_beat_tag[7:0]
+                               : 8'hff;
     dc_func[3:0]              <= {ag_ptw_func[6:4], ag_ptw_func[ST]};
     dc_amo_func[4:0]          <= ag_ptw_amo_func[4:0];
     dc_sign_ext               <= ag_ptw_func[SIGN];

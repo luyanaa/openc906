@@ -648,7 +648,20 @@ assign decd_src1_reg[4:0] =
               ||decd_inst_fcvtfx}}         & {x_inst[19:15]};
 
 //output
-assign x_decd_src1_reg[5:0] = decd_inst_vec ? {1'b0,x_inst[19:15]} : {1'b0,decd_src1_reg[4:0]};
+// M3 (2e2): a strided vector load/store carries x[rs2] (the signed byte
+// stride) as its second scalar operand.  The scalar src1 read is the only
+// vector-memory scalar port beyond the base in src0 (the decoder already
+// marks src1_vld for C_LOAD/C_STORE), so strided forms take rs2 here and
+// every other vector op keeps its existing rs1 source.  The AG ignores src1
+// for the address; the sequencer captures it as the descriptor's stride.
+wire decd_vec_mem = decd_inst_vec
+                    && ((x_inst[6:0] == 7'b0000111)
+                        || (x_inst[6:0] == 7'b0100111));
+assign x_decd_src1_reg[5:0] = decd_inst_vec
+    ? ((decd_vec_mem && (x_inst[27:26] == 2'b10))
+       ? {1'b0, x_inst[24:20]}
+       : {1'b0, x_inst[19:15]})
+    : {1'b0, decd_src1_reg[4:0]};
 
 //----------------------------------------------------------
 //                  Source 2 Register Index
@@ -3679,12 +3692,20 @@ end
 wire [19:0] vec_lsu_func;
 wire        vec_lsu_sel;
 
+// M3 (2e2): the func width is the DATA element width of the access.  For
+// unit-stride and strided forms that is the instruction's own width EEW
+// (vec_width[1:0], injective over the legal width encodings; a reserved
+// width traps in decode before the LSU sees it).  For indexed forms the
+// instruction's width sizes the INDEX vector, and the data is SEW/LMUL, so
+// the func width there is vtype's SEW (x_vsew[1:0]).  With the func width at
+// this data width, element_size == sew on every vector access and the DC's
+// legacy re-spacing tables pass the packed bytes through untouched.
+wire [1:0] vec_lsu_eew;
+assign vec_lsu_eew = ((vec_mop == 2'b01) || (vec_mop == 2'b11))
+                     ? x_vsew[1:0] : vec_width[1:0];
+
 aq_rvv_lsu_func u_aq_rvv_lsu_func (
-    // M2: the func width is the instruction's own EEW, not vtype's SEW.  The
-    // legal width encodings (000/101/110/111 -> e8/e16/e32/e64) are injective
-    // in their low two bits, so vec_width[1:0] is the EEW code itself; a
-    // reserved width never reaches the LSU because the decode traps it.
-    .eew   (vec_width[1:0]),
+    .eew   (vec_lsu_eew),
     .mop   (vec_mop[1:0]),
     .lumop (vec_lumop[4:0]),
     .store (vec_lsu_store),

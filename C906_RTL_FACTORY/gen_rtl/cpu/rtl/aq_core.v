@@ -1217,6 +1217,8 @@ wire             vlsu_lsu_fwd_vld;
 wire             vlsu_lsu_src2_depd;              
 wire    [4  :0]  vlsu_lsu_src2_reg;               
 wire    [1  :0]  vlsu_lsu_vsew;                   
+wire             vlsu_elem_mode;
+wire    [63 :0]  vlsu_elem_offset;
 wire    [63 :0]  vlsu_lsu_wdata;                  
 wire    [7  :0]  vlsu_rtu_vl_updt_data;           
 wire             vlsu_rtu_vl_updt_vld;            
@@ -2118,6 +2120,8 @@ aq_lsu_top  x_aq_lsu_top (
   .vlsu_lsu_src2_depd           (vlsu_lsu_src2_depd          ),
   .vlsu_lsu_src2_reg            (vlsu_lsu_src2_reg           ),
   .vlsu_lsu_vsew                (vlsu_lsu_vsew               ),
+  .vlsu_elem_mode               (vlsu_elem_mode              ),
+  .vlsu_elem_offset             (vlsu_elem_offset            ),
   .vlsu_lsu_wdata               (vlsu_lsu_wdata              ),
   .vlsu_xx_no_op                (vlsu_xx_no_op               )
 );
@@ -2613,6 +2617,8 @@ wire                 rvv_lsu_seq_store;
 wire [7:0]           rvv_lsu_seq_vl;
 wire [6:0]           rvv_lsu_seq_vstart;
 wire [1:0]           rvv_lsu_seq_sew;    // M0 (2dz): the descriptor's captured EEW
+wire                 rvv_lsu_seq_elem_mode;    // M3 (2e2): element-walk mode
+wire [63:0]          rvv_lsu_seq_elem_offset;  // M3: current element byte offset
 wire                 rvv_lsu_seq_ack;
 wire                 rvv_lsu_seq_busy;
 wire                 rvv_lsu_seq_pend;
@@ -2945,6 +2951,10 @@ assign vlsu_lsu_wdata        = rvv_owns_lsu_wdata ? rvv_seq_st_wdata : vpu_vlsu_
 // capture holds is now the instruction's own EEW for every memory form, not
 // just the whole ones -- rvv_lsu_seq_sew_in below.
 assign vlsu_lsu_vsew         = rvv_lsu_seq_sew;
+// M3 (2e2): the element-walk descriptor the AG follows: mode + per-element
+// byte offset from the instruction base.
+assign vlsu_elem_mode        = rvv_lsu_seq_elem_mode;
+assign vlsu_elem_offset      = rvv_lsu_seq_elem_offset;
 assign vlsu_lsu_data_shift   = rvv_owns_lsu_wdata ? rvv_seq_st_shift : vpu_vlsu_data_shift;
 assign vlsu_lsu_src2_reg     = rvv_owns_lsu_wdata ? rvv_seq_st_reg   : vpu_vlsu_src2_reg;
 assign vlsu_lsu_src2_depd    = rvv_owns_lsu_wdata ? 1'b0             : vpu_vlsu_src2_depd;
@@ -3097,27 +3107,50 @@ wire        rvv_mem_whole   = rvv_lsu_ex1_vec
                               && ((rvv_idu_ex1_inst[6:0] == 7'b0000111)
                                   || (rvv_idu_ex1_inst[6:0] == 7'b0100111));
 wire [2:0]  rvv_mem_nf      = rvv_idu_ex1_inst[31:29];
-// M2: the instruction's own EEW for every memory form, not just the whole
-// ones.  The legal width encodings (000/101/110/111 -> e8/e16/e32/e64) are
-// injective in their low two bits, so inst[13:12] is the EEW code itself; a
-// reserved width traps in decode before it reaches the LSU.  The unit forms
-// size their memory elements at this EEW regardless of vtype: `vle8.v` at
-// e32 with vl = 4 reads four bytes packed into the destination's low lanes,
-// not four 32-bit slots of sixteen bytes.  The one sew the walk carries is
-// then consistent end to end -- the RF slot arithmetic, the splitter's
-// element stepping, the lane masks and the DC's element-size tables all see
-// the same width (element_size == sew for every vector access, so the 0.7.1
-// re-spacing tables at aq_lsu_dc.v:2244/:2302 pass the packed bytes
-// untouched).  vtype's SEW remains in charge only where the architecture
-// puts it: vl/vlmax/vstart are element counts from cp0, and the indexed
-// forms' index operand is SEW-sized -- M3's index supply, not this path.
+// M2 (2e1): the instruction's own width for the memory forms.  The legal
+// width encodings (000/101/110/111 -> e8/e16/e32/e64) are injective in
+// their low two bits, so inst[13:12] is the EEW code itself; a reserved
+// width traps in decode before it reaches the LSU.  The unit/strided forms
+// size their memory elements (and the destination register group) at this
+// EEW regardless of vtype: `vle8.v` at e32 with vl = 4 reads four bytes
+// packed into the destination's low lanes, not four 32-bit slots of sixteen
+// bytes.  The one sew the walk carries is then consistent end to end: the
+// RF slot arithmetic, the splitter's element stepping, the lane masks and
+// the DC's element-size tables all see the same width (element_size == sew
+// for every vector access, so the 0.7.1 re-spacing tables at
+// aq_lsu_dc.v:2244/:2302 pass the packed bytes untouched).
+//
+// M3 (2e2) makes the per-form split explicit, per the ISA: indexed forms
+// size their DATA at vtype's SEW (EMUL=LMUL) and their INDEX vector at the
+// instruction's width; unit/strided size data at the instruction's width.
+// So the seq's sew (data element width) is cp0 SEW for indexed and the
+// instruction width otherwise, while the index EEW (rvv_mem_eew) is passed
+// to the seq separately.  vl/vlmax/vstart stay cp0's element counts, except
+// for the mask-memory forms (vlm.v/vsm.v), whose effective vector length is
+// ceil(vl/8) bytes at EEW=8 (their vstart is already in bytes).
 wire [1:0]  rvv_mem_eew     = rvv_idu_ex1_inst[13:12];
+wire [1:0]  rvv_mem_mop     = rvv_idu_ex1_inst[27:26];
+wire        rvv_mem_masked  = ~rvv_idu_ex1_inst[25];
+wire        rvv_mem_strided = (rvv_mem_mop == 2'b10);
+wire        rvv_mem_indexed = (rvv_mem_mop == 2'b01) || (rvv_mem_mop == 2'b11);
+wire        rvv_mem_maskmem = rvv_lsu_ex1_vec
+                              && (rvv_mem_mop == 2'b00)
+                              && (rvv_idu_ex1_inst[24:20] == 5'b01011)
+                              && ((rvv_idu_ex1_inst[6:0] == 7'b0000111)
+                                  || (rvv_idu_ex1_inst[6:0] == 7'b0100111));
 wire [7:0]  rvv_whole_bytes = {{1'b0, rvv_mem_nf} + 4'd1, 4'b0};
+wire [7:0]  rvv_maskm_bytes = (cp0_idu_vl + 8'd7) >> 3;
 wire [7:0]  rvv_lsu_seq_vl_in     = rvv_mem_whole
                                     ? (rvv_whole_bytes >> rvv_mem_eew)
-                                    : cp0_idu_vl;
-wire [1:0]  rvv_lsu_seq_sew_in    = rvv_mem_eew;
+                                    : rvv_mem_maskmem
+                                      ? rvv_maskm_bytes
+                                      : cp0_idu_vl;
+wire [1:0]  rvv_lsu_seq_sew_in    = rvv_mem_indexed ? cp0_idu_vsew[1:0]
+                                                    : rvv_mem_eew;
 wire [6:0]  rvv_lsu_seq_vstart_in = cp0_idu_vstart;
+// Strided: x[rs2] is the byte stride; the IDU routes rs2 through the scalar
+// src1 read for strided vector memory ops (aq_idu_id_decd.v).
+wire [63:0] rvv_lsu_seq_stride_in = idu_lsu_ex1_src1_data;
 
 aq_rvv_lsu_seq x_aq_rvv_lsu_seq (
     .rvv_clk              (forever_cpuclk      ),
@@ -3131,10 +3164,18 @@ aq_rvv_lsu_seq x_aq_rvv_lsu_seq (
     .vl                   (rvv_lsu_seq_vl_in  ),
     .vstart               (rvv_lsu_seq_vstart_in),
     .vd                   (rvv_idu_ex1_inst[11:7]),
+    .masked               (rvv_mem_masked     ),
+    .strided              (rvv_mem_strided    ),
+    .indexed              (rvv_mem_indexed    ),
+    .idx_sew              (rvv_mem_eew        ),
+    .idx_vs2              (rvv_idu_ex1_inst[24:20]),
+    .stride               (rvv_lsu_seq_stride_in),
     .seq_start            (rvv_lsu_seq_start   ),
     .seq_vl               (rvv_lsu_seq_vl      ),
     .seq_vstart           (rvv_lsu_seq_vstart  ),
     .seq_sew              (rvv_lsu_seq_sew     ),
+    .seq_elem_mode        (rvv_lsu_seq_elem_mode),
+    .seq_elem_offset      (rvv_lsu_seq_elem_offset),
     .beat_req             (rvv_seq_beat_req    ),
     .beat_store           (rvv_seq_beat_store  ),
     .beat_tag             (rvv_seq_beat_tag    ),

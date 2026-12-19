@@ -51,6 +51,17 @@
 //
 // vl <= vstart (including vl == 0) is a vector access with nothing to do: it
 // retires with no beat and never touches memory.
+//
+// M3 (2e2): element-walk mode.  A masked, strided or indexed access is not a
+// contiguous doubleword walk -- each element has its own address, decided by
+// the sequencer (masked unit-stride: base+i*EEW; strided: base+i*stride;
+// indexed: base+index[i]) -- so one beat is one element slot: n = 1 for
+// every element from vstart to vl-1, and `ele_idx` still counts the absolute
+// element, so `last` and the beat-ack walk order are unchanged.  The
+// sequencer acks masked-off slots too (with no access requested), which keeps
+// the AG's beat identity aligned with the element index.  The base is never
+// re-installed and the offset is supplied by the sequencer (`elem_offset`),
+// not stepped here; base_up/offset_up are therefore suppressed in this mode.
 //======================================================================
 module aq_lsu_vsplit(
     input             rvv_clk,
@@ -62,6 +73,7 @@ module aq_lsu_vsplit(
     input      [7:0]  vl,
     input      [6:0]  vstart,
     input      [2:0]  base_off,       // base address bits [2:0]
+    input             elem_mode,      // one element slot per beat, offsets external
     output reg        busy,
     output reg        done,
     output reg        last,           // this beat holds the final element
@@ -138,9 +150,10 @@ module aq_lsu_vsplit(
 
     assign first_beat = busy && (cons == 64'd0);
 
-    assign base_up   = busy && beat_ack && (cons == 64'd0);
-    assign offset_up = (start && !busy && (vl > {1'b0, vstart}))
-                    || (busy && beat_ack && (ele_next != first_ele) && !last);
+    assign base_up   = !elem_mode && busy && beat_ack && (cons == 64'd0);
+    assign offset_up = !elem_mode
+                    && ((start && !busy && (vl > {1'b0, vstart}))
+                        || (busy && beat_ack && (ele_next != first_ele) && !last));
     // On the start cycle the base is still the instruction's own address, so the
     // first offset is the distance to the aligned doubleword; afterwards it is a
     // plain +8 measured from the installed base.
@@ -153,8 +166,12 @@ module aq_lsu_vsplit(
         room_ele = (ele_idx < vl) ? ({1'b0, vl} - {1'b0, ele_idx}) : 0;
         // The elements of one doubleword are one access.  `cap` is what is left
         // of the beat after the slots a misaligned base wasted, so an unaligned
-        // base still gets a short first beat and then full ones.
-        n        = (room_ele != 0) ? ((cap < room_ele) ? cap : room_ele) : 0;
+        // base still gets a short first beat and then full ones.  In element
+        // walk mode each beat is one element slot, active or masked-off.
+        if (elem_mode)
+            n    = (room_ele != 0) ? 1 : 0;
+        else
+            n    = (room_ele != 0) ? ((cap < room_ele) ? cap : room_ele) : 0;
         first_ele = ele_idx;
         ele_next  = ele_idx + n[7:0];
         last      = busy && (n > 0) && (ele_next >= vl);

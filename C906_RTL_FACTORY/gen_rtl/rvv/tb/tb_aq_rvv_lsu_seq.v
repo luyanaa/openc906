@@ -72,8 +72,13 @@ module tb_aq_rvv_lsu_seq;
         .req_pend (req_pend),
         .store (store), .sew (sew), .vl (vl), .vstart (vstart),
         .vd (vd),
+        // M3 (2e2): the beat-walk tests stay on the unmasked unit-stride
+        // form; the element-walk ports are tied off until their own tests.
+        .masked (1'b0), .strided (1'b0), .indexed (1'b0),
+        .idx_sew (2'b0), .idx_vs2 (5'b0), .stride (64'b0),
         .seq_start (seq_start), .seq_vl (seq_vl), .seq_vstart (seq_vstart),
         .seq_sew (seq_sew),
+        .seq_elem_mode (), .seq_elem_offset (),
         .seq_ack (seq_ack),
         .beat_req (beat_req), .beat_store (beat_store),
         .beat_tag (beat_tag), .stage_tag (stage_tag),

@@ -62,6 +62,27 @@ SEW, and vl/vstart stay cp0's element counts):
   eewld64  vle64.v at e8, vl=4: 32 B across v8/v9 (EMUL m8)
   eewvst   vle8.v at e32, vstart=1: elements 1..3 = memory bytes +1..+3
 
+The M3 modes (Step 2e2, the element walk: mask / strided / index; each
+non-unit or masked form walks one element per memory access at its own
+address, mask bits from v0, stride from x[rs2] or offsets from vs2):
+
+  maskld   vle32.v at e32 vl=4 v0.t: mask 1001, elements 0,3 load, 1,2 keep
+  maskst   vse32.v at e32 vl=4 v0.t: mask 0101, elements 0,2 store, 1,3 keep
+  maskm    vlm.v/vsm.v move ceil(vl/8)=2 bytes; a masked vle8.v uses bits 0,2,15
+  strld    vlse32.v at e32, stride 8, base 0x2404: elements 0,1,2 from words 1,3,5
+  strst    vsse32.v at e32, stride 8, base 0x2444: gaps keep aa
+  strneg   vlse32.v with stride -8: elements walk words 7,5,3,1
+  strvst   vlse32.v at vstart=1: element 0 kept, elements 1..3 from base+8,+16,+24
+  strmask  masked vlse32.v: active 0,2 load from stride positions 0 and 16
+  str64x   vlse64.v at e32: EMUL m2, the four elements span v8/v9
+  idxld8   vluxei8.v at SEW=e32 (index EEW=8): indices [0,8,4,12] gather words 0,2,1,3
+  idxld16  vluxei16.v at SEW=e32 (index EEW=16): same gather
+  idxldo   vloxei8.v (ordered, mop 11): same gather as idxld8
+  idxst8   vsuxei8.v at SEW=e32: permuted target words
+  idxmask  masked vluxei8.v: active 0,2 read indices 0,4; masked slots skip vs2
+  idxvst   vluxei8.v at vstart=1: prestart element kept, index[1..3] load words 2,1,3
+  idxld64  vluxei64.v at SEW=e32: index EMUL m2 spans v10/v11, gathers the same words as idxld8
+
 The mix family (Step 2dh) puts a scalar FP access between vector accesses:
 
   mixv       vle8 -> vse8, then an integer load of the store's target
@@ -882,6 +903,21 @@ def wholevstst():
     return p
 
 
+def vle8_m(vd, rs1, vm=1):        return (vm << 25) | (rs1 << 15) | (0 << 12) | (vd << 7) | 0x07
+def vle32_m(vd, rs1, vm=1):       return (vm << 25) | (rs1 << 15) | (6 << 12) | (vd << 7) | 0x07
+def vse32_m(vs3, rs1, vm=1):      return (vm << 25) | (rs1 << 15) | (6 << 12) | (vs3 << 7) | 0x27
+def vlm(vd, rs1):                 return (1 << 25) | (11 << 20) | (rs1 << 15) | (0 << 12) | (vd << 7) | 0x07
+def vsm(vs3, rs1):                return (1 << 25) | (11 << 20) | (rs1 << 15) | (0 << 12) | (vs3 << 7) | 0x27
+# M3 (2e2): strided (mop 10) and indexed (mop 01/11) encoders.
+def vlse32(vd, rs1, rs2, vm=1):   return (vm << 25) | (2 << 26) | (rs2 << 20) | (rs1 << 15) | (6 << 12) | (vd << 7) | 0x07
+def vsse32(vs3, rs1, rs2, vm=1):  return (vm << 25) | (2 << 26) | (rs2 << 20) | (rs1 << 15) | (6 << 12) | (vs3 << 7) | 0x27
+def vlse64(vd, rs1, rs2, vm=1):   return (vm << 25) | (2 << 26) | (rs2 << 20) | (rs1 << 15) | (7 << 12) | (vd << 7) | 0x07
+def vluxei8(vd, rs1, vs2, vm=1):  return (vm << 25) | (1 << 26) | (vs2 << 20) | (rs1 << 15) | (0 << 12) | (vd << 7) | 0x07
+def vloxei8(vd, rs1, vs2, vm=1):  return (vm << 25) | (3 << 26) | (vs2 << 20) | (rs1 << 15) | (0 << 12) | (vd << 7) | 0x07
+def vluxei16(vd, rs1, vs2, vm=1): return (vm << 25) | (1 << 26) | (vs2 << 20) | (rs1 << 15) | (5 << 12) | (vd << 7) | 0x07
+def vluxei64(vd, rs1, vs2, vm=1): return (vm << 25) | (1 << 26) | (vs2 << 20) | (rs1 << 15) | (7 << 12) | (vd << 7) | 0x07
+def vsuxei8(vs3, rs1, vs2, vm=1): return (vm << 25) | (1 << 26) | (vs2 << 20) | (rs1 << 15) | (0 << 12) | (vs3 << 7) | 0x27
+def vsuxei16(vs3, rs1, vs2, vm=1):return (vm << 25) | (1 << 26) | (vs2 << 20) | (rs1 << 15) | (5 << 12) | (vs3 << 7) | 0x27
 def vle16(vd, rs1):               return (1 << 25) | (rs1 << 15) | (5 << 12) | (vd << 7) | 0x07
 def vle64(vd, rs1):               return (1 << 25) | (rs1 << 15) | (7 << 12) | (vd << 7) | 0x07
 def vse64(vs3, rs1):              return (1 << 25) | (rs1 << 15) | (7 << 12) | (vs3 << 7) | 0x27
@@ -1065,6 +1101,713 @@ def eewvst():
     return p
 
 
+def maskld():
+    """2e2: the M3 row 1 -- masked unit-stride load.  vle32.v at e32, vl=4
+    with v0.t and mask bits 1001: elements 0 and 3 load from base+0/+12,
+    elements 1 and 2 are masked off and keep v8's 0xaa pre-fill.  The pre-M3
+    machine ignored vm and loaded all four elements."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200)                # FS=3, VS=Initial
+    emit(0x3002a073)
+    li(p, a0, 0x2400)                # source: 16 bytes 0x21..0x30
+    li(p, a4, 0x2460)                # pre-fill: 16 bytes 0xaa
+    li(p, a1, 0x2450)                # mask source (byte 0 = 0x09: bits 0,3)
+    li(p, a2, 0x2470)                # readback destination
+    li(p, a3, 0x3000)
+    for i in range(4):               # bytes 0x21..0x30 at the source
+        b = 4 * i + 0x21
+        li(p, t0, b | ((b + 1) << 8) | ((b + 2) << 16) | ((b + 3) << 24))
+        emit(sw(t0, a0, 4 * i))
+    li(p, t0, 0xaaaaaaaa)
+    for i in range(4):               # the pre-fill
+        emit(sw(t0, a4, 4 * i))
+    li(p, t0, 0x00000009)
+    emit(sw(t0, a1, 0))              # mask byte 0 = 0x09
+    li(p, t0, 0)
+    for i in range(1, 4):
+        emit(sw(t0, a1, 4 * i))
+    emit(addi(t0, x0, 16))
+    emit(vsetvli(x0, t0, vt(0, 0)))  # e8, m1, vl=16
+    emit(FENCE_IORW)
+    emit(vle8(8, a4))                # v8 = aa pre-fill
+    emit(vle8(0, a1))                # v0 mask bytes: 09 00 00 ...
+    emit(addi(t0, x0, 4))
+    emit(vsetvli(x0, t0, vt(2, 0)))  # e32, m1, vl=4
+    emit(FENCE_IORW)
+    emit(vle32_m(8, a0, vm=0))       # vle32.v v8,(a0),v0.t
+    emit(addi(t0, x0, 16))
+    emit(vsetvli(x0, t0, vt(0, 0)))  # e8, m1, vl=16: readback
+    emit(FENCE_IORW)
+    emit(vse8(8, a2))                # v8 bytes -> a2
+    emit(FENCE_IORW)
+    emit(lw(t3, a2, 0))
+    emit(sw(t3, a3, 4))              # 0x3004 = 24232221 (element 0 loaded)
+    emit(lw(t3, a2, 4))
+    emit(sw(t3, a3, 8))              # 0x3008 = aaaaaaaa (element 1 masked off)
+    emit(lw(t3, a2, 12))
+    emit(sw(t3, a3, 12))             # 0x300C = 302f2e2d (element 3 loaded)
+    li(p, t3, 0xbad)
+    emit(sw(t3, a3, 0))
+    emit(jal(x0, 0))
+    return p
+
+
+def maskst():
+    """2e2: the M3 row 2 -- masked unit-stride store.  vse32.v at e32, vl=4
+    with v0.t and mask bits 0101: elements 0 and 2 store into base+0/+8,
+    words 1 and 3 keep the target's aa seed.  Pre-M3 ignored vm."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200)
+    emit(0x3002a073)
+    li(p, a0, 0x2400)                # v8's fill source (bytes 0x21..0x30)
+    li(p, a1, 0x2440)                # store target, pre-seeded aa (16 bytes)
+    li(p, a4, 0x2460)                # mask source (byte 0 = 0x05: bits 0,2)
+    li(p, a3, 0x3000)
+    for i in range(4):
+        b = 4 * i + 0x21
+        li(p, t0, b | ((b + 1) << 8) | ((b + 2) << 16) | ((b + 3) << 24))
+        emit(sw(t0, a0, 4 * i))
+    li(p, t0, 0xaaaaaaaa)
+    for i in range(4):
+        emit(sw(t0, a1, 4 * i))
+    li(p, t0, 0x00000005)
+    emit(sw(t0, a4, 0))
+    li(p, t0, 0)
+    for i in range(1, 4):
+        emit(sw(t0, a4, 4 * i))
+    emit(addi(t0, x0, 16))
+    emit(vsetvli(x0, t0, vt(0, 0)))  # e8, m1, vl=16
+    emit(FENCE_IORW)
+    emit(vle8(8, a0))                # v8 = 21..30
+    emit(vle8(0, a4))                # v0 mask bytes: 05 00 00 ...
+    emit(addi(t0, x0, 4))
+    emit(vsetvli(x0, t0, vt(2, 0)))  # e32, m1, vl=4
+    emit(FENCE_IORW)
+    emit(vse32_m(8, a1, vm=0))       # vse32.v v8,(a1),v0.t
+    emit(FENCE_IORW)
+    emit(lw(t3, a1, 0))
+    emit(sw(t3, a3, 4))              # 0x3004 = 24232221 (element 0 stored)
+    emit(lw(t3, a1, 4))
+    emit(sw(t3, a3, 8))              # 0x3008 = aaaaaaaa (element 1 masked off)
+    emit(lw(t3, a1, 8))
+    emit(sw(t3, a3, 12))             # 0x300C = 2c2b2a29 (element 2 stored)
+    li(p, t3, 0xbad)
+    emit(sw(t3, a3, 0))
+    emit(jal(x0, 0))
+    return p
+
+
+def maskm():
+    """2e2: the M3 row 3 -- mask-register load/store and a mask across the
+    two-byte v0 window.  vlm.v/vsm.v at e8/m1 vl=16 move ceil(16/8)=2 bytes
+    of v0; the loaded mask bytes 05 80 select elements 0,2,15 of a masked
+    vle8.v (bit 15 sits in v0's second byte)."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200)
+    emit(0x3002a073)
+    li(p, a0, 0x2400)                # mask source: bytes 05 80 00 ...
+    li(p, a1, 0x2410)                # vsm target, pre-seeded aa
+    li(p, a2, 0x2420)                # masked vle8 source: 0x21..0x30
+    li(p, a3, 0x2430)                # v8 pre-fill: aa
+    li(p, a4, 0x2440)                # v8 readback destination
+    li(p, a5, 0x3000)
+    li(p, t0, 0x00008005)
+    emit(sw(t0, a0, 0))              # mask bytes 05 80
+    li(p, t0, 0)
+    for i in range(1, 4):
+        emit(sw(t0, a0, 4 * i))
+    li(p, t0, 0xaaaaaaaa)
+    for i in range(4):
+        emit(sw(t0, a1, 4 * i))      # vsm target seed
+        emit(sw(t0, a3, 4 * i))      # v8 pre-fill
+    for i in range(4):               # the masked load's source
+        b = 4 * i + 0x21
+        li(p, t0, b | ((b + 1) << 8) | ((b + 2) << 16) | ((b + 3) << 24))
+        emit(sw(t0, a2, 4 * i))
+    emit(addi(t0, x0, 16))
+    emit(vsetvli(x0, t0, vt(0, 0)))  # e8, m1, vl=16
+    emit(FENCE_IORW)
+    emit(vlm(0, a0))                 # v0 bytes 0..1 = 05 80 (2 bytes)
+    emit(vle8(8, a3))                # v8 = aa pre-fill
+    emit(vsm(0, a1))                 # two bytes of v0 -> a1
+    emit(FENCE_IORW)
+    emit(lw(t3, a1, 0))
+    emit(sw(t3, a5, 4))              # 0x3004 = aaaa8005 (bytes 05 80, rest seed)
+    emit(vle8_m(8, a2, vm=0))        # mask: elements 0, 2, 15 active
+    emit(FENCE_IORW)
+    emit(vse8(8, a4))                # v8 back to memory
+    emit(FENCE_IORW)
+    emit(lw(t3, a4, 0))
+    emit(sw(t3, a5, 8))              # 0x3008 = aa23aa21 (bytes 0 and 2)
+    emit(lw(t3, a4, 12))
+    emit(sw(t3, a5, 12))             # 0x300C = 30aaaaaa (byte 15 = bit 15)
+    li(p, t3, 0xbad)
+    emit(sw(t3, a5, 0))
+    emit(jal(x0, 0))
+    return p
+
+
+M3_W = [0x11223344, 0x55667788, 0x99aabbcc, 0xddeeff00,
+        0x12345678, 0x9abcdef0, 0x0badcafe, 0xdeadbeef]
+
+
+def _m3_words(p, addr_reg, words):
+    """Store 32-bit words at the address register (advances no registers)."""
+    for i, v in enumerate(words):
+        li(p, t0, v)
+        p.append(sw(t0, addr_reg, 4 * i))
+
+
+def strld():
+    """2e2: the M3 row 4 -- vlse32.v at e32, vl=4, stride 8, base 0x2404
+    (4-byte aligned: every element address has bit 2 set).  Elements come
+    from base+0,8,16,24 = words 1,3,5,7 of the data block."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200)
+    emit(0x3002a073)
+    li(p, a4, 0x2400)                # data block (8 words)
+    li(p, a0, 0x2404)                # element base
+    li(p, a2, 0x2440)                # readback destination
+    li(p, a3, 0x3000)
+    _m3_words(p, a4, M3_W)
+    li(p, t0, 0x55555555)
+    for i in range(4):
+        emit(sw(t0, a2, 4 * i))
+    li(p, t1, 8)                     # stride = 8
+    emit(addi(t0, x0, 4))
+    emit(vsetvli(x0, t0, vt(2, 0)))  # e32, m1, vl=4
+    emit(FENCE_IORW)
+    emit(vlse32(8, a0, t1))          # vlse32.v v8,(a0),t1
+    emit(FENCE_IORW)
+    emit(vse32_m(8, a2, vm=1))
+    emit(FENCE_IORW)
+    emit(lw(t3, a2, 0))
+    emit(sw(t3, a3, 4))              # 0x3004 = 55667788
+    emit(lw(t3, a2, 4))
+    emit(sw(t3, a3, 8))              # 0x3008 = ddeeff00
+    emit(lw(t3, a2, 8))
+    emit(sw(t3, a3, 12))             # 0x300C = 9abcdef0
+    li(p, t3, 0xbad)
+    emit(sw(t3, a3, 0))
+    emit(jal(x0, 0))
+    return p
+
+
+def strst():
+    """2e2: the M3 row 5 -- vsse32.v at e32, vl=4, stride 8, target base
+    0x2444 (bit 2 set).  Stores elements at 0x2444+8i; the gaps keep aa."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200)
+    emit(0x3002a073)
+    li(p, a0, 0x2408)                # v8 fill bytes 0x21..0x30
+    li(p, a4, 0x2440)                # target seed (8 words aa)
+    li(p, a1, 0x2444)                # store base
+    li(p, a2, 0x3000)
+    for i in range(4):
+        b = 4 * i + 0x21
+        li(p, t0, b | ((b + 1) << 8) | ((b + 2) << 16) | ((b + 3) << 24))
+        emit(sw(t0, a0, 4 * i))
+    li(p, t0, 0xaaaaaaaa)
+    for i in range(8):
+        emit(sw(t0, a4, 4 * i))
+    emit(addi(t0, x0, 16))
+    emit(vsetvli(x0, t0, vt(0, 0)))  # e8, m1, vl=16
+    emit(FENCE_IORW)
+    emit(vle8(8, a0))                # v8 = 21..30
+    li(p, t1, 8)                     # stride = 8
+    emit(addi(t0, x0, 4))
+    emit(vsetvli(x0, t0, vt(2, 0)))  # e32, m1, vl=4
+    emit(FENCE_IORW)
+    emit(vsse32(8, a1, t1))          # vsse32.v v8,(a1),t1
+    emit(FENCE_IORW)
+    emit(lw(t3, a1, 0))
+    emit(sw(t3, a2, 4))              # 0x3004 = 24232221 (element 0)
+    emit(lw(t3, a1, 4))
+    emit(sw(t3, a2, 8))              # 0x3008 = aaaaaaaa (gap kept)
+    emit(lw(t3, a1, 8))
+    emit(sw(t3, a2, 12))             # 0x300C = 28272625 (element 1 at +8)
+    li(p, t3, 0xbad)
+    emit(sw(t3, a2, 0))
+    emit(jal(x0, 0))
+    return p
+
+
+def strneg():
+    """2e2: the M3 row 6 -- vlse32.v with a negative stride (-8), base
+    0x241c: elements walk backwards through words 7,5,3,1."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200)
+    emit(0x3002a073)
+    li(p, a4, 0x2400)
+    li(p, a0, 0x241c)                # element base at word 7
+    li(p, a2, 0x2440)
+    li(p, a3, 0x3000)
+    _m3_words(p, a4, M3_W)
+    li(p, t0, 0x55555555)
+    for i in range(4):
+        emit(sw(t0, a2, 4 * i))
+    li(p, t1, 0xfffffff8)            # stride = -8 (sign-extended on RV64)
+    emit(addi(t0, x0, 4))
+    emit(vsetvli(x0, t0, vt(2, 0)))
+    emit(FENCE_IORW)
+    emit(vlse32(8, a0, t1))
+    emit(FENCE_IORW)
+    emit(vse32_m(8, a2, vm=1))
+    emit(FENCE_IORW)
+    emit(lw(t3, a2, 0))
+    emit(sw(t3, a3, 4))              # 0x3004 = deadbeef
+    emit(lw(t3, a2, 4))
+    emit(sw(t3, a3, 8))              # 0x3008 = 9abcdef0
+    emit(lw(t3, a2, 8))
+    emit(sw(t3, a3, 12))             # 0x300C = ddeeff00
+    li(p, t3, 0xbad)
+    emit(sw(t3, a3, 0))
+    emit(jal(x0, 0))
+    return p
+
+
+def strvst():
+    """2e2: the M3 row 7 -- strided load with vstart=1: element 0 keeps its
+    aa pre-fill, elements 1..3 load from base+8,+16,+24 (vstart is an element
+    skip, and the strided start offset is vstart*stride)."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200)
+    emit(0x3002a073)
+    li(p, a4, 0x2400)
+    li(p, a0, 0x2404)
+    li(p, a3, 0x2480)                # v8 pre-fill aa
+    li(p, a2, 0x2440)
+    li(p, a5, 0x3000)
+    _m3_words(p, a4, M3_W)
+    li(p, t0, 0xaaaaaaaa)
+    for i in range(4):
+        emit(sw(t0, a3, 4 * i))
+    for i in range(4):
+        emit(sw(t0, a2, 4 * i))
+    emit(addi(t0, x0, 16))
+    emit(vsetvli(x0, t0, vt(0, 0)))  # e8, m1, vl=16
+    emit(FENCE_IORW)
+    emit(vle8(8, a3))                # v8 = aa..
+    li(p, t1, 8)
+    emit(addi(t0, x0, 4))
+    emit(vsetvli(x0, t0, vt(2, 0)))  # e32, m1, vl=4 (clears vstart)
+    emit(addi(t0, x0, 1))
+    emit(csrw(0x008, t0))            # vstart = 1
+    emit(FENCE_IORW)
+    emit(vlse32(8, a0, t1))
+    emit(csrw(0x008, x0))            # vstart = 0
+    emit(FENCE_IORW)
+    emit(vse32_m(8, a2, vm=1))
+    emit(FENCE_IORW)
+    emit(lw(t3, a2, 0))
+    emit(sw(t3, a5, 4))              # 0x3004 = aaaaaaaa (element 0 kept)
+    emit(lw(t3, a2, 4))
+    emit(sw(t3, a5, 8))              # 0x3008 = ddeeff00 (element 1)
+    emit(lw(t3, a2, 8))
+    emit(sw(t3, a5, 12))             # 0x300C = 9abcdef0 (element 2)
+    li(p, t3, 0xbad)
+    emit(sw(t3, a5, 0))
+    emit(jal(x0, 0))
+    return p
+
+
+def _idx_setup(p, idx_words):
+    """Common indexed setup registers: a4=data block 0x2400, a3=indices
+    0x2460, a2=readback 0x2440, a5=signature 0x3000."""
+    li(p, a4, 0x2400)
+    li(p, a3, 0x2460)
+    li(p, a2, 0x2440)
+    li(p, a5, 0x3000)
+    _m3_words(p, a4, M3_W)
+    li(p, t0, 0x55555555)
+    for i in range(4):
+        p.append(sw(t0, a2, 4 * i))
+    for i in range(4):
+        li(p, t0, idx_words[i] if i < len(idx_words) else 0)
+        p.append(sw(t0, a3, 4 * i))
+
+
+def idxld8():
+    """2e2: the M3 row 8 -- vluxei8.v at SEW=e32 (data EEW=SEW=32, index
+    EEW=8: the instruction's width sizes vs2, vtype sizes the data).  Index
+    bytes [0,8,4,12] gather words 0,2,1,3 in element order."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200)
+    emit(0x3002a073)
+    _idx_setup(p, [0x0c040800])
+    emit(addi(t0, x0, 16))
+    emit(vsetvli(x0, t0, vt(0, 0)))  # e8, m1, vl=16: load v10 indices
+    emit(FENCE_IORW)
+    emit(vle8(10, a3))               # v10 bytes 0..3 = 00 08 04 0c
+    emit(addi(t0, x0, 4))
+    emit(vsetvli(x0, t0, vt(2, 0)))  # e32, m1, vl=4: data SEW=32
+    emit(FENCE_IORW)
+    emit(vluxei8(8, a4, 10))         # vluxei8.v v8,(a4),v10
+    emit(FENCE_IORW)
+    emit(vse32_m(8, a2, vm=1))
+    emit(FENCE_IORW)
+    emit(lw(t3, a2, 0))
+    emit(sw(t3, a5, 4))              # 0x3004 = 11223344
+    emit(lw(t3, a2, 4))
+    emit(sw(t3, a5, 8))              # 0x3008 = 99aabbcc
+    emit(lw(t3, a2, 8))
+    emit(sw(t3, a5, 12))             # 0x300C = 55667788
+    li(p, t3, 0xbad)
+    emit(sw(t3, a5, 0))
+    emit(jal(x0, 0))
+    return p
+
+
+def idxld16():
+    """2e2: the M3 row 9 -- vluxei16.v at SEW=e32 (index EEW=16).  Index
+    u16s [0,8,4,12] sit in v10's low two words; same gather as idxld8."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200)
+    emit(0x3002a073)
+    _idx_setup(p, [0x00080000, 0x000c0004])
+    emit(addi(t0, x0, 16))
+    emit(vsetvli(x0, t0, vt(0, 0)))
+    emit(FENCE_IORW)
+    emit(vle8(10, a3))
+    emit(addi(t0, x0, 4))
+    emit(vsetvli(x0, t0, vt(2, 0)))
+    emit(FENCE_IORW)
+    emit(vluxei16(8, a4, 10))
+    emit(FENCE_IORW)
+    emit(vse32_m(8, a2, vm=1))
+    emit(FENCE_IORW)
+    emit(lw(t3, a2, 0))
+    emit(sw(t3, a5, 4))
+    emit(lw(t3, a2, 4))
+    emit(sw(t3, a5, 8))
+    emit(lw(t3, a2, 8))
+    emit(sw(t3, a5, 12))
+    li(p, t3, 0xbad)
+    emit(sw(t3, a5, 0))
+    emit(jal(x0, 0))
+    return p
+
+
+def idxst8():
+    """2e2: the M3 row 10 -- vsuxei8.v at SEW=e32, index bytes [0,8,4,12]:
+    element 0->+0, 1->+8, 2->+4, 3->+12; the target words land permuted."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200)
+    emit(0x3002a073)
+    li(p, a0, 0x2480)                # v8 fill 0x21..0x30
+    li(p, a3, 0x2460)                # index buffer
+    li(p, a1, 0x2440)                # target
+    li(p, a5, 0x3000)
+    for i in range(4):
+        b = 4 * i + 0x21
+        li(p, t0, b | ((b + 1) << 8) | ((b + 2) << 16) | ((b + 3) << 24))
+        emit(sw(t0, a0, 4 * i))
+    li(p, t0, 0xaaaaaaaa)
+    for i in range(8):
+        emit(sw(t0, a1, 4 * i))
+    li(p, t0, 0x0c040800); emit(sw(t0, a3, 0))
+    li(p, t0, 0)
+    for i in range(1, 4):
+        emit(sw(t0, a3, 4 * i))
+    emit(addi(t0, x0, 16))
+    emit(vsetvli(x0, t0, vt(0, 0)))  # e8, m1, vl=16
+    emit(FENCE_IORW)
+    emit(vle8(8, a0))                # v8 fill
+    emit(vle8(10, a3))               # v10 index bytes
+    emit(addi(t0, x0, 4))
+    emit(vsetvli(x0, t0, vt(2, 0)))  # e32, m1, vl=4
+    emit(FENCE_IORW)
+    emit(vsuxei8(8, a1, 10))
+    emit(FENCE_IORW)
+    emit(lw(t3, a1, 0))
+    emit(sw(t3, a5, 4))              # 0x3004 = 24232221 (element 0 at +0)
+    emit(lw(t3, a1, 4))
+    emit(sw(t3, a5, 8))              # 0x3008 = 2c2b2a29 (element 2 at +4)
+    emit(lw(t3, a1, 8))
+    emit(sw(t3, a5, 12))             # 0x300C = 28272625 (element 1 at +8)
+    li(p, t3, 0xbad)
+    emit(sw(t3, a5, 0))
+    emit(jal(x0, 0))
+    return p
+
+
+def strmask():
+    """2e2: the M3 row 11 -- masked strided load: vlse32.v at e32 vl=4 with
+    v0.t, mask bits 0101 (elements 0,2 active), stride 8 from base 0x2400.
+    Element 0 -> word 0, element 2 -> word 4 (+16); 1,3 keep the aa pre-fill
+    -- the strided offset must keep stepping across masked-off slots."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200)
+    emit(0x3002a073)
+    li(p, a4, 0x2400)                # data block
+    li(p, a1, 0x2400)                # element base
+    li(p, a3, 0x2480)                # mask source: byte 0 = 0x05
+    li(p, a5, 0x2460)                # v8 pre-fill aa
+    li(p, a2, 0x2440)                # readback
+    li(p, a0, 0x3000)
+    _m3_words(p, a4, M3_W)
+    li(p, t0, 0x00000005); emit(sw(t0, a3, 0))
+    li(p, t0, 0)
+    for i in range(1, 4):
+        emit(sw(t0, a3, 4 * i))
+    li(p, t0, 0xaaaaaaaa)
+    for i in range(4):
+        emit(sw(t0, a5, 4 * i))
+        emit(sw(t0, a2, 4 * i))
+    li(p, t1, 8)
+    emit(addi(t0, x0, 16))
+    emit(vsetvli(x0, t0, vt(0, 0)))  # e8, m1, vl=16
+    emit(FENCE_IORW)
+    emit(vle8(8, a5))                # v8 = aa pre-fill
+    emit(vle8(0, a3))                # v0 mask = 05 ...
+    emit(addi(t0, x0, 4))
+    emit(vsetvli(x0, t0, vt(2, 0)))  # e32, m1, vl=4
+    emit(FENCE_IORW)
+    emit(vlse32(8, a1, t1, vm=0))    # masked strided load
+    emit(FENCE_IORW)
+    emit(vse32_m(8, a2, vm=1))
+    emit(FENCE_IORW)
+    emit(lw(t3, a2, 0))
+    emit(sw(t3, a0, 4))              # 0x3004 = 11223344 (element 0)
+    emit(lw(t3, a2, 4))
+    emit(sw(t3, a0, 8))              # 0x3008 = aaaaaaaa (element 1 masked)
+    emit(lw(t3, a2, 8))
+    emit(sw(t3, a0, 12))             # 0x300C = 12345678 (element 2)
+    li(p, t3, 0xbad)
+    emit(sw(t3, a0, 0))
+    emit(jal(x0, 0))
+    return p
+
+
+def idxmask():
+    """2e2: the M3 row 12 -- masked indexed load: vluxei8.v at SEW=e32 with
+    v0.t, mask bits 0101.  Active slots 0 and 2 read their vs2 index (0 and
+    4) and load words 0 and 1; masked slots 1,3 keep aa and must not read
+    vs2 or memory."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200)
+    emit(0x3002a073)
+    li(p, a4, 0x2400)                # data block (base)
+    li(p, a3, 0x2460)                # index buffer
+    li(p, a5, 0x2480)                # v8 pre-fill aa
+    li(p, a1, 0x24a0)                # mask source byte 0 = 0x05
+    li(p, a2, 0x2440)                # readback
+    li(p, a0, 0x3000)
+    _m3_words(p, a4, M3_W)
+    li(p, t0, 0x0c040800); emit(sw(t0, a3, 0))
+    li(p, t0, 0)
+    for i in range(1, 4):
+        emit(sw(t0, a3, 4 * i))
+    li(p, t0, 0x00000005); emit(sw(t0, a1, 0))
+    li(p, t0, 0)
+    for i in range(1, 4):
+        emit(sw(t0, a1, 4 * i))
+    li(p, t0, 0xaaaaaaaa)
+    for i in range(4):
+        emit(sw(t0, a5, 4 * i))
+        emit(sw(t0, a2, 4 * i))
+    emit(addi(t0, x0, 16))
+    emit(vsetvli(x0, t0, vt(0, 0)))
+    emit(FENCE_IORW)
+    emit(vle8(8, a5))                # v8 pre-fill
+    emit(vle8(10, a3))               # v10 index bytes 00 08 04 0c
+    emit(vle8(0, a1))                # v0 mask 05
+    emit(addi(t0, x0, 4))
+    emit(vsetvli(x0, t0, vt(2, 0)))  # e32, m1, vl=4
+    emit(FENCE_IORW)
+    emit(vluxei8(8, a4, 10, vm=0))
+    emit(FENCE_IORW)
+    emit(vse32_m(8, a2, vm=1))
+    emit(FENCE_IORW)
+    emit(lw(t3, a2, 0))
+    emit(sw(t3, a0, 4))              # 0x3004 = 11223344 (element 0)
+    emit(lw(t3, a2, 4))
+    emit(sw(t3, a0, 8))              # 0x3008 = aaaaaaaa (element 1 masked)
+    emit(lw(t3, a2, 8))
+    emit(sw(t3, a0, 12))             # 0x300C = 55667788 (element 2)
+    li(p, t3, 0xbad)
+    emit(sw(t3, a0, 0))
+    emit(jal(x0, 0))
+    return p
+
+
+def idxldo():
+    """2e2: the M3 row 13 -- ordered indexed load vloxei8.v (mop 11): same
+    gather as idxld8 (mop 01); ordered/unordered share the element walk."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200)
+    emit(0x3002a073)
+    _idx_setup(p, [0x0c040800])
+    emit(addi(t0, x0, 16))
+    emit(vsetvli(x0, t0, vt(0, 0)))
+    emit(FENCE_IORW)
+    emit(vle8(10, a3))
+    emit(addi(t0, x0, 4))
+    emit(vsetvli(x0, t0, vt(2, 0)))
+    emit(FENCE_IORW)
+    emit(vloxei8(8, a4, 10))
+    emit(FENCE_IORW)
+    emit(vse32_m(8, a2, vm=1))
+    emit(FENCE_IORW)
+    emit(lw(t3, a2, 0))
+    emit(sw(t3, a5, 4))
+    emit(lw(t3, a2, 4))
+    emit(sw(t3, a5, 8))
+    emit(lw(t3, a2, 8))
+    emit(sw(t3, a5, 12))
+    li(p, t3, 0xbad)
+    emit(sw(t3, a5, 0))
+    emit(jal(x0, 0))
+    return p
+
+
+def idxvst():
+    """2e2: the M3 row 14 -- indexed load with vstart=1: element 0 (prestart)
+    keeps the aa pre-fill; elements 1..3 take index[1..3] (8,4,12) and load
+    words 2,1,3.  The per-element index supply starts at ele = vstart."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200)
+    emit(0x3002a073)
+    li(p, a4, 0x2400)
+    li(p, a3, 0x2460)
+    li(p, a5, 0x2480)                # v8 pre-fill aa
+    li(p, a2, 0x2440)
+    li(p, a0, 0x3000)
+    _m3_words(p, a4, M3_W)
+    li(p, t0, 0x0c040800); emit(sw(t0, a3, 0))
+    li(p, t0, 0)
+    for i in range(1, 4):
+        emit(sw(t0, a3, 4 * i))
+    li(p, t0, 0xaaaaaaaa)
+    for i in range(4):
+        emit(sw(t0, a5, 4 * i))
+        emit(sw(t0, a2, 4 * i))
+    emit(addi(t0, x0, 16))
+    emit(vsetvli(x0, t0, vt(0, 0)))
+    emit(FENCE_IORW)
+    emit(vle8(8, a5))
+    emit(vle8(10, a3))
+    emit(addi(t0, x0, 4))
+    emit(vsetvli(x0, t0, vt(2, 0)))  # clears vstart
+    emit(addi(t0, x0, 1))
+    emit(csrw(0x008, t0))            # vstart = 1
+    emit(FENCE_IORW)
+    emit(vluxei8(8, a4, 10))
+    emit(csrw(0x008, x0))
+    emit(FENCE_IORW)
+    emit(vse32_m(8, a2, vm=1))
+    emit(FENCE_IORW)
+    emit(lw(t3, a2, 0))
+    emit(sw(t3, a0, 4))              # 0x3004 = aaaaaaaa (prestart kept)
+    emit(lw(t3, a2, 4))
+    emit(sw(t3, a0, 8))              # 0x3008 = 99aabbcc (index 8)
+    emit(lw(t3, a2, 8))
+    emit(sw(t3, a0, 12))             # 0x300C = 55667788 (index 4)
+    li(p, t3, 0xbad)
+    emit(sw(t3, a0, 0))
+    emit(jal(x0, 0))
+    return p
+
+
+def idxld64():
+    """2e2: the M3 row 16 -- vluxei64.v at SEW=e32: index EEW=64 gives the
+    index operand EMUL=m2, so the u64 indices [0,8,4,12] span v10/v11 and
+    the index supply crosses a register boundary (elements 2,3 sit in v11).
+    Same gather as idxld8."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200)
+    emit(0x3002a073)
+    li(p, a0, 0x2400)                # data block / gather base
+    li(p, a3, 0x2460)                # index lo (indices 0,1)
+    li(p, a4, 0x2470)                # index hi (indices 2,3)
+    li(p, a1, 0x2440)                # readback
+    li(p, a5, 0x3000)
+    _m3_words(p, a0, M3_W)
+    li(p, t0, 0x55555555)
+    for i in range(4):
+        emit(sw(t0, a1, 4 * i))
+    idxw = [0, 0, 8, 0, 4, 0, 12, 0]
+    for i in range(4):
+        li(p, t0, idxw[i]); emit(sw(t0, a3, 4 * i))
+        li(p, t0, idxw[4 + i]); emit(sw(t0, a4, 4 * i))
+    emit(addi(t0, x0, 16))
+    emit(vsetvli(x0, t0, vt(0, 0)))
+    emit(FENCE_IORW)
+    emit(vle8(10, a3))               # v10 = idx0(idx 0), idx1(idx 8)
+    emit(vle8(11, a4))               # v11 = idx2(idx 4), idx3(idx 12)
+    emit(addi(t0, x0, 4))
+    emit(vsetvli(x0, t0, vt(2, 0)))  # e32, m1, vl=4
+    emit(FENCE_IORW)
+    emit(vluxei64(8, a0, 10))        # vs2 group v10/v11
+    emit(FENCE_IORW)
+    emit(vse32_m(8, a1, vm=1))
+    emit(FENCE_IORW)
+    emit(lw(t3, a1, 0))
+    emit(sw(t3, a5, 4))
+    emit(lw(t3, a1, 4))
+    emit(sw(t3, a5, 8))
+    emit(lw(t3, a1, 8))
+    emit(sw(t3, a5, 12))
+    li(p, t3, 0xbad)
+    emit(sw(t3, a5, 0))
+    emit(jal(x0, 0))
+    return p
+
+
+def str64x():
+    """2e2: the M3 row 15 -- vlse64.v at SEW=e32: data EEW=64 gives EMUL=m2,
+    so the four strided elements span v8 and v9 (like wholee64ld).  Stride 8
+    from base 0x2400 reads the 32 contiguous bytes at 0x2400..0x241f."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200)
+    emit(0x3002a073)
+    li(p, a4, 0x2400)                # 32 source bytes 0x01..0x20
+    li(p, a2, 0x2440)
+    li(p, a3, 0x2450)
+    li(p, a5, 0x3000)
+    for i in range(8):
+        b = 4 * i + 0x01
+        li(p, t0, b | ((b + 1) << 8) | ((b + 2) << 16) | ((b + 3) << 24))
+        emit(sw(t0, a4, 4 * i))
+    li(p, t1, 8)
+    emit(addi(t0, x0, 4))
+    emit(vsetvli(x0, t0, vt(2, 0)))  # e32, m1, vl=4
+    emit(FENCE_IORW)
+    emit(vlse64(8, a4, t1))          # vlse64.v v8,(a4),t1
+    emit(addi(t0, x0, 16))
+    emit(vsetvli(x0, t0, vt(0, 0)))  # e8, m1, vl=16: readback
+    emit(FENCE_IORW)
+    emit(vse8(8, a2))                # v8 = 0x01..0x10
+    emit(vse8(9, a3))                # v9 = 0x11..0x20
+    emit(FENCE_IORW)
+    emit(lw(t3, a2, 0))
+    emit(sw(t3, a5, 4))              # 0x3004 = 04030201
+    emit(lw(t3, a2, 12))
+    emit(sw(t3, a5, 8))              # 0x3008 = 100f0e0d
+    emit(lw(t3, a3, 0))
+    emit(sw(t3, a5, 12))             # 0x300C = 14131211
+    li(p, t3, 0xbad)
+    emit(sw(t3, a5, 0))
+    emit(jal(x0, 0))
+    return p
+
+
 FP_MODES = ("flwfsw", "fmvdx", "fadd", "f0case", "twowrites", "fmadd", "fmadd2", "fsw32")
 TRAP_MODES = ("fstap", "fsonly", "trapok", "rmbad", "fsoffint", "zerobad",
               "zerobad1", "zero2gap", "fldbad", "fsdbad", "ecall", "segtrap")
@@ -1111,6 +1854,38 @@ elif mode == "eewld64":
     words = eewld64()
 elif mode == "eewvst":
     words = eewvst()
+elif mode == "maskld":
+    words = maskld()
+elif mode == "maskst":
+    words = maskst()
+elif mode == "maskm":
+    words = maskm()
+elif mode == "strld":
+    words = strld()
+elif mode == "strst":
+    words = strst()
+elif mode == "strneg":
+    words = strneg()
+elif mode == "strvst":
+    words = strvst()
+elif mode == "idxld8":
+    words = idxld8()
+elif mode == "idxld16":
+    words = idxld16()
+elif mode == "idxst8":
+    words = idxst8()
+elif mode == "strmask":
+    words = strmask()
+elif mode == "idxmask":
+    words = idxmask()
+elif mode == "idxldo":
+    words = idxldo()
+elif mode == "idxvst":
+    words = idxvst()
+elif mode == "str64x":
+    words = str64x()
+elif mode == "idxld64":
+    words = idxld64()
 else:
     raise SystemExit("unknown mode %s" % mode)
 out = sys.argv[1]

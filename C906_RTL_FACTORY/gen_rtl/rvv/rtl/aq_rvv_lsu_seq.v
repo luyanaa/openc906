@@ -35,6 +35,38 @@
 // The base is assumed doubleword aligned (the AG's beat_shift is fixed at 0 for
 // the same reason); a misaligned base needs the beat walk to start at the
 // alignment, not at vstart.
+//
+// M3 (2e2): element walk.  For masked (vm=0), strided (mop=10) and indexed
+// (mop=01/11) accesses each element has its own address and the contiguous
+// doubleword beat is not the unit of work: one beat is one element slot from
+// vstart to vl-1 (the AG's splitter is told elem_mode and steps one element
+// per ack; the seq acks masked-off slots too, without a memory access).  The
+// per-element byte offset from the instruction base is computed here and
+// handed to the AG (seq_elem_offset), so the base stays rs1 and the AG's own
+// +8 beat stepping is bypassed:
+//
+//   masked unit-stride   offset = ele * EEW
+//   strided              offset = ele * stride          (stride = x[rs2], signed)
+//   indexed              offset = zero_ext(index[ele])  (vs2, index EEW)
+//
+// The memory element width (sew) is the instruction's EEW for unit/strided
+// and vtype's SEW for indexed (the indexed instruction width sizes the index
+// operand, not the data); the RF data layout still uses that same sew, so the
+// rw merge still addresses element `ele` at ele*sew.  Masked slots: v0's bit
+// for element i is bit i of the 128-bit v0 register (two 64-bit RF beats),
+// read once at walk start through the same external RF port (aux reads).
+// Indexed offsets are read one element at a time from vs2 through that port
+// before each element's access (the index-supply contract: the sequencer owns
+// the read order, the index is zero-extended to XLEN by the element width,
+// and the data access follows only after the offset is in hand).  Disabled
+// slots (mask bit 0) never read vs2 and never touch memory.
+//
+// The element data path reuses aq_rvv_lsu_rw one element at a time: a load
+// merges the delivered element (DC returns it at lane 0, rotated by the
+// access address's low bits) into the RF doubleword at the element's slot
+// using rw's beat_shift (= the slot's byte offset within the doubleword) and
+// a relative byte mask; a store presents the element right-justified from
+// rw's ele_data and the DC rotates it to the access's lanes.
 //======================================================================
 `timescale 1ns/1ps
 module aq_rvv_lsu_seq(
@@ -60,6 +92,13 @@ module aq_rvv_lsu_seq(
     input      [7:0]  vl,
     input      [6:0]  vstart,
     input      [4:0]  vd,
+    // M3 (2e2): per-form descriptor fields for the element walk.
+    input             masked,     // vm==0: v0 mask in force
+    input             strided,    // mop==2'b10: stride = x[rs2]
+    input             indexed,    // mop==2'b01/2'b11: vs2 holds byte offsets
+    input      [1:0]  idx_sew,    // index EEW (the instruction's width)
+    input      [4:0]  idx_vs2,    // vs2 index register group
+    input      [63:0] stride,     // signed byte stride (strided forms)
     // AG side
     output            seq_start,
     output     [7:0]  seq_vl,
@@ -71,6 +110,12 @@ module aq_rvv_lsu_seq(
     // the DC -- runs at the size this access was captured with, and no live
     // vtype read remains in it.
     output     [1:0]  seq_sew,
+    // M3 (2e2): element-walk mode and the current element's byte offset from
+    // the instruction base.  seq_elem_mode is valid on the fire cycle (as the
+    // pending access's mode) and for the whole walk; seq_elem_offset is held
+    // stable while a beat is requested and is 0 outside the access phase.
+    output            seq_elem_mode,
+    output     [63:0] seq_elem_offset,
     output reg        seq_ack,
     // The beat handshake with the AG and the DC.
     //   beat_req   this beat's access may be created now
@@ -145,17 +190,51 @@ module aq_rvv_lsu_seq(
     reg [1:0]  pend_sew;
     reg [7:0]  pend_vl;
     reg [6:0]  pend_vstart;
+    // M3 (2e2): per-form capture for the element walk.
+    reg        pend_masked;
+    reg        pend_strided;
+    reg        pend_indexed;
+    reg [1:0]  pend_idx_sew;
+    reg [4:0]  pend_idx_vs2;
+    reg [63:0] pend_stride;
     reg        busy_q;         // 2dn: one cycle behind busy, for the walk edge
     assign req_pend = pend_vld;
     // 2dn: fire retires the access (pend clears exactly there), so pend_vld is
     // high on the tick itself, and busy && !busy_q is the first walk cycle.
     assign handover = pend_vld || (busy && !busy_q);
-    localparam [2:0] S_IDLE = 3'd0, S_REQ = 3'd1, S_ELEM = 3'd2,
-                     S_HOLD = 3'd3, S_NEXT = 3'd4, S_WAITENG = 3'd5;
+    // The element walk is selected by the form: masked (vm=0), strided, or
+    // indexed.  A masked whole/mask-memory access is illegal at decode; the
+    // remaining non-element forms are unmasked unit-stride, whole-register
+    // (own EVL) and unmasked FOF, and keep the doubleword beat walk.
+    wire       pend_elem_walk = pend_masked | pend_strided | pend_indexed;
+    localparam [3:0] S_IDLE = 4'd0, S_REQ = 4'd1, S_ELEM = 4'd2,
+                     S_HOLD = 4'd3, S_NEXT = 4'd4, S_WAITENG = 4'd5,
+                     S_PREP = 4'd6, S_PREP_STR = 4'd7, S_SLOT = 4'd8,
+                     S_AUX_REQ = 4'd9, S_AUX_WAIT = 4'd10;
 
-    reg [2:0]  state;
+    reg [3:0]  state;
     reg [7:0]  ele;          // first element of the beat in flight
     reg [7:0]  vl_r;
+
+    // M3 (2e2): element-walk state.
+    reg        elem_walk_r;
+    reg        masked_r;
+    reg        strided_r;
+    reg        indexed_r;
+    reg [1:0]  idx_sew_r;
+    reg [4:0]  idx_vs2_r;
+    reg [63:0] stride_r;
+    reg [6:0]  vstart_r;
+    reg [63:0] cur_off;      // strided: ele*stride; indexed: zero-ext index[ele]
+    reg [63:0] v0_lo;        // mask bits 0..63  (v0 RF beat 0)
+    reg [63:0] v0_hi;        // mask bits 64..127 (v0 RF beat 1)
+    reg [1:0]  mask_step;    // 0/1 read beat 0/1, 2 done
+    reg        stride_done;  // vstart*stride accumulated
+    reg [6:0]  prep_cnt;
+    reg        aux_is_mask;  // aux RF read: 1 = v0 mask beat, 0 = vs2 index
+    reg [1:0]  aux_sew_r;
+    reg [7:0]  aux_ele_r;
+    reg [4:0]  aux_vd_r;
 
     // 2do: see the port comment above.  Entered the cycle after the release
     // fold (the release cycle itself is the 2dn arrival window), held through
@@ -194,6 +273,28 @@ module aq_rvv_lsu_seq(
     wire [7:0] lane     = (lanes_b == 8'd0) ? 8'h00
                         : ((8'hff >> (8'd8 - lanes_b)) << shift_b);
 
+    // ---- M3 (2e2): element-walk derived values ---------------------------
+    // The element's byte offset inside its RF doubleword (rw's beat_shift
+    // wants it: the delivered element is rotated to lane 0 and belongs at
+    // this slot).  shift_b = (ele mod per_beat) * EEW, already in 0..7.
+    wire [2:0]  shift_b3   = shift_b[2:0];
+    // The element's own bytes as a right-justified mask (1,3,0f,ff for
+    // e8..e64): rw's ld_bytes is indexed element-relative (bi - boff).
+    wire [7:0]  elem_mrel  = (sew_r == 2'd0) ? 8'h01 :
+                             (sew_r == 2'd1) ? 8'h03 :
+                             (sew_r == 2'd2) ? 8'h0f : 8'hff;
+    // v0's mask bit for element i is bit i of the 128-bit mask register:
+    // bits 0..63 in RF beat 0 (v0_lo), 64..127 in beat 1 (v0_hi).
+    wire        mask_bit   = ele[6] ? v0_hi[ele[5:0]] : v0_lo[ele[5:0]];
+    wire        slot_active = !masked_r || mask_bit;
+    // Byte offset of this element from the instruction base.
+    wire [63:0] ele_unit_off = {56'b0, ele} << sew_r;
+    wire [63:0] elem_off_now = (strided_r || indexed_r) ? cur_off : ele_unit_off;
+    // The offset is presented only while the element's access is in flight;
+    // the AG's MMU sees the base alone in every other cycle.
+    wire        elem_req_phase = (state == S_REQ) || (state == S_ELEM)
+                                 || (state == S_HOLD);
+
     // The AG captures the instruction's own fields into its request buffer on the
     // cycle this pulse is high, so it has to be the cycle the access is
     // dispatched, not a cycle later: a cycle later the IDU has moved on and
@@ -206,6 +307,9 @@ module aq_rvv_lsu_seq(
     assign seq_vl     = pend_vl;
     assign seq_vstart = pend_vstart;
     assign seq_sew    = pend_sew;
+    assign seq_elem_mode   = fire ? pend_elem_walk : elem_walk_r;
+    assign seq_elem_offset = (elem_walk_r && elem_req_phase) ? elem_off_now
+                                                              : 64'd0;
     assign vl_upval   = ele;
 
     // ---- the beat handshake ----------------------------------------------
@@ -231,8 +335,18 @@ module aq_rvv_lsu_seq(
     assign st_vld     = store_r && data_seen && stage_mine && !beat_create;
     // One create per beat: stage_mine is a condition, not an event, so the
     // create has to be latched or beat_req pulses again the cycle the stage
-    // empties and the same beat is accessed a second time.
-    assign beat_req   = busy && !beat_created && (!store_r || data_seen);
+    // empties and the same beat is accessed a second time.  In element-walk
+    // mode a beat is requested only from the element's own access phase --
+    // never while the mask/index/stride setup or a masked-off slot is being
+    // stepped (those cycles still ack the splitter, without touching memory).
+    // stage_mine also suppresses the request: the cycle after a create the
+    // stage already holds this beat (tag match) but beat_created has not yet
+    // latched, and a second create in that cycle would allocate a duplicate
+    // LFB entry for the same beat (measured: two LFB entries per beat, one
+    // per cycle, with the second reply arriving long after the walk).
+    assign beat_req   = busy && !beat_created && !stage_mine
+                        && (!store_r || data_seen)
+                        && (!elem_walk_r || elem_req_phase);
     assign beat_store = store_r;
 
     // ---- one beat through the RF port ------------------------------------
@@ -264,12 +378,36 @@ module aq_rvv_lsu_seq(
     wire [63:0] rw_ele_data;
     wire [63:0] rw_beat_dw;
 
+    // M3 (2e2): one rw engine serves three requesters -- the data beat (beat
+    // walk or element walk), and the aux element reads the element walk
+    // needs: v0's two 64-bit mask beats at walk start, and one vs2 index
+    // element before each indexed access.  Aux reads use rw's store-mode
+    // request: it returns the element right-justified in rw_ele_data
+    // (zero-extended by the element width) and the raw doubleword in
+    // rw_beat_dw.
+    // The aux coordinates stay selected through S_AUX_WAIT as well: rw's
+    // rd_reg/rd_bank are combinational from its inputs and the RF read is
+    // combinational, so the read address must be held through the S_RD cycle
+    // (which the seq spends in S_AUX_WAIT).  The req_vld pulse itself is only
+    // S_AUX_REQ: a level would re-start rw the cycle its done pulse arrives in
+    // S_IDLE.
+    wire        aux_phase     = (state == S_AUX_REQ) || (state == S_AUX_WAIT);
+    wire        aux_req_pulse = (state == S_AUX_REQ);
+    wire        rw_req_vld    = (state == S_REQ) || aux_req_pulse;
+    wire        rw_req_store  = aux_phase ? 1'b1 : store_r;
+    wire [1:0]  rw_req_sew    = aux_phase ? aux_sew_r : sew_r;
+    wire [7:0]  rw_req_ele    = aux_phase ? aux_ele_r
+                                          : (elem_walk_r ? ele : beat_ele);
+    wire [4:0]  rw_req_vd     = aux_phase ? aux_vd_r : vd_r;
+    wire [7:0]  rw_ld_bytes   = elem_walk_r ? elem_mrel : lane;
+    wire [2:0]  rw_beat_shift = elem_walk_r ? shift_b3 : 3'b000;
+
     aq_rvv_lsu_rw u_rw (
         .rvv_clk  (rvv_clk), .cpurst_b (cpurst_b), .flush (flush),
-        .req_vld  (state == S_REQ), .req_store (store_r),
-        .sew      (sew_r), .ele (beat_ele), .vd (vd_r),
-        .ld_data  (beat_data_r), .ld_bytes (lane), .ld_vld (beat_hit),
-        .beat_shift (3'b000),
+        .req_vld  (rw_req_vld), .req_store (rw_req_store),
+        .sew      (rw_req_sew), .ele (rw_req_ele), .vd (rw_req_vd),
+        .ld_data  (beat_data_r), .ld_bytes (rw_ld_bytes), .ld_vld (beat_hit),
+        .beat_shift (rw_beat_shift),
         .rd_en    (rd_en), .rd_reg (rd_reg), .rd_bank (rd_bank), .rd_dw (rd_dw),
         .we       (we), .wr_reg (wr_reg), .wr_bank (wr_bank),
         .wr_dw    (wr_dw), .wr_bytes (wr_bytes),
@@ -278,12 +416,15 @@ module aq_rvv_lsu_seq(
         .busy     (rw_busy), .done (rw_done)
     );
 
-    // A store presents the beat's doubleword whole: the elements are already in
-    // their slots, so the shift is 0 and the mask is the beat's lanes.
+    // A beat-walk store presents the beat's doubleword whole: the elements
+    // are already in their slots, so the shift is 0 and the mask is the
+    // beat's lanes.  An element-walk store presents one element at lane 0
+    // (rw_ele_data) -- the DC rotates it to the access's own lanes -- and
+    // the element's bytes are its low EEW lanes.
     assign st_wdata = pres_data;
     assign st_shift = 4'b0;
     assign st_reg   = vd_r;
-    assign st_bytes = lane;
+    assign st_bytes = elem_walk_r ? elem_mrel : lane;
 
     // No beat of either kind may be issued in the cycle the acknowledgement
     // pulse is high: the sequencer's ack is what installs the next beat's
@@ -298,6 +439,8 @@ module aq_rvv_lsu_seq(
             busy_q <= 1'b0;
             pend_vld <= 1'b0; pend_vd <= 5'd0; pend_store <= 1'b0;
             pend_sew <= 2'd0; pend_vl <= 8'd0; pend_vstart <= 7'd0;
+            pend_masked <= 1'b0; pend_strided <= 1'b0; pend_indexed <= 1'b0;
+            pend_idx_sew <= 2'd0; pend_idx_vs2 <= 5'd0; pend_stride <= 64'd0;
             start_consumed <= 1'b0;
             ele <= 8'd0; vl_r <= 8'd0;
             sew_r <= 2'd0; store_r <= 1'b0; vd_r <= 5'd0;
@@ -306,6 +449,13 @@ module aq_rvv_lsu_seq(
             beat_ok_r <= 1'b0; lsu_data_vld_q <= 1'b0;
             st_accepted_r <= 1'b0;
             beat_no <= 8'b0;
+            elem_walk_r <= 1'b0; masked_r <= 1'b0; strided_r <= 1'b0;
+            indexed_r <= 1'b0; idx_sew_r <= 2'd0; idx_vs2_r <= 5'd0;
+            stride_r <= 64'd0; vstart_r <= 7'd0; cur_off <= 64'd0;
+            v0_lo <= 64'd0; v0_hi <= 64'd0;
+            mask_step <= 2'd0; stride_done <= 1'b0; prep_cnt <= 7'd0;
+            aux_is_mask <= 1'b0; aux_sew_r <= 2'd0;
+            aux_ele_r <= 8'd0; aux_vd_r <= 5'd0;
         end
         else if (flush) begin
             state <= S_IDLE; seq_ack <= 1'b0;
@@ -335,6 +485,12 @@ module aq_rvv_lsu_seq(
                     pend_sew     <= sew;
                     pend_vl      <= vl;
                     pend_vstart  <= vstart;
+                    pend_masked  <= masked;
+                    pend_strided <= strided;
+                    pend_indexed <= indexed;
+                    pend_idx_sew <= idx_sew;
+                    pend_idx_vs2 <= idx_vs2;
+                    pend_stride  <= stride;
                 end
                 // One instruction fires exactly one walk.  `start` is a level
                 // here -- it stays high for as long as the instruction sits in
@@ -364,8 +520,12 @@ module aq_rvv_lsu_seq(
                     st_accepted_r <= 1'b1;
                 // a delivery is a pulse, one per access, carrying its beat's
                 // identity: capture data and tag together and consume on tag
-                // match (beat_hit), never by position.
-                if (lsu_data_vld && !lsu_data_vld_q) begin
+                // match (beat_hit), never by position.  A pulse whose tag is
+                // not the beat in flight is a late reply for an earlier beat
+                // (the duplicated-entry hazard); it is dropped here so it
+                // cannot overwrite a fresh capture either.
+                if (lsu_data_vld && !lsu_data_vld_q
+                    && (lsu_data_tag == beat_no)) begin
                     beat_data_r <= lsu_data;
                     beat_idx_r  <= lsu_data_tag;
                     beat_ok_r   <= 1'b1;
@@ -382,15 +542,39 @@ module aq_rvv_lsu_seq(
 
                         ele      <= {1'b0, pend_vstart};
                         beat_ok_r  <= 1'b0;
-                        beat_no    <= 8'b0;
+                        // M3 (2e2): beat_no is NOT reset per access.  It is
+                        // the beat identity carried into the DC stage and the
+                        // LFB entry; a late reply from the previous access's
+                        // duplicate LFB entry used to collide with the next
+                        // access's beat 0 (both tag 0) and be consumed by it
+                        // (measured in maskm: vle8 beat 0 took the vlm load's
+                        // 0x8005 doubleword).  A monotonic 0..254 tag makes
+                        // the delivery name its own beat across accesses.
                         st_accepted_r <= 1'b0;
                         data_seen <= 1'b0;
                         beat_created <= 1'b0;
+                        // M3 (2e2): latch the element-walk descriptor.
+                        elem_walk_r <= pend_elem_walk;
+                        masked_r    <= pend_masked;
+                        strided_r   <= pend_strided;
+                        indexed_r   <= pend_indexed;
+                        idx_sew_r   <= pend_idx_sew;
+                        idx_vs2_r   <= pend_idx_vs2;
+                        stride_r    <= pend_stride;
+                        vstart_r    <= pend_vstart;
+                        cur_off     <= 64'd0;
+                        v0_lo       <= 64'd0;
+                        v0_hi       <= 64'd0;
+                        mask_step   <= 2'd0;
+                        stride_done <= (pend_vstart == 7'd0);
+                        prep_cnt    <= 7'd0;
                         // vl <= vstart is a vector access with nothing to do: it
                         // retires without a beat and never touches memory
                         if (pend_vl > {1'b0, pend_vstart}) begin
                             busy      <= 1'b1;
-                            state     <= eng_idle ? S_REQ : S_WAITENG;
+                            state     <= eng_idle
+                                         ? (pend_elem_walk ? S_PREP : S_REQ)
+                                         : S_WAITENG;
                         end
                         else begin
                             busy  <= 1'b0;
@@ -404,7 +588,88 @@ module aq_rvv_lsu_seq(
                     // port is held, so the AG sees no beat request and the DC
                     // stays idle while we wait
                     if (eng_idle)
+                        state <= elem_walk_r ? S_PREP : S_REQ;
+                end
+                // ---- M3 (2e2): element walk states -----------------------
+                S_PREP: begin
+                    // Mask bits and the strided starting offset are read /
+                    // accumulated before the first slot.  The v0 register is
+                    // read as two ordinary 64-bit RF beats (reg 0, ele 0/8 at
+                    // sew 0), the same port the beats use.
+                    if (masked_r && (mask_step != 2'd2)) begin
+                        aux_is_mask <= 1'b1;
+                        aux_sew_r   <= 2'd0;
+                        aux_ele_r   <= (mask_step == 2'd0) ? 8'd0 : 8'd8;
+                        aux_vd_r    <= 5'd0;
+                        state       <= S_AUX_REQ;
+                    end
+                    else if (strided_r && !stride_done) begin
+                        prep_cnt <= 7'd0;
+                        state    <= S_PREP_STR;
+                    end
+                    else begin
+                        state <= S_SLOT;
+                    end
+                end
+                S_PREP_STR: begin
+                    // ele starts at vstart: stride-offset = vstart * stride,
+                    // accumulated one addition per pre-start element (negative
+                    // strides are two's-complement mod 2^64, as addresses are).
+                    cur_off  <= cur_off + stride_r;
+                    prep_cnt <= prep_cnt + 7'd1;
+                    if ((prep_cnt + 7'd1) == vstart_r) begin
+                        stride_done <= 1'b1;
+                        state       <= S_SLOT;
+                    end
+                end
+                S_SLOT: begin
+                    // One element slot.  Masked-off slots are acknowledged (so
+                    // the AG's splitter steps past them) but never request a
+                    // memory access; an active indexed slot reads its vs2
+                    // offset first; everything else goes straight to its RF +
+                    // memory beat.
+                    if (ele >= vl_r) begin
+                        busy  <= 1'b0;
+                        done  <= 1'b1;
+                        state <= S_IDLE;
+                    end
+                    else if (!slot_active) begin
+                        state <= S_NEXT;
+                    end
+                    else if (indexed_r) begin
+                        aux_is_mask <= 1'b0;
+                        aux_sew_r   <= idx_sew_r;
+                        aux_ele_r   <= ele;
+                        aux_vd_r    <= idx_vs2_r;
+                        state       <= S_AUX_REQ;
+                    end
+                    else begin
                         state <= S_REQ;
+                    end
+                end
+                S_AUX_REQ: begin
+                    // one cycle wide request into rw (aux_* select the port);
+                    // rw_ld_bytes / beat_shift are inert in its store mode.
+                    state <= S_AUX_WAIT;
+                end
+                S_AUX_WAIT: begin
+                    if (rw_done) begin
+                        if (aux_is_mask) begin
+                            if (mask_step == 2'd0)
+                                v0_lo <= rw_beat_dw;
+                            else
+                                v0_hi <= rw_beat_dw;
+                            mask_step <= mask_step + 2'd1;
+                            state     <= S_PREP;
+                        end
+                        else begin
+                            // zero-extended to XLEN by the index element's own
+                            // width (rw masks ele_data to the element and the
+                            // shift leaves the upper bits zero).
+                            cur_off <= rw_ele_data;
+                            state   <= S_REQ;
+                        end
+                    end
                 end
                 S_REQ: begin
                     // one cycle wide: req_vld is a request, not a level.  Held
@@ -414,7 +679,9 @@ module aq_rvv_lsu_seq(
                 S_ELEM: begin
                     if (rw_done) begin
                         if (store_r) begin
-                            pres_data <= rw_beat_dw;
+                            // beat walk: the whole doubleword in its slots;
+                            // element walk: one element right-justified.
+                            pres_data <= elem_walk_r ? rw_ele_data : rw_beat_dw;
                             data_seen <= 1'b1;
                             state     <= S_HOLD;
                         end
@@ -445,8 +712,26 @@ module aq_rvv_lsu_seq(
                     data_seen <= 1'b0;
                     beat_created <= 1'b0;
                     st_accepted_r <= 1'b0;
-                    beat_no   <= beat_no + 8'd1;
-                    if ((ele + n_b) >= vl_r) begin
+                    // 0..254, skipping 0xff (the DC's warm-up stage-tag
+                    // sentinel is 8'hff, so no beat may carry it).
+                    beat_no   <= (beat_no == 8'd254) ? 8'd0 : beat_no + 8'd1;
+                    if (elem_walk_r) begin
+                        // One element slot done (active or masked-off): ack,
+                        // step the strided offset by one stride, advance.
+                        if (strided_r)
+                            cur_off <= cur_off + stride_r;
+                        if ((ele + 8'd1) >= vl_r) begin
+                            busy  <= 1'b0;
+                            done  <= 1'b1;
+                            ele   <= vl_r;
+                            state <= S_IDLE;
+                        end
+                        else begin
+                            ele   <= ele + 8'd1;
+                            state <= S_SLOT;
+                        end
+                    end
+                    else if ((ele + n_b) >= vl_r) begin
                         busy  <= 1'b0;
                         done  <= 1'b1;
                         // vl_upval is the first element NOT completed

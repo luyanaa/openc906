@@ -47,7 +47,7 @@ integer abs_ele, ana, ana_v;
 aq_lsu_vsplit dut(
     .rvv_clk(rvv_clk), .rst_b(rst_b), .flush(flush), .start(start),
     .beat_ack(beat_ack), .sew(sew), .vl(vl), .vstart(vstart),
-    .base_off(base_off), .busy(busy), .done(done), .last(last),
+    .base_off(base_off), .elem_mode(1'b0), .busy(busy), .done(done), .last(last),
     .first_ele(first_ele), .ele_next(ele_next), .acc_cnt(acc_cnt),
     .per_beat(per_beat), .vl_upval(vl_upval),
     .start_off(start_off), .first_beat(first_beat),

@@ -114,6 +114,8 @@ module aq_lsu_ag(
   idu_lsu_ex1_vsew,
   ifu_lsu_warm_up,
   vlsu_lsu_vsew,
+  vlsu_elem_mode,
+  vlsu_elem_offset,
   vlsu_beat_req,
   vlsu_owns_ex1,
   vlsu_beat_store,
@@ -209,6 +211,10 @@ input           ifu_lsu_warm_up;
 // has from the instruction.  These four are tied low in aq_lsu_top until the
 // vector sequencer in the core drives them.
 input   [1 :0]  vlsu_lsu_vsew;                 
+// M3 (2e2): element-walk mode and the sequencer's per-element byte offset
+// from the instruction base.  One element per beat, address = base + offset.
+input           vlsu_elem_mode;
+input   [63:0]  vlsu_elem_offset;
 input           vlsu_beat_req;
 
 // The RVV bridge owns the EX1 slot only for a vector memory instruction.  This is an
@@ -591,6 +597,8 @@ wire    [1 :0]  idu_lsu_ex1_vlmul;
 wire    [1 :0]  idu_lsu_ex1_vsew;              
 wire            ifu_lsu_warm_up;               
 wire    [1 :0]  vlsu_lsu_vsew;                 
+wire            vlsu_elem_mode;
+wire    [63:0]  vlsu_elem_offset;
 wire            vlsu_beat_req;                 
 wire            vlsu_beat_store;               
 wire    [7 :0]  vlsu_vl;                       
@@ -755,6 +763,14 @@ wire    ag_vec_inflight;
 assign  ag_vec_inflight  = vlsu_vs_start | vsplit_busy;
 assign  ag_sew[1:0]      = ag_vec_inflight ? vlsu_lsu_vsew[1:0]
                                            : idu_lsu_ex1_vsew[1:0];
+// M3 (2e2): element-walk access (masked unit-stride, strided, indexed).  One
+// element per beat at base + sequencer-supplied offset: the unit-stride
+// assumptions below -- low-address beat alignment, the contiguous beat lane
+// mask, +8 offset stepping, base re-installation -- are bypassed while this
+// is high.  It is high from the start pulse (vsplit_busy rises one cycle
+// later, the seq's mode is valid at the start) through the last beat.
+wire    ag_elem_mode;
+assign  ag_elem_mode    = vlsu_elem_mode && (vlsu_vs_start || vsplit_busy);
 assign ag_lmul[1:0] = idu_lsu_ex1_vlmul[1:0];
 
 assign ag_priv_mode[1:0] = cp0_lsu_mprv 
@@ -1193,11 +1209,18 @@ assign ag_pipe_func[`FUNC_WIDTH-1:0] = ag_req_buffer_vld_rep1
 // element `vstart` can sit in a later doubleword than element 0 (a misaligned
 // base with a vstart past the doubleword boundary), so the first beat is
 // addressed with the sequencer's start offset instead.
-assign ag_pipe_addr_offset[63:0] = ag_req_buffer_vld_rep2
-                                   ? ag_req_buffer_src1_data[63:0]
-                                   : (ag_pipe_vls && vsplit_first_beat)
-                                     ? vsplit_start_off[63:0]
-                                     : ag_offset_aft_shift[63:0];
+//
+// M3 (2e2): in element-walk mode the offset is not a beat schedule at all --
+// it is the current element's own byte offset from the instruction base,
+// decided by the sequencer (base+i*EEW, base+i*stride, base+index[i]), and
+// the base stays the instruction's rs1 for the whole walk.
+assign ag_pipe_addr_offset[63:0] = ag_elem_mode
+                                   ? vlsu_elem_offset[63:0]
+                                   : ag_req_buffer_vld_rep2
+                                     ? ag_req_buffer_src1_data[63:0]
+                                     : (ag_pipe_vls && vsplit_first_beat)
+                                       ? vsplit_start_off[63:0]
+                                       : ag_offset_aft_shift[63:0];
 
 //================================================
 //        ag control
@@ -1395,7 +1418,11 @@ assign ag_pipe_inst_st  = (vsplit_busy || vec_rb) ? vlsu_beat_store
 assign ag_pipe_dca_st   = ag_pipe_inst_dca || ag_pipe_inst_st;
 assign ag_pipe_dca_pa   = ag_pipe_inst_dca && ag_pipe_func[3];
 
-assign ag_pipe_unit_stride  = ag_pipe_vls && (ag_pipe_func[13:12] == 2'b0);
+// Element-walk accesses address the raw element (ag_dc_addr keeps the low
+// bits) even when the instruction's mop code says unit-stride (masked
+// unit-stride): each element is its own scalar-like access at base+offset.
+assign ag_pipe_unit_stride  = ag_pipe_vls && !ag_elem_mode
+                              && (ag_pipe_func[13:12] == 2'b0);
 
 assign ag_pipe_inst_unalign = !(ag_pipe_inst_dca || ag_pipe_atomic);
 
@@ -1449,8 +1476,10 @@ end
 //-----------------------------------------------
 // src update
 //-----------------------------------------------
-assign split_update_base_en            = unalign_src_up || vsplit_base_up;
-assign split_update_offset_en          = unalign_src_up || vsplit_offset_up;
+assign split_update_base_en            = unalign_src_up
+                                         || (vsplit_base_up && !ag_elem_mode);
+assign split_update_offset_en          = unalign_src_up
+                                         || (vsplit_offset_up && !ag_elem_mode);
 assign split_update_base[63:0]         = ag_addr[63:0];
 assign split_update_offset[63:0]       = unalign_src_up
                                          ? unalign_up_offset[63:0]
@@ -1655,6 +1684,7 @@ aq_lsu_vsplit  x_aq_lsu_vsplit (
   .vl         (vlsu_vl         ),
   .vstart     (vlsu_vstart     ),
   .base_off   (ag_addr[2:0]    ),
+  .elem_mode  (ag_elem_mode    ),
   .busy       (vsplit_busy     ),
   .done       (vsplit_done     ),
   .last       (vsplit_last     ),
@@ -1780,8 +1810,13 @@ assign ag_vsplit_start       = vlsu_vs_start;
 // Byte-valid mask of one element.  A scalar access already has its mask in
 // ag_pipe_bytes_vld; a vector element does not, and taking the whole
 // doubleword (the old constant) would make an e8 store write eight bytes.
+// Unit-stride beats use the beat's contiguous lanes (vsew_lane_mask);
+// element-walk accesses use the single element's own lanes at the access
+// address's low bits (vsew_elem_mask), which vsew_dec builds from ag_addr.
 assign bytes_vld_vmask[`LSU_BYTEW-1:0] = ag_pipe_vls
-                                        ? {{(`LSU_BYTEW-8){1'b0}}, vsew_lane_mask[7:0]}
+                                        ? {{(`LSU_BYTEW-8){1'b0}},
+                                           (ag_elem_mode ? vsew_elem_mask[7:0]
+                                                         : vsew_lane_mask[7:0])}
                                         : {`LSU_BYTEW{1'b1}};
 assign first_element_active   = 1'b1;
 assign first_no_mask_cnt[6:0] = 7'b0;
@@ -1926,12 +1961,21 @@ assign ag_dc_inst_vld            = ag_pipe_inst_vld
 // vector-beat access presentation are inst-qualified already (ag_pipe_inst_vld
 // covers both the live slot and the replayed entry), and the unaligned and
 // vector replays hold their own request-buffer entry valid.
+// M3 (2e2): the create pulse (ag_ptw_vld_dp's only consumer is
+// ag_dc_create_vld) must also respect the vector acknowledgement stall.
+// lsu_stall is high the cycle after a beat is acknowledged, while the
+// splitter has not yet advanced the request buffer's offset: a create there
+// sampled the previous beat's address with the next beat's tag (measured in
+// eewld8: a phantom 0x2410 access created in the ack cycle, then overwritten
+// by the real 0x2418 one -- a latent duplicate-LFB hazard).  The scalar path
+// has lsu_stall 0 throughout, so nothing scalar moves.
 assign ag_dc_inst_vld_dp         = ag_pipe_dp_sel
                                    && ag_pipe_inst_vld
                                    && !vsplit_no_inst
                                    // a vector access is created only when the
                                    // sequencer asks for that beat
-                                   && (!vector_beat_only || vlsu_beat_req);
+                                   && (!vector_beat_only || vlsu_beat_req)
+                                   && !vlsu_vs_stall;
 assign ag_dc_inst_vld_gate       = ag_pipe_sel;
 assign ag_dc_addr[`PA_WIDTH-1:4] = ag_pipe_mmu_req
                                    ? ag_pipe_pa[`PA_WIDTH-1:4]

@@ -240,6 +240,8 @@ module aq_lsu_top(
   vlsu_lsu_src2_depd,
   vlsu_lsu_src2_reg,
   vlsu_lsu_vsew,
+  vlsu_elem_mode,
+  vlsu_elem_offset,
   vlsu_lsu_wdata,
   vlsu_beat_req,
   vlsu_beat_store,
@@ -346,6 +348,8 @@ input            vlsu_lsu_fwd_vld;
 input            vlsu_lsu_src2_depd;          
 input   [4  :0]  vlsu_lsu_src2_reg;           
 input   [1  :0]  vlsu_lsu_vsew;               
+input            vlsu_elem_mode;
+input   [63 :0]  vlsu_elem_offset;
 input   [63 :0]  vlsu_lsu_wdata;              
 input            vlsu_beat_req;               
 input            vlsu_beat_store;             
@@ -1152,6 +1156,8 @@ wire             vlsu_lsu_fwd_vld;
 wire             vlsu_lsu_src2_depd;          
 wire    [4  :0]  vlsu_lsu_src2_reg;           
 wire    [1  :0]  vlsu_lsu_vsew;               
+wire             vlsu_elem_mode;
+wire    [63 :0]  vlsu_elem_offset;
 wire    [63 :0]  vlsu_lsu_wdata;              
 wire             vlsu_beat_req;               
 wire             vlsu_beat_store;             
@@ -1264,6 +1270,8 @@ aq_lsu_ag  x_aq_lsu_ag (
   // With vlsu_vs_start low every cycle the AG's vector side stays idle and the
   // scalar paths are bit-identical to before this port existed.
   .vlsu_lsu_vsew               (vlsu_lsu_vsew              ),
+  .vlsu_elem_mode              (vlsu_elem_mode             ),
+  .vlsu_elem_offset            (vlsu_elem_offset           ),
   .vlsu_beat_req               (vlsu_beat_req              ),
   .vlsu_owns_ex1               (vlsu_owns_ex1              ),
   .vlsu_beat_store             (vlsu_beat_store            ),

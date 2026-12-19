@@ -6395,9 +6395,11 @@ unit forms, tb_aq_rvv_decd.v:592-625) and is corrected.
 
 vl, vlmax and vstart stay cp0's element counts -- VLMAX is per-vtype-SEW
 exactly as the spec writes it, and the clamp cases in the battery do not
-move.  The indexed forms' data width is EEW too (the mux is uniform), but
-their index operand is SEW-sized and the index supply itself is M3's
-contract, not this step's.  The decoder's legality is untouched: EMUL =
+move.  Indexed forms were not sized at all in this step (the first draft of
+this paragraph had the split reversed): per the ISA and the decoder their
+data is SEW/LMUL and their index operand is the instruction's width
+(EMUL = LMUL x index_EEW/SEW); M3 (2e2) corrects the func/seq width split
+and supplies the index.  The decoder's legality is untouched: EMUL =
 LMUL x EEW/SEW was already the rule, so nothing newly traps and nothing
 newly executes at decode time -- every behavior change is downstream of a
 legal encoding that used to execute at the wrong size.
@@ -6449,3 +6451,198 @@ zeros on both binaries, unchanged -- and ab-18 identical.  The comparison
 goes straight to the pin rather than to M1's `vtb_sw0_cca2f8a6`: that
 binary was itself pin-identical on exactly these rows in 2e0, so the
 pin comparison is the stronger statement and needs no middle link.
+
+## 2e2. M3: mask, strided and indexed -- the element walk, independent EVL, and the index supply
+
+The M-plan's third row: "mask / strided / index: independent EVL, the
+index-supply contract".  The first row that is not a deletion of an old
+assumption: none of the three forms has a legacy execution path in the
+shared LSU (the AG's splitter was a unit-stride doubleword beat walk and
+the sequencer counted contiguous doubleword beats), so M3 builds the path
+the ways the M0 descriptor sketch named.  The three forms share one fact:
+their element addresses are not a contiguous doubleword schedule --
+
+  masked unit-stride   base + i*EEW, skipping masked-off element slots
+  strided              base + i*stride, stride = x[rs2] (signed, 64-bit)
+  indexed              base + zero_ext(index[i]), index vector vs2 at the
+                       instruction's width, data at vtype SEW/LMUL
+
+### The descriptor entries (aq_core.v, aq_idu_id_decd.v)
+
+The per-form capture entries M0 said would grow in the 2dx mux block are
+here.  `rvv_mem_data_eew` is `cp0_idu_vsew` for indexed and the
+instruction's width (`inst[13:12]`, injective over the legal encodings)
+otherwise; the seq's `sew` is this data width and still exports
+`seq_sew` so the AG end runs at the same width.  The IDU's `aq_rvv_lsu_func`
+takes the same data width (`.eew`), so `func[3:2]` and the DC's
+element_size equal seq sew on every form -- indexed included, where the
+first M2 note had the two widths swapped (now corrected in the 2e1 text:
+indexed data is SEW/LMUL, the index operand is the instruction's width).
+The decode also hands the sequencer `masked` (vm=0), `strided` (mop=10),
+`indexed` (mop=01/11), the index EEW, vs2, and for strided the stride
+value: the IDU routes `inst[24:20]` (rs2) through the scalar src1 read for
+strided vector memory ops, which is the only free scalar operand path at
+the LSU besides base src0.
+
+`vlm.v` / `vsm.v` ride the unchanged beat walk: the core captures them as
+mask-memory forms with `vl_eff = ceil(cp0 vl / 8)`, EEW=8 (width 000),
+and vstart already in bytes -- exactly the ISA's byte-vector mask move,
+with the destination/source register bytes mapping one-to-one to the mask
+bit vector and the existing `rvv_mem_v0_we` shadow snoop keeping masked
+arithmetic coherent.
+
+### The element walk (aq_rvv_lsu_seq.v, aq_lsu_vsplit.v, aq_lsu_ag.v)
+
+Any access with `masked | strided | indexed` takes the element-walk path:
+one element slot per AG beat from vstart to vl-1.  `aq_lsu_vsplit` gains
+`elem_mode`: n=1 per ack for each slot, `ele_idx` still counts the
+absolute element so `last` and the beat-ack order are unchanged; base
+re-install (`base_up`) and offset stepping (`offset_up`) are suppressed.
+The sequencer computes the slot's byte offset from the instruction base
+(masked unit: `ele*EEW`; strided: `ele*stride`, with the vstart offset
+`vstart*stride` accumulated before the first slot -- negative strides are
+two's-complement mod 2^64; indexed: the vs2 element) and drives it to the
+AG as `seq_elem_offset`.  The AG's `ag_elem_mode` (start or vsplit busy)
+overrides `ag_pipe_addr_offset` with that offset, keeps base = rs1,
+suppresses the unit-stride low-address hint alignment, and selects the
+single element's lanes (`vsew_elem_mask` at the access address low bits)
+instead of the beat lane mask -- so each element is one scalar-like access
+at its own address with the DC's byte enables and data shift (the address
+low bits rotate loads into lane 0 and stores out of lane 0).
+
+"Independent EVL" is the element schedule: the beat count and which slots
+are active are decided by the sequencer's descriptor (mask bits, stride,
+index), not by a contiguous `vl-vstart` byte range.  Masked-off slots are
+still acknowledged to the splitter (so its absolute element index and
+`last` stay aligned with the element positions) but request no beat: no
+memory access, and for indexed no vs2 read.  That also keeps the AG's
+element counter equal to the sequencer's slot counter through skipped
+slots.
+
+The RF side reuses `aq_rvv_lsu_rw` one element at a time.  A load merges
+the delivered element (the DC returns it at lane 0, rotated by the
+access address's low bits) into the RF doubleword at the element's slot
+using rw's `beat_shift` (= the element's byte offset within the
+doubleword) and a relative byte mask (low EEW bits); a store presents the
+element right-justified from rw's `ele_data` and the DC rotates it to the
+access's own lanes.  Register crossing comes for free from the element
+index: e.g. `vlse64.v` at e32 is EMUL m2 and its four elements occupy
+v8/v9; `vluxei64.v` at SEW=e32 has index EMUL m2 (v10/v11) while the
+data is one register.
+
+Mask bits: v0's bit for element i is bit i of the 128-bit mask register
+(bits 0..63 in RF beat 0, 64..127 in beat 1); the sequencer reads v0
+once at walk start through the same external RF port as two ordinary
+64-bit beats (aux reads).  The index-supply contract: each active indexed
+slot reads its vs2 element through that same port just before its data
+beat (one reader owns the port order), extracts it at the index EEW
+(right-justified, zero-extended to XLEN by the width), and only then
+requests the data access; masked-off slots never touch vs2.  `vlm/vsm`
+loads/stores of bits 0..2,15 (across both bytes of v0) and indexed
+indices at e8/e16/e64 (including the m2 index group) pin both sides.
+
+### The mask-register move, and the three identity fixes the bring-up measured
+
+The masked/strided/indexed bring-up exposed pre-existing identity races
+in the shared load-reply path, dormant until the D-cache is globally
+disabled (`cp0_lsu_dcache_en` resets 0) and vector accesses came close
+together:
+
+1. **The DC's LFB entry could be re-created for a lingering stage access.**
+   With cache disabled `dc_cache_hit=0`; after a load's LFB entry pops,
+   `dc_reply` drops while the stage still holds the old access (REPLY
+   returns to DCS), so `dc_lfb_create_en` (`!dc_reply & cache_miss &
+   ld_amo_inst`) fires again and allocates a duplicate LFB entry for the
+   same access.  The duplicate's data arrives long after the walk ended
+   and is delivered with the entry's saved beat tag; because `beat_no`
+   reset to 0 at every fire, the next access's beat 0 (also tag 0)
+   consumed the previous access's 0x8005 doubleword (measured in maskm:
+   vle8 beat 0 merged the vlm load's data).  The sequencer's beat tag is
+   now monotonic across accesses (0..254, skipping 0xff -- the DC's
+   warm-up sentinel), so an LFB reply names its beat across accesses; the
+   capture also drops any pulse whose tag is not the beat in flight, so a
+   late reply cannot overwrite a fresh capture.
+2. **One beat could be created twice.**  `beat_req` stayed high the cycle
+   after a create until `beat_created` latched, and the create pulse did
+   not respect the vector acknowledgement stall (`ag_dc_inst_vld_dp`
+   bypassed `ag_self_stall`).  Measured in eewld8: a phantom 0x2410
+   access created in the ack cycle with the next beat's tag (stale
+   offset), and two LFB entries for one beat in consecutive cycles.
+   `beat_req` now drops when `stage_mine` is true, and the create pulse
+   is gated by `!vlsu_vs_stall` (the seq's `lsu_stall`; scalar is always
+   0 so nothing scalar moves).
+3. **A scalar access could wear the sequencer's beat tag.**  The DC
+   stage-tag latch took `dc_vlsu_beat_tag` on every `ag_dc_create_vld`,
+   scalar creates included; while the sequencer was idle that was
+   whatever beat number it last sent.  With monotonic tags, a scalar
+   store stage tagged with the next vector beat's number answered
+   `stage_mine` and suppressed the masked load's first create forever
+   (measured in maskm).  Only `ag_dc_create_vld && ag_vls` latches the
+   beat tag now; every non-vector (and warm-up) access gets 8'hff.
+**`vlm.v` / `vsm.v` -- the mask-register move.**  They are byte moves of the mask register: their EEW is
+   8 and their effective vector length is `ceil(vl/8)` bytes (vstart
+   already in bytes), so the core's per-form capture maps them onto the
+   ordinary beat walk with that vl and sew=0.
+
+### Acceptance
+
+Sixteen rows on ON `vtb_sw1_c4a9e32a` (full md5
+c4a9e32a1d0c685a88ec8d4f60d1f27c).  Every pin is a signature only the
+corrected machine produces; each row was also run on the pre-M3 binary
+(`vtb_sw1_f5a760b0`) as a negative control -- the pre-M3 machine either
+ignored the mask/stride/index or had no strided path at all:
+
+| row | case | pin after 0bad 0000 | pre-M3 reading |
+| --- | --- | ------------------- | --------------- |
+| mask 1 | maskld: vle32.v at e32 vl=4 v0.t, mask 1001 | `2221 2423 aaaa aaaa 2e2d 302f` | `2221 2423 2625 2827 2e2d 302f` (vm ignored: all 4 loaded) |
+| mask 2 | maskst: vse32.v at e32 vl=4 v0.t, mask 0101 | `2221 2423 aaaa aaaa 2a29 2c2b` | `2221 2423 2625 2827 2a29 2c2b` (all 4 stored) |
+| mask 3 | maskm: vlm.v/vsm.v 2 bytes + masked vle8 (bits 0,2,15) | `8005 aaaa aa21 aa23 aaaa 30aa` | `8005 0000 2221 2423 2e2d 302f` (mask ignored) |
+| strided 1 | strld: vlse32.v stride 8, base 0x2404 | `7788 5566 ff00 ddee def0 9abc` | all zero (no strided path; program never completed the signature) |
+| strided 2 | strst: vsse32.v stride 8, base 0x2444 | `2221 2423 aaaa aaaa 2625 2827` | all zero |
+| strided 3 | strneg: vlse32.v stride -8 | `beef dead def0 9abc ff00 ddee` | all zero |
+| strided 4 | strvst: vlse32.v vstart=1, stride 8 | `aaaa aaaa ff00 ddee def0 9abc` | `aaaa aaaa 3344 1122 ff00 ddee` (contiguous unit walk) |
+| strided 5 | strmask: masked vlse32.v, mask 0101 | `3344 1122 aaaa aaaa 5678 1234` | `3344 1122 7788 5566 bbcc 99aa` |
+| strided 6 | str64x: vlse64.v at e32, EMUL m2 crosses v8/v9 | `0201 0403 0e0d 100f 1211 1413` | same (stride 8 == EEW: coincident with unit-stride; coverage row) |
+| indexed 1 | idxld8: vluxei8.v at SEW=e32, index e8 | `3344 1122 bbcc 99aa 7788 5566` | `3344 1122 0000 0000 0000 0000` (vs2 ignored) |
+| indexed 2 | idxld16: vluxei16.v at SEW=e32, index e16 | `3344 1122 bbcc 99aa 7788 5566` | `3344 1122 7788 5566 0000 0000` |
+| indexed 3 | idxldo: vloxei8.v ordered (mop 11) | `3344 1122 bbcc 99aa 7788 5566` | `3344 1122 0000 0000 0000 0000` |
+| indexed 4 | idxld64: vluxei64.v at SEW=e32, index EMUL m2 v10/v11 | `3344 1122 bbcc 99aa 7788 5566` | `3344 1122 7788 5566 bbcc 99aa` |
+| indexed 5 | idxst8: vsuxei8.v at SEW=e32 | `2221 2423 2a29 2c2b 2625 2827` | `2221 2423 aaaa aaaa aaaa aaaa` |
+| indexed 6 | idxmask: masked vluxei8.v, mask 0101 | `3344 1122 aaaa aaaa 7788 5566` | `3344 1122 aaaa aaaa aaaa aaaa` |
+| indexed 7 | idxvst: vluxei8.v vstart=1 | `aaaa aaaa bbcc 99aa 7788 5566` | `33aa 1122 aaaa aaaa aaaa aaaa` |
+
+Pins 1/3/4/5/7 are the ISA row's own examples: masked unit-stride skips
+inactive elements and leaves them undisturbed (the source/pin rows show
+the pre-fill kept), strided walks elements at `base+i*stride` (negative
+stride included; vstart is an element skip in both the address and the
+register), indexed gathers at `base+index[i]` with the index at its own
+EEW while data stays at SEW (e8/e16/e64 index tested; e64 crosses an m2
+index group), and the mask register move transfers `ceil(vl/8)` bytes
+with bit 15 exercised across v0's two RF beats.
+
+The batteries, `vtb_sw1_c4a9e32a` against `vtb_sw1_f5a760b0` (the M2
+final):
+
+* fpseq 59 modes: the 39 legacy modes bit-identical (sig + markers + rc),
+  the 4 M2 eew pins OK, the 16 M3 rows exactly on their pins above.
+* pcqdly matrix: 43/43 PASS, zero row diffs.
+* trap kinds: 12/12 bit-identical.
+* ab-18: bit-identical (label-stripped).
+* `run_unit.sh` 73 passed / 0 failed / 0 skipped (the two unit benches
+  whose ports grew are tied to the beat-walk defaults; their old checks
+  stay green).
+* `run_core_smoke.sh` rc=0 (`RVV_R2_PASS`, `RVV_R3_PASS`).
+
+OFF, `vtb_sw0_97d15828` (full md5 97d15828d11c2926fc1f903f768038bb)
+against the 2dz pin `vtb_sw0_f1f6d0eb`: fpseq 59/59 identical -- the 39
+legacy modes, the 4 eew rows and the 16 M3 rows all read their legacy
+non-completer all-zero signatures on both binaries -- and ab-18
+identical.  (The comparison goes straight to the pin; M1's sw0 build was
+itself pin-identical on the legacy rows.)
+
+Not in this step: exception/precise restart (the seq's trap/vl_upval are
+still dangling to the architectural path -- M4), FOF partial completion
+and segments (M5), misaligned bases (the seq header's known limit; the
+alignment rows here are element-in-beat alignment at EEW and vstart), and
+the D-cache enable question (the duplicate-LFB identity is now held by
+tags even with the cache disabled; enabling it is the PPA/boot item).
