@@ -1574,7 +1574,8 @@ begin
     // (measured in maskm: a scalar store stage tagged with the sequencer's
     // next beat number suppressed the masked load's first create forever).
     // Every non-vector (and warm-up) access gets 11'h7ff, a value no beat
-    // hold (beat tags are 0..2046; a single instruction reaches 1024).
+    // hold (beat tags are 0..2046; EMUL*NFIELDS<=8 bounds a legal access
+    // to vl*NFIELDS <= 8*VLEN/EEW = 128 slots at VLEN=128/EEW=8).
     dc_stage_tag[10:0]      <= (ag_dc_create_vld && ag_vls)
                                ? dc_vlsu_beat_tag[10:0]
                                : 11'h7ff;

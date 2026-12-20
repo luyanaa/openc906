@@ -7066,9 +7066,10 @@ RTL (Linux context / F1-F7 fixes):
   (P0-1); FOF absorbs only synchronous memory causes 4/5/6/7/13/15 at a
   non-zero element -- debug-watchpoint cancel (cause 0) and non-memory faults
   keep trapping (P0-5); the 8-bit beat tag is widened to 11 bits (0..2046,
-  sentinel 11'h7ff) so no single access can reuse a tag (max segment walk is
-  8 fields * 128 elements = 1024 beats; the 8-bit 0..254 space wrapped inside
-  that range).  The tag flows through DC stage, LFB entry, DA and seq.
+  sentinel 11'h7ff) so no single access can reuse a tag.  The legal bound
+  EMUL*NFIELDS <= 8 gives vl*NFIELDS <= 8*VLEN/EEW = 128 slots at VLEN=128,
+  EEW=8 (not 1024); the real cross-instruction reuse was the flush branch,
+  fixed in 2e5b.  The tag flows through DC stage, LFB entry, DA and seq.
 * `aq_lsu_dc.v` / `aq_lsu_top.v` / `aq_core.v`: the vector sequencer receives
   only `lsu_rvv_expt_vld` (DA pulse & `da_vls` & tag match); the raw
   `lsu_vlsu_expt_vld` remains for the legacy scalar-FP/VPU consumers.
@@ -7192,3 +7193,72 @@ classifications exercised here); formal unbounded-latency tag wrap after 2047
 beats across aborted walks is argued from the beat protocol (loads wait for
 `beat_hit`/`rw_done` before advancing; duplicate LFB creates are gated by
 `beat_created` and the AG phantom fix; the LFB retag is owner-gated).
+
+## 2e5b. M6 review fixes: 512-byte verification, two contexts, standing assertions, and flush generation
+
+The M6 review confirmed two test defects in the 2e5 rows and one real
+generation hole:
+
+* 5.1 The final compare in `m6ctx`/`m6whole` ended at 0x2480, so only 128 of
+  the 512 restored bytes were checked (25% coverage).  Both rows now end at
+  0x2600 and compare all 64 doublewords.  To fit, the R2B smoke window gained
+  an opt-in `+RVV_R2B_LONG` arm in `smart_run/logical/tb/tb.v` (1 ms instead
+  of 200 us) used only for the three context rows; the global 200 us gate of
+  every other row is unchanged.
+* 5.2 `_m6_verify` accumulates a 64-bit XOR/OR mismatch, but the signature
+  store only wrote the low 32 bits (`sw s5`).  `_m6_fold_acc` now does
+  `srli t3,s5,32; or s5,s5,t3` before the store in `m6ctx`/`m6whole`/
+  `m6ctx_ab`, so a high-half mismatch cannot hide.
+* 5.3 New `m6ctx_ab` row with two genuinely different contexts: A =
+  VRF Pattern A, e32/m2, vl=5, vstart=3, vxrm=1, vxsat=1 (vtype 0xD1, vcsr
+  3); B = Pattern B, e16/m4, vl=23, vstart=7, vxrm=2, vxsat=0 (vtype 0xCA,
+  vcsr 4).  Both are saved with the Linux e8/m8 spill sequence, restored in
+  Linux order, and each restored VRF is spilled and compared over all 512
+  bytes against its own pattern; CSR readbacks of both contexts accumulate
+  into the folded mismatch.  Pin:
+  `0007 0000 00ca 0000 0000 0000 7ac0 0000 | dst2010=01 02 03 04` (B is the
+  final restored context; dst2010 exposes spill A lanes 01/02/03/04).
+* 6.1 The ordinary `flush` branch did not advance `beat_no`, so an aborted
+  beat's outstanding tag equalled the next instruction's beat 0; a late LFB
+  response could be consumed by the new walk (and an LFB entry is not
+  writeback-killed on a normal flush; only async debug flush clears
+  `wb_en`).  The `flush` branch now advances `beat_no` (0..2046, 11'h7ff
+  slot skipped).  With the legal per-access bound of 128 beats, a following
+  instruction starts on a fresh tag and cannot reach the old tag inside its
+  own walk; the seq capture also requires `lsu_data_tag == beat_no` and
+  `state != S_IDLE`.  `tb_aq_rvv_lsu_seq.v` gains a manual-delivery flush
+  test: beat created -> flush -> next walk starts at T+1 -> injected T
+  response ignored -> injected T+1 response completes the walk.
+* Standing assertions (in the R2B-opt-in tb, always active without requiring
+  `--assert`): `!$onehot0(dc_tag_hit)` is fatal (the D-cache failure's
+  four-way hit), `ag_ptw_vld && !ag_ptw_vld_dp` is fatal (valid/datapath
+  create consistency), and `dc_cur_state==IDLE && ag_ptw_vld &&
+  !ag_dc_create_vld` is fatal (no IDLE transaction can enter without
+  latching its fields).  Equivalent SVA lines are recorded in the tb
+  comment.  The full battery (ON + OFF + matrix/kinds/ab/smoke) runs with
+  these checks armed and none fires.
+* Context test command now: `+RVV_R2B_SMOKE +RVV_R2B_LONG` for `m6ctx`,
+  `m6whole`, `m6ctx_ab`; all other rows keep `+RVV_R2B_SMOKE`.
+
+Final batteries on this tree:
+
+* ON `vtb_sw1_1d9c5588` (full md5 `1d9c5588a1da731ec810d42d1a937e9c`)
+  against M5 ON pin `vtb_sw1_c12e8589`: fpseq 115 rows = 39 legacy identical,
+  76 feature pins PIN-OK (4 M2 + 16 M3 + 13 M4 + 24 M5 + 19 M6 incl.
+  m6ctx_ab), 0 failures.
+* pcqdly matrix 43/43; trap kinds 12/12 identical on ON and OFF; ab-18 only
+  the documented `vl_all8` re-pin on both; unit 74/74 (unit bench now 8733
+  checks); smoke R2/R3 PASS on both switches.
+* OFF `vtb_sw0_010d3981` (full md5
+  `010d39817e9d132e879390aeec8aba66`) against M5 OFF pin
+  `vtb_sw0_d056f623`: 59-row OFF gate bit-identical; ab-18 only the
+  documented `vl_all8` move.
+* Lint residual unchanged by the review fixes: PINMISSING 8->6, SELRANGE 0,
+  WIDTHEXPAND 171->194, WIDTHTRUNC 21->33; no baseline update (review item
+  6.4 is recorded as a pre-ASIC-PPA audit task).
+
+Remaining system-level work from the review is deliberately not folded into
+this regression commit: parameterizing ordinary memory rows under a D-cache
+enabled/disabled axis (6.2), full-system Sv39 page-fault/restart, interrupt
+at non-zero element, debug trigger and AXI response error injection (6.3),
+and a per-warning audit of the WIDTHEXPAND/WIDTHTRUNC drift (6.4).

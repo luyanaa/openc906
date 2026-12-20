@@ -567,6 +567,12 @@ module aq_rvv_lsu_seq(
             st_accepted_r <= 1'b0;
             fof_vl_we <= 1'b0;
             fld <= 3'd0;
+            // P0-1 review: a flushed walk may have a beat whose memory
+            // response is still outstanding (the LFB entry keeps its tag).
+            // Advance the generation so the next access starts on a fresh
+            // tag; an old delivery then names a beat that no longer exists
+            // instead of colliding with the next instruction's beat 0.
+            beat_no <= (beat_no == 11'd2046) ? 11'd0 : beat_no + 11'd1;
         end
         else begin
             seq_ack <= 1'b0;
@@ -850,9 +856,13 @@ module aq_rvv_lsu_seq(
                     beat_created <= 1'b0;
                     st_accepted_r <= 1'b0;
                     // 0..2046, skipping 0x7ff (the DC's non-vector stage-tag
-                    // sentinel is 11'h7ff, so no beat may carry it). 2047
-                    // values cover any single instruction (max segment walk:
-                    // 8 fields x 128 elements = 1024 beats) without reuse.
+                    // sentinel is 11'h7ff, so no beat may carry it).  The
+                    // legal RVV bound EMUL*NFIELDS<=8 gives vl*NFIELDS <=
+                    // 8*VLEN/EEW = 128 slots at VLEN=128/EEW=8, so 2047
+                    // values leave plenty of headroom and no single legal
+                    // access can reuse a tag; the flush branch below advances
+                    // the generation so aborted outstanding responses cannot
+                    // collide with the next instruction either.
                     beat_no   <= (beat_no == 11'd2046) ? 11'd0 : beat_no + 11'd1;
                     if (elem_walk_r) begin
                         // One flat slot done (active or masked-off): ack.  A

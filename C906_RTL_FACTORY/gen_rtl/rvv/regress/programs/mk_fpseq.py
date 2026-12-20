@@ -177,6 +177,7 @@ x0, t0, t1, t2, t3, t4, t5 = 0, 5, 6, 7, 28, 29, 30
 a0, a1, a2 = 10, 11, 12
 a3, a4, a5 = 13, 14, 15
 s0, s1, s2, s3, s4, s5 = 8, 9, 18, 19, 20, 21
+s6, s7, s8, s9, s10, s11 = 22, 23, 24, 25, 26, 27
 
 
 def li(p, rd, val):
@@ -2916,6 +2917,31 @@ def _m6_check(p, reg, val, acc):
     p.append(or_(acc, acc, t3))
 
 
+def _m6_fold_acc(p, acc):
+    """Fold a 64-bit mismatch accumulator into its low 32 bits so the
+    32-bit signature store cannot hide a mismatch in the high half."""
+    p.append(srli(t3, acc, 32))
+    p.append(or_(acc, acc, t3))
+
+
+def _m6_seed_pattern_ab(p):
+    """Seed two distinct 512-byte VRF patterns (A at 0x2400, B at 0x2800)
+    and zero the clobber block 0x2600..0x27ff, with compact scalar loops."""
+    emit = p.append
+    li(p, a0, 0x2400); li(p, t1, 0x25000001); li(p, t2, 0x2600)
+    loop = len(p)
+    emit(sw(t1, a0, 0)); emit(addi(t1, t1, 0x101)); emit(addi(a0, a0, 4))
+    _m6_branch_back(p, a0, t2, loop)
+    li(p, a0, 0x2800); li(p, t1, 0x2b000003); li(p, t2, 0x2a00)
+    loop = len(p)
+    emit(sw(t1, a0, 0)); emit(addi(t1, t1, 0x103)); emit(addi(a0, a0, 4))
+    _m6_branch_back(p, a0, t2, loop)
+    li(p, a4, 0x2600); li(p, t2, 0x2800)
+    loop = len(p)
+    emit(sw(x0, a4, 0)); emit(addi(a4, a4, 4))
+    _m6_branch_back(p, a4, t2, loop)
+
+
 def _m6_verify(p, src_reg, dst_reg, end_reg, acc):
     """Compare doublewords at src/dst into acc; pointers advance to end.
     64-bit loads keep the loop within the 20k-cycle R2B budget."""
@@ -3004,12 +3030,13 @@ def m6ctx():
     emit(csrr(t3, VCSR));   _m6_check(p, t3, 5, s5)
     emit(csrr(t3, VLENB));  _m6_check(p, t3, 16, s5)
     # Compare all 512 restored bytes with the original source
-    li(p, a0, 0x2400); li(p, a3, 0x2010); li(p, t2, 0x2480)
+    li(p, a0, 0x2400); li(p, a3, 0x2010); li(p, t2, 0x2600)
     _m6_verify(p, a0, a3, t2, s5)
     # Signature: restored vstart, restored vtype low word, mismatch, marker
     li(p, a2, 0x3000)
     emit(csrr(t3, VSTART)); emit(sw(t3, a2, 0))
     emit(csrr(t3, VTYPE));  emit(sw(t3, a2, 4))
+    _m6_fold_acc(p, s5)
     emit(sw(s5, a2, 8))
     li(p, t3, 0x7ac0); emit(sw(t3, a2, 12))
     # Linux disable VS
@@ -3055,17 +3082,128 @@ def m6whole():
     emit(csrr(t3, VSTART)); _m6_check(p, t3, 0, s5)
     emit(csrr(t3, VTYPE));  _m6_check(p, t3, 0xd0, s5)
     emit(csrr(t3, VLADDR)); _m6_check(p, t3, 4, s5)
-    li(p, a0, 0x2400); li(p, a3, 0x2010); li(p, t2, 0x2480)
+    li(p, a0, 0x2400); li(p, a3, 0x2010); li(p, t2, 0x2600)
     _m6_verify(p, a0, a3, t2, s5)
     li(p, a2, 0x3000)
     emit(csrr(t3, VSTART)); emit(sw(t3, a2, 0))
     emit(csrr(t3, VTYPE));  emit(sw(t3, a2, 4))
+    _m6_fold_acc(p, s5)
     emit(sw(s5, a2, 8))
     li(p, t3, 0x7ac0); emit(sw(t3, a2, 12))
     li(p, t0, 0x600); emit(csrc(SSTATUS, t0))
     emit(jal(x0, 0))
     return p
 
+
+
+def m6ctx_ab():
+    """2e5-review: two genuinely different vector contexts A and B.
+    A: VRF Pattern A (0x2400), e32/m2, vl=5, vstart=3, vxrm=1, vxsat=1
+       (vtype 0xD1, vcsr 3).
+    B: VRF Pattern B (0x2800), e16/m4, vl=23, vstart=7, vxrm=2, vxsat=0
+       (vtype 0xCA, vcsr 4).
+    Both are saved with the Linux standard e8/m8 spill/restore sequence,
+    restored in Linux order, and verified by spilling all 512 bytes of
+    restored VRF and comparing against their own pattern source.  Sig:
+    restored B vstart, B vtype low word, mismatch (both halves folded), marker;
+    dst2010 shows spill A lanes (01 02 03 04)."""
+    p = []
+    emit = p.append
+    _m6_seed_pattern_ab(p)
+    emit(FENCE_IORW)
+    li(p, t0, 0x600); emit(csrs(SSTATUS, t0))   # VS Dirty
+    emit(addi(t0, x0, 128)); emit(vsetvli(x0, t0, vt(0, 3)))
+    # load Pattern A into all 512 bytes (temp e8/m8, vl=128)
+    li(p, a5, 0x2400)
+    for v in (0, 8, 16, 24):
+        emit(vle8(v, a5))
+        if v != 24:
+            emit(add(a5, a5, t0))
+    # establish Context A
+    emit(addi(t0, x0, 5)); emit(vsetvli(x0, t0, vt(2, 1)))   # e32/m2, vl=5
+    emit(addi(t0, x0, 3)); emit(csrw(VSTART, t0))
+    emit(addi(t0, x0, 3)); emit(csrw(VCSR, t0))             # vxrm=1 vxsat=1
+    emit(csrr(s0, VSTART)); emit(csrr(s1, VTYPE))
+    emit(csrr(s2, VLADDR)); emit(csrr(s3, VCSR))
+    # save Context A with Linux temp e8/m8 (rd writeback check)
+    emit(addi(t0, x0, 7)); emit(vsetvli(t0, x0, vt(0, 3)))
+    li(p, a1, 0x1000)
+    for v in (0, 8, 16, 24):
+        emit(vse8(v, a1))
+        if v != 24:
+            emit(add(a1, a1, t0))
+    emit(FENCE_IORW)
+    # load Pattern B (still temp e8/m8)
+    li(p, a5, 0x2800)
+    for v in (0, 8, 16, 24):
+        emit(vle8(v, a5))
+        if v != 24:
+            emit(add(a5, a5, t0))
+    # establish Context B
+    emit(addi(t0, x0, 23)); emit(vsetvli(x0, t0, vt(1, 2)))  # e16/m4, vl=23
+    emit(addi(t0, x0, 7)); emit(csrw(VSTART, t0))
+    emit(addi(t0, x0, 4)); emit(csrw(VCSR, t0))              # vxrm=2 vxsat=0
+    emit(csrr(s6, VSTART)); emit(csrr(s7, VTYPE))
+    emit(csrr(s8, VLADDR)); emit(csrr(s9, VCSR))
+    # save Context B with Linux temp e8/m8
+    emit(addi(t0, x0, 5)); emit(vsetvli(t0, x0, vt(0, 3)))
+    li(p, a1, 0x1200)
+    for v in (0, 8, 16, 24):
+        emit(vse8(v, a1))
+        if v != 24:
+            emit(add(a1, a1, t0))
+    emit(FENCE_IORW)
+    emit(addi(s5, x0, 0))
+    # restore Context A (Linux order): temp e8/m8 load, spill, verify VRF, then CSRs
+    emit(addi(t0, x0, 128)); emit(vsetvli(x0, t0, vt(0, 3)))
+    li(p, a5, 0x1000)
+    for v in (0, 8, 16, 24):
+        emit(vle8(v, a5))
+        if v != 24:
+            emit(add(a5, a5, t0))
+    li(p, a3, 0x2010)
+    for v in (0, 8, 16, 24):
+        emit(vse8(v, a3))
+        if v != 24:
+            emit(add(a3, a3, t0))
+    emit(FENCE_IORW)
+    li(p, a0, 0x2400); li(p, a3, 0x2010); li(p, t2, 0x2600)
+    _m6_verify(p, a0, a3, t2, s5)
+    emit(vsetvl(x0, s2, s1)); emit(csrw(VSTART, s0)); emit(csrw(VCSR, s3))
+    emit(csrr(t3, VSTART)); _m6_check(p, t3, 0x3, s5)
+    emit(csrr(t3, VTYPE));  _m6_check(p, t3, 0xD1, s5)
+    emit(csrr(t3, VLADDR)); _m6_check(p, t3, 5, s5)
+    emit(csrr(t3, VCSR));   _m6_check(p, t3, 3, s5)
+    # restore Context B: temp e8/m8 load, spill B to 0x2a00, compare Pattern B
+    emit(addi(t0, x0, 128)); emit(vsetvli(x0, t0, vt(0, 3)))
+    li(p, a5, 0x1200)
+    for v in (0, 8, 16, 24):
+        emit(vle8(v, a5))
+        if v != 24:
+            emit(add(a5, a5, t0))
+    li(p, a3, 0x2a00)
+    for v in (0, 8, 16, 24):
+        emit(vse8(v, a3))
+        if v != 24:
+            emit(add(a3, a3, t0))
+    emit(FENCE_IORW)
+    li(p, a0, 0x2800); li(p, a3, 0x2a00); li(p, t2, 0x2a00)
+    _m6_verify(p, a0, a3, t2, s5)
+    emit(vsetvl(x0, s8, s7)); emit(csrw(VSTART, s6)); emit(csrw(VCSR, s9))
+    emit(csrr(t3, VSTART)); _m6_check(p, t3, 0x7, s5)
+    emit(csrr(t3, VTYPE));  _m6_check(p, t3, 0xCA, s5)
+    emit(csrr(t3, VLADDR)); _m6_check(p, t3, 23, s5)
+    emit(csrr(t3, VCSR));   _m6_check(p, t3, 4, s5)
+    # signature
+    li(p, a2, 0x3000)
+    emit(csrr(t3, VSTART)); emit(sw(t3, a2, 0))
+    emit(csrr(t3, VTYPE));  emit(sw(t3, a2, 4))
+    _m6_fold_acc(p, s5)
+    emit(sw(s5, a2, 8))
+    li(p, t3, 0x7ac0); emit(sw(t3, a2, 12))
+    li(p, t0, 0x600); emit(csrc(SSTATUS, t0))
+    emit(jal(x0, 0))
+    return p
 
 def m6vsetx0():
     """2e5: vset AVL/writeback edge forms.  t0 from `vsetvli t0,x0,e8,m8`
@@ -3695,6 +3833,8 @@ elif mode == "m6dcevict":
     words = m6dcevict()
 elif mode == "m6ctx":
     words = m6ctx()
+elif mode == "m6ctx_ab":
+    words = m6ctx_ab()
 elif mode == "m6whole":
     words = m6whole()
 elif mode == "m6vsetx0":

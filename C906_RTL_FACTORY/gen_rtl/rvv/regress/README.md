@@ -934,7 +934,8 @@ mask/strided/indexed element walks, M4 precise trap/restart and FOF, M5
 segment field ordering, fractional-EMUL field placement, whole-segment
 mask/vstart, indexed segments and fault-only-first segment loads, and M6
 Linux standard-V context save/restore (all 32 registers via four vse8/vle8
-groups, CSR restore order, whole-register vs8r/vl8r, VS state/CSR races),
+groups, 512-byte compare, two-context `m6ctx_ab`, CSR restore order,
+whole-register vs8r/vl8r, VS state/CSR races),
 natural-alignment element-walk fallback/trap controls and
 D-cache-enabled hit/forward/eviction coherence rows.  The memory-operand
 model deliberately remains a decode-legality oracle only.

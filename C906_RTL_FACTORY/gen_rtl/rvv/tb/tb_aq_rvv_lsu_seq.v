@@ -42,6 +42,12 @@ module tb_aq_rvv_lsu_seq;
     wire [10 :0] lsu_data_tag;
     reg lsu_expt_vld;
     reg [10 :0] expt_tag;
+    // M6 review: the process above delivers automatically two cycles after a
+    // create.  The flush/late-response test needs to hold the old delivery
+    // and inject it after the next walk starts, so the delivery source is
+    // muxed here (manual_deliv=0 keeps every other test unchanged).
+    reg manual_deliv, inj_vld;
+    reg [10 :0] inj_tag, old_tag, next_tag;
     reg fof;
     reg [4:0] expt_cause;
     reg [39:0] expt_tval;
@@ -184,10 +190,10 @@ module tb_aq_rvv_lsu_seq;
             create_d2 <= create_d1;
         end
     end
-    assign lsu_data_vld = create_d2;
+    assign lsu_data_vld = manual_deliv ? inj_vld : create_d2;
     // the delivery names its beat: the tag the access carried while it owned
     // the stage, sampled at the delivery like the DC's da_stage_tag
-    assign lsu_data_tag = stage_tag;
+    assign lsu_data_tag = manual_deliv ? inj_tag : stage_tag;
 
     always @(posedge clk) begin
         beat_create_q <= create_pulse;
@@ -381,6 +387,8 @@ module tb_aq_rvv_lsu_seq;
         clk = 0; rst_b = 0; flush = 0; start = 0; store = 0; eng_idle = 1;
         sew = 2'd2; vl = 0; vstart = 0; vd = 5'd1; base_low = 3'b000;
         lsu_data = 0; lsu_bytes_vld = 8'hff; lsu_expt_vld = 0; expt_tag = 11'h0;
+        manual_deliv = 1'b0; inj_vld = 1'b0; inj_tag = 11'h0;
+        old_tag = 11'h0; next_tag = 11'h0;
         fof = 0; expt_cause = 0; expt_tval = 0;
         create_d1 = 0; create_d2 = 0;
         st_vld_d = 0; rd_en_d = 0; n_req = 0; beat_req_d = 0;
@@ -529,6 +537,73 @@ module tb_aq_rvv_lsu_seq;
         if (trap_cause !== 5'd0) fail("fof dbg: wrong trapped cause");
         flush = 1'b1; base_low = 3'b000; fof = 1'b0; expt_cause = 5'd0;
         @(posedge clk); #1; flush = 1'b0;
+
+        // ---- M6 review: flush aborts an in-flight beat; the delayed old
+        // response must not be accepted by the next instruction ----
+        // Force one element-walk beat (base_low=4, vl=1, e32), hold its
+        // automatic delivery, abort the walk with flush, start a new walk,
+        // inject the old tag (ignored), then inject the new tag (accepted).
+        @(negedge clk);
+        sew = 2'd2; vl = 8'd1; vstart = 7'd0; vd = 5'd8; store = 1'b0;
+        base_low = 3'b100; fof = 1'b0; expt_cause = 5'd0; expt_tval = 40'd0;
+        lsu_expt_vld = 1'b0; expt_tag = 11'h0; eng_idle = 1'b1;
+        manual_deliv = 1'b1; inj_vld = 1'b0; inj_tag = 11'h0;
+        stage_busy = 1'b0; stage_cnt = 2'd0; take_q = 1'b0; accept_q = 1'b0;
+        create_pulse = 1'b0; stage_tag = 11'h7ff; rd_en_d = 1'b0; beat_req_d = 1'b0;
+        lsu_data = 64'h1111_2222_3333_4444; lsu_bytes_vld = 8'h0f;
+        n_req = 0; n_ack = 0; n_rd = 0; n_st = 0;
+        ag_idle = 1'b0;
+        @(negedge clk); start = 1'b1;
+        @(negedge clk); start = 1'b0; ag_idle = 1'b1;
+        guard = 0;
+        while (!stage_busy && guard < 40) begin @(posedge clk); #1; guard = guard + 1; end
+        checks = checks + 2;
+        if (!stage_busy) fail("flush-id: first beat was never created");
+        if (busy !== 1'b1) fail("flush-id: walk not active at first beat");
+        old_tag = beat_tag;
+        next_tag = (old_tag == 11'd2046) ? 11'd0 : old_tag + 11'd1;
+        // abort the walk before its memory response can arrive
+        @(negedge clk); flush = 1'b1;
+        @(posedge clk); #1;
+        checks = checks + 3;
+        if (busy) fail("flush-id: flush did not abort the walk");
+        if (done) fail("flush-id: flush marked the walk done");
+        if (beat_tag !== next_tag) fail("flush-id: flush did not advance the beat tag");
+        @(negedge clk); flush = 1'b0;
+        guard = 0;
+        while (stage_busy && guard < 20) begin @(posedge clk); #1; guard = guard + 1; end
+        // next instruction: it must start on the advanced tag, not old_tag
+        @(negedge clk); begin
+            stage_busy = 1'b0; stage_cnt = 2'd0; take_q = 1'b0; accept_q = 1'b0;
+            create_pulse = 1'b0; stage_tag = 11'h7ff; rd_en_d = 1'b0; beat_req_d = 1'b0;
+            n_req = 0; n_ack = 0; n_rd = 0;
+            ag_idle = 1'b0; start = 1'b1;
+        end
+        @(negedge clk); start = 1'b0; ag_idle = 1'b1;
+        guard = 0;
+        while (!stage_busy && guard < 40) begin @(posedge clk); #1; guard = guard + 1; end
+        checks = checks + 2;
+        if (!stage_busy) fail("flush-id: next beat was never created");
+        if (beat_tag !== next_tag) fail("flush-id: next beat reused the old tag");
+        // delayed old response (old_tag) during the new walk: must be ignored
+        @(negedge clk); inj_tag = old_tag; inj_vld = 1'b1;
+        @(posedge clk); #1;
+        @(negedge clk); inj_vld = 1'b0;
+        for (guard = 0; guard < 12; guard = guard + 1) begin @(posedge clk); #1; end
+        checks = checks + 2;
+        if (!busy) fail("flush-id: old response completed the new walk");
+        if (done) fail("flush-id: old response retired the new walk");
+        // matching response: the new walk completes normally
+        @(negedge clk); inj_tag = next_tag; inj_vld = 1'b1;
+        @(posedge clk); #1;
+        @(negedge clk); inj_vld = 1'b0;
+        guard = 0;
+        while (!done && guard < 40) begin @(posedge clk); #1; guard = guard + 1; end
+        checks = checks + 2;
+        if (!done) fail("flush-id: matching response did not finish the new walk");
+        if (trap) fail("flush-id: unexpected trap on the new walk");
+        manual_deliv = 1'b0; inj_vld = 1'b0; inj_tag = 11'h0;
+        @(negedge clk); base_low = 3'b000;
 
         if (errors == 0)
             $display("PASS: aq_rvv_lsu_seq (%0d checks: element coverage, one ack per beat, one presentation per element, base-offset fallback, exception identity/FOF)", checks);

@@ -301,10 +301,17 @@ acceptance is the pinned 18-case/kinds/smoke set above.
   `0bad 0000 0004 0000 0000 0000 0000 0000`; OFF is
   `0000 0000 0004 0000 0000 0000 0000 0000`.  All other 17 ab-18 rows are
   bit-identical in both switch states.
-* The M6 family is 18 directed fpseq rows (11 context/CSR rows plus the 7 P0
-  rows `m6alignld m6alignst m6misalign m6misst m6dchit m6dcfwd m6dcevict`);
-  pins are in `r2b_beat_delivery.md` 2e5.  M6 rows are ON-path coverage, not
+* The M6 family is 19 directed fpseq rows (11 context/CSR rows, `m6ctx_ab`
+  two-context save/restore, plus the 7 P0 rows `m6alignld m6alignst
+  m6misalign m6misst m6dchit m6dcfwd m6dcevict`); pins are in
+  `r2b_beat_delivery.md` 2e5 and 2e5b.  M6 rows are ON-path coverage, not
   part of the OFF gate, like M4/M5.
+* The three full-context rows `m6ctx m6whole m6ctx_ab` run with
+  `+RVV_R2B_SMOKE +RVV_R2B_LONG` (1 ms window, needed for the 512-byte
+  final compare); every other row keeps the 200 us `+RVV_R2B_SMOKE` shape.
 * The `m6alignst` seed loop was corrected from five to six words so the
   0x2414 boundary check actually has its pre-filled 0xaaaaaaaa word; its pin
   is `0000 0000 6666 6666 9999 9999 7ac0 0000`.
+* 2e5b review fixes: `m6ctx`/`m6whole` now compare all 512 bytes (end 0x2600)
+  and fold the 64-bit mismatch into the printed low 32 bits; `m6ctx_ab` pins
+  `0007 0000 00ca 0000 0000 0000 7ac0 0000 | dst2010=01 02 03 04`.

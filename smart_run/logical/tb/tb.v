@@ -379,6 +379,29 @@ end
 `define VAG   `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_ag
 `define VSTB  `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_stb
 `define VCORE `CPU_TOP.x_aq_top_0.x_aq_core
+// Standing M6 assertions (the D-cache failure was a multi-hot tag hit; the
+// DC transaction entry must always be latched on the same cycle it becomes
+// valid).  Equivalent SVA forms:
+//   assert property (@(posedge clk) $onehot0(`VDC.dc_tag_hit));
+//   assert property (@(posedge clk) `VDC.ag_ptw_vld |-> `VDC.ag_ptw_vld_dp);
+// Immediate checks keep them active in Verilator runs that do not pass
+// --assert, so every R2B/ab/matrix/kinds/smoke run enforces them.
+reg saw_reset_low = 1'b0;
+always @(posedge clk or negedge rst_b)
+  if (!rst_b) saw_reset_low <= 1'b1;
+
+always @(posedge clk) begin
+  if (saw_reset_low && rst_b) begin
+    if (!$onehot0(`VDC.dc_tag_hit))
+      $fatal(1, "DC tag hit is not onehot0: tag_hit=%b pa=%h hit=%b vld=%b",
+             `VDC.dc_tag_hit, `VDC.dc_pa, `VDC.dc_cache_hit, `VDC.dc_inst_vld);
+    if (`VDC.ag_ptw_vld && !`VDC.ag_ptw_vld_dp)
+      $fatal(1, "DC valid without datapath create: ag_ptw_vld=1 ag_ptw_vld_dp=0 state=%b pa=%h",
+             `VDC.dc_cur_state, `VDC.dc_pa);
+    if (`VDC.dc_cur_state == 2'b00 && `VDC.ag_ptw_vld && !`VDC.ag_dc_create_vld)
+      $fatal(1, "DC IDLE accepted valid without create latch: ag_ptw_vld=1 ag_dc_create_vld=0");
+  end
+end
 always @(posedge clk) begin
   if ($test$plusargs("RVV_DBG8") &&
       (`VDC.vlsu_create_wdata_en || `VDC.ag_dc_create_vld))
@@ -2255,6 +2278,7 @@ end
 
 initial begin
   if ($test$plusargs("RVV_R3_SMOKE")) #1000000;
+  else if ($test$plusargs("RVV_R2B_LONG")) #1000000;
   else #200000;
   if (!vset_dirty_seen)
     $fatal(1, "RVV smoke missed immediate vset Dirty retirement");
