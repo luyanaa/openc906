@@ -298,22 +298,10 @@ initial begin
                                            key_nf[i], rv,
                                            (key_mop[i] == 0) ? 5'd0 : ri,
                                            key_vm[i][0], key_store[i]);
-                    // 2dw: the fork's segment trap -- aq_rvv_decd makes nf>0
-                    // illegal outside the WHOLE family (fam 4, where nf is
-                    // the register count).  The model above stays the ISA
-                    // semantics; this overlay mirrors the trap so both
-                    // ratchets stay zero and the trap stays pinned.
-                    if (key_nf[i] != 0 && key_fam[i] != 4)
-                        exp_ill = 1'b1;
-
-                    // M1 (2e0): the 2dx EEW==SEW overlay for the whole
-                    // family (fam 4) is deleted.  2dz closed the AG's
-                    // live SEW read (the seq's seq_sew export,
-                    // aq_core.v:2936), so the walk, the split and the
-                    // merge run at the captured EEW and the decoder no
-                    // longer traps EEW != SEW; the model above -- the
-                    // family's register-count group, SEW-independent by
-                    // construction -- stands alone for fam 4 again.
+                    // M5 (2e4): the 2dw segment trap is retired (aq_rvv_decd
+                    // now accepts segment forms), so the model above is the
+                    // sole operand-legality verdict again.  The 2dx whole-key
+                    // overlay was already retired with M1 (2e0).
 
                     n_checked = n_checked + 1;
                     if (exp_ill) begin

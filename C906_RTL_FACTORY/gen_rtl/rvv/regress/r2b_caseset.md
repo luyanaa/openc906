@@ -146,7 +146,7 @@ Expected `R2B sig 3000` (2dk-corrected generator; identical on
 | fsonly | `bad0 0000 6600 0000 0084 0000 7ac0 0000` | moved 2dk |
 | fsoffint | `bad0 0000 0600 0000 007c 0000 7ac0 0000` | moved 2dk |
 | trapok | `bad0 0000 6600 0000 007c 0000 7ac0 0000` | moved 2dk |
-| segtrap | `0002 0000 0068 0000 0407 2205 7ac0 0000` | added 2dw |
+| segtrap | `0002 0000 0068 0000 6407 e205 7ac0 0000` | added 2dw; re-pinned M5 2e4 |
 
 2dk moved these five rows off the 2di table (`mk_fpseq.py`'s `csrw` built
 CSRRS; funct3 is 1 now, with an encoder self-test). The other six are
@@ -155,18 +155,27 @@ in the set. The as-measured 2di values stay in `r2b_beat_delivery.md` (its
 table is marked superseded for these rows); the postmortem is the 2dk section
 there. Trap runs end in `$fatal` by design, same as the 18 cases.
 
-2dw grew the family to twelve with `segtrap` -- the decoder's segment
-trap: `vlseg2e8.v v8,(a0)` (`0x22050407`, nf=1) is illegal outside
-whole-register accesses now (`op_legal_r && nf == 3'b0` under
-`!f_whole_r`, `aq_rvv_decd.v`), and the row is the measured trap on both
-2dw pins (`vtb_sw1_c780897d`, `vtb_sw0_174f9bf6`): mcause 2, mepc 0x68,
-mtval the faulting encoding 0x22050407, the 7ac0 marker.  The row is
-switch-independent by construction -- the trap fires at decode, ahead of
-the LSU path the switch selects -- so the twelve stay bit-identical in
-both switch states.  Against pre-2dw binaries the kind is not defined:
-the encoding was legal there and the program runs a different path; the
-runner gates it on the 2dw pins only.  The postmortem is the 2dw section
-of `r2b_beat_delivery.md`.
+2dw grew the family to twelve with `segtrap` -- then the fork's
+temporary decoder segment trap: `vlseg2e8.v v8,(a0)` (`0x22050407`, nf=1)
+was made illegal outside whole-register accesses (`op_legal_r && nf ==
+3'b0` under `!f_whole_r`, `aq_rvv_decd.v`) and the row pinned the trap on
+both 2dw pins (`vtb_sw1_c780897d`, `vtb_sw0_174f9bf6`): mcause 2, mepc
+0x68, mtval 0x22050407, 7ac0 marker.  The trap was switch-independent by
+construction -- it fired at decode, ahead of the LSU path the switch
+selects.
+
+M5 (2e4) makes segment load/store architectural, so the 2dw `nf=1`
+encoding is legal now and that old pin no longer describes a trap.  The
+row is kept (still the decode-legality protection row) but re-pinned to a
+genuinely reserved segment encoding: `vlseg8e32.v v8,(a0)` under e8/m1
+(`0xe2056407`; nf=7 => 8 fields, EEW=e32 => EMUL=4, so EMUL*NFIELDS=32
+exceeds 8 and the group spans 32 registers).  The new signature is mcause
+2, mepc 0x68, mtval `0xe2056407`, 7ac0 marker:
+`0002 0000 0068 0000 6407 e205 7ac0 0000`, unchanged on both switch
+states (decode trap ahead of the LSU path).  This is M5's one intentional
+legacy-row re-pin; all other eleven trap kinds and the other 38 fpseq
+legacy modes are bit-identical.  The postmortem is the 2dw section of
+`r2b_beat_delivery.md` and the M5 2e4 section appended there.
 
 
 ## The pcqdly family (pinned 2dn, 2026-12-07)

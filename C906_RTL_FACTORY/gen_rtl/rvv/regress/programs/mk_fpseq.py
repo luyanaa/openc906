@@ -36,13 +36,14 @@ mret; the preamble leaves 0xbad0 in 0x3000, the mstatus readback in 0x3004 and
 the mtvec readback in 0x3008, so "trapped" and "did not trap" stay distinct,
 and 0x300C carries a 0x7ac0 end marker that a hung program never writes.  The
 ecall kind is the positive control.  Kinds: fstap, fsonly, trapok, rmbad,
-fsoffint, zerobad, ecall, and 2dw's segtrap -- an nf=001 unit-stride segment
-load, the fork's decoder trap, with its own encoding as mtval.
+fsoffint, zerobad, ecall, and M5's segtrap -- an nf=111 e32 unit-stride
+segment load at e8/m1 whose EMUL*NFIELDS (4*8) exceeds the architectural
+limit of 8, so the decoder traps on its own encoding as mtval.
 
-segwhole (Step 2dw) is segtrap's contrast: the same nf=001 on the
-whole-register form (lumop 01000) stays legal, loads two registers from
-thirty-two seeded bytes (VLEN=128) and stores both back, so the trap's
-f_whole_r exemption shows as executed data, not just decode legality.
+segwhole (Step 2dw) is the whole-register contrast: nf on the whole-register
+form (lumop 01000) counts registers and stays legal (nf=001 moves v8/v9),
+loads two registers from thirty-two seeded bytes (VLEN=128) and stores both
+back.
 
 The M1 five (Step 2e0, the 2dy six-row acceptance's case rows; row four,
 whole at vill, stays with the decd bench):
@@ -89,6 +90,37 @@ foffirst -- the last four fault-only-first: partial completion reduces vl and
 does not trap, a first-element fault traps) and five scalar FP response-safety
 rows (fpstfault, fpfsdfull, fpldflush, fpldtrap, fpsquash).  The details and
 the trap-handler convention are in the block comment above M4_MODES.
+
+The M5 family (Step 2e4): segment load/store forms, nf=2..8 fields, with
+whole-segment vl/vstart/mask semantics, fractional-EMUL placement, EEW!=SEW
+and EMUL>1 group crossing, indexed (unordered and ordered, e16 and e64
+indices), and unit-stride FOF segment loads:
+
+  segld      vlseg3e32 at e32/m1 vl=2: field-major placement into v8/v9/v10
+  segst      vsseg3e32 at e32/m1 vl=2: segment interleave into target
+  seg64      vlseg2e64 at e32/m1 vl=4: EMUL=2, field groups v8/v9 and v10/v11
+  seg64st    vsseg2e64 at e32/m1 vl=4: the same field groups on the store side
+  segfrac    vlseg2e16 at e16/mf2 vl=4 tu/mu: fields in low halves of v8/v9
+  segfracst  vsseg2e16 at e16/mf2 vl=4: fractional field-group store
+  segstr     vlsseg2e32/vssseg2e32 stride 16 vl=3: strided tuple offsets + gaps
+  segstrvst  vlsseg2e32 stride 16 vstart=1: skips segment 0
+  segidx     vluxseg2ei16 at e32/m1 vl=4 index [0,16,8,24]
+  segidxo    vloxseg2ei16 ordered (mop 11): same data
+  segidx64   vluxseg2ei64: index EMUL=2 spans v10/v11
+  segfracidx vluxseg2ei16 at e32/mf2 vl=2: low-half fields, index e16
+  segidxst   vsuxseg2ei16 at e32/m1 vl=4: permuted target words
+  segmask    vlseg3e32 v0.t mask 0x05 vl=4: whole-segment mask on load
+  segmaskst  vsseg3e32 v0.t mask 0x05 vl=4: whole-segment mask on store
+  segvstart  vlseg2e32 vl=3 vstart=1: skips both fields of segment 0
+  seg8f      vlseg8e32 nf=7 vl=2: eight fields v8..v15, high halves tu
+  seg8fst    vsseg8e32 nf=7 vl=2: eight-field store interleave
+  segfault   vlseg3e32 boundary 0x8000 at tuple 1 field 1: cause 5, vstart 1
+  segfaultst vsseg3e32 boundary: cause 7, vstart 1
+  segrestart the segfault shape: handler rebases and mrets to same PC;
+             restart at vstart=1 completes segments 1..2, keeps segment 0
+  segff      vlseg2e32ff no fault: same data, vl=3 unchanged
+  segfftrim  vlseg2e32ff base 0x7ff8: segment 1 faults silently, vl->1
+  segfftrap  vlseg2e32ff base 0x7ffc: segment 0 field 1 faults, trap vstart 0
 
 The mix family (Step 2dh) puts a scalar FP access between vector accesses:
 
@@ -471,9 +503,11 @@ def skeleton(kind):
     elif kind == "fsdbad":
         emit(fsd(2, a0, 0x10))         # FS=Off: does a store alone trap?
     elif kind == "segtrap":
-        emit(vle8(8, a0) | (1 << 29))  # 2dw: nf=001 unit-stride segment load,
-                                        # the fork's decoder trap; mtval must
-                                        # carry this very encoding
+        # M5 (2e4): nf=111 (8 fields) at e32 width under e8/m1 gives
+        # EMUL=4 and EMUL*NFIELDS=32>8, reserved by the ISA; mtval carries
+        # this encoding.  (2dw's nf=001 e8 form was the temporary fork trap
+        # and is legal now.)
+        emit(segop(0, 7, 8, a0, 6))
     li(p, t3, 0x7ac0)
     emit(sw(t3, a2, 12))               # end marker on every completing path
     emit(jal(x0, 0))                   # park
@@ -2179,6 +2213,655 @@ def fpsquash():
     return p
 
 
+# ============================================================================
+# M5 (2e4) segment modes
+# ============================================================================
+
+def segop(store, nf, vd, rs1, width, mop=0, vm=1, op=0):
+    """Vector segment load/store.  nf is the raw NFIELDS-1 field; width is
+    the instruction EEW code (0=e8, 5=e16, 6=e32, 7=e64); op is lumop for
+    unit-stride, rs2 for strided, vs2 for indexed (mop=1/3)."""
+    opc = 0x27 if store else 0x07
+    return ((nf & 7) << 29) | ((mop & 3) << 26) | ((vm & 1) << 25) \
+         | ((op & 0x1f) << 20) | ((rs1 & 0x1f) << 15) \
+         | ((width & 7) << 12) | ((vd & 0x1f) << 7) | opc
+
+
+def _seg_bytes(p, addr_reg, start, nwords):
+    """Store nwords consecutive little-endian words with byte i = start+i."""
+    for i in range(nwords):
+        b = 4 * i + start
+        w = b | ((b + 1) << 8) | ((b + 2) << 16) | ((b + 3) << 24)
+        li(p, t0, w)
+        p.append(sw(t0, addr_reg, 4 * i))
+
+
+def _seg_prefill(p, vregs, addr_reg=14, value=0xaaaaaaaa):
+    """Fill the given vector registers with `value` via e8/m1 vl=16."""
+    li(p, addr_reg, 0x2480)
+    li(p, t0, value)
+    for i in range(4):
+        p.append(sw(t0, addr_reg, 4 * i))
+    p.append(addi(t0, x0, 16))
+    p.append(vsetvli(x0, t0, vt(0, 0)))
+    p.append(FENCE_IORW)
+    for v in vregs:
+        p.append(vle8(v, addr_reg))
+
+
+def _seg_spill(p, addr, vregs, base_reg=6):
+    """Spill 16 bytes per vector register to consecutive addresses, after
+    switching to the e8/m1 vl=16 spill vtype."""
+    p.append(addi(t0, x0, 16))
+    p.append(vsetvli(x0, t0, vt(0, 0)))
+    p.append(FENCE_IORW)
+    for k, v in enumerate(vregs):
+        li(p, base_reg, addr + 16 * k)
+        p.append(vse8(v, base_reg))
+    p.append(FENCE_IORW)
+
+
+def _seg_sig(p, sig_reg, tgt_reg, checks, marker=True):
+    """Read four 32-bit words from tgt_reg+off into sig 0x3000..0x300C and
+    write the 0x7ac0 completion marker at 0x2010 (the low byte shows in the
+    R2B dst 2010 dump as c0).  marker=False leaves 0x2010 to a trap handler."""
+    for i, c in enumerate(checks):
+        if isinstance(c, tuple):
+            reg, off = c
+        else:
+            reg, off = tgt_reg, c
+        p.append(lw(t3, reg, off))
+        p.append(sw(t3, sig_reg, 4 * i))
+    if marker:
+        li(p, a4, 0x2010)
+        li(p, t0, 0x7ac0)
+        p.append(sw(t0, a4, 0))
+    p.append(jal(x0, 0))
+
+
+def segld():
+    """2e4 segment unit-stride load: vlseg3e32.v v8,(a0), e32/m1 vl=2.
+    Source bytes 01..18; field f of segment i comes from (i*3+f)*4.  The
+    spilled fields check v8[0], v9[0], v10[0] and v8[1]."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200)
+    emit(0x3002a073)
+    li(p, a0, 0x2400)
+    _seg_bytes(p, a0, 1, 6)
+    _seg_prefill(p, (8, 9, 10))
+    emit(FENCE_IORW)
+    emit(addi(t0, x0, 2))
+    emit(vsetvli(x0, t0, vt(2, 0)))   # e32, m1, vl=2
+    emit(FENCE_IORW)
+    emit(segop(0, 2, 8, a0, 6))       # vlseg3e32.v v8,(a0)
+    _seg_spill(p, 0x24a0, (8, 9, 10))
+    li(p, a2, 0x24a0)
+    li(p, a3, 0x3000)
+    _seg_sig(p, a3, a2, (0, 16, 32, 4))
+    return p
+
+
+def segst():
+    """2e4 segment unit-stride store: vsseg3e32.v v8,(a1), e32/m1 vl=2.
+    v8/v9/v10 low elements 11/33/55 and 22/44/66; target 0x24c0 pre-seeded
+    aa.  Fields land as (i*3+f)*4 with segment stride 12 bytes."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200)
+    emit(0x3002a073)
+    li(p, a0, 0x2400)                 # three 16-byte vreg fill blocks
+    _m3_words(p, a0, [0x11111111, 0x22222222, 0, 0,
+                      0x33333333, 0x44444444, 0, 0,
+                      0x55555555, 0x66666666, 0, 0])
+    li(p, a1, 0x24c0)
+    li(p, t0, 0xaaaaaaaa)
+    for i in range(6):
+        emit(sw(t0, a1, 4 * i))       # target seed (24 bytes)
+    emit(addi(t0, x0, 16))
+    emit(vsetvli(x0, t0, vt(0, 0)))
+    emit(FENCE_IORW)
+    emit(vle8(8, a0))
+    li(p, t1, 0x2410); emit(vle8(9, t1))
+    li(p, t1, 0x2420); emit(vle8(10, t1))
+    emit(addi(t0, x0, 2))
+    emit(vsetvli(x0, t0, vt(2, 0)))   # e32, m1, vl=2
+    emit(FENCE_IORW)
+    emit(segop(1, 2, 8, a1, 6))       # vsseg3e32.v v8,(a1)
+    emit(FENCE_IORW)
+    li(p, a3, 0x3000)
+    _seg_sig(p, a3, a1, (0, 4, 12, 20))
+    return p
+
+
+def seg64():
+    """2e4 segment data EEW!=SEW: vlseg2e64.v v8,(a0) at e32/m1 vl=4.
+    EMUL=2 makes field 0 occupy v8/v9 and field 1 v10/v11; each group's
+    element layout is checked at the low words of all four registers."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200); emit(0x3002a073)
+    li(p, a0, 0x2400)
+    _seg_bytes(p, a0, 1, 16)          # 64 bytes 01..40
+    emit(FENCE_IORW)
+    emit(addi(t0, x0, 4))
+    emit(vsetvli(x0, t0, vt(2, 0)))   # e32, m1, vl=4
+    emit(FENCE_IORW)
+    emit(segop(0, 1, 8, a0, 7))       # vlseg2e64.v v8,(a0)
+    _seg_spill(p, 0x24a0, (8, 9, 10, 11))
+    li(p, a2, 0x24a0)
+    li(p, a3, 0x3000)
+    _seg_sig(p, a3, a2, (0, 16, 32, 48))
+    return p
+
+
+def segfrac():
+    """2e4 segment fractional LMUL placement: vlseg2e16.v v8,(a0) at
+    e16/mf2 (lmul=7) tu/mu vl=4.  Field 0 uses the low 8 bytes of v8 and
+    field 1 the low 8 bytes of v9; both high halves stay 0xaa."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200); emit(0x3002a073)
+    li(p, a0, 0x2400)
+    _seg_bytes(p, a0, 1, 4)           # 16 bytes 01..10
+    _seg_prefill(p, (8, 9))
+    emit(FENCE_IORW)
+    emit(addi(t0, x0, 4))
+    emit(vsetvli(x0, t0, vt(1, 7, ta=0, ma=0)))  # e16, mf2, vl=4, tu/mu
+    emit(FENCE_IORW)
+    emit(segop(0, 1, 8, a0, 5))       # vlseg2e16.v v8,(a0)
+    _seg_spill(p, 0x24a0, (8, 9))
+    li(p, a2, 0x24a0)
+    li(p, a3, 0x3000)
+    _seg_sig(p, a3, a2, (0, 4, 8, 16))
+    return p
+
+
+def segstr():
+    """2e4 strided segment load and store: vlsseg2e32/vssseg2e32 at e32/m1
+    vl=3, stride 16.  Loads fields from base+i*16+f*4 and stores the same
+    fields to a seeded target; the stride gaps keep aa."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200); emit(0x3002a073)
+    li(p, a0, 0x2400)
+    _seg_bytes(p, a0, 1, 10)
+    _seg_prefill(p, (8, 9))
+    li(p, a1, 0x2600)
+    li(p, t0, 0xaaaaaaaa)
+    for i in range(10):
+        emit(sw(t0, a1, 4 * i))
+    li(p, t1, 16)                     # stride
+    emit(addi(t0, x0, 3))
+    emit(vsetvli(x0, t0, vt(2, 0)))   # e32, m1, vl=3
+    emit(FENCE_IORW)
+    emit(segop(0, 1, 8, a0, 6, mop=2, op=t1))  # vlsseg2e32.v
+    _seg_spill(p, 0x24a0, (8, 9))
+    li(p, t1, 16)
+    emit(addi(t0, x0, 3))
+    emit(vsetvli(x0, t0, vt(2, 0)))   # e32, m1, vl=3
+    emit(FENCE_IORW)
+    emit(segop(1, 1, 8, a1, 6, mop=2, op=t1))  # vssseg2e32.v
+    emit(FENCE_IORW)
+    li(p, a2, 0x24a0)
+    li(p, a3, 0x3000)
+    _seg_sig(p, a3, a2, ((a2, 4), (a2, 24), (a1, 4), (a1, 8)))
+    return p
+
+
+def segidx(ordered=False):
+    """2e4 indexed segment load: vluxseg2ei16 (or ordered vloxseg2ei16) at
+    e32/m1 vl=4, index e16 [0,16,8,24] in v10.  Data EEW=SEW=32; fields are
+    contiguous at index[i] and +4."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200); emit(0x3002a073)
+    li(p, a0, 0x2400)
+    _seg_bytes(p, a0, 1, 8)
+    _seg_prefill(p, (8, 9))
+    li(p, a3, 0x2460)
+    li(p, t0, 0x00100000); emit(sw(t0, a3, 0))
+    li(p, t0, 0x00180008); emit(sw(t0, a3, 4))
+    li(p, t0, 0); emit(sw(t0, a3, 8)); emit(sw(t0, a3, 12))
+    emit(addi(t0, x0, 16)); emit(vsetvli(x0, t0, vt(0, 0)))
+    emit(FENCE_IORW)
+    emit(vle8(10, a3))
+    emit(addi(t0, x0, 4)); emit(vsetvli(x0, t0, vt(2, 0)))
+    emit(FENCE_IORW)
+    emit(segop(0, 1, 8, a0, 5, mop=(3 if ordered else 1), op=10))
+    _seg_spill(p, 0x24a0, (8, 9))
+    li(p, a2, 0x24a0)
+    li(p, a3, 0x3000)
+    _seg_sig(p, a3, a2, (0, 4, 16, 24))
+    return p
+
+
+def segidx64():
+    """2e4 indexed segment with a wider index than SEW: vluxseg2ei64 at
+    e32/m1 vl=4, index EMUL=2 spans v10/v11; u64 offsets [0,16,8,24]."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200); emit(0x3002a073)
+    li(p, a0, 0x2400)
+    _seg_bytes(p, a0, 1, 8)
+    _seg_prefill(p, (8, 9))
+    li(p, a3, 0x2460)
+    for i, w in enumerate([0, 0, 0x10, 0, 8, 0, 0x18, 0]):
+        li(p, t0, w); emit(sw(t0, a3, 4 * i))
+    emit(addi(t0, x0, 16)); emit(vsetvli(x0, t0, vt(0, 0)))
+    emit(FENCE_IORW)
+    emit(vle8(10, a3))
+    li(p, t1, 0x2470); emit(vle8(11, t1))
+    emit(addi(t0, x0, 4)); emit(vsetvli(x0, t0, vt(2, 0)))
+    emit(FENCE_IORW)
+    emit(segop(0, 1, 8, a0, 7, mop=1, op=10))
+    _seg_spill(p, 0x24a0, (8, 9))
+    li(p, a2, 0x24a0); li(p, a3, 0x3000)
+    _seg_sig(p, a3, a2, (0, 4, 16, 24))
+    return p
+
+
+def segfracidx():
+    """2e4 fractional indexed segment load: vluxseg2ei16 at e32/mf2
+    (lmul=7) tu/mu vl=2, index e16 [0,8].  Both data fields sit in the low
+    halves of successive registers v8/v9; the high halves keep 0xaa."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200); emit(0x3002a073)
+    li(p, a0, 0x2400)
+    _seg_bytes(p, a0, 1, 4)
+    _seg_prefill(p, (8, 9))
+    li(p, a3, 0x2460)
+    li(p, t0, 0x00080000); emit(sw(t0, a3, 0))
+    li(p, t0, 0); emit(sw(t0, a3, 4)); emit(sw(t0, a3, 8)); emit(sw(t0, a3, 12))
+    emit(addi(t0, x0, 16)); emit(vsetvli(x0, t0, vt(0, 0)))
+    emit(FENCE_IORW)
+    emit(vle8(10, a3))
+    emit(addi(t0, x0, 2))
+    emit(vsetvli(x0, t0, vt(2, 7, ta=0, ma=0)))  # e32, mf2, vl=2, tu/mu
+    emit(FENCE_IORW)
+    emit(segop(0, 1, 8, a0, 5, mop=1, op=10))    # vluxseg2ei16.v
+    _seg_spill(p, 0x24a0, (8, 9))
+    li(p, a2, 0x24a0); li(p, a3, 0x3000)
+    _seg_sig(p, a3, a2, (0, 4, 8, 16))
+    return p
+
+
+def segidxst():
+    """2e4 indexed segment store: vsuxseg2ei16 at e32/m1 vl=4, index e16
+    [0,16,8,24] in v10.  Distinct v8/v9 elements land at the permuted
+    index[i]/index[i]+4 positions in the aa-seeded target."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200); emit(0x3002a073)
+    li(p, a0, 0x2400)
+    _seg_bytes(p, a0, 1, 8)
+    li(p, a3, 0x2460)
+    li(p, t0, 0x00100000); emit(sw(t0, a3, 0))
+    li(p, t0, 0x00180008); emit(sw(t0, a3, 4))
+    li(p, t0, 0); emit(sw(t0, a3, 8)); emit(sw(t0, a3, 12))
+    li(p, a1, 0x2600)
+    li(p, t0, 0xaaaaaaaa)
+    for i in range(8):
+        emit(sw(t0, a1, 4 * i))
+    emit(addi(t0, x0, 16)); emit(vsetvli(x0, t0, vt(0, 0)))
+    emit(FENCE_IORW)
+    emit(vle8(8, a0))
+    li(p, t1, 0x2410); emit(vle8(9, t1))
+    emit(vle8(10, a3))
+    emit(addi(t0, x0, 4)); emit(vsetvli(x0, t0, vt(2, 0)))
+    emit(FENCE_IORW)
+    emit(segop(1, 1, 8, a1, 5, mop=1, op=10))    # vsuxseg2ei16.v
+    emit(FENCE_IORW)
+    li(p, a3, 0x3000)
+    _seg_sig(p, a3, a1, (0, 8, 16, 28))
+    return p
+
+
+def segmask():
+    """2e4 masked segment load: vlseg3e32.v v8,(a0),v0.t at e32/m1 vl=4,
+    mask 0x05 selects whole segments 0 and 2; inactive segments 1 and 3
+    leave every field's prefilled 0xaa word untouched."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200); emit(0x3002a073)
+    li(p, a0, 0x2400)
+    _seg_bytes(p, a0, 1, 16)          # 64 bytes
+    _seg_prefill(p, (8, 9, 10))
+    li(p, a1, 0x2460)
+    li(p, t0, 0x00000005); emit(sw(t0, a1, 0))
+    li(p, t0, 0); emit(sw(t0, a1, 4)); emit(sw(t0, a1, 8)); emit(sw(t0, a1, 12))
+    emit(addi(t0, x0, 16)); emit(vsetvli(x0, t0, vt(0, 0)))
+    emit(FENCE_IORW)
+    emit(vle8(0, a1))                 # v0 mask bits 0 and 2
+    emit(addi(t0, x0, 4)); emit(vsetvli(x0, t0, vt(2, 0)))  # e32 m1 vl4
+    emit(FENCE_IORW)
+    emit(segop(0, 2, 8, a0, 6, vm=0)) # vlseg3e32.v with v0.t
+    _seg_spill(p, 0x24a0, (8, 9, 10))
+    li(p, a2, 0x24a0); li(p, a3, 0x3000)
+    _seg_sig(p, a3, a2, (0, 20, 8, 32))
+    return p
+
+
+def segmaskst():
+    """2e4 masked segment store: vsseg3e32.v v8,(a1),v0.t at e32/m1 vl=4,
+    mask 0x05 stores whole segments 0 and 2; inactive segments 1 and 3 keep
+    the aa-seeded words at offsets 12..20 and 36..44."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200); emit(0x3002a073)
+    li(p, a0, 0x2400)
+    _m3_words(p, a0, [0x11111111, 0x22222222, 0x33333333, 0x44444444,
+                      0x55555555, 0x66666666, 0x77777777, 0x88888888,
+                      0x99999999, 0xaaaaaaaa, 0xbbbbbbbb, 0xcccccccc])
+    li(p, a1, 0x2600)
+    li(p, t0, 0xaaaaaaaa)
+    for i in range(12):
+        emit(sw(t0, a1, 4 * i))
+    li(p, a4, 0x2460)
+    li(p, t0, 0x00000005); emit(sw(t0, a4, 0))
+    li(p, t0, 0); emit(sw(t0, a4, 4)); emit(sw(t0, a4, 8)); emit(sw(t0, a4, 12))
+    emit(addi(t0, x0, 16)); emit(vsetvli(x0, t0, vt(0, 0)))
+    emit(FENCE_IORW)
+    emit(vle8(8, a0))
+    li(p, t1, 0x2410); emit(vle8(9, t1))
+    li(p, t1, 0x2420); emit(vle8(10, t1))
+    emit(vle8(0, a4))                 # v0 mask 0x05
+    emit(addi(t0, x0, 4)); emit(vsetvli(x0, t0, vt(2, 0)))
+    emit(FENCE_IORW)
+    emit(segop(1, 2, 8, a1, 6, vm=0)) # vsseg3e32.v with v0.t
+    emit(FENCE_IORW)
+    li(p, a3, 0x3000)
+    _seg_sig(p, a3, a1, (0, 12, 24, 32))
+    return p
+
+
+def segvstart():
+    """2e4 segment vstart: vlseg2e32.v at e32/m1 vl=3 with vstart=1 skips
+    whole segment 0 (both fields), loads segments 1 and 2, and clears CSR
+    vstart on completion."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200); emit(0x3002a073)
+    li(p, a0, 0x2400)
+    _seg_bytes(p, a0, 0x21, 6)        # 24 bytes 21..38
+    _seg_prefill(p, (8, 9))
+    emit(addi(t0, x0, 3))
+    emit(vsetvli(x0, t0, vt(2, 0)))   # e32/m1 vl=3, clears vstart
+    emit(addi(t0, x0, 1))
+    emit(csrw(VSTART, t0))            # vstart = 1 segment
+    emit(FENCE_IORW)
+    emit(segop(0, 1, 8, a0, 6))       # vlseg2e32.v
+    emit(csrr(t0, VSTART))
+    li(p, a4, 0x3000)
+    emit(sw(t0, a4, 12))              # sig word 3 = vstart (expect 0)
+    _seg_spill(p, 0x24a0, (8, 9))
+    li(p, a2, 0x24a0)
+    _seg_sig(p, a4, a2, (0, 4, 24))   # word3 already written; helper would rewrite it
+    return p
+
+
+def seg8f():
+    """2e4 max segment nf=7 (8 fields): vlseg8e32.v v8,(a0) at e32/m1 vl=2.
+    Fields land in v8..v15; only the low 8 bytes of each are data, the high
+    halves stay 0xaa under tu."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200); emit(0x3002a073)
+    li(p, a0, 0x2400)
+    _seg_bytes(p, a0, 1, 16)          # 64 bytes
+    _seg_prefill(p, tuple(range(8, 16)))
+    emit(addi(t0, x0, 2))
+    emit(vsetvli(x0, t0, vt(2, 0, ta=0, ma=0)))  # e32/m1 vl=2, tu/mu
+    emit(FENCE_IORW)
+    emit(segop(0, 7, 8, a0, 6))       # vlseg8e32.v v8,(a0)
+    _seg_spill(p, 0x24a0, tuple(range(8, 16)))
+    li(p, a2, 0x24a0); li(p, a3, 0x3000)
+    _seg_sig(p, a3, a2, (0, 4, 7*16, 8*16-4))  # v8[0], v8[1], v15[0], v15 word3
+    return p
+
+
+def seg8fst():
+    """2e4 max-field store: vsseg8e32.v v8,(a1) at e32/m1 vl=2.  Eight
+    distinct vreg blocks are interleaved into 16 target words."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200); emit(0x3002a073)
+    li(p, a0, 0x2400)
+    # 8 register blocks at 0x2400 + 16*f, two words each
+    for f in range(8):
+        w0 = 0x11000000 + f
+        w1 = 0x22000000 + f
+        li(p, t0, w0); emit(sw(t0, a0, 16 * f))
+        li(p, t0, w1); emit(sw(t0, a0, 16 * f + 4))
+        li(p, t0, 0); emit(sw(t0, a0, 16 * f + 8)); emit(sw(t0, a0, 16 * f + 12))
+    li(p, a1, 0x2600)
+    li(p, t0, 0xaaaaaaaa)
+    for i in range(16):
+        emit(sw(t0, a1, 4 * i))
+    emit(addi(t0, x0, 16)); emit(vsetvli(x0, t0, vt(0, 0)))
+    emit(FENCE_IORW)
+    for f in range(8):
+        li(p, t1, 0x2400 + 16 * f)
+        emit(vle8(8 + f, t1))
+    emit(addi(t0, x0, 2)); emit(vsetvli(x0, t0, vt(2, 0)))
+    emit(FENCE_IORW)
+    emit(segop(1, 7, 8, a1, 6))       # vsseg8e32.v v8,(a1)
+    emit(FENCE_IORW)
+    li(p, a3, 0x3000)
+    _seg_sig(p, a3, a1, (0, 28, 32, 60))
+    return p
+
+
+def segfault():
+    """2e4 segment precise trap: vlseg3e32.v at e32/m1 vl=3, base 0x7ff0.
+    Segment 0 fields 0x7ff0..0x7ff8 fit; segment 1 field 0 is 0x7ffc (fits)
+    and field 1 is 0x8000 (PMP-denied), so the trap is on tuple 1 with
+    vstart=1 and tval=0x8000; the handler skips the instruction."""
+    p = []
+    emit, mtvec_slot = _m4_preamble(p)
+    dot = len(p)                      # mepc of the segment instruction
+    li(p, a3, 0x7ff0)
+    for i, w in enumerate([0x11111111, 0x22222222, 0x33333333, 0x44444444]):
+        li(p, t0, w); emit(sw(t0, a3, 4 * i))
+    emit(addi(t0, x0, 3))
+    emit(vsetvli(x0, t0, vt(2, 0)))   # e32/m1 vl=3
+    li(p, a0, 0x7ff0)
+    emit(FENCE_IORW)
+    emit(segop(0, 2, 8, a0, 6))       # vlseg3e32.v v8,(a0)
+    _m4_marker(p, 0x2010)
+    emit(jal(x0, 0))
+    _m4_handler(p, mtvec_slot, skip=4)
+    # record the instruction's own pc next to the metadata? handler already
+    # writes mcause/mepc/mtval/vstart to sig 0..3.
+    return p
+
+
+def segrestart():
+    """2e4 segment fault restart: the same boundary segment load traps at
+    tuple 1 field 1; the handler changes a0 to a new base (0x73f4) and
+    returns without advancing mepc.  Restart at vstart=1 finishes segments
+    1..2 from the new base and leaves segment 0's committed fields alone."""
+    p = []
+    emit, mtvec_slot = _m4_preamble(p)
+    li(p, a3, 0x7ff0)
+    for i, w in enumerate([0x11111111, 0x22222222, 0x33333333, 0x44444444]):
+        li(p, t0, w); emit(sw(t0, a3, 4 * i))
+    li(p, a4, 0x7400)
+    for i, w in enumerate([0x40000001, 0x40000002, 0x40000003,
+                           0x40000004, 0x40000005, 0x40000006]):
+        li(p, t0, w); emit(sw(t0, a4, 4 * i))
+    _seg_prefill(p, (8, 9, 10))
+    emit(addi(t0, x0, 3))
+    emit(vsetvli(x0, t0, vt(2, 0)))   # e32/m1 vl=3
+    li(p, a0, 0x7ff0)
+    emit(FENCE_IORW)
+    emit(segop(0, 2, 8, a0, 6))       # vlseg3e32.v v8,(a0)
+    _seg_spill(p, 0x24a0, (8, 9, 10))
+    li(p, a2, 0x24a0); li(p, a3, 0x3000)
+    _seg_sig(p, a3, a2, (0, 4, 20, 40), marker=False)
+    handler = len(p)
+    li(p, a4, 0x2010)
+    emit(csrr(t0, MCAUSE)); emit(sw(t0, a4, 0))
+    emit(csrr(t0, MTVAL));  emit(sw(t0, a4, 4))
+    emit(csrr(t0, VSTART)); emit(sw(t0, a4, 8))
+    li(p, t0, 0x7ac0); emit(sw(t0, a4, 12))
+    li(p, t0, 0x73f4); emit(addi(a0, t0, 0))
+    emit(MRET); emit(jal(x0, 0))
+    p[mtvec_slot]     = lui(t3, 0)
+    p[mtvec_slot + 1] = addi(t3, x0, handler * 4)
+    p[mtvec_slot + 2] = csrw(MTVEC, t3)
+    return p
+
+
+def segff(trim=False, first=False):
+    """2e4 fault-only-first segment load: vlseg2e32ff.v v8,(a0) at e32/m1
+    vl=3.  `segff` is the no-fault form (vl unchanged); `segfftrim` has
+    segment 0 at 0x7ff8..0x7fff and faults at segment 1, trimming vl to 1
+    without trapping; `segfftrap` faults on segment 0 field 1 (0x7ffc at
+    base 0x7ffc) and must trap with vstart=0."""
+    p = []
+    emit, mtvec_slot = _m4_preamble(p)
+    if not trim and not first:
+        li(p, a0, 0x2400)
+        _seg_bytes(p, a0, 0x21, 6)
+        _seg_prefill(p, (8, 9))
+        emit(addi(t0, x0, 3))
+        emit(vsetvli(x0, t0, vt(2, 0)))
+        emit(FENCE_IORW)
+        emit(segop(0, 1, 8, a0, 6, op=0x10))  # vlseg2e32ff.v
+        emit(csrr(t0, VLADDR))
+        li(p, a4, 0x3000); emit(sw(t0, a4, 12))
+        _seg_spill(p, 0x24a0, (8, 9))
+        li(p, a2, 0x24a0)
+        _seg_sig(p, a4, a2, (0, 4, 24))
+        _m4_handler(p, mtvec_slot, skip=4)
+        return p
+    if trim:
+        li(p, a3, 0x7ff8)
+        li(p, t0, 0x11111111); emit(sw(t0, a3, 0))
+        li(p, t0, 0x22222222); emit(sw(t0, a3, 4))
+        _seg_prefill(p, (8, 9))
+        emit(addi(t0, x0, 3)); emit(vsetvli(x0, t0, vt(2, 0)))
+        li(p, a0, 0x7ff8)
+        emit(FENCE_IORW)
+        emit(segop(0, 1, 8, a0, 6, op=0x10))  # vlseg2e32ff.v
+        emit(csrr(t0, VLADDR)); li(p, a4, 0x3000); emit(sw(t0, a4, 8))
+        emit(csrr(t0, VSTART)); emit(sw(t0, a4, 12))
+        _seg_spill(p, 0x24a0, (8, 9))
+        li(p, a2, 0x24a0)
+        _seg_sig(p, a4, a2, (0, 16))
+        _m4_handler(p, mtvec_slot, skip=4)
+        return p
+    # first-segment fault: base 0x7ffc, field0 allowed, field1 denied
+    dot = len(p)
+    li(p, a3, 0x7ffc)
+    li(p, t0, 0x33333333); emit(sw(t0, a3, 0))
+    emit(addi(t0, x0, 3)); emit(vsetvli(x0, t0, vt(2, 0)))
+    li(p, a0, 0x7ffc)
+    emit(FENCE_IORW)
+    emit(segop(0, 1, 8, a0, 6, op=0x10))  # vlseg2e32ff.v
+    _m4_marker(p, 0x2010)
+    emit(jal(x0, 0))
+    _m4_handler(p, mtvec_slot, skip=4)
+    return p
+
+
+def seg64st():
+    """2e4 segment store with EMUL>1: vsseg2e64.v v8,(a1) at e32/m1 vl=4.
+    Field 0's four e64 elements span v8/v9 and field 1's span v10/v11; the
+    target words verify both the 16-byte segment stride and group crossing."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200); emit(0x3002a073)
+    li(p, a0, 0x2400)
+    _m3_words(p, a0, [0x11110001, 0x11110002, 0x11110003, 0x11110004,
+                      0x22220001, 0x22220002, 0x22220003, 0x22220004,
+                      0x33330001, 0x33330002, 0x33330003, 0x33330004,
+                      0x44440001, 0x44440002, 0x44440003, 0x44440004])
+    li(p, a1, 0x2600)
+    li(p, t0, 0xaaaaaaaa)
+    for i in range(16):
+        emit(sw(t0, a1, 4 * i))
+    emit(addi(t0, x0, 16)); emit(vsetvli(x0, t0, vt(0, 0)))
+    emit(FENCE_IORW)
+    emit(vle8(8, a0))
+    for k, v in enumerate((9, 10, 11)):
+        li(p, t1, 0x2410 + 16 * k); emit(vle8(v, t1))
+    emit(addi(t0, x0, 4)); emit(vsetvli(x0, t0, vt(2, 0)))
+    emit(FENCE_IORW)
+    emit(segop(1, 1, 8, a1, 7))       # vsseg2e64.v v8,(a1)
+    emit(FENCE_IORW)
+    li(p, a3, 0x3000)
+    _seg_sig(p, a3, a1, (0, 20, 24, 40))
+    return p
+
+
+def segfracst():
+    """2e4 fractional-EMUL store: vsseg2e16.v v8,(a1) at e16/mf2 (lmul=7)
+    vl=4.  Field 0 comes from the low 8 bytes of v8 and field 1 from the low
+    8 bytes of v9; they interleave into four 32-bit target words."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200); emit(0x3002a073)
+    li(p, a0, 0x2400)
+    _m3_words(p, a0, [0x02020101, 0x04040303, 0, 0,
+                      0x22221111, 0x44443333, 0, 0])
+    li(p, a1, 0x2600)
+    li(p, t0, 0xaaaaaaaa)
+    for i in range(4):
+        emit(sw(t0, a1, 4 * i))
+    emit(addi(t0, x0, 16)); emit(vsetvli(x0, t0, vt(0, 0)))
+    emit(FENCE_IORW)
+    emit(vle8(8, a0))
+    li(p, t1, 0x2410); emit(vle8(9, t1))
+    emit(addi(t0, x0, 4))
+    emit(vsetvli(x0, t0, vt(1, 7, ta=0, ma=0)))  # e16/mf2 vl4 tu/mu
+    emit(FENCE_IORW)
+    emit(segop(1, 1, 8, a1, 5))       # vsseg2e16.v v8,(a1)
+    emit(FENCE_IORW)
+    li(p, a3, 0x3000)
+    _seg_sig(p, a3, a1, (0, 4, 8, 12))
+    return p
+
+
+def segstrvst():
+    """2e4 strided segment vstart: vlsseg2e32.v at e32/m1 vl=3, stride 16,
+    vstart=1 skips whole segment 0 and loads segments 1 and 2."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6200); emit(0x3002a073)
+    li(p, a0, 0x2400)
+    _seg_bytes(p, a0, 0x21, 10)
+    _seg_prefill(p, (8, 9))
+    li(p, t1, 16)
+    emit(addi(t0, x0, 3)); emit(vsetvli(x0, t0, vt(2, 0)))
+    emit(addi(t0, x0, 1)); emit(csrw(VSTART, t0))
+    emit(FENCE_IORW)
+    emit(segop(0, 1, 8, a0, 6, mop=2, op=t1))
+    _seg_spill(p, 0x24a0, (8, 9))
+    li(p, a2, 0x24a0); li(p, a3, 0x3000)
+    _seg_sig(p, a3, a2, (0, 4, 20, 24))
+    return p
+
+
+def segfaultst():
+    """2e4 segment store precise trap: vsseg3e32.v v8,(a0) at e32/m1 vl=3,
+    base 0x7ff0.  Stores reach tuple 1 field 1 at 0x8000 (PMP-denied), giving
+    cause 7, tval 0x8000, vstart 1; the handler skips the instruction."""
+    p = []
+    emit, mtvec_slot = _m4_preamble(p)
+    _seg_prefill(p, (8, 9, 10))
+    emit(addi(t0, x0, 3)); emit(vsetvli(x0, t0, vt(2, 0)))
+    li(p, a0, 0x7ff0)
+    emit(FENCE_IORW)
+    emit(segop(1, 2, 8, a0, 6))       # vsseg3e32.v v8,(a0)
+    _m4_marker(p, 0x2010)
+    emit(jal(x0, 0))
+    _m4_handler(p, mtvec_slot, skip=4)
+    return p
+
+
 M4_MODES = ("faultldfirst", "faultstr", "faultstrst", "faultmask",
             "faultidx", "faultrestart", "fofld", "foffirst")
 P0_MODES = ("fpstfault", "fpfsdfull", "fpldflush", "fpldtrap", "fpsquash")
@@ -2261,6 +2944,54 @@ elif mode == "str64x":
     words = str64x()
 elif mode == "idxld64":
     words = idxld64()
+elif mode == "segld":
+    words = segld()
+elif mode == "segst":
+    words = segst()
+elif mode == "seg64":
+    words = seg64()
+elif mode == "segfrac":
+    words = segfrac()
+elif mode == "seg64st":
+    words = seg64st()
+elif mode == "segfracst":
+    words = segfracst()
+elif mode == "segstr":
+    words = segstr()
+elif mode == "segstrvst":
+    words = segstrvst()
+elif mode == "segidx":
+    words = segidx()
+elif mode == "segidxo":
+    words = segidx(ordered=True)
+elif mode == "segidx64":
+    words = segidx64()
+elif mode == "segfracidx":
+    words = segfracidx()
+elif mode == "segidxst":
+    words = segidxst()
+elif mode == "segmask":
+    words = segmask()
+elif mode == "segmaskst":
+    words = segmaskst()
+elif mode == "segvstart":
+    words = segvstart()
+elif mode == "seg8f":
+    words = seg8f()
+elif mode == "seg8fst":
+    words = seg8fst()
+elif mode == "segfault":
+    words = segfault()
+elif mode == "segfaultst":
+    words = segfaultst()
+elif mode == "segrestart":
+    words = segrestart()
+elif mode == "segff":
+    words = segff()
+elif mode == "segfftrim":
+    words = segff(trim=True)
+elif mode == "segfftrap":
+    words = segff(first=True)
 elif mode in M4_MODES or mode in ("foffirst",):
     if mode == "faultrestart":
         words = faultrestart()

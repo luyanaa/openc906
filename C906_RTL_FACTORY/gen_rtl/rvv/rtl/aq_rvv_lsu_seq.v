@@ -99,6 +99,13 @@ module aq_rvv_lsu_seq(
     input      [1:0]  idx_sew,    // index EEW (the instruction's width)
     input      [4:0]  idx_vs2,    // vs2 index register group
     input      [63:0] stride,     // signed byte stride (strided forms)
+    // M5 (2e4): segment descriptor.  `seg` is the decoded segment form
+    // (excluding whole-register and mask-memory forms, whose nf bits mean the
+    // register count); `nf` is the raw NFIELDS-1 field; `vlmax` is the
+    // committed vtype's VLMAX (elements per LMUL group at SEW).
+    input             seg,
+    input      [2:0]  nf,
+    input      [7:0]  vlmax,
     // M4 (2e3): the instruction's fault-only-first bit, its PC captured at the
     // accept strobe, and the fault packet that rides the DA exception pulse.
     input             fof,
@@ -211,6 +218,10 @@ module aq_rvv_lsu_seq(
     reg [1:0]  pend_idx_sew;
     reg [4:0]  pend_idx_vs2;
     reg [63:0] pend_stride;
+    // M5 (2e4): segment capture (effective field count and vtype VLMAX).
+    reg        pend_seg;
+    reg [2:0]  pend_nf;
+    reg [7:0]  pend_vlmax;
     // M4 (2e3): the accepted access's fault-only-first bit and its PC.
     reg        pend_fof;
     reg [39:0] pend_pc;
@@ -221,11 +232,16 @@ module aq_rvv_lsu_seq(
     // 2dn: fire retires the access (pend clears exactly there), so pend_vld is
     // high on the tick itself, and busy && !busy_q is the first walk cycle.
     assign handover = pend_vld || (busy && !busy_q);
-    // The element walk is selected by the form: masked (vm=0), strided, or
-    // indexed.  A masked whole/mask-memory access is illegal at decode; the
-    // remaining non-element forms are unmasked unit-stride, whole-register
-    // (own EVL) and unmasked FOF, and keep the doubleword beat walk.
-    wire       pend_elem_walk = pend_masked | pend_strided | pend_indexed;
+    // The element walk is selected by the form: masked (vm=0), strided,
+    // indexed, or segment.  A masked whole/mask-memory access is illegal at
+    // decode; the remaining non-element forms are unmasked unit-stride,
+    // whole-register (own EVL) and unmasked FOF, and keep the doubleword beat
+    // walk.
+    wire       pend_elem_walk = pend_masked | pend_strided | pend_indexed
+                              | pend_seg;
+    // M5 (2e4): effective field count is NFIELDS for a segment and 1 for every
+    // other form (whole-register nf bits count registers, not fields).
+    wire [3:0] pend_nf_eff = pend_seg ? ({1'b0, pend_nf} + 4'd1) : 4'd1;
     localparam [3:0] S_IDLE = 4'd0, S_REQ = 4'd1, S_ELEM = 4'd2,
                      S_HOLD = 4'd3, S_NEXT = 4'd4, S_WAITENG = 4'd5,
                      S_PREP = 4'd6, S_PREP_STR = 4'd7, S_SLOT = 4'd8,
@@ -244,6 +260,12 @@ module aq_rvv_lsu_seq(
     reg [4:0]  idx_vs2_r;
     reg [63:0] stride_r;
     reg [6:0]  vstart_r;
+    // M5 (2e4): segment walk state.  `ele` stays the architectural tuple index
+    // (vl/vstart/mask/FOF/trap units); `fld` indexes the fields inside it.
+    reg        seg_r;
+    reg [2:0]  nf_r;
+    reg [7:0]  vlmax_r;
+    reg [2:0]  fld;
     reg [63:0] cur_off;      // strided: ele*stride; indexed: zero-ext index[ele]
     reg [63:0] v0_lo;        // mask bits 0..63  (v0 RF beat 0)
     reg [63:0] v0_hi;        // mask bits 64..127 (v0 RF beat 1)
@@ -268,6 +290,20 @@ module aq_rvv_lsu_seq(
     reg [63:0] pres_data;    // the beat's doubleword, for the store data path
     reg [7:0]  beat_no;      // beats acknowledged so far
 
+    // ---- M5 (2e4): segment field/RF coordinates ----------------------------
+    wire [3:0] nf_eff_r  = seg_r ? ({1'b0, nf_r} + 4'd1) : 4'd1;
+    wire [2:0] last_fld  = seg_r ? nf_r : 3'd0;
+    // Data elements per 128-bit register at this access's EEW.
+    wire [7:0] eew_per_reg = 8'd16 >> sew_r;
+    // Field stride in data-EEW elements: for EMUL>=1 each field group is
+    // VLMAX elements wide (== EMUL * eew_per_reg); for fractional EMUL each
+    // field starts in the next register, using only its low EMUL*VLEN bits.
+    wire [7:0] field_step = (vlmax_r > eew_per_reg) ? vlmax_r
+                                                     : eew_per_reg;
+    wire [10:0] rf_ele_prod = {8'b0, fld} * {3'b0, field_step};
+    wire [10:0] rf_ele_sum  = {3'b0, ele} + rf_ele_prod;
+    wire [7:0]  rf_ele      = rf_ele_sum[7:0];
+
     // ---- the beat in flight ----------------------------------------------
     // Combinatorial from the registered element, so it is stable for the whole
     // beat: `ele` only moves in S_NEXT.
@@ -279,7 +315,7 @@ module aq_rvv_lsu_seq(
     // beat that starts mid-doubleword look aligned.  The memory axis is the
     // other coordinate system: it is `slot0 + i` (aq_lsu_vsplit), and it is the
     // base's low bits, not vstart, that shift it.
-    wire [7:0] slot_b   = ele & (perb - 8'd1);
+    wire [7:0] slot_b   = rf_ele & (perb - 8'd1);
     wire [7:0] room_b   = vl_r - ele;
     wire [7:0] cap_b    = perb - slot_b;
     wire [7:0] n_b      = (cap_b < room_b) ? cap_b : room_b;
@@ -306,9 +342,17 @@ module aq_rvv_lsu_seq(
     // bits 0..63 in RF beat 0 (v0_lo), 64..127 in beat 1 (v0_hi).
     wire        mask_bit   = ele[6] ? v0_hi[ele[5:0]] : v0_lo[ele[5:0]];
     wire        slot_active = !masked_r || mask_bit;
-    // Byte offset of this element from the instruction base.
-    wire [63:0] ele_unit_off = {56'b0, ele} << sew_r;
-    wire [63:0] elem_off_now = (strided_r || indexed_r) ? cur_off : ele_unit_off;
+    // Byte offset of this element from the instruction base.  Unit-stride
+    // segments lay each tuple's fields contiguously: slot = ele*NFIELDS+fld.
+    // Strided/indexed tuples keep cur_off as the tuple's own byte offset and
+    // add the field's EEW offset inside the segment.
+    wire [11:0] tuple_flat  = ({4'b0, ele} * {8'b0, nf_eff_r})
+                            + {9'b0, fld};
+    wire [63:0] seg_unit_off = {52'b0, tuple_flat} << sew_r;
+    wire [63:0] fld_byte_off = {61'b0, fld} << sew_r;
+    wire [63:0] elem_off_now = (strided_r || indexed_r)
+                             ? (cur_off + fld_byte_off)
+                             : seg_unit_off;
     // The offset is presented only while the element's access is in flight;
     // the AG's MMU sees the base alone in every other cycle.
     wire        elem_req_phase = (state == S_REQ) || (state == S_ELEM)
@@ -323,8 +367,13 @@ module aq_rvv_lsu_seq(
     wire fire = pend_vld && (state == S_IDLE) && !busy && ag_idle;
     assign seq_start  = fire && (pend_vl > {1'b0, pend_vstart});
 
-    assign seq_vl     = pend_vl;
-    assign seq_vstart = pend_vstart;
+    // M5 (2e4): the AG's splitter counts flat element slots; architectural
+    // vl/vstart count whole segments.  Compute wide and keep the latched
+    // values stable for the whole walk (vsplit reads them continuously).
+    wire [11:0] pend_seg_vl = {4'b0, pend_vl} * {8'b0, pend_nf_eff};
+    wire [11:0] pend_seg_vs = {5'b0, pend_vstart} * {8'b0, pend_nf_eff};
+    assign seq_vl     = pend_seg ? pend_seg_vl[7:0] : pend_vl;
+    assign seq_vstart = pend_seg ? pend_seg_vs[6:0] : pend_vstart;
     assign seq_sew    = pend_sew;
     assign seq_elem_mode   = fire ? pend_elem_walk : elem_walk_r;
     assign seq_elem_offset = (elem_walk_r && elem_req_phase) ? elem_off_now
@@ -424,7 +473,7 @@ module aq_rvv_lsu_seq(
     wire        rw_req_store  = aux_phase ? 1'b1 : store_r;
     wire [1:0]  rw_req_sew    = aux_phase ? aux_sew_r : sew_r;
     wire [7:0]  rw_req_ele    = aux_phase ? aux_ele_r
-                                          : (elem_walk_r ? ele : beat_ele);
+                                          : (elem_walk_r ? rf_ele : beat_ele);
     wire [4:0]  rw_req_vd     = aux_phase ? aux_vd_r : vd_r;
     wire [7:0]  rw_ld_bytes   = elem_walk_r ? elem_mrel : lane;
     wire [2:0]  rw_beat_shift = elem_walk_r ? shift_b3 : 3'b000;
@@ -468,6 +517,7 @@ module aq_rvv_lsu_seq(
             pend_sew <= 2'd0; pend_vl <= 8'd0; pend_vstart <= 7'd0;
             pend_masked <= 1'b0; pend_strided <= 1'b0; pend_indexed <= 1'b0;
             pend_idx_sew <= 2'd0; pend_idx_vs2 <= 5'd0; pend_stride <= 64'd0;
+            pend_seg <= 1'b0; pend_nf <= 3'd0; pend_vlmax <= 8'd0;
             pend_fof <= 1'b0; pend_pc <= 40'd0; pc_r <= 40'd0; fof_r <= 1'b0;
             trap_cause <= 5'd0; trap_tval <= 40'd0;
             fof_vl_we <= 1'b0; fof_vl_data <= 8'd0;
@@ -482,6 +532,7 @@ module aq_rvv_lsu_seq(
             elem_walk_r <= 1'b0; masked_r <= 1'b0; strided_r <= 1'b0;
             indexed_r <= 1'b0; idx_sew_r <= 2'd0; idx_vs2_r <= 5'd0;
             stride_r <= 64'd0; vstart_r <= 7'd0; cur_off <= 64'd0;
+            seg_r <= 1'b0; nf_r <= 3'd0; vlmax_r <= 8'd0; fld <= 3'd0;
             v0_lo <= 64'd0; v0_hi <= 64'd0;
             mask_step <= 2'd0; stride_done <= 1'b0; prep_cnt <= 7'd0;
             aux_is_mask <= 1'b0; aux_sew_r <= 2'd0;
@@ -495,6 +546,7 @@ module aq_rvv_lsu_seq(
             data_seen <= 1'b0; beat_created <= 1'b0;
             st_accepted_r <= 1'b0;
             fof_vl_we <= 1'b0;
+            fld <= 3'd0;
         end
         else begin
             seq_ack <= 1'b0;
@@ -541,6 +593,9 @@ module aq_rvv_lsu_seq(
                     pend_idx_sew <= idx_sew;
                     pend_idx_vs2 <= idx_vs2;
                     pend_stride  <= stride;
+                    pend_seg     <= seg;
+                    pend_nf      <= nf;
+                    pend_vlmax   <= vlmax;
                     pend_fof     <= fof;
                     pend_pc      <= inst_pc;
                 end
@@ -616,6 +671,10 @@ module aq_rvv_lsu_seq(
                         idx_sew_r   <= pend_idx_sew;
                         idx_vs2_r   <= pend_idx_vs2;
                         stride_r    <= pend_stride;
+                        seg_r       <= pend_seg;
+                        nf_r        <= pend_nf;
+                        vlmax_r     <= pend_vlmax;
+                        fld         <= 3'd0;
                         vstart_r    <= pend_vstart;
                         cur_off     <= 64'd0;
                         v0_lo       <= 64'd0;
@@ -691,7 +750,7 @@ module aq_rvv_lsu_seq(
                     else if (!slot_active) begin
                         state <= S_NEXT;
                     end
-                    else if (indexed_r) begin
+                    else if (indexed_r && (fld == 3'd0)) begin
                         aux_is_mask <= 1'b0;
                         aux_sew_r   <= idx_sew_r;
                         aux_ele_r   <= ele;
@@ -771,18 +830,26 @@ module aq_rvv_lsu_seq(
                     // sentinel is 8'hff, so no beat may carry it).
                     beat_no   <= (beat_no == 8'd254) ? 8'd0 : beat_no + 8'd1;
                     if (elem_walk_r) begin
-                        // One element slot done (active or masked-off): ack,
-                        // step the strided offset by one stride, advance.
-                        if (strided_r)
+                        // One flat slot done (active or masked-off): ack.  A
+                        // segment's field counter advances first; the tuple
+                        // index and the strided tuple offset advance only
+                        // after the segment's last field.
+                        if (strided_r && (fld == last_fld))
                             cur_off <= cur_off + stride_r;
-                        if ((ele + 8'd1) >= vl_r) begin
+                        if (fld < last_fld) begin
+                            fld   <= fld + 3'd1;
+                            state <= S_SLOT;
+                        end
+                        else if ((ele + 8'd1) >= vl_r) begin
                             busy  <= 1'b0;
                             done  <= 1'b1;
                             ele   <= vl_r;
+                            fld   <= 3'd0;
                             state <= S_IDLE;
                         end
                         else begin
                             ele   <= ele + 8'd1;
+                            fld   <= 3'd0;
                             state <= S_SLOT;
                         end
                     end

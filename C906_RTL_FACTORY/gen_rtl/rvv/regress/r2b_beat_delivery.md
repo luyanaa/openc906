@@ -6857,3 +6857,175 @@ gate and leaves the ON build byte-identical at `af54e2d6`.
 Not in this step: M5 (segment forms / the remaining FOF shapes still behind
 F7's decode trap), M6 (Linux vector context), the P1+ mainlines, and the
 D-cache enable question.
+
+## 2e4. M5: segment load/store forms (nf=2..8), fractional EMUL, indexed segments, and FOF segment loads
+
+M5 closes the segment family that sat behind 2dw's temporary decoder trap.  The
+ISA closure was established independently before RTL edits: RVV 1.0 sections
+on unit-stride, strided, indexed and segment load/store plus fault-only-first
+loads were checked against QEMU 10.0.13 (`-cpu rv64,v=true,vlen=128,elen=64`)
+and against the project's generated operand/semantic tables.  The oracle/QEMU
+sweep covers all 598 legal memory keys (45,672 of them with nf>0) and agrees
+with the model on every key except the already-documented indexed-store
+overlap class (QEMU rejects overlaps spike and this model accept).  The
+architectural facts that drive the RTL:
+
+* `vl` and `vstart` count whole segments, and architectural `vl` clamps to `VLMAX =
+  LMUL*VLEN/SEW`, not `VLMAX/NFIELDS`; masking is per whole segment.
+* For segment `i` and field `f` (data bytes `b = EEW/8`), the memory addresses
+  are `base + (i*NFIELDS+f)*b` (unit), `base + i*stride + f*b` (strided) and
+  `base + zext(index[i]) + f*b` (indexed); fields within a segment are
+  unordered even for ordered indexed segments.
+* Field groups start at successive field-group offsets: `f*EMUL` registers for
+  integer EMUL, but for fractional EMUL each field starts in the **next**
+  vector register using only the low `EMUL*VLEN` bits.  In RF data-EEW
+  elements this is `f * max(VLMAX, elems_per_reg) + i`; the initial design
+  sketch's `f*VLMAX+i` was wrong for fractional EMUL and was corrected in
+  review before any RTL was written (QEMU e32/mf2 and e8/mf4 probes showed
+  field 1 in low v9, not the high half of v8).
+* Encoding legality remains the pre-existing decoder/oracle rule:
+  `EMUL*NFIELDS <= 8`, vd aligned to EMUL (so each field group's start
+  `vd+f*EMUL` is aligned, not alignment to `EMUL*NFIELDS`), the
+  `ceil(EMUL)*NFIELDS` register span stays inside v0..v31, mask-load vd may
+  not be v0, and a multi-field/segment indexed load destination may not
+  overlap the index group.  Whole-register `nf` still counts registers.
+* FOF segment loads are unit-stride load-only (`vlseg...ff`): a fault in
+  segment 0 traps; a fault in a later segment trims `vl` to that segment
+  index and completes without trap; the faulting segment's field subset is
+  implementation-defined (this implementation commits the earlier fields of
+  the faulting segment and redoes them on restart).
+
+### RTL: field-in-tuple walk through the existing element walk
+
+The decoder change is one deletion: `aq_rvv_decd.v` no longer forces
+`nf==0` outside whole-register forms; the operand rules below it already
+enforce the segment constraints.  `aq_core.v` adds the switched segment
+classification (`nf!=0 && !whole && !maskmem`), reusing `rvv_lsu_ex1_vec`,
+and exports the committed vtype's VLMAX (the same cp0 formula as
+`aq_rvv_csr`'s `cur_vlmax`) to the sequencer.  No generated oracle or legal
+table was edited.
+
+`aq_rvv_lsu_seq.v` keeps one architectural tuple index `ele` and adds a
+3-bit field index `fld`, raw `nf`, `VLMAX`, and effective field count
+(`NFIELDS` only for segments; 1 otherwise, so whole-register `nf` cannot
+leak into the walk).  Every segment uses the existing element walk, one
+`(tuple, field)` slot per memory beat/ack:
+
+* RF element coordinate: `rf_ele = fld * max(VLMAX, 16>>EEW_log2) + ele`
+  (wide intermediate, legal result <=127); `rw` still receives `vd, rf_ele,
+  EEW` and its existing `off = ele << sew`, `reg_off`, `bank` mapping crosses
+  registers/banks.  `beat_shift`/`shift_b3` use the same RF slot, and the
+  auxiliary index/mask reads keep the architectural `ele`.
+* Memory offset presented to the AG: unit-stride `(ele*NFIELDS+fld)<<EEW`,
+  strided `cur_off + (fld<<EEW)` with `cur_off` advanced by one stride only
+  after the segment's last field, indexed `cur_off + (fld<<EEW)` with the vs2
+  index read only at field 0 of an active tuple.  Unit stride folds into the
+  same formula with effective NFIELDS; non-segment walks reduce exactly to
+  the pre-M5 expressions.
+* Flat slot accounting for the unchanged splitter: `seq_vl = vl*NFIELDS`
+  and `seq_vstart = vstart*NFIELDS` (wide product, latched values stable for
+  the whole walk); every flat slot including every masked-off field produces
+  exactly one `seq_ack`, so `vsplit`'s elem-mode `ele_idx`/`vsplit_last`/last
+  ack stay aligned.  Masked fields stay out of request/create/hold states.
+* Architectural tuple semantics: `vl_upval`, trap `vstart`, and FOF
+  `fof_vl_data` remain `ele` (the segment index), never a flat slot; a fault
+  at field `f>0` of tuple `i` reports `tval` of that field's address,
+  `vstart=i`, and restart re-executes from field 0 of tuple `i`; FOF trims
+  `vl` to `ele` for faults in later segments and traps for `ele==0`.  The
+  AG/vsplit/DC/rw modules needed no changes.
+
+### Oracle benches and the one intentional re-pin
+
+The hand-written fork overlays are gone: `tb_aq_rvv_mem_legal.v` compares
+the decoder directly to the ISA table (`legal_fork = legal`), and
+`tb_aq_rvv_mem_sem.v` drops its `nf!=0` force-reject.  `tb_aq_rvv_decd.v`
+rewrites the old 2dw segment rows as positive legal rows and adds negative
+cases for span>8, range wrap, vd misalignment to EMUL, masked vd=v0,
+indexed segment-load overlap and disjoint index, plus FF segment load legal.
+`tb_aq_rvv_lsu_seq.v` ties off the new segment ports for its existing
+beat-walk checks.  Generated tables/oracles are untouched.
+
+`mk_fpseq.py`'s `segtrap` row is the single intentional legacy-case re-pin.
+2dw's `nf=1` e8 segment load (`0x22050407`) is legal now and no longer traps;
+the row is kept as the decode-protection row but re-targeted to a reserved
+segment encoding, `vlseg8e32.v v8,(a0)` at e8/m1 (`0xe2056407`, nf=7 => 8
+fields, EEW=e32 => EMUL=4, so EMUL*NFIELDS=32>8 and span 32 registers).  It
+still traps at decode on both switches with the new signature
+`0002 0000 0068 0000 6407 e205 7ac0 0000`, replacing the 2dw pin
+`0002 0000 0068 0000 0407 2205 7ac0 0000`.  All other eleven trap kinds and
+all other 38 legacy fpseq programs keep their exact signatures.
+
+### The 24 M5 rows
+
+Each row is a new `mk_fpseq.py` mode; `sig 3000` is the four-word R2B dump and
+`dst2010` the four low bytes of the words at 0x2010/14/18/1c (the completion
+marker shows `c0`).  All expected values come from the ISA/QEMU semantics
+above, not from measuring the candidate.
+
+| row | case | sig 3000 | dst2010 |
+| --- | --- | --- | --- |
+| segld | vlseg3e32 e32/m1 vl=2 | `0201 0403 0605 0807 0a09 0c0b 0e0d 100f` | `c0 00 00 00` |
+| segst | vsseg3e32 e32/m1 vl=2 | `1111 1111 3333 3333 2222 2222 6666 6666` | `c0 00 00 00` |
+| seg64 | vlseg2e64 e32/m1 vl=4 (EMUL=2 v8/v9, v10/v11) | `0201 0403 2221 2423 0a09 0c0b 2a29 2c2b` | `c0 00 00 00` |
+| seg64st | vsseg2e64 e32/m1 vl=4 | `0001 1111 0004 1111 0003 3333 0001 4444` | `c0 00 00 00` |
+| segfrac | vlseg2e16 e16/mf2 vl=4 tu/mu | `0201 0605 0a09 0e0d aaaa aaaa 0403 0807` | `c0 00 00 00` |
+| segfracst | vsseg2e16 e16/mf2 vl=4 | `0101 1111 0202 2222 0303 3333 0404 4444` | `c0 00 00 00` |
+| segstr | vlsseg2e32/vssseg2e32 stride 16 vl=3 | `1211 1413 2625 2827 0605 0807 aaaa aaaa` | `c0 00 00 00` |
+| segstrvst | vlsseg2e32 stride 16 vstart=1 | `aaaa aaaa 3231 3433 3635 3837 4645 4847` | `c0 00 00 00` |
+| segidx | vluxseg2ei16 e32/m1 vl=4 indices [0,16,8,24] | `0201 0403 1211 1413 0605 0807 0e0d 100f` | `c0 00 00 00` |
+| segidxo | vloxseg2ei16 ordered (mop 11) | `0201 0403 1211 1413 0605 0807 0e0d 100f` | `c0 00 00 00` |
+| segidx64 | vluxseg2ei64 index EMUL=2 spans v10/v11 | `0201 0403 1211 1413 0605 0807 0e0d 100f` | `c0 00 00 00` |
+| segfracidx | vluxseg2ei16 e32/mf2 vl=2 e16 index | `0201 0403 0a09 0c0b aaaa aaaa 0605 0807` | `c0 00 00 00` |
+| segidxst | vsuxseg2ei16 e32/m1 vl=4 | `0201 0403 0a09 0c0b 0605 0807 1e1d 201f` | `c0 00 00 00` |
+| segmask | vlseg3e32 v0.t mask 0x05 vl=4 | `0201 0403 aaaa aaaa 1a19 1c1b 0a09 0c0b` | `c0 00 00 00` |
+| segmaskst | vsseg3e32 v0.t mask 0x05 vl=4 | `1111 1111 aaaa aaaa 3333 3333 bbbb bbbb` | `c0 00 00 00` |
+| segvstart | vlseg2e32 vl=3 vstart=1, CSR readback 0 | `aaaa aaaa 2a29 2c2b 3635 3837 0000 0000` | `c0 00 00 00` |
+| seg8f | vlseg8e32 nf=7 vl=2 tu/mu | `0201 0403 2221 2423 1e1d 201f aaaa aaaa` | `c0 00 00 00` |
+| seg8fst | vsseg8e32 nf=7 vl=2 | `0000 1100 0007 1100 0000 2200 0007 2200` | `c0 00 00 00` |
+| segfault | vlseg3e32 0x7ff0: trap tuple 1 field 1, cause 5 | `0005 0000 009c 0000 8000 0000 0001 0000` | `c0 00 00 00` |
+| segfaultst | vsseg3e32 same boundary, cause 7 | `0007 0000 009c 0000 8000 0000 0001 0000` | `c0 00 00 00` |
+| segrestart | rebased handler + mret same PC; vstart=1 restart | `1111 1111 0001 4000 0002 4000 0006 4000` | `05 00 01 c0` |
+| segff | vlseg2e32ff no fault, vl remains 3 | `2221 2423 2a29 2c2b 3635 3837 0003 0000` | `c0 00 00 00` |
+| segfftrim | vlseg2e32ff 0x7ff8: segment 1 faults, vl->1 | `1111 1111 2222 2222 0001 0000 0000 0000` | `c0 00 00 00` |
+| segfftrap | vlseg2e32ff 0x7ffc: segment 0 fault traps, vstart 0 | `0005 0000 0078 0000 8000 0000 0000 0000` | `c0 00 00 00` |
+
+`segfault`/`segfaultst` trap-handler words are mcause, mepc (the instruction's
+own 0x9c PC), mtval 0x8000, vstart 1; `segfftrap` is the same shape at PC
+0x78 with vstart 0.  `segrestart`'s dst bytes are cause 05, mtval low 00,
+vstart 01, marker c0, while its sig checks the post-restart register words
+(segment 0 field 0 preserved, segment 1/2 fields loaded from the rebased
+target).
+
+### Batteries
+
+ON `vtb_sw1_c12e8589` (full md5 `c12e85897815d799338f4cdd898db4e9`) against
+the 2e3 ON pin `vtb_sw1_af54e2d6`:
+
+* fpseq 96 modes: 39 legacy programs identical on the old/new binaries
+  (signature, markers, dst 2000/2010 and rc; `segtrap` carries the one
+  intentional re-pin above, and its new program traps identically on both);
+  the 4 M2, 16 M3 and 13 M4/P0 pins are PIN-OK; all 24 M5 rows are PIN-OK
+  (57 pinned checks, 0 failures).
+* pcqdly matrix: 43/43 PASS.
+* trap kinds 12/12 green (11 bit-identical; `segtrap` re-pinned).
+* ab-18: bit-identical (label-stripped).
+* `run_unit.sh`: 74 passed / 0 failed / 0 skipped, including the updated
+  decoder/memory-legal/memory-semantic benches and the generated `--check`s.
+* `run_core_smoke.sh` rc=0 (`RVV_R2_PASS`, `RVV_R3_PASS`).
+
+OFF `vtb_sw0_d056f623` (full md5 `d056f62379102e42d44292575380ac3f`) against
+the 2e3 OFF pin `vtb_sw0_2ebb9f5a`: the 59-row OFF gate (39 legacy + 4 M2 + 16
+M3) is bit-identical on sig/markers/dst/rc, and ab-18 is bit-identical.  M5
+is an ON-path feature set; its new rows are not OFF gates, matching the
+existing M4 test convention.  The tree is restored to
+`assign rvv_mem_via_lsu = 1'b1;` after the OFF build.
+
+Residual: `run_core_lint.sh` still trips the historical `lint_baseline.txt`
+histogram drift (PINMISSING 8->12, SELRANGE 0->2, WIDTHEXPAND 171->195,
+WIDTHTRUNC 21->40) on modules outside this step; the M5-touched
+`aq_rvv_lsu_seq.v`/`aq_core.v` add no non-timescale warnings, and
+`aq_rvv_decd.v`'s existing width notices are unchanged.  No baseline edit was
+made in this step.
+
+Not in this step: M6 (Linux vector context), the P1+ mainlines, and the
+D-cache enable question.

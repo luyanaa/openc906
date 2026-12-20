@@ -76,6 +76,9 @@ module tb_aq_rvv_lsu_seq;
         // form; the element-walk ports are tied off until their own tests.
         .masked (1'b0), .strided (1'b0), .indexed (1'b0),
         .idx_sew (2'b0), .idx_vs2 (5'b0), .stride (64'b0),
+        // M5 (2e4): the beat-walk tests stay non-segment; segment coverage
+        // lives in the fpseq family (fractional EMUL, masking, faults).
+        .seg (1'b0), .nf (3'b0), .vlmax (8'b0),
         // M4 (2e3): the fault-only-first and fault-packet ports are tied off
         // here; the directed fault cases live in the mk_fpseq family.
         .fof (1'b0), .inst_pc (40'b0),

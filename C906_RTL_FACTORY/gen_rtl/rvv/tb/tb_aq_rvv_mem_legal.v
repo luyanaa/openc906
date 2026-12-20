@@ -70,20 +70,10 @@ module tb_aq_rvv_mem_legal;
     reg        o_mew, o_vm;
     wire       legal;
 
-    // 2dw: the fork's segment trap.  aq_rvv_decd makes every non-whole-
-    // register form with nf>0 illegal (the sequencer, the only vector
-    // memory engine, has no nf handling; a dispatched segment would
-    // silently execute as nf=0).  The oracle above stays the ISA truth;
-    // this overlay applies the fork's rule before comparing, so the
-    // ratchets also pin the trap itself -- a decoder that re-accepts
-    // segments turns them back into over-accepts.
-    // M1 (2e0): the 2dx EEW==SEW conjunct on the whole family is deleted
-    // -- 2dz closed the AG's live SEW read (the seq's seq_sew export,
-    // aq_core.v:2936), so the walk runs at the captured EEW end to end
-    // and the decoder no longer traps EEW != SEW; the whole keys are the
-    // ISA's again, at every width, loads and stores alike.
-    wire legal_fork = legal && ((o_nf == 3'd0) ||
-                                (o_mop == 2'b00 && o_lu == 5'd8));
+    // M5 (2e4): the fork's 2dw segment trap is gone -- the sequencer walks
+    // segments field by field -- so the decoder is compared to the ISA table
+    // directly again (the whole-key overlays 2dw/2dx are all retired).
+    wire legal_fork = legal;
 
     aq_rvv_mem_legal u_oracle (
         .store(o_st), .mop(o_mop), .lumop(o_lu), .width(o_wd),

@@ -654,16 +654,14 @@ initial begin
     inst = memop(1, 3'd0, 1'b0, 2'b00, 1'b1, 5'b01000, 5'd5, 3'b110, 5'd1);
     chk_ef("vs1r width!=0 illegal", 1, EU_VLSU, 20'h0);
 
-    // segment: EMUL*NFIELDS and register range
-    // 2dw: the fork's segment trap.  Every non-whole-register form with
-    // nf>0 decodes illegal now (the sequencer, the only vector memory
-    // engine, has no nf handling), so the EMUL*NF, vd-range and LMUL8
-    // rules below are subsumed by the stricter fork rule.  The
-    // whole-register family above keeps nf as the register count and
-    // stays legal.
+    // segment: EMUL*NFIELDS, field-group alignment and register range
+    // M5 (2e4): segments are legal; the 2dw trap is gone.  The alignment is
+    // to each field group's EMUL (vd + f*EMUL), not to EMUL*NFIELDS, while
+    // EMUL*NFIELDS<=8 and vd+ceil(EMUL)*NFIELDS<=32 still bound the group.
     setv(3'd0, 3'd2, 7'd0);  // SEW=8, LMUL=4 -> EMUL=4
     inst = memop(0, 3'd1, 1'b0, 2'b00, 1'b1, 5'd0, 5'd5, 3'b000, 5'd8);
-    chk_ef("vle8 segment nf=2 illegal (2dw trap)", 1, EU_VLSU, 20'h0);
+    chk_ef("vle8 segment nf=2 legal", 0, EU_VLSU,
+           {1'b1,3'd1,1'b0,1'b0,2'b00,3'b000,1'b0,7'b0,1'b0});
     inst = memop(0, 3'd3, 1'b0, 2'b00, 1'b1, 5'd0, 5'd5, 3'b000, 5'd8);
     chk_ef("vle8 segment nf=4 span>8 illegal", 1, EU_VLSU, 20'h0);
     inst = memop(0, 3'd1, 1'b0, 2'b00, 1'b1, 5'd0, 5'd5, 3'b000, 5'd28);
@@ -671,6 +669,38 @@ initial begin
     setv(3'd0, 3'd3, 7'd0);  // LMUL=8, nf=2 -> span 16
     inst = memop(0, 3'd1, 1'b0, 2'b00, 1'b1, 5'd0, 5'd5, 3'b000, 5'd0);
     chk_ef("vle8 LMUL8 nf=2 illegal", 1, EU_VLSU, 20'h0);
+    // e32/m1 (EMUL=1): the fields start at vd + f; a three-field group is
+    // legal and its FF load is a legal load form.
+    setv(3'd2, 3'd0, 7'd0);
+    inst = memop(0, 3'd2, 1'b0, 2'b00, 1'b1, 5'd0, 5'd5, 3'b110, 5'd8);
+    chk_ef("vlseg3e32 legal", 0, EU_VLSU,
+           {1'b1,3'd2,1'b0,1'b0,2'b00,3'b110,1'b0,7'b0,1'b0});
+    inst = memop(0, 3'd1, 1'b0, 2'b00, 1'b1, 5'b10000, 5'd5, 3'b110, 5'd8);
+    chk_ef("vlseg2e32ff legal", 0, EU_VLSU,
+           {1'b1,3'd1,1'b0,1'b1,2'b00,3'b110,1'b0,7'b0,1'b0});
+    // e64 at e32/m1 (EMUL=2): vd must be aligned to 2, and the two fields span
+    // 4 registers (vd=28 still fits; vd=30 wraps past v31).
+    inst = memop(0, 3'd1, 1'b0, 2'b00, 1'b1, 5'd0, 5'd5, 3'b111, 5'd9);
+    chk_ef("vle64 segment vd=9 misaligned illegal", 1, EU_VLSU, 20'h0);
+    inst = memop(0, 3'd1, 1'b0, 2'b00, 1'b1, 5'd0, 5'd5, 3'b111, 5'd8);
+    chk_ef("vle64 segment vd=8 legal", 0, EU_VLSU,
+           {1'b1,3'd1,1'b0,1'b0,2'b00,3'b111,1'b0,7'b0,1'b0});
+    inst = memop(0, 3'd1, 1'b0, 2'b00, 1'b1, 5'd0, 5'd5, 3'b111, 5'd30);
+    chk_ef("vle64 segment vd=30 range illegal", 1, EU_VLSU, 20'h0);
+    // masked segment load may not target v0; the same vd=0 unmasked is legal.
+    inst = memop(0, 3'd1, 1'b0, 2'b00, 1'b0, 5'd0, 5'd5, 3'b110, 5'd0);
+    chk_ef("vlseg2e32 v0.t vd=0 illegal", 1, EU_VLSU, 20'h0);
+    inst = memop(0, 3'd1, 1'b0, 2'b00, 1'b1, 5'd0, 5'd5, 3'b110, 5'd0);
+    chk_ef("vlseg2e32 vm=1 vd=0 legal", 0, EU_VLSU,
+           {1'b1,3'd1,1'b0,1'b0,2'b00,3'b110,1'b0,7'b0,1'b0});
+    // indexed segment load: any overlap with the index group is reserved for
+    // multi-field destinations; a disjoint index group is legal.
+    setv(3'd2, 3'd0, 7'd0);
+    inst = memop(0, 3'd1, 1'b0, 2'b01, 1'b1, 5'd8, 5'd5, 3'b110, 5'd8);
+    chk_ef("vluxseg2e32 index overlaps vd illegal", 1, EU_VLSU, 20'h0);
+    inst = memop(0, 3'd1, 1'b0, 2'b01, 1'b1, 5'd10, 5'd5, 3'b110, 5'd8);
+    chk_ef("vluxseg2e32 index disjoint legal", 0, EU_VLSU,
+           {1'b1,3'd1,1'b0,1'b0,2'b01,3'b110,1'b0,7'b0,1'b0});
 
     // reserved lumop/sumop, index alignment and whole-register range
     inst = memop(0, 3'd0, 1'b0, 2'b00, 1'b1, 5'd1, 5'd5, 3'b000, 5'd1);

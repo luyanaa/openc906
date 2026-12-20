@@ -918,15 +918,22 @@ INDEXED and the second does not touch UNIT, which is the distinction the model
 exists to make.  All three leave the 598-key encoding sweep green, which is why
 this oracle had to be built.
 
-What the model deliberately does not say, because there is no oracle for it in
-this tree: whether an indexed op's destination group may overlap its index
-group.  `deps/riscv-vector-tests` never generates such a pair (its generator
-places the index at `vs2 = vd * 2`), and no specification text is vendored
-here, so the rule stays unmodeled rather than guessed at.  The decoder does
-not enforce it either; that remains an open item, recorded rather than closed.
-Also unmodeled, because they are execution rather than decode properties:
-fault-only-first partial completion, per-element trap and restart, and segment
-field ordering.
+The indexed overlap rule is modeled and enforced: for a single-field indexed
+load the measured spike/QEMU rule allows overlap only at the slots the operand
+sweep establishes (an index group at least as wide as the destination at `vs2
+= vd`; a narrower one at the top of that group; fractional narrower groups at
+none), while a segment/multi-field indexed load destination may not overlap
+the index group at all.  Indexed stores read both operands and stay
+unrestricted in this model (QEMU is stricter; the difference is recorded in
+the regression notes).  `tb_aq_rvv_mem_sem` carries the same rule as the
+decoder's `mem_idx_ovl_ok`.
+
+Execution rather than operand legality is covered by directed programs in
+`programs/mk_fpseq.py`: M1 whole-register EEW/vstart, M2 mixed EEW, M3
+mask/strided/indexed element walks, M4 precise trap/restart and FOF, and M5
+segment field ordering, fractional-EMUL field placement, whole-segment
+mask/vstart, indexed segments and fault-only-first segment loads.  The
+memory-operand model deliberately remains a decode-legality oracle only.
 
 ### The mask compares, and the execution work list
 

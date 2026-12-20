@@ -3277,6 +3277,12 @@ wire        rvv_mem_maskmem = rvv_lsu_ex1_vec
                               && (rvv_idu_ex1_inst[24:20] == 5'b01011)
                               && ((rvv_idu_ex1_inst[6:0] == 7'b0000111)
                                   || (rvv_idu_ex1_inst[6:0] == 7'b0100111));
+// M5 (2e4): a segment form -- nf>0 outside the whole-register and mask-memory
+// families (where the same bits are the register count and the constant 0).
+// Handles legal unit/strided/indexed and fault-only-first segment loads.
+wire        rvv_mem_seg = rvv_lsu_ex1_vec
+                          && !rvv_mem_whole && !rvv_mem_maskmem
+                          && (rvv_mem_nf != 3'd0);
 // M4 (2e3): fault-only-first unit-stride load -- mop 00 with lumop 10000 on
 // the load opcode.  It keeps the unit-stride beat walk; a fault at element
 // index > 0 reduces vl to that index and completes without a trap.
@@ -3294,6 +3300,14 @@ wire [7:0]  rvv_lsu_seq_vl_in     = rvv_mem_whole
 wire [1:0]  rvv_lsu_seq_sew_in    = rvv_mem_indexed ? cp0_idu_vsew[1:0]
                                                     : rvv_mem_eew;
 wire [6:0]  rvv_lsu_seq_vstart_in = cp0_idu_vstart;
+// M5 (2e4): the committed vtype's VLMAX for the sequencer's segment RF field
+// stride (same formula as aq_rvv_csr's cur_vlmax, over cp0's vtype state).
+wire [4:0]  rvv_idu_elems_per_reg = 5'd16 >> cp0_idu_vsew[1:0];
+wire [3:0]  rvv_idu_lmul_lshift   = {2'b0, cp0_idu_vlmul[1:0]};
+wire [3:0]  rvv_idu_lmul_rshift   = 4'd8 - {1'b0, cp0_idu_vlmul};
+wire [7:0]  rvv_lsu_vlmax_in      = cp0_idu_vlmul[2]
+                                    ? ({3'b0, rvv_idu_elems_per_reg} >> rvv_idu_lmul_rshift)
+                                    : ({3'b0, rvv_idu_elems_per_reg} << rvv_idu_lmul_lshift);
 // Strided: x[rs2] is the byte stride; the IDU routes rs2 through the scalar
 // src1 read for strided vector memory ops (aq_idu_id_decd.v).
 wire [63:0] rvv_lsu_seq_stride_in = idu_lsu_ex1_src1_data;
@@ -3316,6 +3330,9 @@ aq_rvv_lsu_seq x_aq_rvv_lsu_seq (
     .idx_sew              (rvv_mem_eew        ),
     .idx_vs2              (rvv_idu_ex1_inst[24:20]),
     .stride               (rvv_lsu_seq_stride_in),
+    .seg                  (rvv_mem_seg        ),
+    .nf                   (rvv_mem_nf         ),
+    .vlmax                (rvv_lsu_vlmax_in   ),
     .fof                  (rvv_mem_fof        ),
     .inst_pc              (iu_rtu_ex1_cur_pc   ),
     .expt_cause           (lsu_vlsu_expt_vec  ),
