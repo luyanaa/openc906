@@ -929,11 +929,15 @@ the regression notes).  `tb_aq_rvv_mem_sem` carries the same rule as the
 decoder's `mem_idx_ovl_ok`.
 
 Execution rather than operand legality is covered by directed programs in
-`programs/mk_fpseq.py`: M1 whole-register EEW/vstart, M2 mixed EEW, M3
-mask/strided/indexed element walks, M4 precise trap/restart and FOF, and M5
+``programs/mk_fpseq.py`: M1 whole-register EEW/vstart, M2 mixed EEW, M3
+mask/strided/indexed element walks, M4 precise trap/restart and FOF, M5
 segment field ordering, fractional-EMUL field placement, whole-segment
-mask/vstart, indexed segments and fault-only-first segment loads.  The
-memory-operand model deliberately remains a decode-legality oracle only.
+mask/vstart, indexed segments and fault-only-first segment loads, and M6
+Linux standard-V context save/restore (all 32 registers via four vse8/vle8
+groups, CSR restore order, whole-register vs8r/vl8r, VS state/CSR races),
+natural-alignment element-walk fallback/trap controls and
+D-cache-enabled hit/forward/eviction coherence rows.  The memory-operand
+model deliberately remains a decode-legality oracle only.
 
 ### The mask compares, and the execution work list
 

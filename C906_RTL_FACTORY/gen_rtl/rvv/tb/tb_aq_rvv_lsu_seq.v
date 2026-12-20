@@ -27,6 +27,7 @@ module tb_aq_rvv_lsu_seq;
     reg ag_idle;
     wire req_pend;
     reg [1:0] sew;
+    reg [2:0] base_low;
     reg [7:0] vl;
     reg [6:0] vstart;
     reg [4:0] vd;
@@ -38,8 +39,16 @@ module tb_aq_rvv_lsu_seq;
     reg [63:0] lsu_data;
     reg [7:0] lsu_bytes_vld;
     wire lsu_data_vld;
-    wire [7:0] lsu_data_tag;
+    wire [10 :0] lsu_data_tag;
     reg lsu_expt_vld;
+    reg [10 :0] expt_tag;
+    reg fof;
+    reg [4:0] expt_cause;
+    reg [39:0] expt_tval;
+    wire fof_vl_we;
+    wire [7:0] fof_vl_data;
+    wire [4:0] trap_cause;
+    wire [39:0] trap_tval;
     wire lsu_stall;
     wire rd_en, rd_bank, we, wr_bank;
     wire [4:0] rd_reg, wr_reg;
@@ -55,9 +64,9 @@ module tb_aq_rvv_lsu_seq;
     wire busy, done, trap;
     wire [7:0] vl_upval;
     wire beat_req, beat_store;
-    wire [7:0] beat_tag;
+    wire [10 :0] beat_tag;
     reg  create_pulse, stage_busy;
-    reg  [7:0] stage_tag;
+    reg  [10 :0] stage_tag;
     reg  beat_create_q;
 
     integer errors, checks;
@@ -70,7 +79,7 @@ module tb_aq_rvv_lsu_seq;
         .rvv_clk (clk), .cpurst_b (rst_b), .flush (flush),
         .start (start), .eng_idle (eng_idle), .ag_idle (ag_idle),
         .req_pend (req_pend),
-        .store (store), .sew (sew), .vl (vl), .vstart (vstart),
+        .store (store), .base_low (base_low), .sew (sew), .vl (vl), .vstart (vstart),
         .vd (vd),
         // M3 (2e2): the beat-walk tests stay on the unmasked unit-stride
         // form; the element-walk ports are tied off until their own tests.
@@ -81,8 +90,8 @@ module tb_aq_rvv_lsu_seq;
         .seg (1'b0), .nf (3'b0), .vlmax (8'b0),
         // M4 (2e3): the fault-only-first and fault-packet ports are tied off
         // here; the directed fault cases live in the mk_fpseq family.
-        .fof (1'b0), .inst_pc (40'b0),
-        .expt_cause (5'b0), .expt_tval (40'b0),
+        .fof (fof), .inst_pc (40'b0),
+        .expt_cause (expt_cause), .expt_tval (expt_tval),
         .seq_start (seq_start), .seq_vl (seq_vl), .seq_vstart (seq_vstart),
         .seq_sew (seq_sew),
         .seq_elem_mode (), .seq_elem_offset (),
@@ -94,7 +103,7 @@ module tb_aq_rvv_lsu_seq;
         .lsu_data (lsu_data),
         .lsu_bytes_vld (lsu_bytes_vld), .lsu_data_vld (lsu_data_vld),
         .lsu_data_tag (lsu_data_tag),
-        .lsu_expt_vld (lsu_expt_vld),
+        .lsu_expt_vld (lsu_expt_vld), .expt_tag (expt_tag),
         .lsu_stall (lsu_stall),
         .rd_en (rd_en), .rd_reg (rd_reg), .rd_bank (rd_bank), .rd_dw (rd_dw),
         .we (we), .wr_reg (wr_reg), .wr_bank (wr_bank), .wr_dw (wr_dw),
@@ -102,8 +111,8 @@ module tb_aq_rvv_lsu_seq;
         .st_vld (st_vld), .st_wdata (st_wdata), .st_shift (st_shift),
         .st_reg (st_reg), .st_bytes (st_bytes), .st_accepted (st_accepted),
         .busy (busy), .done (done), .trap (trap), .vl_upval (vl_upval),
-        .trap_cause (), .trap_tval (), .inst_pc_out (), .seq_abort (),
-        .fof_vl_we (), .fof_vl_data ()
+        .trap_cause (trap_cause), .trap_tval (trap_tval), .inst_pc_out (), .seq_abort (),
+        .fof_vl_we (fof_vl_we), .fof_vl_data (fof_vl_data)
     );
 
     always #5 clk = ~clk;
@@ -243,10 +252,11 @@ module tb_aq_rvv_lsu_seq;
                 end
             end
             lsu_data = 64'hAAAA_5555_0f0f_f0f0; lsu_bytes_vld = 8'hff;
-            lsu_expt_vld = 1'b0;
+            lsu_expt_vld = 1'b0; expt_tag = 11'h0; base_low = 3'b000;
+            fof = 1'b0; expt_cause = 5'd0; expt_tval = 40'd0;
             st_vld_d = 1'b0; rd_en_d = 1'b0; beat_req_d = 1'b0;
             stage_busy = 1'b0; stage_cnt = 2'd0; take_q = 1'b0; accept_q = 1'b0; create_pulse = 1'b0;
-            stage_tag = 8'hff;
+            stage_tag = 11'h7ff;
             // The strobe is the IDU's accept: one cycle wide, and the access it
             // carries exists only in that cycle, so the sequencer captures it and
             // starts the walk when the AG's vector pipe is free.  The AG is held
@@ -369,11 +379,12 @@ module tb_aq_rvv_lsu_seq;
     initial begin
         errors = 0; checks = 0;
         clk = 0; rst_b = 0; flush = 0; start = 0; store = 0; eng_idle = 1;
-        sew = 2'd2; vl = 0; vstart = 0; vd = 5'd1;
-        lsu_data = 0; lsu_bytes_vld = 8'hff; lsu_expt_vld = 0;
+        sew = 2'd2; vl = 0; vstart = 0; vd = 5'd1; base_low = 3'b000;
+        lsu_data = 0; lsu_bytes_vld = 8'hff; lsu_expt_vld = 0; expt_tag = 11'h0;
+        fof = 0; expt_cause = 0; expt_tval = 0;
         create_d1 = 0; create_d2 = 0;
         st_vld_d = 0; rd_en_d = 0; n_req = 0; beat_req_d = 0;
-        stage_busy = 0; stage_cnt = 0; take_q = 0; accept_q = 0; create_pulse = 0; stage_tag = 8'hff;
+        stage_busy = 0; stage_cnt = 0; take_q = 0; accept_q = 0; create_pulse = 0; stage_tag = 11'h7ff;
         repeat (3) @(negedge clk);
         rst_b = 1;
         repeat (2) @(negedge clk);
@@ -417,8 +428,110 @@ module tb_aq_rvv_lsu_seq;
         if (n_rd != 1) fail("interlock: did not walk the beat");
         @(posedge clk); #1;
 
+        // ---- M6 (2e5): non-doubleword-aligned base uses element walk ----
+        // sew=e32, vl=4, base_low=4: the beat walk would ask for 2 beats
+        // (2 elements per doubleword); the element walk must ask one beat per
+        // element and ack each slot -- 4 requests and 4 acks, one RF read
+        // per element.
+        sew = 2'd2; vl = 8'd4; vstart = 7'd0; vd = 5'd8; store = 1'b0;
+        base_low = 3'b100; n_rd = 0; n_ack = 0; n_st = 0; n_req = 0;
+        rd_en_d = 1'b0; beat_req_d = 1'b0; lsu_expt_vld = 1'b0; expt_tag = 11'h0;
+        stage_busy = 1'b0; stage_cnt = 2'd0; take_q = 1'b0; accept_q = 1'b0;
+        create_pulse = 1'b0; stage_tag = 11'h7ff; ag_idle = 1'b0;
+        @(negedge clk); start = 1'b1;
+        @(negedge clk); start = 1'b0; ag_idle = 1'b1;
+        guard = 0;
+        while (!done && guard < 120) begin
+            @(posedge clk); #1; guard = guard + 1;
+        end
+        checks = checks + 4;
+        if (!done)      fail("base_low: element walk did not finish");
+        if (n_req != 4) fail("base_low: did not request one beat per element");
+        if (n_rd  != 4) fail("base_low: did not read one RF element per slot");
+        @(posedge clk); #1;
+        checks = checks + 1;
+        if (n_ack != 4) fail("base_low: did not ack one slot per element");
+        base_low = 3'b000; @(posedge clk); #1;
+
+        // ---- M6 (2e5): exception identity / owner and FOF cause -------
+        // A mismatched exception tag must be ignored; a matching synchronous
+        // memory cause on a non-zero FOF element reduces vl; a non-memory
+        // cause (debug cancel, encoded 0 here) must trap, never reduce vl.
+        // Set up one element-walk load (base_low=4, e32, vl=4).
+        flush = 1'b1; @(negedge clk); flush = 1'b0; @(negedge clk);
+        sew = 2'd2; vl = 8'd4; vstart = 7'd0; vd = 5'd8; store = 1'b0;
+        base_low = 3'b100; fof = 1'b0; expt_cause = 5'd0; expt_tval = 40'd0;
+        lsu_expt_vld = 1'b0; expt_tag = 11'h0; ag_idle = 1'b0;
+        stage_busy = 1'b0; stage_cnt = 2'd0; take_q = 1'b0; accept_q = 1'b0;
+        create_pulse = 1'b0; stage_tag = 11'h7ff; rd_en_d = 1'b0; beat_req_d = 1'b0;
+        n_req = 0; n_ack = 0; n_rd = 0; n_st = 0;
+        @(negedge clk); start = 1'b1;
+        @(negedge clk); start = 1'b0; ag_idle = 1'b1;
+        guard = 0;
+        while (!busy && guard < 20) begin @(posedge clk); #1; guard = guard + 1; end
+        checks = checks + 1;
+        if (!busy) fail("expt identity: walk never armed");
+        // inject a fault with a different tag while the walk is live
+        expt_cause = 5'd5; expt_tval = 40'h2400;
+        @(negedge clk); expt_tag = beat_tag + 11'd1; lsu_expt_vld = 1'b1;
+        @(posedge clk); #1; lsu_expt_vld = 1'b0; expt_tag = 11'h0;
+        guard = 0;
+        while (!done && guard < 120) begin @(posedge clk); #1; guard = guard + 1; end
+        checks = checks + 3;
+        if (!done)       fail("expt identity: mismatched-tag fault aborted the walk");
+        if (trap)        fail("expt identity: mismatched-tag fault raised trap");
+        if (fof_vl_we)   fail("expt identity: mismatched-tag fault reduced vl");
+        base_low = 3'b000;
+
+        // Matching tag, memory cause, FOF: after first element (n_ack==1)
+        // faulting element 1 is not element 0 -> partial completion.
+        flush = 1'b1; @(negedge clk); flush = 1'b0; @(negedge clk);
+        sew = 2'd2; vl = 8'd4; vstart = 7'd0; vd = 5'd8; store = 1'b0;
+        base_low = 3'b100; fof = 1'b1; expt_cause = 5'd5; expt_tval = 40'h2404;
+        lsu_expt_vld = 1'b0; expt_tag = 11'h0; ag_idle = 1'b0;
+        stage_busy = 1'b0; stage_cnt = 2'd0; take_q = 1'b0; accept_q = 1'b0;
+        create_pulse = 1'b0; stage_tag = 11'h7ff; rd_en_d = 1'b0; beat_req_d = 1'b0;
+        n_req = 0; n_ack = 0; n_rd = 0; n_st = 0;
+        @(negedge clk); start = 1'b1;
+        @(negedge clk); start = 1'b0; ag_idle = 1'b1;
+        guard = 0;
+        while (n_ack < 1 && guard < 60) begin @(posedge clk); #1; guard = guard + 1; end
+        checks = checks + 1;
+        if (n_ack < 1) fail("fof mem: first element did not complete");
+        @(negedge clk); expt_tag = beat_tag; lsu_expt_vld = 1'b1;
+        @(posedge clk); #1; lsu_expt_vld = 1'b0; expt_tag = 11'h0;
+        checks = checks + 3;
+        if (!done)        fail("fof mem: partial completion not done");
+        if (trap)         fail("fof mem: legal FOF memory fault trapped");
+        if (!fof_vl_we || fof_vl_data !== 8'd1)
+            fail("fof mem: did not reduce vl to the faulting element");
+        base_low = 3'b000;
+
+        // Same walk with cause 0 (debug cancel): must trap, not reduce vl.
+        flush = 1'b1; @(negedge clk); flush = 1'b0; @(negedge clk);
+        sew = 2'd2; vl = 8'd4; vstart = 7'd0; vd = 5'd8; store = 1'b0;
+        base_low = 3'b100; fof = 1'b1; expt_cause = 5'd0; expt_tval = 40'h2404;
+        lsu_expt_vld = 1'b0; expt_tag = 11'h0; ag_idle = 1'b0;
+        stage_busy = 1'b0; stage_cnt = 2'd0; take_q = 1'b0; accept_q = 1'b0;
+        create_pulse = 1'b0; stage_tag = 11'h7ff; rd_en_d = 1'b0; beat_req_d = 1'b0;
+        n_req = 0; n_ack = 0; n_rd = 0; n_st = 0;
+        @(negedge clk); start = 1'b1;
+        @(negedge clk); start = 1'b0; ag_idle = 1'b1;
+        guard = 0;
+        while (n_ack < 1 && guard < 60) begin @(posedge clk); #1; guard = guard + 1; end
+        checks = checks + 1;
+        if (n_ack < 1) fail("fof dbg: first element did not complete");
+        @(negedge clk); expt_tag = beat_tag; lsu_expt_vld = 1'b1;
+        @(posedge clk); #1; lsu_expt_vld = 1'b0; expt_tag = 11'h0;
+        checks = checks + 3;
+        if (!trap)        fail("fof dbg: non-memory cause was not trapped");
+        if (fof_vl_we)    fail("fof dbg: non-memory cause reduced vl");
+        if (trap_cause !== 5'd0) fail("fof dbg: wrong trapped cause");
+        flush = 1'b1; base_low = 3'b000; fof = 1'b0; expt_cause = 5'd0;
+        @(posedge clk); #1; flush = 1'b0;
+
         if (errors == 0)
-            $display("PASS: aq_rvv_lsu_seq (%0d checks: element coverage, one ack per beat, one presentation per element)", checks);
+            $display("PASS: aq_rvv_lsu_seq (%0d checks: element coverage, one ack per beat, one presentation per element, base-offset fallback, exception identity/FOF)", checks);
         else
             $display("FAIL: aq_rvv_lsu_seq %0d errors of %0d checks", errors, checks);
         $finish;

@@ -188,7 +188,7 @@ input   [1  :0]  dc_lfb_alias_idx;
 input   [4  :0]  dc_lfb_amo_func;       
 input            dc_lfb_amo_inst;       
 input   [2  :0]  dc_lfb_attr;           
-input   [7  :0]  dc_lfb_beat_tag;        
+input   [10 :0]  dc_lfb_beat_tag;        
 input   [7  :0]  dc_lfb_bytes_vld;      
 input            dc_lfb_ca;             
 input            dc_lfb_create_en;      
@@ -262,7 +262,7 @@ output  [3  :0]  lfb_arb_tag_way;
 output           lfb_arb_tag_wen;       
 output  [55 :0]  lfb_dbginfo;           
 output  [4  :0]  lfb_dc_amo_func;       
-output  [7  :0]  lfb_dc_beat_tag;        
+output  [10 :0]  lfb_dc_beat_tag;        
 output           lfb_dc_amo_inst;       
 output           lfb_dc_bus_err;        
 output  [7  :0]  lfb_dc_bytes_vld;      
@@ -348,7 +348,7 @@ reg     [1  :0]  rresp;
 reg              rvalid;                
 reg     [2  :0]  so_rid;                
 reg     [6  :0]  stbus;                 
-reg     [28 :0]  vldbus;                
+reg     [31 :0]  vldbus;                
 
 // &Wires; @23
 wire             ar_ld;                 
@@ -389,8 +389,8 @@ wire    [1  :0]  dc_lfb_alias_idx;
 wire    [4  :0]  dc_lfb_amo_func;       
 wire             dc_lfb_amo_inst;       
 wire    [2  :0]  dc_lfb_attr;           
-wire    [7  :0]  dc_lfb_beat_tag;        
-wire    [7  :0]  lfb_create_beat_tag;     
+wire    [10 :0]  dc_lfb_beat_tag;        
+wire    [10 :0]  lfb_create_beat_tag;     
 wire    [7  :0]  dc_lfb_bytes_vld;      
 wire             dc_lfb_ca;             
 wire             dc_lfb_create_en;      
@@ -484,7 +484,7 @@ wire             lfb_create_vsplit_last;
 wire             lfb_create_wb;         
 wire    [55 :0]  lfb_dbginfo;           
 wire    [4  :0]  lfb_dc_amo_func;       
-wire    [7  :0]  lfb_dc_beat_tag;        
+wire    [10 :0]  lfb_dc_beat_tag;        
 wire             lfb_dc_amo_inst;       
 wire             lfb_dc_bus_err;        
 wire    [7  :0]  lfb_dc_bytes_vld;      
@@ -523,7 +523,7 @@ wire    [39 :0]  lfb_entry0_mtval;
 wire    [50 :0]  lfb_entry0_rdl_bus;    
 wire    [44 :0]  lfb_entry0_refbus;     
 wire    [6  :0]  lfb_entry0_stbus;      
-wire    [28 :0]  lfb_entry0_vldbus;     
+wire    [31 :0]  lfb_entry0_vldbus;     
 wire    [54 :0]  lfb_entry1_arbus;      
 wire    [6  :0]  lfb_entry1_dbginfo;    
 wire    [36 :0]  lfb_entry1_ldbus;      
@@ -531,7 +531,7 @@ wire    [39 :0]  lfb_entry1_mtval;
 wire    [50 :0]  lfb_entry1_rdl_bus;    
 wire    [44 :0]  lfb_entry1_refbus;     
 wire    [6  :0]  lfb_entry1_stbus;      
-wire    [28 :0]  lfb_entry1_vldbus;     
+wire    [31 :0]  lfb_entry1_vldbus;     
 wire    [54 :0]  lfb_entry2_arbus;      
 wire    [6  :0]  lfb_entry2_dbginfo;    
 wire    [36 :0]  lfb_entry2_ldbus;      
@@ -539,7 +539,7 @@ wire    [39 :0]  lfb_entry2_mtval;
 wire    [50 :0]  lfb_entry2_rdl_bus;    
 wire    [44 :0]  lfb_entry2_refbus;     
 wire    [6  :0]  lfb_entry2_stbus;      
-wire    [28 :0]  lfb_entry2_vldbus;     
+wire    [31 :0]  lfb_entry2_vldbus;     
 wire    [54 :0]  lfb_entry3_arbus;      
 wire    [6  :0]  lfb_entry3_dbginfo;    
 wire    [36 :0]  lfb_entry3_ldbus;      
@@ -547,7 +547,7 @@ wire    [39 :0]  lfb_entry3_mtval;
 wire    [50 :0]  lfb_entry3_rdl_bus;    
 wire    [44 :0]  lfb_entry3_refbus;     
 wire    [6  :0]  lfb_entry3_stbus;      
-wire    [28 :0]  lfb_entry3_vldbus;     
+wire    [31 :0]  lfb_entry3_vldbus;     
 wire    [54 :0]  lfb_entry4_arbus;      
 wire    [6  :0]  lfb_entry4_dbginfo;    
 wire    [36 :0]  lfb_entry4_ldbus;      
@@ -555,7 +555,7 @@ wire    [39 :0]  lfb_entry4_mtval;
 wire    [50 :0]  lfb_entry4_rdl_bus;    
 wire    [44 :0]  lfb_entry4_refbus;     
 wire    [6  :0]  lfb_entry4_stbus;      
-wire    [28 :0]  lfb_entry4_vldbus;     
+wire    [31 :0]  lfb_entry4_vldbus;     
 wire    [54 :0]  lfb_entry5_arbus;      
 wire    [6  :0]  lfb_entry5_dbginfo;    
 wire    [36 :0]  lfb_entry5_ldbus;      
@@ -563,7 +563,7 @@ wire    [39 :0]  lfb_entry5_mtval;
 wire    [50 :0]  lfb_entry5_rdl_bus;    
 wire    [44 :0]  lfb_entry5_refbus;     
 wire    [6  :0]  lfb_entry5_stbus;      
-wire    [28 :0]  lfb_entry5_vldbus;     
+wire    [31 :0]  lfb_entry5_vldbus;     
 wire    [54 :0]  lfb_entry6_arbus;      
 wire    [6  :0]  lfb_entry6_dbginfo;    
 wire    [36 :0]  lfb_entry6_ldbus;      
@@ -571,7 +571,7 @@ wire    [39 :0]  lfb_entry6_mtval;
 wire    [50 :0]  lfb_entry6_rdl_bus;    
 wire    [44 :0]  lfb_entry6_refbus;     
 wire    [6  :0]  lfb_entry6_stbus;      
-wire    [28 :0]  lfb_entry6_vldbus;     
+wire    [31 :0]  lfb_entry6_vldbus;     
 wire    [54 :0]  lfb_entry7_arbus;      
 wire    [6  :0]  lfb_entry7_dbginfo;    
 wire    [36 :0]  lfb_entry7_ldbus;      
@@ -579,7 +579,7 @@ wire    [39 :0]  lfb_entry7_mtval;
 wire    [50 :0]  lfb_entry7_rdl_bus;    
 wire    [44 :0]  lfb_entry7_refbus;     
 wire    [6  :0]  lfb_entry7_stbus;      
-wire    [28 :0]  lfb_entry7_vldbus;     
+wire    [31 :0]  lfb_entry7_vldbus;     
 wire    [7  :0]  lfb_entry_arvalid;     
 wire    [7  :0]  lfb_entry_bus_rdy;     
 wire    [7  :0]  lfb_entry_ld_wo_stall; 
@@ -722,7 +722,7 @@ assign lfb_create_vfunc[7:0]     = dc_lfb_vfunc[7:0];
 assign lfb_create_vl_val[6:0]    = dc_lfb_vl_val[6:0];
 assign lfb_create_vsplit_last    = dc_lfb_vsplit_last;
 // the creating access's beat number is the DC stage's own tag at create time
-assign lfb_create_beat_tag[7:0]  = dc_lfb_beat_tag[7:0];
+assign lfb_create_beat_tag[10:0] = dc_lfb_beat_tag[10:0];
 
 //for pfb feedback
 assign lfb_create_pfb_id[4:0]    = pfb_lfb_id[4:0];
@@ -1138,8 +1138,8 @@ parameter VLD_VL_0    = 13;
 parameter VLD_VL_6    = 19;
 parameter VLD_SPLIT   = 20;
 parameter VLD_BTAG_0  = 21;
-parameter VLD_BTAG_7  = 28;
-parameter VLD_WIDTH   = 29;
+parameter VLD_BTAG_10 = 31;
+parameter VLD_WIDTH   = 32;
 
 // &CombBeg; @477
 always @( lfb_entry1_ldbus[36:0]
@@ -1167,14 +1167,14 @@ begin
 end
 
 // &CombBeg; @491
-always @( lfb_entry6_vldbus[28:0]
-       or lfb_entry1_vldbus[28:0]
-       or lfb_entry5_vldbus[28:0]
-       or lfb_entry0_vldbus[28:0]
-       or lfb_entry2_vldbus[28:0]
-       or lfb_entry7_vldbus[28:0]
-       or lfb_entry3_vldbus[28:0]
-       or lfb_entry4_vldbus[28:0]
+always @( lfb_entry6_vldbus[31:0]
+       or lfb_entry1_vldbus[31:0]
+       or lfb_entry5_vldbus[31:0]
+       or lfb_entry0_vldbus[31:0]
+       or lfb_entry2_vldbus[31:0]
+       or lfb_entry7_vldbus[31:0]
+       or lfb_entry3_vldbus[31:0]
+       or lfb_entry4_vldbus[31:0]
        or ld_sel[7:0])
 begin
   case(ld_sel[DEPTH-1:0])
@@ -1261,7 +1261,7 @@ assign lfb_dc_vfunc[7:0]      = vldbus[VLD_FUNC_7:VLD_FUNC_0];
 assign lfb_dc_vl_update       = rresp[1] & lfb_fof_not_first;
 assign lfb_dc_vl_val[6:0]     = vldbus[VLD_VL_6:VLD_VL_0];
 assign lfb_dc_vsplit_last     = vldbus[VLD_SPLIT];
-assign lfb_dc_beat_tag[7:0]  = vldbus[VLD_BTAG_7:VLD_BTAG_0];
+assign lfb_dc_beat_tag[10:0] = vldbus[VLD_BTAG_10:VLD_BTAG_0];
 //================================================
 //  FOF BUS ERR HANDLE
 //================================================

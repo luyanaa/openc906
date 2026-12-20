@@ -269,6 +269,8 @@ module aq_lsu_dc(
   lsu_vlsu_dc_stall,
   lsu_vlsu_dest_reg,
   lsu_vlsu_expt_vld,
+  lsu_vlsu_expt_tag,
+  lsu_rvv_expt_vld,
   lsu_vlsu_expt_tval,
   lsu_vlsu_expt_vec,
   lsu_vlsu_func,
@@ -407,7 +409,7 @@ input            lfb_dc_split_first;
 input            lfb_dc_split_second;        
 input   [1  :0]  lfb_dc_stb_id;              
 input            lfb_dc_uncmplt_vreg;        
-input   [7  :0]  lfb_dc_beat_tag;           
+input   [10 :0]  lfb_dc_beat_tag;           
 input   [7  :0]  lfb_dc_vfunc;               
 input            lfb_dc_vl_update;           
 input   [6  :0]  lfb_dc_vl_val;              
@@ -512,7 +514,7 @@ output           dc_lfb_split_last;
 output  [1  :0]  dc_lfb_st_id;               
 output  [7  :0]  dc_lfb_vfunc;               
 output  [1  :0]  dc_lfb_virt_idx;            
-output  [7  :0]  dc_lfb_beat_tag;           
+output  [10 :0]  dc_lfb_beat_tag;           
 output  [6  :0]  dc_lfb_vl_val;              
 output           dc_lfb_vls;                 
 output           dc_lfb_vsplit_last;         
@@ -555,8 +557,8 @@ output  [3  :0]  dc_stb_hit_way;
 output           dc_stb_lock;                
 output  [39 :0]  dc_stb_pa;                  
 output  [1  :0]  dc_stb_priv_mode;           
-input   [7  :0]  dc_vlsu_beat_tag;
-output  [7  :0]  dc_vlsu_stage_tag;
+input   [10 :0]  dc_vlsu_beat_tag;
+output  [10 :0]  dc_vlsu_stage_tag;
 output           dc_vlsu_beat_create;
 output           dc_vlsu_wdata_take;          
 output           dc_vlsu_st_accepted;         
@@ -600,7 +602,7 @@ output           lsu_rtu_wb_vld;
 output  [7  :0]  lsu_vlsu_bytes_vld;         
 output  [63 :0]  lsu_vlsu_data;              
 output           lsu_vlsu_data_grant;        
-output  [7  :0]  lsu_vlsu_data_tag;          
+output  [10 :0]  lsu_vlsu_data_tag;          
 output           lsu_vlsu_data_vld;          
 output           lsu_vlsu_dc_create_vld;     
 output           lsu_vlsu_dc_fld_req;        
@@ -610,6 +612,8 @@ output  [9  :0]  lsu_vlsu_dc_split_cnt;
 output           lsu_vlsu_dc_stall;          
 output  [4  :0]  lsu_vlsu_dest_reg;          
 output           lsu_vlsu_expt_vld;          
+output  [10 :0]  lsu_vlsu_expt_tag;          
+output           lsu_rvv_expt_vld;           
 output  [39 :0]  lsu_vlsu_expt_tval;         
 output  [4  :0]  lsu_vlsu_expt_vec;          
 output  [19 :0]  lsu_vlsu_func;              
@@ -639,7 +643,7 @@ reg     [4  :0]  da_expt_vec;
 reg              da_expt_pulse;              
 reg              da_fls;                     
 reg              da_inst_vld;                
-reg     [7  :0]  da_stage_tag;               
+reg     [10 :0]  da_stage_tag;               
 reg              da_lock;                    
 reg              da_sc_inst;                 
 reg     [1  :0]  da_sew;                     
@@ -919,7 +923,7 @@ wire             dc_lfb_split_last;
 wire    [1  :0]  dc_lfb_st_id;               
 wire    [7  :0]  dc_lfb_vfunc;               
 wire    [1  :0]  dc_lfb_virt_idx;            
-wire    [7  :0]  dc_lfb_beat_tag;           
+wire    [10 :0]  dc_lfb_beat_tag;           
 wire    [6  :0]  dc_lfb_vl_val;              
 wire             dc_lfb_vls;                 
 wire             dc_lfb_vsplit_last;         
@@ -996,7 +1000,7 @@ wire    [3  :0]  dc_stb_hit_way;
 wire             dc_stb_lock;                
 wire    [39 :0]  dc_stb_pa;                  
 wire    [1  :0]  dc_stb_priv_mode;           
-reg     [7  :0]  dc_stage_tag;
+reg     [10 :0]  dc_stage_tag;
 reg              dc_beat_create_q;
 wire             dc_vlsu_wdata_take;          
 wire             dc_vlsu_st_accepted;         
@@ -1080,7 +1084,7 @@ wire             lfb_dc_split_first;
 wire             lfb_dc_split_second;        
 wire    [1  :0]  lfb_dc_stb_id;              
 wire             lfb_dc_uncmplt_vreg;        
-wire    [7  :0]  lfb_dc_beat_tag;           
+wire    [10 :0]  lfb_dc_beat_tag;           
 wire    [7  :0]  lfb_dc_vfunc;               
 wire             lfb_dc_vl_update;           
 wire    [6  :0]  lfb_dc_vl_val;              
@@ -1110,7 +1114,7 @@ wire             lsu_rtu_wb_vld;
 wire    [7  :0]  lsu_vlsu_bytes_vld;         
 wire    [63 :0]  lsu_vlsu_data;              
 wire             lsu_vlsu_data_grant;        
-wire    [7  :0]  lsu_vlsu_data_tag;          
+wire    [10 :0]  lsu_vlsu_data_tag;          
 wire             lsu_vlsu_data_vld;          
 wire             lsu_vlsu_dc_create_vld;     
 wire             lsu_vlsu_dc_fld_req;        
@@ -1120,6 +1124,8 @@ wire    [9  :0]  lsu_vlsu_dc_split_cnt;
 wire             lsu_vlsu_dc_stall;          
 wire    [4  :0]  lsu_vlsu_dest_reg;          
 wire             lsu_vlsu_expt_vld;          
+wire    [10 :0]  lsu_vlsu_expt_tag;          
+wire             lsu_rvv_expt_vld;           
 wire    [39 :0]  lsu_vlsu_expt_tval;         
 wire    [4  :0]  lsu_vlsu_expt_vec;          
 wire    [19 :0]  lsu_vlsu_func;              
@@ -1567,11 +1573,11 @@ begin
     // access in the stage could answer stage_mine for the next vector beat
     // (measured in maskm: a scalar store stage tagged with the sequencer's
     // next beat number suppressed the masked load's first create forever).
-    // Every non-vector (and warm-up) access gets 8'hff, a value no beat can
-    // hold (beat tags are 0..254, one per element/slot at most).
-    dc_stage_tag[7:0]       <= (ag_dc_create_vld && ag_vls)
-                               ? dc_vlsu_beat_tag[7:0]
-                               : 8'hff;
+    // Every non-vector (and warm-up) access gets 11'h7ff, a value no beat
+    // hold (beat tags are 0..2046; a single instruction reaches 1024).
+    dc_stage_tag[10:0]      <= (ag_dc_create_vld && ag_vls)
+                               ? dc_vlsu_beat_tag[10:0]
+                               : 11'h7ff;
     dc_func[3:0]              <= {ag_ptw_func[6:4], ag_ptw_func[ST]};
     dc_amo_func[4:0]          <= ag_ptw_amo_func[4:0];
     dc_sign_ext               <= ag_ptw_func[SIGN];
@@ -1972,7 +1978,7 @@ assign dc_lfb_vsplit_last   = dc_vsplit_last;
 // holds exactly the access being allocated, so the live stage tag is the
 // entry's beat; the entry also re-latches this on a same-doubleword merge,
 // where the live stage is the waiter the entry will actually serve.
-assign dc_lfb_beat_tag[7:0] = dc_stage_tag[7:0];
+assign dc_lfb_beat_tag[10:0] = dc_stage_tag[10:0];
 assign dc_lfb_priv_mode[1:0]= dc_priv_mode[1:0];
 assign dc_lfb_amo_inst      = dc_amo_inst;
 assign dc_lfb_amo_func[4:0] = dc_amo_func[4:0];
@@ -2603,8 +2609,8 @@ begin
     // sat frozen with its beat's data in hand tagged one beat off.  The
     // entry now carries the tag it was created with, so the return names
     // its beat regardless of what the stage is doing.
-    da_stage_tag[7:0]  <= lfb_data_sel ? lfb_dc_beat_tag[7:0]
-                                       : dc_stage_tag[7:0];
+    da_stage_tag[10:0] <= lfb_data_sel ? lfb_dc_beat_tag[10:0]
+                                       : dc_stage_tag[10:0];
   end  
 end
 
@@ -2663,11 +2669,21 @@ assign lsu_vlsu_dest_reg[4:0]             = da_dest_reg[4:0];
 assign lsu_vlsu_data[`LSU_DATAW-1:0]      = da_data[`LSU_DATAW-1:0];
 // The delivery's beat, latched with the data above: every lsu_vlsu_data_vld
 // pulse is one named beat's mem_complete, never an anonymous doubleword.
-assign lsu_vlsu_data_tag[7:0]             = da_stage_tag[7:0];
+assign lsu_vlsu_data_tag[10:0]            = da_stage_tag[10:0];
 assign lsu_vlsu_vl_update                 = da_vl_update;
 assign lsu_vlsu_vl_upval[6:0]             = da_vl_val[6:0];
 assign lsu_vlsu_split_last                = da_vsplit_last;
+// M6 (2e5): the raw DA exception pulse is kept for the legacy scalar-FP/VPU
+// consumers; the vector sequencer gets a vector-owned pulse only.  A scalar
+// or FP LFB bus error that returns while a walk is active has da_vls == 0 and
+// must not abort the vector instruction or report a vector-PC trap.  A late
+// vector fault must name the beat in flight, so the entry's tag is compared
+// against dc_vlsu_beat_tag (the sequencer's live beat_no).
 assign lsu_vlsu_expt_vld                  = da_expt_pulse & da_expt_vld;
+assign lsu_vlsu_expt_tag[10:0]            = da_stage_tag[10:0];
+assign lsu_rvv_expt_vld                   = da_expt_pulse & da_expt_vld
+                                            & da_vls
+                                            & (da_stage_tag[10:0] == dc_vlsu_beat_tag[10:0]);
 assign lsu_vlsu_expt_vec[4:0]             = da_expt_vec[4:0];
 assign lsu_vlsu_expt_tval[39:0]           = da_expt_tval[39:0];
 

@@ -292,3 +292,19 @@ spot) still fails in the pre-existing mode (a trap-to-mtvec=0 loop before
 any branch verdict; the 2do OFF build is byte-identical to 2dn's `999073e9`)
 -- the family is ON-path development coverage, not an OFF gate: the OFF
 acceptance is the pinned 18-case/kinds/smoke set above.
+
+### M6 (2e5) re-pins and new directed rows
+
+* `vl_all8` intentionally moved on both switch states when the F1/F2 AVL
+  table closure landed: AVL=8 with e32/m1 is clamped to VLMAX=4, so the
+  program now reaches its fail-block marker.  ON is
+  `0bad 0000 0004 0000 0000 0000 0000 0000`; OFF is
+  `0000 0000 0004 0000 0000 0000 0000 0000`.  All other 17 ab-18 rows are
+  bit-identical in both switch states.
+* The M6 family is 18 directed fpseq rows (11 context/CSR rows plus the 7 P0
+  rows `m6alignld m6alignst m6misalign m6misst m6dchit m6dcfwd m6dcevict`);
+  pins are in `r2b_beat_delivery.md` 2e5.  M6 rows are ON-path coverage, not
+  part of the OFF gate, like M4/M5.
+* The `m6alignst` seed loop was corrected from five to six words so the
+  0x2414 boundary check actually has its pre-filled 0xaaaaaaaa word; its pin
+  is `0000 0000 6666 6666 9999 9999 7ac0 0000`.

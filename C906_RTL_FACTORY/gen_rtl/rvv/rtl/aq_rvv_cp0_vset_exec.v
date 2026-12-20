@@ -43,7 +43,6 @@ module aq_rvv_cp0_vset_exec (
     wire [63:0] avl;
     wire [63:0] vtype_i;
     wire [7:0]  vset_vl;
-    wire [63:0] csr_wdata_i = vstart_we ? {57'b0, vstart_data} : csr_wdata;
     wire [7:0]  cur_vl, cur_vlmax;
 
     aq_rvv_vset_handoff hand(
@@ -61,11 +60,11 @@ module aq_rvv_cp0_vset_exec (
         .vset_keep_vl(vset_keep_vl),
         .vset_avl_x0(avl_x0), .vset_imm_vld(imm_vld), .vset_uimm(uimm_i),
         .vset_avl(avl), .vset_vtype(vtype_i),
-        .csr_vstart_we(vstart_we), .csr_vl_we(vl_we),
-        .csr_vl_data(vl_data), .csr_vxrm_we(vxrm_we),
-        .csr_vxsat_we(vxsat_we), .csr_vcsr_we(vcsr_we),
-        .csr_vxsat_set(vxsat_set),
-        .csr_wdata(csr_wdata_i),
+        .csr_vstart_we(vstart_we), .csr_vstart_data(vstart_data),
+        .csr_vl_we(vl_we), .csr_vl_data(vl_data),
+        .csr_vxrm_we(vxrm_we), .csr_vxsat_we(vxsat_we),
+        .csr_vcsr_we(vcsr_we), .csr_vxsat_set(vxsat_set),
+        .csr_wdata(csr_wdata),
         .rvv_vtype_value(vtype_value), .rvv_vill(vill),
         .rvv_vsew(vsew), .rvv_vlmul(vlmul), .rvv_vta(), .rvv_vma(),
         .rvv_vl(cur_vl), .rvv_vl_value(), .rvv_vlmax(cur_vlmax),

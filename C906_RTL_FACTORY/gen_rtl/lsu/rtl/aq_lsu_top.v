@@ -195,6 +195,8 @@ module aq_lsu_top(
   lsu_vlsu_dc_stall,
   lsu_vlsu_dest_reg,
   lsu_vlsu_expt_vld,
+  lsu_vlsu_expt_tag,
+  lsu_rvv_expt_vld,
   lsu_vlsu_expt_tval,
   lsu_vlsu_expt_vec,
   lsu_vlsu_func,
@@ -472,7 +474,7 @@ output           lsu_rtu_wb_vld;
 output  [7  :0]  lsu_vlsu_bytes_vld;          
 output  [63 :0]  lsu_vlsu_data;               
 output           lsu_vlsu_data_grant;         
-output  [7  :0]  lsu_vlsu_data_tag;           
+output  [10 :0]  lsu_vlsu_data_tag;           
 output           lsu_vlsu_data_vld;           
 output           lsu_vlsu_dc_create_vld;      
 output           lsu_vlsu_dc_fld_req;         
@@ -482,6 +484,8 @@ output  [9  :0]  lsu_vlsu_dc_split_cnt;
 output           lsu_vlsu_dc_stall;           
 output  [4  :0]  lsu_vlsu_dest_reg;           
 output           lsu_vlsu_expt_vld;           
+output  [10 :0]  lsu_vlsu_expt_tag;           
+output           lsu_rvv_expt_vld;            
 output  [39 :0]  lsu_vlsu_expt_tval;          
 output  [4  :0]  lsu_vlsu_expt_vec;           
 output  [19 :0]  lsu_vlsu_func;               
@@ -491,8 +495,8 @@ output           lsu_vlsu_st_expt;
 output  [3  :0]  lsu_vlsu_st_offset;          
 output  [1  :0]  lsu_vlsu_st_sew;             
 output  [1  :0]  lsu_vlsu_st_size;            
-input   [7  :0]  vlsu_beat_tag;              // this beat's identity
-output  [7  :0]  vlsu_stage_tag;             // identity of the access in the stage
+input   [10 :0]  vlsu_beat_tag;              // this beat's identity
+output  [10 :0]  vlsu_stage_tag;             // identity of the access in the stage
 output           vlsu_beat_create;           // an access is being created this cycle
 output           lsu_vlsu_wdata_take;         
 output           lsu_vlsu_st_accepted;        
@@ -666,7 +670,7 @@ wire             dc_lfb_split_last;
 wire    [1  :0]  dc_lfb_st_id;                
 wire    [7  :0]  dc_lfb_vfunc;                
 wire    [1  :0]  dc_lfb_virt_idx;             
-wire    [7  :0]  dc_lfb_beat_tag;           
+wire    [10 :0]  dc_lfb_beat_tag;           
 wire    [6  :0]  dc_lfb_vl_val;               
 wire             dc_lfb_vls;                  
 wire             dc_lfb_vsplit_last;          
@@ -709,7 +713,7 @@ wire    [3  :0]  dc_stb_hit_way;
 wire             dc_stb_lock;                 
 wire    [39 :0]  dc_stb_pa;                   
 wire    [1  :0]  dc_stb_priv_mode;            
-wire    [7  :0]  dc_vlsu_stage_tag;
+wire    [10 :0]  dc_vlsu_stage_tag;
 wire             dc_vlsu_beat_create;
 wire             dc_vlsu_wdata_take;           
 wire             dc_vlsu_st_accepted;          
@@ -863,7 +867,7 @@ wire    [1  :0]  lfb_dc_stb_id;
 wire             lfb_dc_uncmplt_vreg;         
 wire    [7  :0]  lfb_dc_vfunc;                
 wire             lfb_dc_vl_update;            
-wire    [7  :0]  lfb_dc_beat_tag;           
+wire    [10 :0]  lfb_dc_beat_tag;           
 wire    [6  :0]  lfb_dc_vl_val;               
 wire             lfb_dc_vls;                  
 wire             lfb_dc_vsplit_last;          
@@ -1001,7 +1005,7 @@ wire             lsu_rtu_wb_vld;
 wire    [7  :0]  lsu_vlsu_bytes_vld;          
 wire    [63 :0]  lsu_vlsu_data;               
 wire             lsu_vlsu_data_grant;         
-wire    [7  :0]  lsu_vlsu_data_tag;           
+wire    [10 :0]  lsu_vlsu_data_tag;           
 wire             lsu_vlsu_data_vld;           
 wire             lsu_vlsu_dc_create_vld;      
 wire             lsu_vlsu_dc_fld_req;         
@@ -1011,6 +1015,8 @@ wire    [9  :0]  lsu_vlsu_dc_split_cnt;
 wire             lsu_vlsu_dc_stall;           
 wire    [4  :0]  lsu_vlsu_dest_reg;           
 wire             lsu_vlsu_expt_vld;           
+wire    [10 :0]  lsu_vlsu_expt_tag;           
+wire             lsu_rvv_expt_vld;            
 wire    [39 :0]  lsu_vlsu_expt_tval;          
 wire    [4  :0]  lsu_vlsu_expt_vec;           
 wire    [19 :0]  lsu_vlsu_func;               
@@ -1597,6 +1603,8 @@ aq_lsu_dc  x_aq_lsu_dc (
   .lsu_vlsu_dc_stall           (lsu_vlsu_dc_stall          ),
   .lsu_vlsu_dest_reg           (lsu_vlsu_dest_reg          ),
   .lsu_vlsu_expt_vld           (lsu_vlsu_expt_vld          ),
+  .lsu_vlsu_expt_tag           (lsu_vlsu_expt_tag          ),
+  .lsu_rvv_expt_vld            (lsu_rvv_expt_vld           ),
   .lsu_vlsu_expt_tval          (lsu_vlsu_expt_tval         ),
   .lsu_vlsu_expt_vec           (lsu_vlsu_expt_vec          ),
   .lsu_vlsu_func               (lsu_vlsu_func              ),

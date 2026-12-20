@@ -1978,7 +1978,19 @@ assign ag_dc_inst_vld            = ag_pipe_inst_vld
                                    && !ag_self_stall
                                    && !vsplit_no_inst
                                    && !ag_dc_pipe_mask
-                                   && (!(vsplit_busy || vec_rb) || vlsu_beat_req);
+                                   && (!(vsplit_busy || vec_rb) || vlsu_beat_req)
+                                   // A raw vector memory instruction sitting in
+                                   // the EX1 slot with no beat request must not
+                                   // enter the DC stage: the fields are only
+                                   // latched by ag_dc_inst_vld_dp, so the state
+                                   // machine would otherwise come up holding the
+                                   // previous access's dc_pa/vls and issue a
+                                   // phantom miss (duplicate LFB, duplicate tag
+                                   // in another way).  Same ownership and ack
+                                   // stall gates as _dp, so _vld implies _dp and
+                                   // an IDLE->DCS transition always latches.
+                                   && (!vector_beat_only || vlsu_beat_req)
+                                   && !vlsu_vs_stall;
 // Also gated by the sequencer's request.  ag_dc_inst_vld_dp is ag_ptw_vld_dp in
 // the DC and ag_ptw_vld_dp has exactly one consumer, ag_dc_create_vld
 // (aq_lsu_dc.v:1346, :1448), so this only decides *when* an access is created --

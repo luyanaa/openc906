@@ -88,6 +88,12 @@ module aq_rvv_lsu_seq(
     // vadd.vi had written it).
     input             eng_idle,
     input             store,
+    // M6 (2e5): base address low bits.  The beat walk assumes a doubleword-
+    // aligned base (its lane/beat geometry is counted from element 0); a
+    // naturally aligned but non-doubleword-aligned base must use the per-
+    // element walk, whose address is element-exact and whose AG check still
+    // traps truly non-naturally-aligned EEW accesses.
+    input      [2:0]  base_low,
     input      [1:0]  sew,
     input      [7:0]  vl,
     input      [6:0]  vstart,
@@ -138,15 +144,19 @@ module aq_rvv_lsu_seq(
     //   beat_create an access was created in the previous cycle
     output            beat_req,
     output            beat_store,
-    output     [7:0]  beat_tag,
-    input      [7:0]  stage_tag,
+    output     [10 :0]  beat_tag,
+    input      [10 :0]  stage_tag,
     input             beat_create,
     input             stage_busy,
     input      [63:0] lsu_data,
     input      [7:0]  lsu_bytes_vld,
     input             lsu_data_vld,
-    input      [7:0]  lsu_data_tag,
+    input      [10 :0]  lsu_data_tag,
     input             lsu_expt_vld,
+    // M6 (2e5): the exception's own beat identity.  The DC only raises the
+    // vector-owned, tag-matched pulse, and this check is a second guard so a
+    // foreign/stale fault can never abort a live walk.
+    input      [10 :0]  expt_tag,
     output            lsu_stall,
     // RF external port
     output            rd_en,
@@ -221,6 +231,7 @@ module aq_rvv_lsu_seq(
     // M5 (2e4): segment capture (effective field count and vtype VLMAX).
     reg        pend_seg;
     reg [2:0]  pend_nf;
+    reg [2:0]  pend_base_off;
     reg [7:0]  pend_vlmax;
     // M4 (2e3): the accepted access's fault-only-first bit and its PC.
     reg        pend_fof;
@@ -238,7 +249,7 @@ module aq_rvv_lsu_seq(
     // whole-register (own EVL) and unmasked FOF, and keep the doubleword beat
     // walk.
     wire       pend_elem_walk = pend_masked | pend_strided | pend_indexed
-                              | pend_seg;
+                              | pend_seg | (pend_base_off != 3'b000);
     // M5 (2e4): effective field count is NFIELDS for a segment and 1 for every
     // other form (whole-register nf bits count registers, not fields).
     wire [3:0] pend_nf_eff = pend_seg ? ({1'b0, pend_nf} + 4'd1) : 4'd1;
@@ -288,7 +299,7 @@ module aq_rvv_lsu_seq(
     reg        data_seen;    // this beat's doubleword is out of the RF
     reg        beat_created; // this beat's access has been created (sticky)
     reg [63:0] pres_data;    // the beat's doubleword, for the store data path
-    reg [7:0]  beat_no;      // beats acknowledged so far
+    reg [10 :0]  beat_no;      // beats acknowledged so far
 
     // ---- M5 (2e4): segment field/RF coordinates ----------------------------
     wire [3:0] nf_eff_r  = seg_r ? ({1'b0, nf_r} + 4'd1) : 4'd1;
@@ -385,7 +396,7 @@ module aq_rvv_lsu_seq(
     // arrives later, and a fault-only-first partial completion never flushes).
     // seq_abort is combinational in the pulse's own cycle; the registered
     // trap / done and the fault packet are presented the cycle after.
-    assign seq_abort  = lsu_expt_vld && (state != S_IDLE);
+    assign seq_abort  = expt_hit && (state != S_IDLE);
     assign inst_pc_out = pc_r;
 
     // ---- the beat handshake ----------------------------------------------
@@ -438,10 +449,18 @@ module aq_rvv_lsu_seq(
     // consumed: the walk merges only the delivery whose tag is the beat it is
     // waiting for.
     reg  [63:0] beat_data_r;
-    reg  [7:0]  beat_idx_r;       // the beat this doubleword belongs to
+    reg  [10 :0]  beat_idx_r;       // the beat this doubleword belongs to
     reg         beat_ok_r;        // beat_idx_r/beat_data_r are meaningful
     reg         lsu_data_vld_q;   // the previous cycle's delivery level
     wire        beat_hit = beat_ok_r && (beat_idx_r == beat_no);
+    // M6 (2e5): only this beat's own exception can abort/complete the walk.
+    wire        expt_hit = lsu_expt_vld && (expt_tag == beat_no);
+    // FOF may absorb only a synchronous memory-access fault from a non-first
+    // element; debug-watchpoint cancel (cause 0 here) and any non-memory
+    // exception keep their normal trap semantics.
+    wire        expt_fof_mem = (expt_cause == 5'd4) || (expt_cause == 5'd5)
+                            || (expt_cause == 5'd6) || (expt_cause == 5'd7)
+                            || (expt_cause == 5'd13) || (expt_cause == 5'd15);
 
     // Store acceptance is per beat and sticky: store_accepted is high the
     // cycle the STB takes this beat's create-or-merge request, and latching
@@ -518,6 +537,7 @@ module aq_rvv_lsu_seq(
             pend_masked <= 1'b0; pend_strided <= 1'b0; pend_indexed <= 1'b0;
             pend_idx_sew <= 2'd0; pend_idx_vs2 <= 5'd0; pend_stride <= 64'd0;
             pend_seg <= 1'b0; pend_nf <= 3'd0; pend_vlmax <= 8'd0;
+            pend_base_off <= 3'd0;
             pend_fof <= 1'b0; pend_pc <= 40'd0; pc_r <= 40'd0; fof_r <= 1'b0;
             trap_cause <= 5'd0; trap_tval <= 40'd0;
             fof_vl_we <= 1'b0; fof_vl_data <= 8'd0;
@@ -525,10 +545,10 @@ module aq_rvv_lsu_seq(
             ele <= 8'd0; vl_r <= 8'd0;
             sew_r <= 2'd0; store_r <= 1'b0; vd_r <= 5'd0;
             pres_data <= 64'b0; data_seen <= 1'b0; beat_created <= 1'b0;
-            beat_data_r <= 64'b0; beat_idx_r <= 8'b0;
+            beat_data_r <= 64'b0; beat_idx_r <= 11'b0;
             beat_ok_r <= 1'b0; lsu_data_vld_q <= 1'b0;
             st_accepted_r <= 1'b0;
-            beat_no <= 8'b0;
+            beat_no <= 11'b0;
             elem_walk_r <= 1'b0; masked_r <= 1'b0; strided_r <= 1'b0;
             indexed_r <= 1'b0; idx_sew_r <= 2'd0; idx_vs2_r <= 5'd0;
             stride_r <= 64'd0; vstart_r <= 7'd0; cur_off <= 64'd0;
@@ -550,22 +570,24 @@ module aq_rvv_lsu_seq(
         end
         else begin
             seq_ack <= 1'b0;
-            if (lsu_expt_vld && (state != S_IDLE)) begin
+            if (expt_hit && (state != S_IDLE)) begin
                 // fault: stop where we are.  `ele` is the first element that was
                 // not completed, which is exactly the resume point.
                 // M4 (2e3): take the beat identity out of the reply stream and
                 // consume the fault here -> one packet.  Fault-only-first with a
                 // non-zero element index completes normally and reports the new
-                // vl; every other fault traps with the latched cause/address,
+                // vl only for synchronous memory causes; every other fault
+                // (including a debug-watchpoint cancel, cause 0) traps with the
+                // latched cause/address,
                 // the instruction's captured PC and the resume element.
                 beat_ok_r   <= 1'b0;
                 data_seen   <= 1'b0;
                 beat_created <= 1'b0;
                 st_accepted_r <= 1'b0;
-                beat_no <= (beat_no == 8'd254) ? 8'd0 : beat_no + 8'd1;
+                beat_no <= (beat_no == 11'd2046) ? 11'd0 : beat_no + 11'd1;
                 busy  <= 1'b0;
                 state <= S_IDLE;
-                if (fof_r && (ele != 8'd0)) begin
+                if (fof_r && (ele != 8'd0) && expt_fof_mem) begin
                     done        <= 1'b1;
                     fof_vl_we   <= 1'b1;
                     fof_vl_data <= ele;
@@ -596,6 +618,7 @@ module aq_rvv_lsu_seq(
                     pend_seg     <= seg;
                     pend_nf      <= nf;
                     pend_vlmax   <= vlmax;
+                    pend_base_off <= base_low;
                     pend_fof     <= fof;
                     pend_pc      <= inst_pc;
                 end
@@ -631,7 +654,7 @@ module aq_rvv_lsu_seq(
                 // not the beat in flight is a late reply for an earlier beat
                 // (the duplicated-entry hazard); it is dropped here so it
                 // cannot overwrite a fresh capture either.
-                if (lsu_data_vld && !lsu_data_vld_q && !lsu_expt_vld
+                if (lsu_data_vld && !lsu_data_vld_q && !expt_hit
                     && (state != S_IDLE)
                     && (lsu_data_tag == beat_no)) begin
                     beat_data_r <= lsu_data;
@@ -658,7 +681,7 @@ module aq_rvv_lsu_seq(
                         // duplicate LFB entry used to collide with the next
                         // access's beat 0 (both tag 0) and be consumed by it
                         // (measured in maskm: vle8 beat 0 took the vlm load's
-                        // 0x8005 doubleword).  A monotonic 0..254 tag makes
+                        // 0x8005 doubleword).  A monotonic 0..2046 tag makes
                         // the delivery name its own beat across accesses.
                         st_accepted_r <= 1'b0;
                         data_seen <= 1'b0;
@@ -826,9 +849,11 @@ module aq_rvv_lsu_seq(
                     data_seen <= 1'b0;
                     beat_created <= 1'b0;
                     st_accepted_r <= 1'b0;
-                    // 0..254, skipping 0xff (the DC's warm-up stage-tag
-                    // sentinel is 8'hff, so no beat may carry it).
-                    beat_no   <= (beat_no == 8'd254) ? 8'd0 : beat_no + 8'd1;
+                    // 0..2046, skipping 0x7ff (the DC's non-vector stage-tag
+                    // sentinel is 11'h7ff, so no beat may carry it). 2047
+                    // values cover any single instruction (max segment walk:
+                    // 8 fields x 128 elements = 1024 beats) without reuse.
+                    beat_no   <= (beat_no == 11'd2046) ? 11'd0 : beat_no + 11'd1;
                     if (elem_walk_r) begin
                         // One flat slot done (active or masked-off): ack.  A
                         // segment's field counter advances first; the tuple

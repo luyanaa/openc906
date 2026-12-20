@@ -6,15 +6,18 @@
 // the form-specific muxing:
 //
 //   vsetvli  rs1!=x0           AVL = x[rs1],       vtype = imm[10:0]
-//   vsetvli  rs1==x0           AVL = uimm5,        vtype = imm[10:0]
+//   vsetvli  rs1==x0, rd!=x0   AVL = ~0 (VLMAX),   vtype = imm[10:0]
+//   vsetvli  rs1==x0, rd==x0   AVL = current VL,   vtype = imm[10:0]
 //   vsetivli                   AVL = uimm5,        vtype = imm[9:0]
 //   vsetvl   rs1!=x0           AVL = x[rs1],       vtype = x[rs2]
-//   vsetvl   rs1==x0, rd!=x0   AVL = VLMAX,        vtype = x[rs2]
+//   vsetvl   rs1==x0, rd!=x0   AVL = ~0 (VLMAX),   vtype = x[rs2]
 //   vsetvl   rs1==x0, rd==x0   AVL = current VL,   vtype = x[rs2]
 //
-// The last case is why rd_is_x0 and current_vl are explicit inputs.  The
-// requested_vtype is XLEN wide: aqv_rvv_csr must see reserved bits above
-// bit 7 so that an otherwise zero vsew/vlmul field still sets vill.
+// The rd/rs1=x0 rules are the same for vsetvli and vsetvl; only vsetivli
+// uses its rs1 field as the 5-bit immediate.  The rd==x0/rs1==x0 case is
+// why rd_is_x0 and current_vl are explicit inputs.  The requested_vtype is
+// XLEN wide: aq_rvv_csr must see reserved bits above bit 7 so that an
+// otherwise zero vsew/vlmul field still sets vill.
 //======================================================================
 module aq_rvv_vset_handoff (
     input             vset_valid,
@@ -34,23 +37,22 @@ module aq_rvv_vset_handoff (
     output     [63:0] vset_avl,
     output     [63:0] vset_vtype
 );
-    wire is_ivli   = (vset_kind == 2'd2);
-    wire is_vsetvl = (vset_kind == 2'd1);
+    wire is_ivli  = (vset_kind == 2'd2);
+    wire rs1_zero = rs1_is_x0 && !is_ivli;
 
     assign vset_vld     = vset_valid;
-    // vsetvl rs1=x0, rd=x0 keeps the current VL.  The CSR checks that the
-    // requested vtype does not change VLMAX; that combination is reserved.
-    assign vset_keep_vl = is_vsetvl && rs1_is_x0 && rd_is_x0;
-    // The CSR substitutes the requested-vtype VLMAX only for the
-    // vsetvl rs1=x0, rd!=x0 case.
-    assign vset_avl_x0  = is_vsetvl && rs1_is_x0 && !rd_is_x0;
-    // vsetvli with rs1=x0 uses its uimm5 AVL; vsetivli always does.
-    assign vset_imm_vld = is_ivli || (!is_vsetvl && rs1_is_x0);
+    // rs1=x0 with rd=x0 (vsetvli or vsetvl) keeps the current VL.  The CSR
+    // checks that the requested vtype does not change VLMAX; that combination
+    // is reserved (and sets vill in this implementation).
+    assign vset_keep_vl = rs1_zero && rd_is_x0;
+    // rs1=x0 with rd!=x0 (vsetvli or vsetvl) asks the CSR to substitute the
+    // requested vtype's VLMAX as the AVL.
+    assign vset_avl_x0  = rs1_zero && !rd_is_x0;
+    // Only vsetivli (kind 2) takes uimm5 as its AVL; vsetvli's rs1=x0 is not
+    // an immediate form.
+    assign vset_imm_vld = is_ivli;
     assign vset_uimm    = uimm;
-    assign vset_avl     = is_ivli   ? 64'b0 :
-                          (!is_vsetvl && rs1_is_x0) ? 64'b0 :
-                          (is_vsetvl && rs1_is_x0 && rd_is_x0)
-                              ? {56'b0, current_vl}
-                              : avl_value;
+    assign vset_avl     = is_ivli ? 64'b0 :
+                          vset_keep_vl ? {56'b0, current_vl} : avl_value;
     assign vset_vtype   = requested_vtype;
 endmodule

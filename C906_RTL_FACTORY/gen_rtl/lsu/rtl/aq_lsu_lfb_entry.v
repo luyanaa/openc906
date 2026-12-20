@@ -110,7 +110,7 @@ input   [3 :0]  lfb_create_alias_way;
 input   [4 :0]  lfb_create_amo_func;    
 input           lfb_create_amo_inst;    
 input   [2 :0]  lfb_create_attr;        
-input   [7 :0]  lfb_create_beat_tag;    
+input   [10 :0]  lfb_create_beat_tag;    
 input   [7 :0]  lfb_create_bytes_vld;   
 input           lfb_create_ca;          
 input   [5 :0]  lfb_create_dest_reg;    
@@ -167,7 +167,7 @@ output  [39:0]  lfb_entryx_mtval;
 output  [50:0]  lfb_entryx_rdl_bus;     
 output  [44:0]  lfb_entryx_refbus;      
 output  [6 :0]  lfb_entryx_stbus;       
-output  [20:0]  lfb_entryx_vldbus;      
+output  [31:0]  lfb_entryx_vldbus;      
 output          pfb_hit_lfb_idx_x;      
 
 // &Regs; @22
@@ -200,7 +200,7 @@ reg     [1 :0]  lfb_size;
 reg             lfb_split;              
 reg             lfb_split_last;         
 reg     [1 :0]  lfb_stbid;              
-reg     [7 :0]  lfb_beat_tag;           
+reg     [10:0]  lfb_beat_tag;           
 reg     [7 :0]  lfb_vfunc;              
 reg     [1 :0]  lfb_virt_idx;           
 reg     [6 :0]  lfb_vl_val;             
@@ -233,7 +233,7 @@ wire    [3 :0]  lfb_create_alias_way;
 wire    [4 :0]  lfb_create_amo_func;    
 wire            lfb_create_amo_inst;    
 wire    [2 :0]  lfb_create_attr;        
-wire    [7 :0]  lfb_create_beat_tag;    
+wire    [10 :0]  lfb_create_beat_tag;    
 wire    [7 :0]  lfb_create_bytes_vld;   
 wire            lfb_create_ca;          
 wire    [5 :0]  lfb_create_dest_reg;    
@@ -286,7 +286,7 @@ wire    [39:0]  lfb_entryx_mtval;
 wire    [50:0]  lfb_entryx_rdl_bus;     
 wire    [44:0]  lfb_entryx_refbus;      
 wire    [6 :0]  lfb_entryx_stbus;       
-wire    [20:0]  lfb_entryx_vldbus;      
+wire    [31:0]  lfb_entryx_vldbus;      
 wire            lfb_fsm_clk;            
 wire            lfb_fsm_clk_en;         
 wire            lfb_ld_inst;            
@@ -483,10 +483,15 @@ end
 // tag at the entry's create, and like the doubleword half (lfb_dc_a3) it
 // follows the waiter when a later access of the same doubleword merges into
 // this entry.
+// The entry's identity follows only a vector waiter: dc_hit_lfb_vreg_x
+// describes the *entry* (a vector fill for this doubleword), not the access
+// that hit it.  A scalar/non-vector load to the same doubleword also
+// matches it, and retagging then would overwrite the beat tag with the
+// non-vector sentinel (11'h7ff) and orphan the vector beat waiting.
 always@(posedge lfb_dp_clk)
 begin
-  if (lfb_create_en_gate_x | dc_hit_lfb_vreg_x | ifu_lsu_warm_up)
-    lfb_beat_tag[7:0] <= lfb_create_beat_tag[7:0];
+  if (lfb_create_en_gate_x | (dc_hit_lfb_vreg_x & lfb_create_vls) | ifu_lsu_warm_up)
+    lfb_beat_tag[10:0] <= lfb_create_beat_tag[10:0];
 end
 
 always@(posedge lfb_fsm_clk or negedge cpurst_b)
@@ -636,7 +641,7 @@ assign lfb_entry_wb_en_x = wb_en & lfb_ld_inst & !lfb_ptw;
 
 assign lfb_wb_en = wb_en & (lfb_cur_state == LFB_REF_1);
 
-parameter VLD_WIDTH = 29;
+parameter VLD_WIDTH = 32;
 
 assign lfb_entryx_ldbus[`LSU_LD_WIDTH-1:0] 
                        = {lfb_amo_func[4:0],
@@ -672,7 +677,7 @@ begin
 end
 
 assign lfb_entryx_vldbus[VLD_WIDTH-1:0] 
-                       = {lfb_beat_tag[7:0],
+                       = {lfb_beat_tag[10:0],
                           lfb_vsplit_last,
                           lfb_vl_val[6:0],
                           1'b0,

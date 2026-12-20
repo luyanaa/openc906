@@ -40,6 +40,12 @@ initial begin
  do_vset(2'd1,1'b1,1'b1,64'hdead,64'h000,5'd0,8'd16,8'h00);
  do_vset(2'd1,1'b1,1'b1,64'hdead,64'h010,5'd0,8'd0,8'h00);
  do_vset(2'd0,1'b0,1'b0,64'd5,64'h0000_0000_0000_0100,5'd0,8'd0,8'h00);
+ // M6: vsetvli rs1=x0/rd=x0 table and vsetivli uimm
+ do_vset(2'd0,1'b1,1'b0,64'hdead,64'h000,5'd0,8'd16,8'h00); // VLMAX=16
+ do_vset(2'd0,1'b0,1'b0,64'd5,64'h000,5'd0,8'd5,8'h00);
+ do_vset(2'd0,1'b1,1'b1,64'hdead,64'h000,5'd0,8'd5,8'h00);  // keep vl=5
+ do_vset(2'd0,1'b1,1'b1,64'hdead,64'h010,5'd0,8'd0,8'h00);  // reserved -> vill
+ do_vset(2'd2,1'b1,1'b0,64'd0,64'h000,5'd5,8'd5,8'h00);     // uimm=5
 
  // vstart/VXRM/VXSAT/VCSR share the same CSR state
  @(negedge clk); vstart_we=1; vstart_data=7'h2a;
@@ -55,6 +61,22 @@ initial begin
  @(posedge clk); #2; vcsr_we=0;
  if(vxrm!==2'd3 || vxsat!==1'b1) begin
    $display("FAIL vcsr write vxrm=%0d vxsat=%b",vxrm,vxsat); errors=errors+1;
+ end
+ // M6: simultaneous vstart data and other CSR write keep separate data paths
+ @(negedge clk); vstart_we=1; vstart_data=7'h2a;
+                 vxrm_we=1; csr_wdata=64'd2;
+ @(posedge clk); #2; vstart_we=0; vxrm_we=0;
+ if(vstart!==7'h2a || vxrm!==2'd2) begin
+   $display("FAIL simultaneous vstart/vxrm vstart=%h vxrm=%0d",vstart,vxrm);
+   errors=errors+1;
+ end
+ @(negedge clk); vstart_we=1; vstart_data=7'h15;
+                 vcsr_we=1; csr_wdata=64'h5;
+ @(posedge clk); #2; vstart_we=0; vcsr_we=0;
+ if(vstart!==7'h15 || vxrm!==2'd2 || vxsat!==1'b1) begin
+   $display("FAIL simultaneous vstart/vcsr vstart=%h vxrm=%0d vxsat=%b",
+            vstart,vxrm,vxsat);
+   errors=errors+1;
  end
  if(errors==0) $display("PASS: aq_rvv_cp0_vset_exec AVL/rd/XLEN-vtype");
  else $display("FAIL: aq_rvv_cp0_vset_exec %0d errors",errors);

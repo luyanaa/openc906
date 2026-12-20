@@ -455,10 +455,23 @@ wire            vidu_cp0_vid_fof_vld;
 //                  Instruction Functions
 //----------------------------------------------------------
 // &Force("input", "ifu_cp0_warm_up"); @49
-assign iui_inst_sel          = idu_cp0_ex1_gateclk_sel && !iui_idu_expt_vld && !iui_cancel;
-assign iui_inst_sel_dp       = idu_cp0_ex1_dp_sel && !iui_idu_expt_vld && !iui_cancel;
+// M6: side effects may only fire on the commit cycle.  idu_cp0_ex1_sel
+// already excludes internal stalls (including rvv_lsu_freeze through
+// lsu_idu_global_full) and requires rtu_idu_commit; rvv_cp0_unit_wait covers
+// the issue-stall window while a vector ALU op is still busy, so neither a
+// CSR write nor a vset can update architectural state before the older
+// vector instruction completes (or be left committed when it traps).
+// Keep iui_inst_opcode on gateclk_sel for mtval; special fence/cache/sync
+// stalls remain in iui_inst_issue_stall and must not gate inst_sel (that
+// would suppress their own request, and iui_csr_stall would loop through
+// regs_iui_smcir_stall).
+assign iui_inst_sel          = idu_cp0_ex1_sel && !rvv_cp0_unit_wait
+                            && !iui_idu_expt_vld && !iui_cancel;
+assign iui_inst_sel_dp       = idu_cp0_ex1_dp_sel && !rvv_cp0_unit_wait
+                            && !iui_idu_expt_vld && !iui_cancel;
 assign iui_inst_vld          = iui_inst_sel;
-assign iui_inst_vld_no_brir  = idu_cp0_ex1_sel && !iui_idu_expt_vld && !iui_cancel;
+assign iui_inst_vld_no_brir  = idu_cp0_ex1_sel && !rvv_cp0_unit_wait
+                            && !iui_idu_expt_vld && !iui_cancel;
 assign iui_inst_func[19:0]   = {20{iui_inst_sel}} & idu_cp0_ex1_func[19:0];
 assign iui_inst_dst_vld      = iui_inst_csr || iui_inst_vsetvl;
 assign iui_inst_dst_vld_dp   = iui_inst_csr || iui_inst_vsetvl_dp;
@@ -571,7 +584,11 @@ wire        iui_vsetvl    = iui_vset_enc && iui_vset_inst[31] &&
 wire        iui_vsetivli  = iui_vset_enc && iui_vset_inst[31] && iui_vset_inst[30];
 assign iui_inst_vsetvl = iui_vsetvli | iui_vsetvl | iui_vsetivli;
 assign iui_inst_vsetvl_raw = iui_vsetvl;
-assign iui_inst_vsetvl_dp = iui_vsetvl;
+// M6: all three vset forms write the new VL into rd through the CP0 EX1
+// writeback.  The RTU rbus only accepts the CP0 source when the DP flag is
+// set, so vsetvli/vsetivli must carry it too (the raw-only flag hung the
+// Linux `vsetvli t0,x0` -> `add t0` dependency).
+assign iui_inst_vsetvl_dp = iui_inst_vsetvl;
 assign iui_rvv_vset = iui_inst_vsetvl;
 assign iui_rvv_vset_kind = iui_vsetvl ? 2'd1 : (iui_vsetivli ? 2'd2 : 2'd0);
 assign iui_rvv_rs1_x0 = (iui_vsetvl | iui_vsetvli) &&
@@ -783,11 +800,15 @@ assign iui_inst_dis_stall   = 1'b0;
 //   2. SYNC
 //   3. FENCE
 //   3. expt
+// M6: dynamic vsetvl is executed by CP0 and updates the vtype/vl state the
+// decoder reads; it must flush the front end like vsetvli/vsetivli.  The
+// old raw-vsetvl exemption belonged to the dead legacy bypass
+// (iui_inst_vsetvl_decd is tied 0 in aq_cp0_top) and let the next
+// instruction decode with the old state after a context restore.
 assign iui_inst_flush = !(iui_inst_csr && !iui_csr_wen
                        || iui_inst_fence
                        || iui_inst_sfence
                        || iui_inst_sync
-                       || iui_inst_vsetvl_raw
                        || iui_inst_nop)
                        && iui_inst_sel && !iui_expt_vld && !iui_cancel;
 

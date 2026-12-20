@@ -142,12 +142,15 @@ def enc_i(op, rd, f3, rs1, imm):  return ((imm & 0xfff) << 20) | (rs1 << 15) | (
 def addi(rd, rs1, imm):           return enc_i(0x13, rd, 0, rs1, imm)
 def lb(rd, rs1, imm):             return enc_i(0x03, rd, 0, rs1, imm)
 def lw(rd, rs1, imm):             return enc_i(0x03, rd, 2, rs1, imm)
+def ld(rd, rs1, imm):             return enc_i(0x03, rd, 3, rs1, imm)
 def lui(rd, imm20):               return ((imm20 & 0xfffff) << 12) | (rd << 7) | 0x37
 def sw(rs2, rs1, imm):            return (((imm & 0xfff) >> 5) << 25) | (rs2 << 20) | (rs1 << 15) | (2 << 12) | ((imm & 0x1f) << 7) | 0x23
 def jal(rd, off=0):
     o = off & 0x1fffff
     return (((o >> 20) & 1) << 31) | (((o >> 1) & 0x3ff) << 21) | (((o >> 11) & 1) << 20) | (((o >> 12) & 0xff) << 12) | (rd << 7) | 0x6f
 def vsetvli(rd, rs1, vtype):      return ((vtype & 0x7ff) << 20) | (rs1 << 15) | (7 << 12) | (rd << 7) | 0x57
+def vsetivli(rd, uimm, vtype):     return (3 << 30) | ((vtype & 0x3ff) << 20) | ((uimm & 0x1f) << 15) | (7 << 12) | (rd << 7) | 0x57
+def vsetvl(rd, rs1, rs2):         return (1 << 31) | ((rs2 & 0x1f) << 20) | ((rs1 & 0x1f) << 15) | (7 << 12) | (rd << 7) | 0x57
 def vt(sew_l2, lmul=0, ta=1, ma=1): return (ma << 7) | (ta << 6) | ((sew_l2 & 3) << 3) | (lmul & 7)
 def flw(rd, rs1, imm):            return enc_i(0x07, rd, 2, rs1, imm)
 def fld(rd, rs1, imm):            return enc_i(0x07, rd, 3, rs1, imm)
@@ -158,6 +161,11 @@ def fmadd_d(rd, rs1, rs2, rs3):    return (rs3 << 27) | (1 << 25) | (rs2 << 20) 
 def fmv_d_x(rd, rs1):             return (0x79 << 25) | (0 << 20) | (rs1 << 15) | (0 << 12) | (rd << 7) | 0x53
 def xor_(rd, rs1, rs2):           return (rs2 << 20) | (rs1 << 15) | (4 << 12) | (rd << 7) | 0x33
 def or_(rd, rs1, rs2):            return (rs2 << 20) | (rs1 << 15) | (6 << 12) | (rd << 7) | 0x33
+def add(rd, rs1, rs2):            return (rs2 << 20) | (rs1 << 15) | (0 << 12) | (rd << 7) | 0x33
+def srli(rd, rs1, shamt):         return enc_i(0x13, rd, 5, rs1, shamt & 0x3f)
+def bne(rs1, rs2, off):
+    o = off & 0x1fff
+    return (((o >> 12) & 1) << 31) | (((o >> 5) & 0x3f) << 25) | (rs2 << 20) | (rs1 << 15) | (1 << 12) | (((o >> 1) & 0xf) << 8) | (((o >> 11) & 1) << 7) | 0x63
 
 # vector: the encodings the bring-up cases (mk_brskip, mk_brent) already use
 def vle8(vd, rs1):                return (1 << 25) | (rs1 << 15) | (0 << 12) | (vd << 7) | 0x07
@@ -165,9 +173,10 @@ def vse8(vs3, rs1):               return (1 << 25) | (rs1 << 15) | (0 << 12) | (
 def vadd_vi(vd, vs2, imm):        return (1 << 25) | (vs2 << 20) | ((imm & 0x1f) << 15) | (3 << 12) | (vd << 7) | 0x57
 
 FENCE_IORW = 0x0ff0000f
-x0, t0, t1, t3 = 0, 5, 6, 28
+x0, t0, t1, t2, t3, t4, t5 = 0, 5, 6, 7, 28, 29, 30
 a0, a1, a2 = 10, 11, 12
 a3, a4, a5 = 13, 14, 15
+s0, s1, s2, s3, s4, s5 = 8, 9, 18, 19, 20, 21
 
 
 def li(p, rd, val):
@@ -390,6 +399,8 @@ def ldpress():
 
 def csrr(rd, csr):                 return enc_i(0x73, rd, 2, 0, csr)
 def csrw(csr, rs1):                return enc_i(0x73, 0, 1, rs1, csr)
+def csrs(csr, rs1):                return enc_i(0x73, 0, 2, rs1, csr)
+def csrc(csr, rs1):                return enc_i(0x73, 0, 3, rs1, csr)
 ECALL = 0x00000073
 MRET  = 0x30200073
 MSTATUS, MTVEC, MEPC, MCAUSE, MTVAL = 0x300, 0x305, 0x341, 0x342, 0x343
@@ -960,6 +971,7 @@ def vluxei64(vd, rs1, vs2, vm=1): return (vm << 25) | (1 << 26) | (vs2 << 20) | 
 def vsuxei8(vs3, rs1, vs2, vm=1): return (vm << 25) | (1 << 26) | (vs2 << 20) | (rs1 << 15) | (0 << 12) | (vs3 << 7) | 0x27
 def vsuxei16(vs3, rs1, vs2, vm=1):return (vm << 25) | (1 << 26) | (vs2 << 20) | (rs1 << 15) | (5 << 12) | (vs3 << 7) | 0x27
 def vle16(vd, rs1):               return (1 << 25) | (rs1 << 15) | (5 << 12) | (vd << 7) | 0x07
+def vse16_m(vs3, rs1, vm=1):      return (vm << 25) | (rs1 << 15) | (5 << 12) | (vs3 << 7) | 0x27
 def vle64(vd, rs1):               return (1 << 25) | (rs1 << 15) | (7 << 12) | (vd << 7) | 0x07
 def vse64(vs3, rs1):              return (1 << 25) | (rs1 << 15) | (7 << 12) | (vs3 << 7) | 0x27
 
@@ -1890,6 +1902,12 @@ def str64x():
 
 VSTART = 0x008
 VLADDR = 0xc20
+SSTATUS = 0x100
+VXSAT = 0x009
+VXRM = 0x00a
+VCSR = 0x00f
+VTYPE = 0xc21
+VLENB = 0xc22
 PMPCFG0, PMPADDR0 = 0x3a0, 0x3b0
 
 
@@ -2862,6 +2880,723 @@ def segfaultst():
     return p
 
 
+# ============================================================================
+# M6 (2e5) Linux vector context save/restore modes
+# ============================================================================
+
+def _m6_branch_back(p, rs1, rs2, target_idx):
+    b = len(p)
+    p.append(0)
+    p[b] = bne(rs1, rs2, (target_idx - b) * 4)
+
+
+def _m6_seed_blocks(p):
+    """Seed 0x2400..0x25ff with 128 distinct words (0x25000001 + i*0x101)
+    and zero 0x2600..0x27ff using compact scalar loops."""
+    emit = p.append
+    li(p, a0, 0x2400)
+    li(p, t1, 0x25000001)
+    li(p, t2, 0x2600)
+    loop = len(p)
+    emit(sw(t1, a0, 0))
+    emit(addi(t1, t1, 0x101))
+    emit(addi(a0, a0, 4))
+    _m6_branch_back(p, a0, t2, loop)
+    li(p, a4, 0x2600)
+    li(p, t2, 0x2800)
+    loop = len(p)
+    emit(sw(x0, a4, 0))
+    emit(addi(a4, a4, 4))
+    _m6_branch_back(p, a4, t2, loop)
+
+
+def _m6_check(p, reg, val, acc):
+    li(p, t4, val)
+    p.append(xor_(t3, reg, t4))
+    p.append(or_(acc, acc, t3))
+
+
+def _m6_verify(p, src_reg, dst_reg, end_reg, acc):
+    """Compare doublewords at src/dst into acc; pointers advance to end.
+    64-bit loads keep the loop within the 20k-cycle R2B budget."""
+    emit = p.append
+    loop = len(p)
+    emit(ld(t3, src_reg, 0))
+    emit(ld(t4, dst_reg, 0))
+    emit(xor_(t3, t3, t4))
+    emit(or_(acc, acc, t3))
+    emit(addi(src_reg, src_reg, 8))
+    emit(addi(dst_reg, dst_reg, 8))
+    _m6_branch_back(p, src_reg, end_reg, loop)
+
+
+def m6ctx():
+    """2e5: full Linux standard-V context save/restore.  Saves vstart=0x11,
+    vtype=0xC3 (e8,m8,ta,ma), vl=128, vcsr=5, vlenb=16; saves all 32 vector
+    registers with four vse8 groups using the t0 returned by
+    `vsetvli t0,x0,e8,m8,ta,ma` (Linux's pointer step), clobbers them from a
+    zero block, restores all 32 via four vle8 groups, restores CSRs in Linux
+    order (`vsetvl x0, saved_vl, saved_vtype`; `csrw vstart`; `csrw vcsr`),
+    verifies all 512 bytes and CSR readbacks, and disables VS.  Expected
+    sig: vstart=0x11, vtype=0xC3, mismatch=0, marker 0x7ac0; restored spill
+    at 0x2010 appears in the TB's sparse lane dump as 01 02 03 04
+    (lanes +0/+4/+8/+12; contiguous bytes are 01 00 00 25 ...)."""
+    p = []
+    emit = p.append
+    _m6_seed_blocks(p)
+    li(p, t0, 0x600); emit(csrs(SSTATUS, t0))  # VS=Dirty (Linux enable)
+    # Establish the state to be saved (e8,m8 ta/ma, vl=128)
+    emit(addi(t0, x0, 128))
+    emit(vsetvli(x0, t0, vt(0, 3)))            # arms TB vset_dirty_seen
+    li(p, a5, 0x2400)
+    for v in (0, 8, 16, 24):
+        emit(vle8(v, a5))
+        if v != 24:
+            emit(add(a5, a5, t0))
+    emit(addi(t1, x0, 0x11)); emit(csrw(VSTART, t1))
+    emit(addi(t1, x0, 5));     emit(csrw(VCSR, t1))
+    # Save CSRs into s0..s4 (runs before the Linux copy vsetvli)
+    emit(csrr(s0, VSTART)); emit(csrr(s1, VTYPE)); emit(csrr(s2, VLADDR))
+    emit(csrr(s3, VCSR));   emit(csrr(s4, VLENB))
+    emit(addi(s5, x0, 0))
+    for reg, val in ((s0, 0x11), (s1, 0xc3), (s2, 128),
+                     (s3, 5), (s4, 16)):
+        _m6_check(p, reg, val, s5)
+    # Linux register save.  Clobber t0 first so missing rd writeback is
+    # observable (the sequence's pointer step depends on t0=128).
+    emit(addi(t0, x0, 7))
+    emit(vsetvli(t0, x0, vt(0, 3)))            # rd!=x0, rs1=x0 -> t0=128
+    li(p, a1, 0x1000)
+    for v in (0, 8, 16, 24):
+        emit(vse8(v, a1))
+        if v != 24:
+            emit(add(a1, a1, t0))
+    emit(FENCE_IORW)
+    # Clobber all 32 registers from the zero block
+    li(p, a5, 0x2600)
+    for v in (0, 8, 16, 24):
+        emit(vle8(v, a5))
+        if v != 24:
+            emit(add(a5, a5, t0))
+    # Linux register restore (again clobber t0 first)
+    emit(addi(t0, x0, 3))
+    emit(vsetvli(t0, x0, vt(0, 3)))            # t0=128
+    li(p, a5, 0x1000)
+    for v in (0, 8, 16, 24):
+        emit(vle8(v, a5))
+        if v != 24:
+            emit(add(a5, a5, t0))
+    # Spill restored registers for external inspection / local compare
+    li(p, a3, 0x2010)
+    for v in (0, 8, 16, 24):
+        emit(vse8(v, a3))
+        if v != 24:
+            emit(add(a3, a3, t0))
+    emit(FENCE_IORW)
+    # Linux CSR restore order: vsetvl clears vstart; then vstart and vcsr
+    emit(vsetvl(x0, s2, s1))                   # saved_vl, saved_vtype
+    emit(csrw(VSTART, s0))
+    emit(csrw(VCSR, s3))
+    # Check restored CSRs (s5 accumulates mismatches)
+    emit(csrr(t3, VSTART)); _m6_check(p, t3, 0x11, s5)
+    emit(csrr(t3, VTYPE));  _m6_check(p, t3, 0xc3, s5)
+    emit(csrr(t3, VLADDR)); _m6_check(p, t3, 128, s5)
+    emit(csrr(t3, VCSR));   _m6_check(p, t3, 5, s5)
+    emit(csrr(t3, VLENB));  _m6_check(p, t3, 16, s5)
+    # Compare all 512 restored bytes with the original source
+    li(p, a0, 0x2400); li(p, a3, 0x2010); li(p, t2, 0x2480)
+    _m6_verify(p, a0, a3, t2, s5)
+    # Signature: restored vstart, restored vtype low word, mismatch, marker
+    li(p, a2, 0x3000)
+    emit(csrr(t3, VSTART)); emit(sw(t3, a2, 0))
+    emit(csrr(t3, VTYPE));  emit(sw(t3, a2, 4))
+    emit(sw(s5, a2, 8))
+    li(p, t3, 0x7ac0); emit(sw(t3, a2, 12))
+    # Linux disable VS
+    li(p, t0, 0x600); emit(csrc(SSTATUS, t0))
+    emit(jal(x0, 0))
+    return p
+
+
+def m6whole():
+    """2e5: alternative whole-register context save/restore via
+    vl8re8/vs8r (nf=111, lumop/sumop 01000) at v0/v8/v16/v24.  Whole forms
+    ignore vtype/vl: run with e32,m1 vl=4, vstart=0, save and restore all
+    512 bytes, verify all words and that vstart/vtype/vl stayed 0/0xd0/4."""
+    p = []
+    emit = p.append
+    _m6_seed_blocks(p)
+    li(p, t0, 0x600); emit(csrs(SSTATUS, t0))
+    emit(addi(t0, x0, 4))
+    emit(vsetvli(x0, t0, vt(2, 0)))            # e32,m1 vl=4; arms TB
+    li(p, a5, 0x2400)
+    for v in (0, 8, 16, 24):
+        emit(vle8(v, a5) | (7 << 29) | (8 << 20))  # vl8re8.v
+        emit(addi(a5, a5, 128))
+    li(p, a5, 0x1000)
+    for v in (0, 8, 16, 24):
+        emit(vse8(v, a5) | (7 << 29) | (8 << 20))  # vs8r.v
+        emit(addi(a5, a5, 128))
+    emit(FENCE_IORW)
+    li(p, a5, 0x2600)
+    for v in (0, 8, 16, 24):
+        emit(vle8(v, a5) | (7 << 29) | (8 << 20))
+        emit(addi(a5, a5, 128))
+    li(p, a5, 0x1000)
+    for v in (0, 8, 16, 24):
+        emit(vle8(v, a5) | (7 << 29) | (8 << 20))
+        emit(addi(a5, a5, 128))
+    li(p, a5, 0x2010)
+    for v in (0, 8, 16, 24):
+        emit(vse8(v, a5) | (7 << 29) | (8 << 20))
+        emit(addi(a5, a5, 128))
+    emit(FENCE_IORW)
+    emit(addi(s5, x0, 0))
+    emit(csrr(t3, VSTART)); _m6_check(p, t3, 0, s5)
+    emit(csrr(t3, VTYPE));  _m6_check(p, t3, 0xd0, s5)
+    emit(csrr(t3, VLADDR)); _m6_check(p, t3, 4, s5)
+    li(p, a0, 0x2400); li(p, a3, 0x2010); li(p, t2, 0x2480)
+    _m6_verify(p, a0, a3, t2, s5)
+    li(p, a2, 0x3000)
+    emit(csrr(t3, VSTART)); emit(sw(t3, a2, 0))
+    emit(csrr(t3, VTYPE));  emit(sw(t3, a2, 4))
+    emit(sw(s5, a2, 8))
+    li(p, t3, 0x7ac0); emit(sw(t3, a2, 12))
+    li(p, t0, 0x600); emit(csrc(SSTATUS, t0))
+    emit(jal(x0, 0))
+    return p
+
+
+def m6vsetx0():
+    """2e5: vset AVL/writeback edge forms.  t0 from `vsetvli t0,x0,e8,m8`
+    is 128 (rs1=x0, rd!=x0); `vsetvl t2,x0,x0` is 16 (VLMAX e8,m1);
+    `vsetivli t1,5,e8,m1` is 5 (rd writeback); `vsetvli x0,x0,e8,m1` keeps
+    current vl=5 after the vsetivli."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x600); emit(csrs(SSTATUS, t0))  # VS Dirty
+    emit(addi(t0, x0, 7))                       # clobber rd before vset
+    emit(vsetvli(t0, x0, vt(0, 3)))            # t0=128, arming vset
+    li(p, a2, 0x3000)
+    emit(sw(t0, a2, 0))
+    emit(vsetvl(t2, x0, x0))                   # rd!=x0, rs1=x0 -> VLMAX=16
+    emit(sw(t2, a2, 4))
+    emit(vsetivli(t1, 5, vt(0, 0)))            # rd=5, vl=5 e8,m1
+    emit(sw(t1, a2, 8))
+    emit(vsetvli(x0, x0, vt(0, 0)))            # rs1=x0,rd=x0 -> keep vl=5
+    emit(csrr(t3, VLADDR))
+    emit(sw(t3, a2, 12))
+    li(p, a4, 0x2010); li(p, t3, 0x7ac0); emit(sw(t3, a4, 0))
+    emit(jal(x0, 0))
+    return p
+
+
+def m6csr():
+    """2e5: VS transitions and CSR aliasing.  mstatus=0x200 readback (VS
+    Initial); csrs sstatus,0x600 -> VS Dirty (0x600); vsetivli t1,5,e8,m1
+    (rd=5); VCSR=5; VS Clean (0x400) + csrw vxrm,2 -> VS Dirty; VS Initial
+    + csrw vcsr,5 -> Dirty; vector CSR read keeps Clean; vector load and
+    store completions from Clean set Dirty; VCSR/VXRM/VXSAT/VLENB/VL/VTYPE
+    readbacks; final disable clears VS.  Sig: mstr=0x200, mstr=0x600,
+    vcsr=5, mismatch=0; marker dst2010."""
+    p = []
+    emit = p.append
+    li(p, a2, 0x3000)
+    li(p, t0, 0x200); emit(csrw(MSTATUS, t0))
+    emit(csrr(t3, MSTATUS)); emit(sw(t3, a2, 0))
+    li(p, t0, 0x600); emit(csrs(SSTATUS, t0))
+    emit(csrr(t3, MSTATUS)); emit(sw(t3, a2, 4))
+    emit(addi(s5, x0, 0))
+    # vsetivli writeback and TB vset_dirty_seen
+    emit(vsetivli(t1, 5, vt(0, 0)))
+    _m6_check(p, t1, 5, s5)
+    # Clean -> Dirty on vxrm write
+    li(p, t0, 0x400); emit(csrw(MSTATUS, t0))
+    emit(csrr(t3, MSTATUS)); _m6_check(p, t3, 0x400, s5)
+    emit(addi(t3, x0, 2)); emit(csrw(VXRM, t3))
+    emit(csrr(t3, MSTATUS)); _m6_check(p, t3, 0x600, s5)
+    # Initial -> Dirty on vcsr write
+    li(p, t0, 0x200); emit(csrw(MSTATUS, t0))
+    emit(addi(t3, x0, 5)); emit(csrw(VCSR, t3))
+    emit(csrr(t3, MSTATUS)); _m6_check(p, t3, 0x600, s5)
+    # CSR read leaves Clean alone
+    li(p, t0, 0x400); emit(csrw(MSTATUS, t0))
+    emit(csrr(t3, VCSR))
+    emit(csrr(t3, MSTATUS)); _m6_check(p, t3, 0x400, s5)
+    # Vector load completion from Clean sets Dirty
+    li(p, t0, 0x400); emit(csrw(MSTATUS, t0))
+    li(p, a0, 0x2400)
+    emit(vle8(8, a0))
+    emit(csrr(t3, MSTATUS)); _m6_check(p, t3, 0x600, s5)
+    # Vector store completion from Clean sets Dirty
+    li(p, t0, 0x400); emit(csrw(MSTATUS, t0))
+    li(p, a1, 0x2500)
+    emit(vse8(8, a1))
+    emit(csrr(t3, MSTATUS)); _m6_check(p, t3, 0x600, s5)
+    # Alias/value readbacks
+    emit(csrr(t3, VXRM));  _m6_check(p, t3, 2, s5)
+    emit(csrr(t3, VXSAT)); _m6_check(p, t3, 1, s5)
+    emit(csrr(t3, VCSR));  _m6_check(p, t3, 5, s5)
+    emit(csrr(t3, VLENB)); _m6_check(p, t3, 16, s5)
+    emit(csrr(t3, VLADDR)); _m6_check(p, t3, 5, s5)
+    emit(csrr(t3, VTYPE)); _m6_check(p, t3, 0xc0, s5)
+    emit(csrr(t4, VCSR)); emit(sw(t4, a2, 8))
+    emit(sw(s5, a2, 12))
+    li(p, a4, 0x2010); li(p, t3, 0x7ac0); emit(sw(t3, a4, 0))
+    # Final disable: clear VS (expected mstatus 0 after last 0x400 + csrc)
+    li(p, t0, 0x600); emit(csrc(SSTATUS, t0))
+    emit(jal(x0, 0))
+    return p
+
+
+def m6vsoff():
+    """2e5: vector instruction with VS=Off traps cause2, mtval=instruction,
+    and leaves vstart=3 unchanged.  Arms TB with a legal vsetvli while VS is
+    enabled, then clears VS before the faulting vle8; the handler re-enables
+    VS (VS=Initial) to read vstart, records cause/mepc/mtval/vstart and
+    skips the instruction; VS is cleared again for the final state."""
+    p = []
+    emit, mtvec_slot = _m4_preamble(p, deny=False)  # VS Dirty + TB armed
+    emit(addi(t0, x0, 3)); emit(csrw(VSTART, t0))
+    li(p, t0, 0x600); emit(csrc(SSTATUS, t0))       # VS Off
+    dot = len(p)
+    emit(vle8(8, a0))                               # must trap
+    li(p, t0, 0x200); emit(csrw(MSTATUS, t0))       # VS Initial to read CSR
+    emit(csrr(t0, VSTART)); emit(sw(t0, a2, 12))
+    li(p, t0, 0x600); emit(csrc(SSTATUS, t0))
+    _m4_marker(p, 0x2010)
+    emit(jal(x0, 0))
+    handler = len(p)
+    emit(csrr(t0, MCAUSE)); emit(sw(t0, a2, 0))
+    emit(csrr(t0, MEPC));   emit(sw(t0, a2, 4))
+    emit(csrr(t0, MTVAL));  emit(sw(t0, a2, 8))
+    emit(csrr(t0, MEPC)); emit(addi(t0, t0, 4)); emit(csrw(MEPC, t0))
+    emit(MRET); emit(jal(x0, 0))
+    p[mtvec_slot]     = lui(t3, 0)
+    p[mtvec_slot + 1] = addi(t3, x0, handler * 4)
+    p[mtvec_slot + 2] = csrw(MTVEC, t3)
+    return p
+
+
+def m6vsoffcsr():
+    """2e5: vector CSR access with VS=Off traps cause2; handler re-enables
+    VS to observe preserved vstart=3; instruction is csrr t4, vl."""
+    p = []
+    emit, mtvec_slot = _m4_preamble(p, deny=False)
+    emit(addi(t0, x0, 3)); emit(csrw(VSTART, t0))
+    li(p, t0, 0x600); emit(csrc(SSTATUS, t0))       # VS Off
+    dot = len(p)
+    emit(csrr(t4, VLADDR))                          # vector CSR read traps
+    li(p, t0, 0x200); emit(csrw(MSTATUS, t0))
+    emit(csrr(t0, VSTART)); emit(sw(t0, a2, 12))
+    li(p, t0, 0x600); emit(csrc(SSTATUS, t0))
+    _m4_marker(p, 0x2010)
+    emit(jal(x0, 0))
+    handler = len(p)
+    emit(csrr(t0, MCAUSE)); emit(sw(t0, a2, 0))
+    emit(csrr(t0, MEPC));   emit(sw(t0, a2, 4))
+    emit(csrr(t0, MTVAL));  emit(sw(t0, a2, 8))
+    emit(csrr(t0, MEPC)); emit(addi(t0, t0, 4)); emit(csrw(MEPC, t0))
+    emit(MRET); emit(jal(x0, 0))
+    p[mtvec_slot]     = lui(t3, 0)
+    p[mtvec_slot + 1] = addi(t3, x0, handler * 4)
+    p[mtvec_slot + 2] = csrw(MTVEC, t3)
+    return p
+
+
+def m6rocsr():
+    """2e5: writing RO VLENB with VS Clean traps cause2, leaves vstart=3
+    (readable because VS Clean is not Off) and keeps VS Clean; handler skips
+    the CSR write.  Sig: cause, mepc, mtval=csrw word, vstart=3."""
+    p = []
+    emit, mtvec_slot = _m4_preamble(p, deny=False)  # VS Dirty + TB armed
+    emit(addi(t0, x0, 3)); emit(csrw(VSTART, t0))
+    li(p, t0, 0x400); emit(csrw(MSTATUS, t0))       # VS Clean
+    li(p, t0, 0x1234)
+    dot = len(p)
+    emit(csrw(VLENB, t0))                           # RO CSR write traps
+    _m4_marker(p, 0x2010)
+    emit(jal(x0, 0))
+    handler = len(p)
+    emit(csrr(t0, MCAUSE)); emit(sw(t0, a2, 0))
+    emit(csrr(t0, MEPC));   emit(sw(t0, a2, 4))
+    emit(csrr(t0, MTVAL));  emit(sw(t0, a2, 8))
+    emit(csrr(t0, VSTART)); emit(sw(t0, a2, 12))
+    emit(csrr(t0, MEPC)); emit(addi(t0, t0, 4)); emit(csrw(MEPC, t0))
+    emit(MRET); emit(jal(x0, 0))
+    p[mtvec_slot]     = lui(t3, 0)
+    p[mtvec_slot + 1] = addi(t3, x0, handler * 4)
+    p[mtvec_slot + 2] = csrw(MTVEC, t3)
+    return p
+
+
+def m6holdcsr():
+    """2e5: a CSR write immediately behind a faulting vector load sits in
+    EX1 through rvv_lsu_freeze and must not commit before the trap.  vcsr is
+    cleared, vle32 at 0x7ff8 faults at element 2 (0x8000); the following
+    `csrw vcsr,5` must still be held.  Handler records cause/mepc/mtval and
+    VCSR (must be 0), skips both via mepc+8; marker dst2010."""
+    p = []
+    emit, mtvec_slot = _m4_preamble(p)              # deny page 0x8000
+    li(p, a3, 0x7ff8)
+    li(p, t0, 0x11111111); emit(sw(t0, a3, 0))
+    li(p, t0, 0x22222222); emit(sw(t0, a3, 4))
+    emit(csrw(VCSR, x0))                            # vcsr = 0
+    emit(addi(t1, x0, 5))                           # value for held write
+    emit(addi(t0, x0, 4)); emit(vsetvli(x0, t0, vt(2, 0)))  # e32,m1 vl4
+    li(p, a0, 0x7ff8)
+    emit(FENCE_IORW)
+    dot = len(p)
+    emit(vle32_m(8, a0, vm=1))                      # faults at element 2
+    emit(csrw(VCSR, t1))                            # held behind freeze
+    _m4_marker(p, 0x2010)
+    emit(jal(x0, 0))
+    handler = len(p)
+    emit(csrr(t0, MCAUSE)); emit(sw(t0, a2, 0))
+    emit(csrr(t0, MEPC));   emit(sw(t0, a2, 4))
+    emit(csrr(t0, MTVAL));  emit(sw(t0, a2, 8))
+    emit(csrr(t0, VCSR));   emit(sw(t0, a2, 12))
+    emit(csrr(t0, MEPC)); emit(addi(t0, t0, 8)); emit(csrw(MEPC, t0))
+    emit(MRET); emit(jal(x0, 0))
+    p[mtvec_slot]     = lui(t3, 0)
+    p[mtvec_slot + 1] = addi(t3, x0, handler * 4)
+    p[mtvec_slot + 2] = csrw(MTVEC, t3)
+    return p
+
+
+def m6csrrace():
+    """2e5: vector memory completion immediately followed by CSR writes.
+    vstart is pre-set to 3, so the load's completion clears it through the
+    separate VSTART data path in the same window in which the held
+    `csrw vxrm,2` / `csrw vcsr,5` commit.  The shared-data mux this replaces
+    would have overwritten vxrm/vcsr with the zeroing vstart data.  Sig:
+    vstart=0, vxrm=2, vcsr=5, marker 0x7ac0."""
+    p = []
+    emit = p.append
+    li(p, a2, 0x3000)
+    li(p, t0, 0x600); emit(csrs(SSTATUS, t0))
+    emit(addi(t0, x0, 16)); emit(vsetvli(x0, t0, vt(0, 0)))  # arm TB
+    emit(csrw(VCSR, x0))                            # clear vcsr
+    emit(addi(t0, x0, 3)); emit(csrw(VSTART, t0))   # nonzero resume point
+    li(p, a0, 0x2400)
+    emit(addi(t1, x0, 2)); emit(addi(t2, x0, 5))
+    emit(vle8(8, a0))                               # walk completes, vstart->0
+    emit(csrw(VXRM, t1))                            # immediately held
+    emit(csrw(VCSR, t2))
+    emit(csrr(t3, VSTART)); emit(sw(t3, a2, 0))
+    emit(csrr(t3, VXRM));   emit(sw(t3, a2, 4))
+    emit(csrr(t3, VCSR));   emit(sw(t3, a2, 8))
+    li(p, t3, 0x7ac0); emit(sw(t3, a2, 12))
+    emit(jal(x0, 0))
+    return p
+
+
+def m6vsetvl():
+    """2e5: dynamic vsetvl sets a reserved vtype (vill=1, vl=0) on the
+    instruction immediately before a vtype-dependent vector load; without
+    the front-end flush the load might decode under the old legal vtype
+    instead of trapping.  Handler records cause2, mepc, mtval=vle8 word,
+    vstart=0."""
+    p = []
+    emit, mtvec_slot = _m4_preamble(p, deny=False)  # VS Dirty + TB armed
+    emit(addi(t1, x0, 4))
+    emit(addi(t2, x0, 0x1f))                        # e64/mf2 -> vill
+    emit(vsetvl(x0, t1, t2))
+    dot = len(p)
+    emit(vle8(8, a0))                               # must trap under vill
+    _m4_marker(p, 0x2010)
+    emit(jal(x0, 0))
+    handler = len(p)
+    emit(csrr(t0, MCAUSE)); emit(sw(t0, a2, 0))
+    emit(csrr(t0, MEPC));   emit(sw(t0, a2, 4))
+    emit(csrr(t0, MTVAL));  emit(sw(t0, a2, 8))
+    emit(csrr(t0, VSTART)); emit(sw(t0, a2, 12))
+    emit(csrr(t0, MEPC)); emit(addi(t0, t0, 4)); emit(csrw(MEPC, t0))
+    emit(MRET); emit(jal(x0, 0))
+    p[mtvec_slot]     = lui(t3, 0)
+    p[mtvec_slot + 1] = addi(t3, x0, handler * 4)
+    p[mtvec_slot + 2] = csrw(MTVEC, t3)
+    return p
+
+
+def m6vill():
+    """2e5: save/restore a vill context via full XLEN vtype.  Sets reserved
+    vtype 0xDF (e64/mf2), saves VTYPE in s1, sets legal e8,m1 vl5, then
+    restores with `vsetvl x0, saved_vl(=0), saved_vtype(=vill)` and checks
+    VTYPE high word 0x80000000, VL=0 and full-64 equality mismatch=0."""
+    p = []
+    emit, mtvec_slot = _m4_preamble(p, deny=False)  # arms TB, VS Dirty
+    emit(addi(t1, x0, 1))
+    emit(vsetvli(x0, t1, vt(3, 7)))                 # reserved -> vill, vl0
+    emit(csrr(s1, VTYPE))
+    emit(csrr(s2, VLADDR))                          # saved vl = 0
+    emit(addi(t5, x0, 5))
+    emit(vsetvli(x0, t5, vt(0, 0)))                 # legal e8,m1 vl5
+    emit(vsetvl(x0, s2, s1))                        # restore vill context
+    emit(addi(s5, x0, 0))
+    emit(csrr(t3, VTYPE))
+    emit(srli(t4, t3, 32))
+    emit(xor_(t3, t3, s1))
+    emit(or_(s5, s5, t3))
+    emit(csrr(t3, VLADDR)); _m6_check(p, t3, 0, s5)
+    li(p, a2, 0x3000)
+    emit(csrr(t3, VTYPE)); emit(srli(t4, t3, 32)); emit(sw(t4, a2, 0))
+    emit(csrr(t3, VLADDR)); emit(sw(t3, a2, 4))
+    emit(sw(s5, a2, 8))
+    li(p, t3, 0x7ac0); emit(sw(t3, a2, 12))
+    emit(jal(x0, 0))
+    _m4_handler(p, mtvec_slot, skip=4)
+    return p
+
+
+
+def _m6_check_mem(p, base, off, val, acc):
+    p.append(lw(t3, base, off))
+    _m6_check(p, t3, val, acc)
+
+
+def m6alignld():
+    """2e5: P0-4 naturally aligned but not 8-byte aligned bases.  e32/m1
+    vl=4 `vle32` at 0x2404, e16/m1 vl=8 `vle16` at 0x2402 and e8/m1 vl=8
+    `vle8` at 0x2401 each load the right elements (the element walk path),
+    spill them to aligned 0x2010/0x2020/0x2030 and verify every word."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x600); emit(csrs(SSTATUS, t0))
+    emit(addi(t0, x0, 4)); emit(vsetvli(x0, t0, vt(2, 0)))   # e32,m1 vl4
+    li(p, a0, 0x2400)
+    for i, v in enumerate([0x11111111, 0x22222222, 0x33333333,
+                           0x44444444, 0x55555555]):
+        li(p, t0, v); emit(sw(t0, a0, 4 * i))
+    emit(FENCE_IORW)
+    emit(addi(s5, x0, 0))
+    # vle32 at 0x2404 (e32 aligned, not doubleword aligned)
+    li(p, a1, 0x2404)
+    emit(vle32_m(8, a1, vm=1))
+    li(p, a2, 0x2010); emit(vse32_m(8, a2, vm=1))
+    emit(FENCE_IORW)
+    for i, v in enumerate([0x22222222, 0x33333333, 0x44444444, 0x55555555]):
+        _m6_check_mem(p, a2, 4 * i, v, s5)
+    # vle16 at 0x2402 (e16 aligned, not doubleword aligned)
+    emit(addi(t0, x0, 8)); emit(vsetvli(x0, t0, vt(1, 0)))   # e16,m1 vl8
+    li(p, a1, 0x2402); emit(vle16(16, a1))
+    li(p, a3, 0x2020); emit(vse16_m(16, a3, vm=1))
+    emit(FENCE_IORW)
+    for i, v in enumerate([0x22221111, 0x33332222, 0x44443333, 0x55554444]):
+        _m6_check_mem(p, a3, 4 * i, v, s5)
+    # vle8 at 0x2401 (e8 aligned, not doubleword aligned)
+    emit(addi(t0, x0, 8)); emit(vsetvli(x0, t0, vt(0, 0)))   # e8,m1 vl8
+    li(p, a1, 0x2401); emit(vle8(24, a1))
+    li(p, a4, 0x2030); emit(vse8(24, a4))
+    emit(FENCE_IORW)
+    _m6_check_mem(p, a4, 0, 0x22111111, s5)
+    _m6_check_mem(p, a4, 4, 0x33222222, s5)
+    li(p, a5, 0x3000)
+    emit(sw(s5, a5, 0))
+    li(p, t3, 0x22222222); emit(sw(t3, a5, 4))
+    li(p, t3, 0x55555555); emit(sw(t3, a5, 8))
+    li(p, t3, 0x7ac0); emit(sw(t3, a5, 12))
+    emit(jal(x0, 0))
+    return p
+
+
+def m6alignst():
+    """2e5: P0-4 naturally aligned but not 8-byte aligned vector store.
+    `vse32` at 0x2404 writes exactly 0x2404..0x2413 inside a line whose
+    0x2400 and 0x2414 words are pre-filled 0xaaaaaaaa and must stay intact."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x600); emit(csrs(SSTATUS, t0))
+    emit(addi(t0, x0, 4)); emit(vsetvli(x0, t0, vt(2, 0)))   # e32,m1 vl4
+    li(p, a0, 0x2500)
+    for i, v in enumerate([0x66666666, 0x77777777, 0x88888888, 0x99999999]):
+        li(p, t0, v); emit(sw(t0, a0, 4 * i))
+    li(p, a1, 0x2400); li(p, t0, 0xaaaaaaaa)
+    for i in range(6):
+        emit(sw(t0, a1, 4 * i))
+    emit(FENCE_IORW)
+    emit(vle32_m(8, a0, vm=1))
+    emit(addi(a2, a1, 4))
+    emit(vse32_m(8, a2, vm=1))
+    emit(FENCE_IORW)
+    emit(addi(s5, x0, 0))
+    _m6_check_mem(p, a1, 0, 0xaaaaaaaa, s5)
+    for i, v in enumerate([0x66666666, 0x77777777, 0x88888888, 0x99999999]):
+        _m6_check_mem(p, a2, 4 * i, v, s5)
+    _m6_check_mem(p, a1, 0x14, 0xaaaaaaaa, s5)
+    li(p, a5, 0x3000)
+    emit(sw(s5, a5, 0))
+    emit(lw(t3, a2, 0)); emit(sw(t3, a5, 4))
+    emit(lw(t3, a2, 12)); emit(sw(t3, a5, 8))
+    li(p, t3, 0x7ac0); emit(sw(t3, a5, 12))
+    _m4_marker(p, 0x2010)
+    emit(jal(x0, 0))
+    return p
+
+
+def _m6_misalign_row(base, store):
+    p = []
+    emit, mtvec_slot = _m4_preamble(p, deny=False)
+    li(p, t0, 0x600); emit(csrs(SSTATUS, t0))
+    emit(addi(t0, x0, 4)); emit(vsetvli(x0, t0, vt(2, 0)))   # e32,m1 vl4
+    li(p, a0, base)
+    emit(FENCE_IORW)
+    if store:
+        emit(vse32_m(8, a0, vm=1))
+    else:
+        emit(vle32_m(8, a0, vm=1))
+    _m4_marker(p, 0x2010)
+    emit(jal(x0, 0))
+    handler = len(p)
+    emit(csrr(t0, MCAUSE)); emit(sw(t0, a2, 0))
+    emit(csrr(t0, MEPC));   emit(sw(t0, a2, 4))
+    emit(csrr(t0, MTVAL));  emit(sw(t0, a2, 8))
+    emit(csrr(t0, VSTART)); emit(sw(t0, a2, 12))
+    emit(csrr(t0, MEPC)); emit(addi(t0, t0, 4)); emit(csrw(MEPC, t0))
+    emit(MRET); emit(jal(x0, 0))
+    p[mtvec_slot]     = lui(t3, 0)
+    p[mtvec_slot + 1] = addi(t3, x0, handler * 4)
+    p[mtvec_slot + 2] = csrw(MTVEC, t3)
+    return p
+
+
+def m6misalign():
+    """2e5: P0-3/P0-4 positive control -- e32 unit-stride load at 0x2401 is
+    not naturally aligned, so the element-walk AG check must trap cause 4
+    with mtval=0x2401 and vstart 0 instead of walking.  Sig: cause, mepc,
+    mtval, vstart; dst2010 marker."""
+    return _m6_misalign_row(0x2401, False)
+
+
+def m6misst():
+    """2e5: e32 unit-stride store at 0x2403 traps cause 6, mtval=0x2403,
+    vstart 0.  Sig: cause, mepc, mtval, vstart; dst2010 marker."""
+    return _m6_misalign_row(0x2403, True)
+
+
+def m6dchit():
+    """2e5: P0-2 D-cache enabled (MHCR.DE=1) vector hit/miss.  The first
+    `vle32` at 0x2400 misses and installs the line, the second hits; both
+    spills verify equal to the seed, MHCR reads back 0x10a, mismatch 0.
+    dst2010 lanes expose 11 22 33 44."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x600); emit(csrs(SSTATUS, t0))
+    emit(addi(t0, x0, 4)); emit(vsetvli(x0, t0, vt(2, 0)))   # e32,m1 vl4
+    li(p, a0, 0x2400)
+    for i, v in enumerate([0x11111111, 0x22222222, 0x33333333, 0x44444444]):
+        li(p, t0, v); emit(sw(t0, a0, 4 * i))
+    emit(FENCE_IORW)
+    li(p, t0, 2); emit(csrw(0x7c1, t0))       # MHCR.DE=1
+    emit(csrr(s1, 0x7c1))
+    emit(addi(s5, x0, 0))
+    _m6_check(p, s1, 0x10a, s5)
+    emit(vle32_m(8, a0, vm=1))                # miss, line fill
+    li(p, a1, 0x2010); emit(vse32_m(8, a1, vm=1))
+    emit(vle32_m(16, a0, vm=1))               # hit
+    li(p, a2, 0x2020); emit(vse32_m(16, a2, vm=1))
+    emit(FENCE_IORW)
+    for i, v in enumerate([0x11111111, 0x22222222, 0x33333333, 0x44444444]):
+        _m6_check_mem(p, a1, 4 * i, v, s5)
+        _m6_check_mem(p, a2, 4 * i, v, s5)
+    li(p, a3, 0x3000)
+    emit(sw(s5, a3, 0))
+    emit(sw(s1, a3, 4))
+    emit(lw(t3, a1, 0)); emit(sw(t3, a3, 8))
+    li(p, t3, 0x7ac0); emit(sw(t3, a3, 12))
+    emit(jal(x0, 0))
+    return p
+
+
+def m6dcfwd():
+    """2e5: P0-2 D-cache coherence/STB forwarding and FP same-line traffic.
+    With MHCR.DE=1: scalar store (no fence) is seen by an immediate vector
+    load; a vector store is seen by an immediate scalar load; an FP fld/fsd
+    round-trip inside the same 0x2400 line is correct; mismatch 0.
+    Sig: mismatch, s2 (0x77777777), s4 (0x88888888), marker."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x6600); emit(csrw(MSTATUS, t0))  # FS=3, VS=Dirty
+    emit(addi(t0, x0, 4)); emit(vsetvli(x0, t0, vt(2, 0)))
+    li(p, a0, 0x2400)
+    for i, v in enumerate([0x11111111, 0x22222222, 0x33333333, 0x44444444]):
+        li(p, t0, v); emit(sw(t0, a0, 4 * i))
+    emit(FENCE_IORW)
+    li(p, t0, 2); emit(csrw(0x7c1, t0))
+    emit(addi(s5, x0, 0))
+    emit(vle32_m(8, a0, vm=1))                 # miss/fill
+    li(p, a1, 0x2010); emit(vse32_m(8, a1, vm=1))
+    # scalar store without fence -> vector load same line
+    li(p, t0, 0x77777777); emit(sw(t0, a0, 4))
+    emit(vle32_m(16, a0, vm=1))
+    li(p, a2, 0x2020); emit(vse32_m(16, a2, vm=1))
+    # vector store without fence -> scalar loads
+    emit(vse32_m(16, a0, vm=1))
+    emit(lw(s1, a0, 0)); emit(lw(s2, a0, 4))
+    # scalar store without fence -> vector load -> spill -> scalar load
+    li(p, t0, 0x88888888); emit(sw(t0, a0, 8))
+    emit(vle32_m(24, a0, vm=1))
+    li(p, a3, 0x2030); emit(vse32_m(24, a3, vm=1))
+    emit(lw(s3, a0, 0)); emit(lw(s4, a0, 8))
+    # FP doubleword round-trip inside the same line (0x2438)
+    emit(fld(0, a0, 0)); emit(fsd(0, a0, 0x38))
+    emit(FENCE_IORW)
+    _m6_check(p, s1, 0x11111111, s5)
+    _m6_check(p, s2, 0x77777777, s5)
+    _m6_check(p, s4, 0x88888888, s5)
+    _m6_check_mem(p, a3, 8, 0x88888888, s5)
+    _m6_check_mem(p, a0, 0x38, 0x11111111, s5)
+    _m6_check_mem(p, a0, 0x3c, 0x77777777, s5)
+    li(p, a5, 0x3000)
+    emit(sw(s5, a5, 0))
+    emit(sw(s2, a5, 4))
+    emit(sw(s4, a5, 8))
+    li(p, t3, 0x7ac0); emit(sw(t3, a5, 12))
+    emit(jal(x0, 0))
+    return p
+
+
+def m6dcevict():
+    """2e5: P0-2 D-cache dirty eviction.  A dirty vector-store line at
+    0x2400 is forced out by five aliases sharing its set/bank (0x6400,
+    0xa400, 0xe400, 0x12400, 0x16400); the reload sees the new words and
+    mismatch 0.  dst2010 lanes expose 5a 6b 7c 8d."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x600); emit(csrs(SSTATUS, t0))
+    emit(addi(t0, x0, 4)); emit(vsetvli(x0, t0, vt(2, 0)))
+    li(p, a0, 0x2400); li(p, a1, 0x2500)
+    old = [0x11111111, 0x22222222, 0x33333333, 0x44444444]
+    new = [0x5a5a5a5a, 0x6b6b6b6b, 0x7c7c7c7c, 0x8d8d8d8d]
+    for i, (ov, nv) in enumerate(zip(old, new)):
+        li(p, t0, ov); emit(sw(t0, a0, 4 * i))
+        li(p, t0, nv); emit(sw(t0, a1, 4 * i))
+    emit(FENCE_IORW)
+    li(p, t0, 2); emit(csrw(0x7c1, t0))
+    emit(vle32_m(8, a0, vm=1))
+    emit(vle32_m(16, a1, vm=1))
+    emit(vse32_m(16, a0, vm=1))               # dirty 0x2400
+    emit(FENCE_IORW)
+    for addr in (0x6400, 0xa400, 0xe400, 0x12400, 0x16400):
+        li(p, a2, addr)
+        emit(vle32_m(24, a2, vm=1))
+        emit(FENCE_IORW)
+    li(p, a0, 0x2400)
+    emit(vle32_m(24, a0, vm=1))               # miss after eviction
+    li(p, a2, 0x2010); emit(vse32_m(24, a2, vm=1))
+    emit(FENCE_IORW)
+    emit(addi(s5, x0, 0))
+    for i, nv in enumerate(new):
+        _m6_check_mem(p, a2, 4 * i, nv, s5)
+    li(p, a3, 0x3000)
+    emit(sw(s5, a3, 0))
+    emit(sw(s5, a3, 4))
+    emit(sw(s5, a3, 8))
+    li(p, t3, 0x7ac0); emit(sw(t3, a3, 12))
+    emit(jal(x0, 0))
+    return p
+
+
 M4_MODES = ("faultldfirst", "faultstr", "faultstrst", "faultmask",
             "faultidx", "faultrestart", "fofld", "foffirst")
 P0_MODES = ("fpstfault", "fpfsdfull", "fpldflush", "fpldtrap", "fpsquash")
@@ -2944,6 +3679,42 @@ elif mode == "str64x":
     words = str64x()
 elif mode == "idxld64":
     words = idxld64()
+elif mode == "m6alignld":
+    words = m6alignld()
+elif mode == "m6alignst":
+    words = m6alignst()
+elif mode == "m6misalign":
+    words = m6misalign()
+elif mode == "m6misst":
+    words = m6misst()
+elif mode == "m6dchit":
+    words = m6dchit()
+elif mode == "m6dcfwd":
+    words = m6dcfwd()
+elif mode == "m6dcevict":
+    words = m6dcevict()
+elif mode == "m6ctx":
+    words = m6ctx()
+elif mode == "m6whole":
+    words = m6whole()
+elif mode == "m6vsetx0":
+    words = m6vsetx0()
+elif mode == "m6csr":
+    words = m6csr()
+elif mode == "m6vsoff":
+    words = m6vsoff()
+elif mode == "m6vsoffcsr":
+    words = m6vsoffcsr()
+elif mode == "m6rocsr":
+    words = m6rocsr()
+elif mode == "m6holdcsr":
+    words = m6holdcsr()
+elif mode == "m6csrrace":
+    words = m6csrrace()
+elif mode == "m6vsetvl":
+    words = m6vsetvl()
+elif mode == "m6vill":
+    words = m6vill()
 elif mode == "segld":
     words = segld()
 elif mode == "segst":

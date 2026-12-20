@@ -2042,6 +2042,11 @@ aq_cp0_hpcp_csr  x_aq_cp0_hpcp_csr (
 );
 
 
+// M6: authoritative VSTART zero test (same aq_rvv_csr state as the CSR
+// readback).  The legacy float-CSR duplicate used to drive cp0_rtu_vstart_eq_0
+// and never saw software vstart writes, vset clears or vector completions.
+assign cp0_rtu_vstart_eq_0 = (rvv_vstart_ext[6:0] == 7'b0);
+
 // &Instance("aq_cp0_float_csr"); @1206
 aq_cp0_float_csr  x_aq_cp0_float_csr (
   .cp0_idu_frm            (cp0_idu_frm           ),
@@ -2050,7 +2055,10 @@ aq_cp0_float_csr  x_aq_cp0_float_csr (
   .cp0_idu_vlmul          (cp0_idu_vlmul         ),
   .cp0_idu_vsew           (cp0_idu_vsew          ),
   .cp0_idu_vstart         (cp0_idu_vstart        ),
-  .cp0_rtu_vstart_eq_0    (cp0_rtu_vstart_eq_0   ),
+  // M6: the legacy float-CSR instance keeps its own stale aq_rvv_csr; the
+  // authoritative VSTART is rvv_vstart_ext below, which drives the RTU
+  // decision directly.  Leave the duplicate port unconnected.
+  .cp0_rtu_vstart_eq_0    (                       ),
   .cp0_vpu_xx_bf16        (cp0_vpu_xx_bf16       ),
   .cp0_vpu_xx_dqnan       (cp0_vpu_xx_dqnan      ),
   .cp0_vpu_xx_rm          (cp0_vpu_xx_rm         ),

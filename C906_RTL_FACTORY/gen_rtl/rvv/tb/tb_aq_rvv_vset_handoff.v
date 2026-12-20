@@ -22,7 +22,9 @@ aq_rvv_csr csr(
   .vset_keep_vl(vset_keep_vl),
   .vset_avl_x0(avl_x0), .vset_imm_vld(imm_vld), .vset_uimm(uimm_o),
   .vset_avl(avl), .vset_vtype(vtype),
-  .csr_vstart_we(1'b0), .csr_vxrm_we(1'b0), .csr_vxsat_we(1'b0),
+  .csr_vstart_we(1'b0), .csr_vstart_data(7'b0),
+  .csr_vl_we(1'b0), .csr_vl_data(8'b0),
+  .csr_vxrm_we(1'b0), .csr_vxsat_we(1'b0), .csr_vxsat_set(1'b0),
   .csr_vcsr_we(1'b0), .csr_wdata(64'b0),
   .rvv_vtype_value(rvv_vtype_value), .rvv_vill(rvv_vill),
   .rvv_vsew(), .rvv_vlmul(), .rvv_vta(), .rvv_vma(),
@@ -61,6 +63,13 @@ initial begin
   do_vset(2'd1,1'b1,1'b1,64'hdead,64'h010,5'd0,8'h00,8'd0);
   // reserved upper vtype bit -> vill, vl=0
   do_vset(2'd0,1'b0,1'b0,64'd5,64'h0000_0000_0000_0100,5'd0,8'h00,8'd0);
+  // M6: vsetvli rs1=x0 uses the same AVL table as vsetvl.
+  do_vset(2'd0,1'b1,1'b0,64'hdead,64'h000,5'd0,8'h00,8'd16); // rd!=x0 -> VLMAX
+  do_vset(2'd0,1'b0,1'b0,64'd5,64'h000,5'd0,8'h00,8'd5);     // set vl=5
+  do_vset(2'd0,1'b1,1'b1,64'hdead,64'h000,5'd0,8'h00,8'd5); // rd=x0 -> keep 5
+  do_vset(2'd0,1'b1,1'b1,64'hdead,64'h010,5'd0,8'h00,8'd0); // VLMAX change -> vill
+  // vsetivli ignores rs1 bits (uimm is the AVL even when rs1 field is zero)
+  do_vset(2'd2,1'b1,1'b0,64'd0,64'h000,5'd5,8'h00,8'd5);
   if (errors==0) $display("PASS: aq_rvv_vset_handoff AVL/rd/XLEN-vtype");
   else $display("FAIL: aq_rvv_vset_handoff %0d errors", errors);
   $finish;

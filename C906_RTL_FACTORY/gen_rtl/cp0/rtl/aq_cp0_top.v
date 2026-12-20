@@ -662,7 +662,10 @@ wire             vstart_sw_we;
 wire             vxrm_we;                         
 wire             vxsat_we;                        
 wire             vcsr_we;                         
-wire    [6  :0]  vstart_wdata;                    
+wire             vstart_we;
+wire    [6 :0]   vstart_wdata;                    
+wire             rvv_vs_dirty_set;
+wire             cp0_vs_dirty_updt;
 wire             rvv_vset_vld;                    
 wire    [63 :0]  rvv_vset_rd, rvv_vtype_value;    
 wire             rvv_vtype_illegal;               
@@ -855,6 +858,27 @@ aq_cp0_iui  x_aq_cp0_iui (
 );
 
 
+// RVV 1.0 user vector CSR write path.  VSTART is writable in addition to
+// the RTU resume-point update; VXRM/VXSAT/VCSR share the same CSR state as
+// vset rather than the legacy float-CSR copies.  M6: every vector-state
+// change (software writes, hardware vxsat set, FOF vl update, normal vector
+// completion / RTU resume vstart update) must mark mstatus/sstatus.VS Dirty;
+// the mstatus/sstatus write priority in aq_cp0_trap_csr stays above this.
+assign vstart_sw_we = iui_regs_csr_wen && (iui_regs_imm == 12'h008);
+assign vxrm_we      = iui_regs_csr_wen && (iui_regs_imm == 12'h00A);
+assign vxsat_we     = iui_regs_csr_wen && (iui_regs_imm == 12'h009);
+// A saturating vector instruction sets vxsat in hardware.  Until now the only
+// writer was a software csrw, which the CSR legitimacy table rejects for every
+// vector address, so vxsat could not become 1 at all.
+assign vcsr_we      = iui_regs_csr_wen && (iui_regs_imm == 12'h00F);
+assign vstart_we    = vstart_sw_we || rtu_cp0_vstart_vld || rvv_vstart_clear;
+assign vstart_wdata = vstart_sw_we      ? iui_regs_wdata[6:0] :
+                      rvv_vstart_clear  ? 7'b0 :
+                                          rtu_cp0_vstart;
+assign rvv_vs_dirty_set = vstart_we || vxrm_we || vxsat_we || vcsr_we
+                       || rvv_vxsat_set || rvv_lsu_vl_we;
+assign cp0_vs_dirty_updt = rtu_cp0_vs_dirty_updt || rvv_vs_dirty_set;
+
 // &Instance("aq_cp0_regs"); @31
 aq_cp0_regs  x_aq_cp0_regs (
   .biu_cp0_coreid                (biu_cp0_coreid               ),
@@ -1003,7 +1027,7 @@ aq_cp0_regs  x_aq_cp0_regs (
   .rtu_cp0_tval                  (rtu_cp0_tval                 ),
   .rtu_cp0_vl                    (rtu_cp0_vl                   ),
   .rtu_cp0_vl_vld                (rtu_cp0_vl_vld               ),
-  .rtu_cp0_vs_dirty_updt         (rtu_cp0_vs_dirty_updt        ),
+  .rtu_cp0_vs_dirty_updt         (cp0_vs_dirty_updt            ),
   .rtu_cp0_vs_dirty_updt_dp      (rtu_cp0_vs_dirty_updt_dp     ),
   .rtu_cp0_vstart                (rtu_cp0_vstart               ),
   .rtu_cp0_vstart_vld            (rtu_cp0_vstart_vld           ),
@@ -1020,21 +1044,6 @@ aq_cp0_regs  x_aq_cp0_regs (
   .sysio_cp0_apb_base            (sysio_cp0_apb_base           )
 );
 
-
-// RVV 1.0 user vector CSR write path.  VSTART is writable in addition to
-// the RTU resume-point update; VXRM/VXSAT/VCSR share the same CSR state as
-// vset rather than the legacy float-CSR copies.
-assign vstart_sw_we = iui_regs_csr_wen && (iui_regs_imm == 12'h008);
-assign vxrm_we      = iui_regs_csr_wen && (iui_regs_imm == 12'h00A);
-assign vxsat_we     = iui_regs_csr_wen && (iui_regs_imm == 12'h009);
-// A saturating vector instruction sets vxsat in hardware.  Until now the only
-// writer was a software csrw, which the CSR legitimacy table rejects for every
-// vector address, so vxsat could not become 1 at all.
-assign vcsr_we      = iui_regs_csr_wen && (iui_regs_imm == 12'h00F);
-wire vstart_we      = vstart_sw_we || rtu_cp0_vstart_vld || rvv_vstart_clear;
-assign vstart_wdata = vstart_sw_we      ? iui_regs_wdata[6:0] :
-                      rvv_vstart_clear  ? 7'b0 :
-                                          rtu_cp0_vstart;
 
 // P2g-3d-2e-2: CP0 vset execution/rd side state
 aq_rvv_cp0_vset_exec x_aq_rvv_cp0_vset_exec (

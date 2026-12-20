@@ -7029,3 +7029,166 @@ made in this step.
 
 Not in this step: M6 (Linux vector context), the P1+ mainlines, and the
 D-cache enable question.
+
+## 2e5. M6: Linux vector context save/restore, the P0 review closures, and the D-cache duplicate-way fix
+
+M6 closes the Linux RVV 1.0 context-switch shape on the `rvv_mem_via_lsu`
+path and answers the five P0 risks raised in review.  The primary acceptance
+is full architectural vector state save/restore: `vsetvli x0, 128` with
+e8/m8 ta/ma, save `vstart`, `vtype`, `vl`, `vcsr` and `vlenb`, spill all 32
+registers with four `vse8` groups into a 512-byte block (the Linux `vlenb`
+pointer step), zero the registers, reload all 32 with four `vle8` groups,
+restore in the Linux order `vsetvl x0, saved_vl, saved_vtype` -> `csrw
+vstart` -> `csrw vcsr`, verify all 512 bytes and every CSR, and turn VS back
+off.  `m6whole` pins the whole-register alternative (`vs8r.v`/`vl8r.v`,
+nf=7 = eight 16-byte registers per instruction, e8/m8).  The generated
+oracle/tables are untouched; every change is hand-written RTL/bench/test.
+
+RTL (Linux context / F1-F7 fixes):
+
+* `aq_rvv_vset_handoff.v`: the `vsetvli`/`vsetivli` AVL table now matches
+  `vsetvl` in all four rs1=x0/rd=x0 combinations; `vsetivli` takes the uimm5
+  AVL even though the rs1 field is zero; `vsetvli rd!=x0` reserves the old
+  `vl` for its writeback before replacing it.
+* `aq_cp0_iui.v`: the vset/vsetvli/vsetivli rd-writeback dp pulse covers the
+  immediate forms, and `iui_inst_sel` is commit/internal-stall qualified so a
+  held CSR/vset micro-op cannot repeat its side effects; the raw vsetvl
+  flush/bypass path is inactive.
+* `aq_rvv_cp0_vset_exec.v` / `aq_rvv_csr.v`: `vstart` software writes have
+  their own data path (separate from the shared `csr_wdata` used by
+  vxrm/vxsat/vcsr), and the authoritative `cp0_rtu_vstart_eq_0` comes from
+  the single vset executor rather than the legacy duplicate.  `aq_cp0_top`/
+  `aq_cp0_regs`/`aq_cp0_float_csr` carry the new ports; VS Dirty is set by any
+  vset/CSR write/vl update (`aq_cp0_float_csr`/trap CSR path).
+* `aq_rvv_lsu_seq.v`: `base_low[2:0]` forces element-walk when a naturally
+  aligned base is not doubleword aligned (P0-4); a vector-owned exception is
+  checked by both `da_vls` at the DC and `expt_tag == beat_no` in the seq
+  (P0-1); FOF absorbs only synchronous memory causes 4/5/6/7/13/15 at a
+  non-zero element -- debug-watchpoint cancel (cause 0) and non-memory faults
+  keep trapping (P0-5); the 8-bit beat tag is widened to 11 bits (0..2046,
+  sentinel 11'h7ff) so no single access can reuse a tag (max segment walk is
+  8 fields * 128 elements = 1024 beats; the 8-bit 0..254 space wrapped inside
+  that range).  The tag flows through DC stage, LFB entry, DA and seq.
+* `aq_lsu_dc.v` / `aq_lsu_top.v` / `aq_core.v`: the vector sequencer receives
+  only `lsu_rvv_expt_vld` (DA pulse & `da_vls` & tag match); the raw
+  `lsu_vlsu_expt_vld` remains for the legacy scalar-FP/VPU consumers.
+  `lsu_vlsu_expt_tag` and `lsu_vlsu_data_tag` are [10:0] throughout; non-vector
+  DC stage tags are `11'h7ff`.
+* `aq_lsu_lfb.v` / `aq_lsu_lfb_entry.v`: the LFB entry's `lfb_entryx_vldbus`
+  port was still declared [20:0] while M1 had put the beat tag in
+  `VLD_BTAG_7:0` [28:21] (`VLD_WIDTH=29`).  Verilator's 32-bit internal
+  fields accidentally preserved the upper bits, but hardware/synthesis
+  would have zeroed every LFB-returned beat tag.  The port/wire are now
+  [31:0]/`VLD_WIDTH=32`, with the 11-bit tag at [31:21].  The retag-on-merge
+  path (`dc_hit_lfb_vreg_x`) is now qualified by `lfb_create_vls`: only a
+  vector waiter may overwrite the entry's beat tag; a scalar/FP load to the
+  same doubleword can no longer stamp the non-vector sentinel over a pending
+  vector beat.
+* `aq_lsu_ag.v` (P0-2 D-cache fix): `ag_dc_inst_vld` (which lets the DC state
+  machine enter DCS) lacked the vector-ownership and ack-stall gates that
+  `ag_dc_inst_vld_dp` (which latches the DC datapath fields) already had.  A
+  vector store's EX1 slot presentation with no beat request could therefore
+  enter DCS while `_dp` was 0: the stage kept the previous vector load beat's
+  `dc_pa`/`dc_vls` and issued a phantom cache miss.  In `m6dcfwd` that
+  repeated the same 64-byte line into four ways; the later scalar load saw
+  all four tag ways hit and ORed their data (0x88888888 | 0x33333333 =
+  0xbbbbbbbb).  Adding `(!vector_beat_only || vlsu_beat_req) &&
+  !vlsu_vs_stall` to `ag_dc_inst_vld` makes `_vld => _dp`, so every DCS
+  entry latches its own fields.  Measured: `vtb_sw1_f82c275e` failed
+  `m6dcfwd` with sig word2 0xbbbbbbbb and four tag writes to line 0x2400
+  (way 0001/0010/0100/1000); `vtb_sw1_4ec7a1fb` writes the line once and the
+  sig is `0000 0000 7777 7777 8888 8888 7ac0 0000`.  This is a real RTL bug,
+  not the earlier store-miss errata: a pure scalar sweep (`dcseq*`) was
+  correct.
+
+P0-4/P0-3 rows and RTL: `m6alignld` drives `vle32` at 0x2404, `vle16` at
+0x2402 and `vle8` at 0x2401 (natural alignment, not 8-byte alignment) through
+the element walk and verifies every spilled word; `m6alignst` stores `vse32`
+at 0x2404 and verifies the 0x2400/0x2414 boundary words stay intact.  The
+generator originally seeded only five words while checking the 0x2414 word
+(an off-by-one producing s5=0xaaaaaaaa); the seed loop is now six words and
+the row pins s5=0.  `m6misalign`/`m6misst` are positive controls for the
+element-walk AG natural-alignment check: e32 load at 0x2401 -> cause 4,
+mtval 0x2401, vstart 0; store at 0x2403 -> cause 6, mtval 0x2403, vstart 0;
+mepc 0x58, dst2010 marker c0.
+
+P0-2 D-cache rows: `m6dchit` sets MHCR.DE=1 (reads back 0x10a), misses then
+hits the same vector line and verifies both spills; `m6dcfwd` runs the
+scalar-store/vector-load/vector-store same-line coherence sequence and the
+FP fld/fsd round-trip; `m6dcevict` stores a dirty vector line and forces it
+out with five set/bank aliases (0x6400/0xa400/0xe400/0x12400/0x16400),
+verifying the reload sees the new words (dst2010 5a 6b 7c 8d).  Fence/CMO/PTW
+vector interactions remain outside this step; the D-cache is still disabled
+by default in M6 context tests (MHCR.DE reset=0).
+
+Rows (sig 3000 | dst2010):
+
+```
+m6ctx       0011 0000 00c3 0000 0000 0000 7ac0 0000 | 01 02 03 04
+m6whole     0000 0000 00d0 0000 0000 0000 7ac0 0000 | 01 02 03 04
+m6vsetx0    0080 0000 0010 0000 0005 0000 0005 0000 | c0 00 00 00
+m6csr       0200 0000 0600 0000 0005 0000 0000 0000 | c0 00 00 00
+m6vsoff     0002 0000 004c 0000 0407 0205 0003 0000 | c0 00 00 00
+m6vsoffcsr  0002 0000 004c 0000 2ef3 c200 0003 0000 | c0 00 00 00
+m6rocsr     0002 0000 0054 0000 9073 c222 0003 0000 | c0 00 00 00
+m6holdcsr   0005 0000 008c 0000 8000 0000 0000 0000 | c0 00 00 00
+m6csrrace   0000 0000 0002 0000 0005 0000 7ac0 0000 | 00 00 00 00
+m6vsetvl    0002 0000 0044 0000 0407 0205 0000 0000 | c0 00 00 00
+m6vill      0000 8000 0000 0000 0000 0000 7ac0 0000 | 00 00 00 00
+m6alignld   0000 0000 2222 2222 5555 5555 7ac0 0000 | 22 33 44 55
+m6alignst   0000 0000 6666 6666 9999 9999 7ac0 0000 | c0 00 00 00
+m6misalign  0004 0000 0058 0000 2401 0000 0000 0000 | c0 00 00 00
+m6misst     0006 0000 0058 0000 2403 0000 0000 0000 | c0 00 00 00
+m6dchit     0000 0000 010a 0000 1111 1111 7ac0 0000 | 11 22 33 44
+m6dcfwd     0000 0000 7777 7777 8888 8888 7ac0 0000 | 11 22 33 44
+m6dcevict   0000 0000 0000 0000 0000 0000 7ac0 0000 | 5a 6b 7c 8d
+```
+
+Benches: `tb_aq_rvv_lsu_seq.v` adds the `base_low` element-walk test, the
+mismatched-tag exception drop, FOF memory-cause partial completion (vl 4 ->
+1) and cause-0 trap, and updates the tag widths/sentinel.  Existing
+`tb_aq_rvv_vset_handoff.v`/`tb_aq_rvv_cp0_vset_exec.v`/`tb_aq_rvv_csr.v`
+grow the vsetvli/vsetivli AVL table, simultaneous vstart/vxrm/vcsr write
+separation and writeback cases.  `mk_fpseq.py` adds the 18 rows above (and
+dispatches them), keeping the generated oracle files untouched.
+
+Batteries on the final tree (11-bit tags, D-cache duplicate-way fix and all
+P0 RTL + tests in):
+
+ON `vtb_sw1_4ec7a1fb` (full md5 `4ec7a1fb70e8ce46be4c29087a3d920c`) against
+the M5 ON pin `vtb_sw1_c12e8589`:
+
+* fpseq 114 rows: 39 legacy bit-identical on sig/markers/dst2000/dst2010/rc;
+  4 M2 + 16 M3 + 13 M4 + 24 M5 + 18 M6 = 75 feature pins all PIN-OK
+  (0 failures).
+* pcqdly matrix: 43/43 PASS.
+* trap kinds: 12/12 identical on both switch states.
+* ab-18: 17/18 bit-identical on both switch states; the one intentional
+  re-pin is `vl_all8` (F2 target closure: AVL=8 at e32/m1 clamps to VLMAX=4).
+  ON pin is now `0bad 0000 0004 0000 0000 0000 0000 0000` (was all-zero); OFF
+  pin is `0000 0000 0004 0000 0000 0000 0000 0000` (was all-zero).
+* `run_unit.sh`: 74 passed / 0 failed / 0 skipped (generated `--check`s
+  included).
+* `run_core_smoke.sh` rc=0 (`RVV_R2_PASS`, `RVV_R3_PASS`); OFF binary also
+  passes R2/R3.
+
+OFF `vtb_sw0_79e1d0bf` (full md5 `79e1d0bfbde70c91ef17066d4a272ef2`) against
+the M5 OFF pin `vtb_sw0_d056f623`: the 59-row OFF gate (39 legacy + 4 M2 +
+16 M3) is bit-identical on sig/markers/dst2000/dst2010/rc; ab-18 has only the
+documented `vl_all8` re-pin above.  The tree is restored to
+`assign rvv_mem_via_lsu = 1'b1;`.
+
+Lint residual: `run_core_lint.sh` no longer trips SELRANGE (the LFB
+`lfb_entryx_vldbus` port fix removed 0->2 SELRANGE); it still reports the
+historical `lint_baseline.txt` drift on WIDTHEXPAND (171 -> 194) and
+WIDTHTRUNC (21 -> 33), while PINMISSING improved 8 -> 6.  No baseline edit.
+The M6-touched files add only the pre-existing `aq_cp0_top.v` missing-pin
+notice and `aq_rvv_csr.v` width notices.
+
+Residual / not in this step: D-cache fence/CMO/PTW vector interactions and
+MMU page-fault/interrupt/bus-error vector rows are not added as directed rows
+(the misaligned cause 4/6 rows and the existing trap kinds cover the
+classifications exercised here); formal unbounded-latency tag wrap after 2047
+beats across aborted walks is argued from the beat protocol (loads wait for
+`beat_hit`/`rw_done` before advancing; duplicate LFB creates are gated by
+`beat_created` and the AG phantom fix; the LFB retag is owner-gated).

@@ -1042,7 +1042,7 @@ wire             lsu_rtu_wb_vld;
 wire    [7  :0]  lsu_vlsu_bytes_vld;              
 wire    [63 :0]  lsu_vlsu_data;                   
 wire             lsu_vlsu_data_grant;             
-wire    [7  :0]  lsu_vlsu_data_tag;               
+wire    [10 :0]  lsu_vlsu_data_tag;               
 wire             lsu_vlsu_data_vld;               
 wire             lsu_vlsu_dc_create_vld;          
 wire             lsu_vlsu_dc_fld_req;             
@@ -1052,6 +1052,8 @@ wire    [9  :0]  lsu_vlsu_dc_split_cnt;
 wire             lsu_vlsu_dc_stall;               
 wire    [4  :0]  lsu_vlsu_dest_reg;               
 wire             lsu_vlsu_expt_vld;               
+wire    [10 :0]  lsu_vlsu_expt_tag;               
+wire             lsu_rvv_expt_vld;                
 wire             lsu_fp_squash;                  
 wire    [39 :0]  lsu_vlsu_expt_tval;              
 wire    [4  :0]  lsu_vlsu_expt_vec;               
@@ -1064,8 +1066,8 @@ wire    [1  :0]  lsu_vlsu_st_sew;
 wire    [1  :0]  lsu_vlsu_st_size;                
 wire             rvv_seq_beat_req;                 
 wire             rvv_seq_beat_store;               
-wire    [7  :0]  rvv_seq_beat_tag;
-wire    [7  :0]  rvv_seq_stage_tag;
+wire    [10 :0]  rvv_seq_beat_tag;
+wire    [10 :0]  rvv_seq_stage_tag;
 wire             rvv_seq_beat_create;
 wire             rvv_seq_data_taken;               
 wire             rvv_seq_st_accepted;              
@@ -2090,6 +2092,8 @@ aq_lsu_top  x_aq_lsu_top (
   .lsu_vlsu_dc_stall            (lsu_vlsu_dc_stall           ),
   .lsu_vlsu_dest_reg            (lsu_vlsu_dest_reg           ),
   .lsu_vlsu_expt_vld            (lsu_vlsu_expt_vld           ),
+  .lsu_vlsu_expt_tag            (lsu_vlsu_expt_tag           ),
+  .lsu_rvv_expt_vld             (lsu_rvv_expt_vld            ),
   .lsu_vlsu_expt_tval           (lsu_vlsu_expt_tval          ),
   .lsu_vlsu_expt_vec            (lsu_vlsu_expt_vec           ),
   .lsu_vlsu_func                (lsu_vlsu_func               ),
@@ -3320,6 +3324,7 @@ aq_rvv_lsu_seq x_aq_rvv_lsu_seq (
     .ag_idle              (rvv_vs_idle         ),
     .eng_idle             (!rvv_unit_busy      ),
     .store                (rvv_lsu_seq_store   ),
+    .base_low             (idu_lsu_ex1_src0_data[2:0]),
     .sew                  (rvv_lsu_seq_sew_in ),
     .vl                   (rvv_lsu_seq_vl_in  ),
     .vstart               (rvv_lsu_seq_vstart_in),
@@ -3354,7 +3359,8 @@ aq_rvv_lsu_seq x_aq_rvv_lsu_seq (
     .lsu_bytes_vld        (lsu_vlsu_bytes_vld  ),
     .lsu_data_vld         (lsu_vlsu_data_vld   ),
     .lsu_data_tag         (lsu_vlsu_data_tag   ),
-    .lsu_expt_vld         (lsu_vlsu_expt_vld   ),
+    .lsu_expt_vld         (lsu_rvv_expt_vld    ),
+    .expt_tag             (lsu_vlsu_expt_tag   ),
     .lsu_stall            (rvv_seq_stall       ),
     .rd_en                (rvv_seq_rd_en       ),
     .rd_reg               (rvv_seq_rd_reg      ),

@@ -76,6 +76,7 @@ module aq_rvv_csr(
   vset_avl,
   vset_vtype,
   csr_vstart_we,
+  csr_vstart_data,
   csr_vl_we,
   csr_vl_data,
   csr_vxrm_we,
@@ -112,6 +113,7 @@ input   [4 :0]  vset_uimm;
 input   [63:0]  vset_avl;
 input   [63:0]  vset_vtype;
 input           csr_vstart_we;
+input   [6 :0]  csr_vstart_data;  // M6: separate VSTART write data
 input           csr_vl_we;
 input   [7 :0]  csr_vl_data;
 input           csr_vxrm_we;
@@ -273,8 +275,11 @@ begin
     end
   end
   else begin
+    // M6: VSTART has its own write-data path; sharing csr_wdata with
+    // VXRM/VXSAT/VCSR let a simultaneous rvv_vstart_clear or RTU resume
+    // update overwrite a software CSR write.
     if (csr_vstart_we)
-      vstart_vstart[6:0] <= csr_wdata[6:0];
+      vstart_vstart[6:0] <= csr_vstart_data[6:0];
     // M4 (2e3): fault-only-first partial completion reduces the architectural
     // vl to the faulting element index.  The IDU is frozen for the walk, so
     // this never races a vset_vld (which keeps its outer priority above).
