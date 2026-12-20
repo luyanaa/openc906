@@ -127,6 +127,15 @@ reg              read_dly;
 reg     [7  :0]  read_step;      
 reg              rvalid;         
 reg     [7  :0]  write_step;     
+// Optional random AXI latency/backpressure (+RVV_AXI_RAND), used by the
+// M6 D-cache stress rows.  With the plusarg absent every delay is zero and
+// the slave behaves exactly as before.
+reg     [31:0]   rand_lfsr;      
+reg              rand_en;        
+reg              r_rand_pend;    
+reg     [2  :0]  r_rand_wait;    
+reg     [2  :0]  wb_wait;        
+reg     [2  :0]  w_gap;          
 
 
 wire    [39 :0]  araddr_s0;      
@@ -218,7 +227,7 @@ assign  awready_s0 = awready;
 assign  bid_s0[7:0] = bid[7:0];
 assign  bresp_s0[1:0] = 2'b0;
 assign  bvalid_s0 = bvalid;
-assign  bvalid = (cur_state[1:0] == WRITE_RESP);
+assign  bvalid = (cur_state[1:0] == WRITE_RESP) && (wb_wait == 3'd0);
 
 assign  read_over = (read_step[7:0] == arlen[7:0]) ? 1'b1 : 1'b0;
 assign  write_over = (write_step[7:0] == awlen[7:0]) ? 1'b1 : 1'b0;
@@ -384,7 +393,7 @@ begin
 end
 
 
-assign wready = (cur_state[1:0]==WRITE);
+assign wready = (cur_state[1:0]==WRITE) && (w_gap == 3'd0);
 
 
 always @ (posedge pll_core_cpuclk or negedge pad_cpu_rst_b)
@@ -397,14 +406,80 @@ begin
       read_dly <= 1'b0;
 end
 
+// Random response timing (opt-in): the base slave has a fixed one-cycle
+// read response, no write-address wait and no B latency.  +RVV_AXI_RAND
+// inserts a per-beat pseudo-random R delay, random W-ready gaps and a random
+// B-response delay; every handshake still follows the same AXI rules.
+initial begin
+  rand_en   = 1'b0;
+  rand_lfsr = 32'h1ace_b00c;
+  rand_en   = $test$plusargs("RVV_AXI_RAND");
+end
+
 always @ (posedge pll_core_cpuclk or negedge pad_cpu_rst_b)
 begin
   if(!pad_cpu_rst_b)
+      rand_lfsr <= 32'h1ace_b00c;
+  else if(rand_en)
+      rand_lfsr <= {rand_lfsr[30:0], rand_lfsr[31] ^ rand_lfsr[21] ^ rand_lfsr[1] ^ rand_lfsr[0]};
+end
+
+always @ (posedge pll_core_cpuclk or negedge pad_cpu_rst_b)
+begin
+  if(!pad_cpu_rst_b) begin
       rvalid <= 1'b0;
-  else if((cur_state[1:0] == READ) && read_dly)
-      rvalid <= 1'b1;
-  else if(rvalid && rready_s0)
+      r_rand_pend <= 1'b0;
+      r_rand_wait <= 3'd0;
+  end
+  else if(cur_state[1:0] != READ) begin
       rvalid <= 1'b0;
+      r_rand_pend <= 1'b0;
+      r_rand_wait <= 3'd0;
+  end
+  else begin
+      if(rvalid && rready_s0)
+          rvalid <= 1'b0;
+      if(r_rand_pend) begin
+          if(r_rand_wait != 3'd0)
+              r_rand_wait <= r_rand_wait - 3'd1;
+          else begin
+              r_rand_pend <= 1'b0;
+              rvalid <= 1'b1;
+          end
+      end
+      else if((cur_state[1:0] == READ) && read_dly && !(rvalid && rready_s0)) begin
+          if(rand_en && (rand_lfsr[2:0] != 3'd0)) begin
+              r_rand_pend <= 1'b1;
+              r_rand_wait <= rand_lfsr[2:0];
+          end
+          else
+              rvalid <= 1'b1;
+      end
+  end
+end
+
+always @ (posedge pll_core_cpuclk or negedge pad_cpu_rst_b)
+begin
+  if(!pad_cpu_rst_b)
+      wb_wait <= 3'd0;
+  else if((cur_state[1:0] == WRITE) && write_over && wvalid_s0 && wready)
+      wb_wait <= rand_en ? rand_lfsr[2:0] : 3'd0;
+  else if((cur_state[1:0] == WRITE_RESP) && (wb_wait != 3'd0))
+      wb_wait <= wb_wait - 3'd1;
+end
+
+always @ (posedge pll_core_cpuclk or negedge pad_cpu_rst_b)
+begin
+  if(!pad_cpu_rst_b)
+      w_gap <= 3'd0;
+  else if(cur_state[1:0] == WRITE) begin
+      if(w_gap != 3'd0)
+          w_gap <= w_gap - 3'd1;
+      else if(wvalid_s0 && wready)
+          w_gap <= rand_en ? rand_lfsr[2:0] : 3'd0;
+  end
+  else
+      w_gap <= 3'd0;
 end
 
 

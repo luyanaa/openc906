@@ -7262,3 +7262,164 @@ this regression commit: parameterizing ordinary memory rows under a D-cache
 enabled/disabled axis (6.2), full-system Sv39 page-fault/restart, interrupt
 at non-zero element, debug trigger and AXI response error injection (6.3),
 and a per-warning audit of the WIDTHEXPAND/WIDTHTRUNC drift (6.4).
+
+## 2e6. M6 review follow-ups: D-cache coverage, full-system exceptions, and the lint audit
+
+This step closes the three M6 review follow-ups on top of 2e5b: item 6.2
+(parameterize normal-memory rows under a D-cache enabled/disabled axis and add
+D-cache P0/P1 coverage), item 6.3 (full-system exceptions: S/U-mode Sv39,
+mid-walk interrupts, FOF with a real DTU trigger, AXI response errors), and
+item 6.4 (audit and fix the new lint width warnings before the ASIC PPA
+baseline).  The generated oracle/tables are untouched; all edits are
+hand-written RTL, testbench, generator, or documentation.
+
+### D-cache coverage (6.2)
+
+* `programs/mk_fpseq.py` now takes an optional third argument `dcon`: it
+  prepends `addi t0,x0,2; csrw mhcr,t0` (MHCR.DE=1) to a non-trapping row.
+  Trap rows with absolute EPC pins are not run in this mode because the
+  prepended words shift their PCs.  On the final ON binary, 38 `dcon`
+  variants -- 4 M2 EEW rows, 16 M3 mask/strided/indexed rows, and 18 M5
+  segment rows -- are byte-identical in signature, markers, dst2000/dst2010
+  and rc to their cache-OFF programs (`DCON-OK`), separating the software
+  D-cache axis from the `rvv_mem_via_lsu` RTL switch.
+* New directed rows cover the cache P0/P1 surface:
+  * `m6dccross`: D-cache ON, S-mode bare + PMP entry 0 denying 0x8000 and
+    entry 1 allowing the low 64KB; `e32/m2` vl=8 from 0x7ff8; elements 0,1
+    load from cached page 0x7000, element 2 faults at 0x8000 with cause 5,
+    mepc 0xe4, mtval 0x8000, vstart 2; the handler opens PMP and writes
+    SATP=0 (flushing the stale UTLB denial, without which the restart loops
+    on cause 5) and resumes, and the row cleans dirty lines with
+    `dcache.call` before the TB samples SRAM.  Pin:
+    `0005 0000 00e4 0000 8000 0000 0002 0000 | dst2010=c0 00 11 88`.
+  * `m6sv39s` / `m6sv39u`: S-mode Sv39 3-level identity tables at
+    0xA000/0xB000/0xC000 (leaves 0..7 valid cacheable PMA, leaf 8 invalid);
+    `e32/m2` vl=8 from 0x7ff8 faults on page 8 with cause 13, mtval 0x8000,
+    vstart 2; the M-mode handler writes the page-8 leaf PTE at 0xC040,
+    executes `sfence.vma`, and returns to the same PC.  The S row runs with
+    D-cache ON and a final `dcache.call`; the U row runs D-cache OFF (PTW and
+    U-mode translation both exercised).  Pins:
+    `000d 0000 01f0 0000 8000 0000 0002 0000 | dst2010=c0 00 11 88`
+    (S) and `000d 0000 01e4 0000 8000 0000 0002 0000 | dst2010=c0 00 11 88`
+    (U).
+  * `m6dccmo`: four clean/invalidate phases with cache ON: MCOR=0x22
+    clean-all, `dcache.call` clean-all, `dcache.ciall` clean+invalidate,
+    and `dcache.iall` invalidate after a cache-bypassed overwrite; checks
+    physical memory with cache OFF in clean phases and reloads through the
+    cache in the invalidate phase.  Pin (no trap):
+    `0000 0000 0000 0000 0000 0000 0000 0000 | dst2010=c0 00 1a 81`.
+  * `m6dcfence`: cached line 0x2400 made dirty, four uncached store misses
+    at 0x2500/2540/2580/25c0 feeding the STB, `FENCE_IORW` drains, then
+    `dcache.call` cleans the dirty line; five physical lines verified with
+    cache bypassed.  The TB `+RVV_FENCE_CHK` hook checks every completed
+    CP0 fence (state `3'b101` = FNC_CMPLT) observes
+    `lsu_fence_quiet && stb_xx_idle`; pin:
+    `0000 0000 0000 0000 0000 0000 0000 0000 | dst2010=c0 00 1a 81`.
+* `smart_run/logical/axi/axi_slave128.v` gains an opt-in deterministic
+  pseudo-random timing mode (`+RVV_AXI_RAND`: fixed-seed LFSR, per-beat R
+  latency 0..7 wait cycles, W-ready gaps, and B-response delay; with the
+  plusarg absent every added delay is zero).  Eight D-cache/system rows
+  (`m6dchit m6dcfwd m6dcevict m6dccross m6sv39s m6sv39u m6dcfence
+  m6irqmid`) run under `+RVV_AXI_RAND` and keep their pinned signatures and
+  dst (`RAND-OK`); `m6dcfence` combines `+RVV_FENCE_CHK +RVV_AXI_RAND`.
+
+### Full-system exceptions (6.3)
+
+* **Interrupt at a non-zero vector element.**  `aq_rvv_lsu_seq.v` gains an
+  `int_pending` input (wired in `aq_core.v` to `|cp0_rtu_int_vld`).  A
+  pending interrupt during an active walk raises `int_hit`, which joins
+  `seq_abort` and aborts the walk at the next incomplete element: the beat
+  in flight is cleared, `beat_no` advances so a late reply cannot match the
+  resumed walk, and the normal trap packet is presented with
+  `vl_upval = ele`.  RTU's pending-interrupt priority (`retire_int_inst`)
+  carries the architectural interrupt vector while the trap packet supplies
+  the captured vector PC and `vstart`; the handler returns to the same PC
+  and the instruction resumes from `vstart`.  Row `m6irqmid` (`e32/m1` vl=4
+  from 0x2400, TB `+RVV_IRQ_MID` forces `biu_cp0_me_int` once
+  `ele>=2 && ele<vl_r`, releases on `rtu_hpcp_int_vld`) pins
+  `000b 0000 0084 0000 0000 0000 0002 0000 | dst2010=c0 00 11 44`
+  (mcause 11, mepc 0x84, mtval 0, vstart 2; all four elements present after
+  resume, mismatch 0).  `tb_aq_rvv_lsu_seq.v` adds the corresponding
+  irq-mid abort case (unit bench now 8,741 checks).
+* **FOF with a real hardware debug trigger.**  `m6foftrig` /
+  `m6foftrig0` (`e32/m1` vl=4 FOF load from 0x2400, mcontrol type 2, M=1,
+  load=1, size=any, TCONTROL.MTE=1 at address 0x2408 / 0x2400) exposed two
+  integration issues:
+  * `aq_lsu_ag.v`: a vector beat could be created while the DTU address
+    check was stalled (`ag_dc_inst_vld_dp` did not include `!dt_stall`), so
+    the cancel arrived after the beat had already loaded and the trap was
+    attributed to the following instruction with `vstart` lost.  The DP
+    create is now gated for vector beats (`!vector_beat_only ||
+    (vlsu_beat_req && !dt_stall)`).  The AG also reports a vector beat to
+    the DTU as a 128-bit access (`ag_dtu_mem_access_size = 3'b100`), so the
+    test trigger uses size=any (0); a 32-bit-size trigger never matches a
+    vector beat.
+  * `ag_pipe_expt_vec` now maps a DTU cancel (`ag_pipe_dt_cancel`) to
+    breakpoint cause 3 instead of falling through to cause 0.  On cancel the
+    trap packet reaches the sequencer with the beat's tag and vstart.
+  The FOF filter treats cause 3 as non-memory and traps rather than
+  trimming `vl`.  Pins:
+  `m6foftrig` (trigger beat 1) =
+  `0003 0000 00a8 0000 0000 0000 0002 0000 | dst2010=c0 00 00 00`
+  (mcause 3, mepc 0xa8, mtval 0, vstart 2; elements 0,1 completed, beat 1
+  cancelled); `m6foftrig0` (trigger beat 0) =
+  `0003 0000 00a8 0000 0000 0000 0000 0000 | dst2010=c0 00 00 00`
+  (vstart 0).  The vector trigger trap reports mtval 0 (breakpoint mtval
+  is allowed to be zero; the scalar trigger path reports the address).
+* **AXI load/store response errors.**  `m6axild` / `m6axivld` load from
+  0x1f020000 (axi2ahb -> AHB err_gen SLVERR): the scalar load delivers an
+  asynchronous access fault at the next instruction (cause 5, mepc 0x60,
+  mtval 0x1f020000; handler skip=0 resumes it), and the vector load traps
+  cause 5 at the vector instruction (mepc 0x90, mtval 0x1f020000, vstart 0;
+  the handler jumps to a fixed continuation to avoid an async LFB loop).
+  Pins:
+  `m6axild = 0005 0000 0060 0000 0000 1f02 0000 0000 | dst2010=c0 00 00 00`
+  and `m6axivld = 0005 0000 0090 0000 0000 1f02 0000 0000 | dst2010=c0 00 00 00`.
+  The store rows (`m6axist`, `m6axivst`) drive the same window and pin the
+  observed no-trap sentinel `bad0 0000 0000 0000 0000 0000 0000 0000 |
+  dst2010=c0 00 00 00`: although `smart_run/logical/axi/axi2ahb.v` does
+  produce `pad_biu_bresp = {ahb_tea,1'b0}`, `aq_biu_write_channel.v` has no
+  consumer for `pad_biu_bresp` (the port appears only as a commented force),
+  so store response errors are not architecturally reported.  This is a
+  core-BIU limitation recorded here, not a test gap; wiring store bus errors
+  through the core/RTU needs a separate architectural change.
+
+### Lint audit (6.4)
+
+The 2e5b residual width drift was audited rather than absorbed into the
+baseline:
+
+* `aq_lsu_vsplit.v`: the 8-bit `room_ele` subtraction/compare was widened to
+  match the 24-bit integer (`{24'b0, vl} - {24'b0, ele_idx}`), removing the
+  `aq_lsu_vsplit.v` WIDTHEXPAND/WIDTHTRUNC notices.
+* `smart_run/logical/tb/tb.v`: the debug-probe signature concatenations now
+  carry explicit width casts, the state comparisons use 4-bit constants
+  matching the 4-bit sequencer state, `dbg76_last_create` is 64-bit,
+  `d90_wp` index arithmetic and `r3_beat` address slicing are width-clean;
+  the opt-in hooks (`+RVV_FENCE_CHK`, `+RVV_DBG_DTU`, `+RVV_IRQ_MID`) are
+  lint-clean.
+* `run_core_lint.sh`: PASS, 0 errors, 233 non-timescale warnings, none above
+  `lint_baseline.txt`; the histogram is
+  `CASEINCOMPLETE 2, CMPCONST 3, IMPLICIT 15, MULTIDRIVEN 13, PINMISSING 6,
+  UNSIGNED 5, WIDTHEXPAND 168, WIDTHTRUNC 21`
+  (`TIMESCALEMOD 98` is excluded by the gate).  `lint_baseline.txt` was not
+  edited.
+
+### Final gates
+
+* ON `vtb_sw1_cd8a9489` (full md5 `cd8a94894437b472665271da3d8cd4ab`) against
+  M5 ON pin `vtb_sw1_c12e8589`: fpseq 127 rows -- 39 legacy rows with 0
+  moves (38 IDENTICAL + `segtrap` at its established M5 re-pin) and 88
+  feature pins PIN-OK (4 M2 + 16 M3 + 13 M4 + 24 M5 + 31 M6, including the
+  12 new M6 rows), plus 38 `dcon` rows DCON-OK and 8 random-AXI rows
+  RAND-OK; 0 pin failures.
+* OFF `vtb_sw0_4c2853d9` (full md5 `4c2853d98310c57d1cb523ce5994969b`)
+  against M5 OFF pin `vtb_sw0_010d3981`: 59-row OFF gate (39 legacy + 4 M2
+  + 16 M3) with 0 legacy moves and 0 pin failures.
+* pcqdly matrix 43/43 PASS; trap kinds 12/12 identical on ON and OFF;
+  ab-18 17/18 bit-identical on both switches with only the documented
+  `vl_all8` re-pin (ON `0bad 0000 0004...`, OFF `0000 0000 0004...`);
+  `run_unit.sh` 74 passed / 0 failed / 0 skipped; `run_core_smoke.sh`
+  `RVV_R2_PASS` + `RVV_R3_PASS` on both switches; lint PASS as above.
+* The tree is restored to `assign rvv_mem_via_lsu = 1'b1;` after the OFF
+  build.

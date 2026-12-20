@@ -163,7 +163,7 @@ module aq_lsu_vsplit(
         per_beat = per_b;
         acc_cnt  = slot_i;
         cap      = per_b - slot_i;          // slots left in this doubleword
-        room_ele = (ele_idx < vl) ? ({1'b0, vl} - {1'b0, ele_idx}) : 0;
+        room_ele = (ele_idx < vl) ? ({24'b0, vl} - {24'b0, ele_idx}) : 0;
         // The elements of one doubleword are one access.  `cap` is what is left
         // of the beat after the slots a misaligned base wasted, so an unaligned
         // base still gets a short first beat and then full ones.  In element

@@ -315,3 +315,59 @@ acceptance is the pinned 18-case/kinds/smoke set above.
 * 2e5b review fixes: `m6ctx`/`m6whole` now compare all 512 bytes (end 0x2600)
   and fold the 64-bit mismatch into the printed low 32 bits; `m6ctx_ab` pins
   `0007 0000 00ca 0000 0000 0000 7ac0 0000 | dst2010=01 02 03 04`.
+
+### M6 review follow-ups (2e6) -- D-cache axis, full-system exceptions, lint
+
+* The M6 family is now 31 directed fpseq rows: the 19 above plus
+  `m6dccross m6sv39s m6sv39u m6dccmo m6dcfence m6foftrig m6foftrig0
+  m6axild m6axist m6axivld m6axivst m6irqmid`.  Pins and row shapes are in
+  `r2b_beat_delivery.md` 2e6; M6 stays ON-path feature coverage, not part of
+  the OFF gate.  The new no-arg rows are:
+  * `m6dccross` `0005 0000 00e4 0000 8000 0000 0002 0000 | dst2010=c0 00 11 88`
+    -- S-mode bare + PMP cross-page fault/restart, D-cache ON, handler opens
+    PMP and writes SATP=0 to flush the stale UTLB denial, `dcache.call`
+    before TB sampling;
+  * `m6sv39s` `000d 0000 01f0 0000 8000 0000 0002 0000 | dst2010=c0 00 11 88`
+    (S-mode Sv39 3-level PTW, D-cache ON, page-8 fault / map / `sfence.vma` /
+    resume from vstart 2);
+  * `m6sv39u` `000d 0000 01e4 0000 8000 0000 0002 0000 | dst2010=c0 00 11 88`
+    (U-mode Sv39, D-cache OFF, same fault/map/resume cycle);
+  * `m6dccmo` `0000 0000 0000 0000 0000 0000 0000 0000 | dst2010=c0 00 1a 81`
+    -- MCOR=0x22 / `dcache.call` / `dcache.ciall` / `dcache.iall` clean and
+    invalidate phases;
+  * `m6dcfence` `0000 0000 0000 0000 0000 0000 0000 0000 | dst2010=c0 00 1a 81`
+    -- dirty cached line + four STB miss lines + `FENCE_IORW` drain +
+    `dcache.call`; run with `+RVV_FENCE_CHK`;
+  * `m6foftrig` `0003 0000 00a8 0000 0000 0000 0002 0000 | dst2010=c0 00 00 00`
+    and `m6foftrig0` `0003 0000 00a8 0000 0000 0000 0000 0000 |
+    dst2010=c0 00 00 00` -- real mcontrol DTU trigger on FOF beat 1 / beat 0
+    (size=any; cause 3, mepc 0xa8, mtval 0, vstart 2 / 0);
+  * `m6axild` `0005 0000 0060 0000 0000 1f02 0000 0000 | dst2010=c0 00 00 00`
+    (scalar load SLVERR, async delivery at next PC 0x60) and `m6axivld`
+    `0005 0000 0090 0000 0000 1f02 0000 0000 | dst2010=c0 00 00 00` (vector
+    load SLVERR at PC 0x90);
+  * `m6axist` / `m6axivst` `bad0 0000 0000 0000 0000 0000 0000 0000 |
+    dst2010=c0 00 00 00` -- store SLVERR response is not reported because
+    `pad_biu_bresp` has no consumer in `aq_biu_write_channel.v` (recorded
+    hardware gap, not a test gap);
+  * `m6irqmid` `000b 0000 0084 0000 0000 0000 0002 0000 | dst2010=c0 00 11 44`
+    -- interrupt at vector element 2; run with `+RVV_IRQ_MID`.
+* `mk_fpseq.py` optional third arg `dcon` prepends MHCR.DE=1
+  (`addi t0,x0,2; csrw mhcr,t0`) to non-trapping rows.  On the 2e6 ON
+  binary all 38 variants -- 4 EEW + 16 M3 mask/strided/indexed + 18 M5
+  segment rows -- match their cache-OFF programs bit-for-bit (`DCON-OK`).
+  Trap rows with absolute-EPC pins are excluded from `dcon` because the two
+  prepended words shift code addresses.
+* New TB opt-in plusargs in `smart_run/logical/tb/tb.v` and
+  `smart_run/logical/axi/axi_slave128.v` (default behavior unchanged):
+  `+RVV_FENCE_CHK` checks CP0 fence completion sees LSU/STB drained;
+  `+RVV_IRQ_MID` forces MEIP once ele>=2 during a walk; `+RVV_DBG_DTU`
+  traces DTU/vector-trigger state; `+RVV_AXI_RAND` inserts deterministic
+  random R latency, W-ready gaps, and B delay.  Eight rows
+  (`m6dchit m6dcfwd m6dcevict m6dccross m6sv39s m6sv39u m6dcfence m6irqmid`)
+  pass with `+RVV_AXI_RAND` and unchanged pins.
+* 6.4 lint audit: `run_core_lint.sh` PASS with 0 errors and 233 non-timescale
+  warnings, none above the unchanged `lint_baseline.txt` (PINMISSING 6,
+  WIDTHEXPAND 168, WIDTHTRUNC 21; TIMESCALEMOD 98 excluded).  The fixes are
+  the `aq_lsu_vsplit.v` 24-bit subtraction and the `tb.v` debug-probe casts
+  listed in `r2b_beat_delivery.md` 2e6.

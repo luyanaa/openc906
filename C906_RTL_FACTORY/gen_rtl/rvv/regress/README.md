@@ -932,13 +932,19 @@ Execution rather than operand legality is covered by directed programs in
 ``programs/mk_fpseq.py`: M1 whole-register EEW/vstart, M2 mixed EEW, M3
 mask/strided/indexed element walks, M4 precise trap/restart and FOF, M5
 segment field ordering, fractional-EMUL field placement, whole-segment
-mask/vstart, indexed segments and fault-only-first segment loads, and M6
+mask/vstart, indexed segments and fault-only-first segment loads, M6
 Linux standard-V context save/restore (all 32 registers via four vse8/vle8
 groups, 512-byte compare, two-context `m6ctx_ab`, CSR restore order,
-whole-register vs8r/vl8r, VS state/CSR races),
-natural-alignment element-walk fallback/trap controls and
-D-cache-enabled hit/forward/eviction coherence rows.  The memory-operand
-model deliberately remains a decode-legality oracle only.
+whole-register vs8r/vl8r, VS state/CSR races), and the 2e6 M6 review rows:
+D-cache-clean/invalidate (`m6dccmo`), cache-enabled mask/stride/index/segment
+(`dcon` variants), S/U-mode Sv39 page-fault map/restart (`m6sv39s`/`m6sv39u`),
+cross-page S-mode fault/restart (`m6dccross`), fence+STB drain
+(`m6dcfence`), interrupt at a non-zero element (`m6irqmid`), real DTU debug
+trigger on FOF (`m6foftrig`/`m6foftrig0`), AXI load SLVERR faults
+(`m6axild`/`m6axivld`, plus the no-trap store-response rows), natural-alignment
+element-walk fallback/trap controls, and D-cache-enabled
+hit/forward/eviction coherence rows.  The memory-operand model deliberately
+remains a decode-legality oracle only.
 
 ### The mask compares, and the execution work list
 
@@ -1304,6 +1310,12 @@ file set with `--lint-only --timing` and keeps three things separate:
 The legacy tree enters at 589 warnings; that number is a floor to defend, not a
 target.  The gate takes about 25 s, so it belongs in front of the smoke rather
 than after it.
+
+The 2e6 audit closed the remaining local width drift against the unchanged
+`lint_baseline.txt` (the `aq_lsu_vsplit.v` narrowing and the opt-in `tb.v`
+debug-probe casts; `PINMISSING` improved 8->6, `WIDTHEXPAND` 171->168,
+`WIDTHTRUNC` 21->21): `run_core_lint.sh` now passes with 0 errors and 233
+non-timescale warnings, none above baseline.
 
 ### Who owns a vector access in EX1
 

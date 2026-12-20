@@ -118,6 +118,11 @@ module aq_rvv_lsu_seq(
     input      [39:0] inst_pc,
     input      [4:0]  expt_cause,
     input      [39:0] expt_tval,
+    // 2e6: an enabled interrupt is pending from CP0.  If it arrives while a
+    // walk is active, abort at the next incomplete element and raise the
+    // normal trap packet; the RTU pairs the pending interrupt vector with the
+    // trap packet's captured PC/vstart so the handler can resume at vstart.
+    input             int_pending,
     // AG side
     output            seq_start,
     output     [7:0]  seq_vl,
@@ -396,7 +401,8 @@ module aq_rvv_lsu_seq(
     // arrives later, and a fault-only-first partial completion never flushes).
     // seq_abort is combinational in the pulse's own cycle; the registered
     // trap / done and the fault packet are presented the cycle after.
-    assign seq_abort  = expt_hit && (state != S_IDLE);
+    wire int_hit = busy && int_pending && (state != S_IDLE);
+    assign seq_abort  = (expt_hit || int_hit) && (state != S_IDLE);
     assign inst_pc_out = pc_r;
 
     // ---- the beat handshake ----------------------------------------------
@@ -603,6 +609,23 @@ module aq_rvv_lsu_seq(
                     trap_cause <= expt_cause;
                     trap_tval  <= expt_tval;
                 end
+            end
+            else if (int_hit) begin
+                // Interrupt at the next incomplete element: preserve vstart
+                // through vl_upval = ele and let the pending interrupt vector
+                // (RTU retire_int_inst) carry the architectural cause.  Clear
+                // the in-flight beat state and release the walk/AG on the
+                // same edge as a synchronous fault.
+                beat_ok_r   <= 1'b0;
+                data_seen   <= 1'b0;
+                beat_created <= 1'b0;
+                st_accepted_r <= 1'b0;
+                beat_no <= (beat_no == 11'd2046) ? 11'd0 : beat_no + 11'd1;
+                busy  <= 1'b0;
+                state <= S_IDLE;
+                trap       <= 1'b1;
+                trap_cause <= 5'd0;
+                trap_tval  <= 40'd0;
             end
             else begin
                 // the access's own fields, at the cycle the IDU is giving it to

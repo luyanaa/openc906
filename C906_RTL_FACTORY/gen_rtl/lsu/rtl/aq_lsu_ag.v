@@ -1637,9 +1637,15 @@ always @( ag_pipe_inst_st
        or ag_pipe_access_fault
        or ag_pipe_misalign_no_page
        or ag_pipe_misalign_with_page
-       or ag_pipe_atomic)
+       or ag_pipe_atomic
+       or ag_pipe_dt_cancel)
 begin
-if(ag_pipe_misalign_no_page && (ag_pipe_atomic || ag_pipe_inst_st))
+if(ag_pipe_dt_cancel)
+  // A DTU watchpoint cancels the beat before it reaches memory.  Its
+  // architectural exception is the breakpoint cause (3), matching the
+  // scalar trigger path; the old default fell through to cause 0.
+  ag_pipe_expt_vec[4:0]   = 5'd3;
+else if(ag_pipe_misalign_no_page && (ag_pipe_atomic || ag_pipe_inst_st))
   ag_pipe_expt_vec[4:0]   = 5'd6;
 else if(ag_pipe_misalign_no_page)
   ag_pipe_expt_vec[4:0]   = 5'd4;
@@ -2021,8 +2027,14 @@ assign ag_dc_inst_vld_dp         = ag_pipe_dp_sel
                                    && ag_pipe_inst_vld
                                    && !vsplit_no_inst
                                    // a vector access is created only when the
-                                   // sequencer asks for that beat
-                                   && (!vector_beat_only || vlsu_beat_req)
+                                   // sequencer asks for that beat, and not
+                                   // while the DTU address check is in flight:
+                                   // a watchpoint cancel must land before the
+                                   // beat reaches the DC/LFB, or its load
+                                   // completes and the trigger trap is
+                                   // attributed to the next instruction.
+                                   && (!vector_beat_only || (vlsu_beat_req
+                                                             && !dt_stall))
                                    && !vlsu_vs_stall;
 assign ag_dc_inst_vld_gate       = ag_pipe_sel;
 assign ag_dc_addr[`PA_WIDTH-1:4] = ag_pipe_mmu_req

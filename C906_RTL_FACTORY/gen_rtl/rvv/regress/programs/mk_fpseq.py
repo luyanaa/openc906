@@ -163,6 +163,8 @@ def xor_(rd, rs1, rs2):           return (rs2 << 20) | (rs1 << 15) | (4 << 12) |
 def or_(rd, rs1, rs2):            return (rs2 << 20) | (rs1 << 15) | (6 << 12) | (rd << 7) | 0x33
 def add(rd, rs1, rs2):            return (rs2 << 20) | (rs1 << 15) | (0 << 12) | (rd << 7) | 0x33
 def srli(rd, rs1, shamt):         return enc_i(0x13, rd, 5, rs1, shamt & 0x3f)
+def slli(rd, rs1, shamt):         return enc_i(0x13, rd, 1, rs1, shamt & 0x3f)
+def sll(rd, rs1, rs2):            return (rs2 << 20) | (rs1 << 15) | (1 << 12) | (rd << 7) | 0x33
 def bne(rs1, rs2, off):
     o = off & 0x1fff
     return (((o >> 12) & 1) << 31) | (((o >> 5) & 0x3f) << 25) | (rs2 << 20) | (rs1 << 15) | (1 << 12) | (((o >> 1) & 0xf) << 8) | (((o >> 11) & 1) << 7) | 0x63
@@ -185,6 +187,19 @@ def li(p, rd, val):
     lo = val - (hi << 12)
     p.append(lui(rd, hi))
     p.append(addi(rd, rd, lo))
+
+
+def li64(p, rd, val, tmp=t4):
+    """Load a 64-bit constant (uses tmp, which must differ from rd)."""
+    hi = (val >> 32) & 0xffffffff
+    lo = val & 0xffffffff
+    li(p, rd, hi)
+    p.append(slli(rd, rd, 32))
+    if lo:
+        li(p, tmp, lo)
+        p.append(slli(tmp, tmp, 32))
+        p.append(srli(tmp, tmp, 32))
+        p.append(or_(rd, rd, tmp))
 
 
 def fp_program(mode):
@@ -1910,6 +1925,15 @@ VCSR = 0x00f
 VTYPE = 0xc21
 VLENB = 0xc22
 PMPCFG0, PMPADDR0 = 0x3a0, 0x3b0
+SATP, STVEC = 0x180, 0x105
+MEDELEG, MIDELEG, MIE, MIP = 0x302, 0x303, 0x304, 0x344
+SEPC, SCAUSE, STVAL = 0x141, 0x142, 0x143
+MHCR, MCOR = 0x7c1, 0x7c2
+TSELECT, TDATA1, TDATA2, TCONTROL = 0x7a0, 0x7a1, 0x7a2, 0x7a5
+# C906 vendor cache instructions (opcode 0x0b, selected by bits[25:20]/rs1).
+DCACHE_IALL  = (0 << 25) | (0x02 << 20) | 0x0b
+DCACHE_CALL  = (0 << 25) | (0x01 << 20) | 0x0b
+DCACHE_CIALL = (0 << 25) | (0x03 << 20) | 0x0b
 
 
 def _m4_pmp_deny(p, addr):
@@ -3735,6 +3759,498 @@ def m6dcevict():
     return p
 
 
+def m6dccross():
+    """2e6: D-cache ON cross-page vector fault and restart from S-mode (bare,
+    satp=0).  PMP entry 0 denies 0x8000 with no lock and entry 1 allows the
+    64KB low region as NAPOT RWX.  e32/m2 vl=8 from 0x7ff8: elements 0,1 load
+    from the cached page 0x7000; element 2 at 0x8000 traps cause 5, mtval
+    0x8000, vstart 2.  The M-mode handler records cause/mepc/mtval/vstart in
+    0x3000, opens PMP entry 0, and returns to the same PC; the S-mode restart
+    completes elements 2..7.  SIG3000 = cause/mepc/mtval/vstart;
+    dst2010 = marker, mismatch, first and last spill low bytes."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x600); emit(csrs(SSTATUS, t0))
+    li(p, a4, 0x7ff8)
+    vals = [0x11111111, 0x22222222, 0x33333333, 0x44444444,
+            0x55555555, 0x66666666, 0x77777777, 0x88888888]
+    for i, v in enumerate(vals):
+        li(p, t0, v)
+        emit(sw(t0, a4, 4 * i))
+    emit(FENCE_IORW)
+    # PMP: entry 0 denies page 0x8000 (NAPOT, unlocked); entry 1 allows the
+    # whole 64KB low region as NAPOT RWX so S-mode reaches code and data.
+    li(p, t0, 0x2000); emit(csrw(PMPADDR0, t0))
+    li(p, t0, 0x1e00); emit(csrw(0x3b1, t0))       # PMPADDR1 = base0, 64KB
+    li(p, t0, 0x1f18); emit(csrw(PMPCFG0, t0))
+    li(p, t0, 2); emit(csrw(MHCR, t0))             # D-cache ON
+    emit(addi(t0, x0, 8)); emit(vsetvli(x0, t0, vt(2, 1)))  # e32,m2 vl=8
+    mtvec_slot = len(p); p.extend([0, 0, 0])
+    # enter S-mode at the S label with MPP=S, FS/VS bits kept
+    li(p, t0, 0x6a00); emit(csrw(MSTATUS, t0))
+    mepc_slot = len(p); p.extend([0, 0])           # li t0,<S entry>
+    emit(csrw(MEPC, t0))
+    emit(MRET)
+    s_start = len(p) * 4
+    # S-mode body
+    li(p, t1, 0x7ff8)
+    emit(FENCE_IORW)
+    emit(vle32_m(8, t1, vm=1))
+    emit(FENCE_IORW)
+    li(p, a3, 0x2020); emit(vse32_m(8, a3, vm=1))
+    emit(FENCE_IORW)
+    emit(addi(s5, x0, 0))
+    for i, v in enumerate(vals):
+        emit(lw(t3, a3, 4 * i))
+        _m6_check(p, t3, v, s5)
+    li(p, a2, 0x2010)
+    li(p, t3, 0x7ac0); emit(sw(t3, a2, 0))
+    emit(sw(s5, a2, 4))
+    emit(lw(t3, a3, 0));  emit(sw(t3, a2, 8))
+    emit(lw(t3, a3, 28)); emit(sw(t3, a2, 12))
+    emit(DCACHE_CALL)                              # clean dirty lines to memory
+    emit(FENCE_IORW)
+    emit(jal(x0, 0))
+    handler = len(p)
+    li(p, a2, 0x3000)
+    emit(csrr(t0, MCAUSE)); emit(sw(t0, a2, 0))
+    emit(csrr(t0, MEPC));   emit(sw(t0, a2, 4))
+    emit(csrr(t0, MTVAL));  emit(sw(t0, a2, 8))
+    emit(csrr(t0, VSTART)); emit(sw(t0, a2, 12))
+    li(p, t0, 0x1f1f); emit(csrw(PMPCFG0, t0))     # allow entry 0 too
+    emit(csrw(SATP, x0))                           # write satp -> flush uTLB
+    emit(MRET)
+    emit(jal(x0, 0))
+    # patch mepc slot (S entry) and mtvec slot (M handler)
+    hi = ((s_start + 0x800) >> 12) & 0xfffff
+    lo = s_start - (hi << 12)
+    p[mepc_slot] = lui(t0, hi); p[mepc_slot + 1] = addi(t0, t0, lo)
+    p[mtvec_slot] = lui(t3, 0)
+    p[mtvec_slot + 1] = addi(t3, x0, handler * 4)
+    p[mtvec_slot + 2] = csrw(MTVEC, t3)
+    return p
+
+
+def _m6_sv39_row(user, dcache):
+    """2e6: S/U-mode Sv39 3-level PTW with a cross-page load page fault and
+    restart.  The L2/L1/L0 tables live at physical 0xA000/0xB000/0xC000;
+    virtual pages 0..7 are identity-mapped 4KB leaves with cacheable PMA bits,
+    and page 8 (VA 0x8000) is initially invalid.  e32/m2 vl=8 from 0x7ff8
+    loads elements 0,1 from page 7, then faults at element 2 (VA 0x8000) with
+    cause 13 and vstart 2.  The M-mode handler records the trap, writes the
+    valid leaf PTE for page 8, does sfence.vma, and returns to the same PC.
+    The S/U-mode restart completes elements 2..7; the restored vector is
+    spilled and checked over all eight words.  The S-mode row runs with
+    D-cache ON (MHCR.DE=1), exercising the PTW/dcache path and cleaning all
+    dirty lines before TB sampling; the U-mode row runs with D-cache OFF and
+    exercises U-mode translation/fault.  Sig 0x3000 = cause/mepc/mtval/vstart;
+    dst2010 = marker, mismatch, first and last loaded low bytes."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x600); emit(csrs(SSTATUS, t0))
+    vals = [0x11111111, 0x22222222, 0x33333333, 0x44444444,
+            0x55555555, 0x66666666, 0x77777777, 0x88888888]
+    # seed the two pages straddling the 0x8000 boundary
+    li(p, a4, 0x7ff8)
+    for i, v in enumerate(vals):
+        li(p, t0, v); emit(sw(t0, a4, 4 * i))
+    emit(FENCE_IORW)
+    # 3-level identity page tables.  L2 root @0xA000, L1 @0xB000, L0 @0xC000
+    li(p, a0, 0xA000); emit(sw(x0, a0, 4))
+    li(p, t0, 0x2C01); emit(sw(t0, a0, 0))       # PTE -> 0xB000 | V
+    li(p, a0, 0xB000); emit(sw(x0, a0, 4))
+    li(p, t0, 0x3001); emit(sw(t0, a0, 0))       # PTE -> 0xC000 | V
+    flags = 0xDF if user else 0xCF               # V R W X [U] A D
+    li(p, a0, 0xC000)
+    for i in range(9):
+        # entry 8 is left invalid so the first walk faults on page 8
+        if i == 8:
+            emit(sw(x0, a0, 8 * i))
+            emit(sw(x0, a0, 8 * i + 4))
+        else:
+            li(p, t0, ((i << 10) | flags) & 0xffffffff)
+            emit(sw(t0, a0, 8 * i))
+            li(p, t0, 0x78000000)                 # PMA bits[63:59]=01111
+            emit(sw(t0, a0, 8 * i + 4))
+    emit(FENCE_IORW)
+    # PMP entry 0: allow 64KB low region as NAPOT RWX for S/U modes.
+    li(p, t0, 0x1e00); emit(csrw(PMPADDR0, t0))
+    li(p, t0, 0x1f);   emit(csrw(PMPCFG0, t0))
+    if dcache:
+        li(p, t0, 2); emit(csrw(MHCR, t0))
+    mtvec_slot = len(p); p.extend([0, 0, 0])
+    # enable Sv39: mode 8 in satp[63:60], root PPN = 0xA000 >> 12 = 0xA
+    emit(addi(t0, x0, 8)); p.append(slli(t0, t0, 60))
+    emit(addi(t1, x0, 0xA)); p.append(or_(t0, t0, t1))
+    emit(csrw(SATP, t0))
+    # enter S (MPP=01) or U (MPP=00); FS=3, VS=Initial remain set
+    li(p, t0, 0x6200 | (0x800 if not user else 0))
+    emit(csrw(MSTATUS, t0))
+    mepc_slot = len(p); p.extend([0, 0])
+    emit(csrw(MEPC, t0))
+    emit(MRET)
+    entry_idx = len(p)
+    emit(addi(t0, x0, 8)); emit(vsetvli(x0, t0, vt(2, 1)))  # e32,m2 vl=8
+    li(p, t1, 0x7ff8)
+    emit(FENCE_IORW)
+    emit(vle32_m(8, t1, vm=1))                    # faults at element 2 / 0x8000
+    emit(FENCE_IORW)
+    li(p, a3, 0x2020); emit(vse32_m(8, a3, vm=1))
+    emit(FENCE_IORW)
+    emit(addi(s5, x0, 0))
+    for i, v in enumerate(vals):
+        emit(lw(t3, a3, 4 * i))
+        _m6_check(p, t3, v, s5)
+    li(p, a2, 0x2010)
+    li(p, t3, 0x7ac0); emit(sw(t3, a2, 0))
+    emit(sw(s5, a2, 4))
+    emit(lw(t3, a3, 0));  emit(sw(t3, a2, 8))
+    emit(lw(t3, a3, 28)); emit(sw(t3, a2, 12))
+    if dcache:
+        emit(DCACHE_CALL)                        # write back dirty lines for TB
+    emit(FENCE_IORW)
+    emit(jal(x0, 0))
+    handler = len(p)
+    li(p, a2, 0x3000)
+    emit(csrr(t0, MCAUSE)); emit(sw(t0, a2, 0))
+    emit(csrr(t0, MEPC));   emit(sw(t0, a2, 4))
+    emit(csrr(t0, MTVAL));  emit(sw(t0, a2, 8))
+    emit(csrr(t0, VSTART)); emit(sw(t0, a2, 12))
+    # map page 8 (physical 0x8000, identical VA/PA) with the S/U leaf flags
+    li(p, a3, 0xC000 + 8 * 8)
+    li(p, t0, ((8 << 10) | flags) & 0xffffffff)
+    emit(sw(t0, a3, 0))
+    li(p, t0, 0x78000000)
+    emit(sw(t0, a3, 4))
+    emit(0x12000073)                             # sfence.vma x0,x0
+    emit(MRET)
+    emit(jal(x0, 0))
+    hi = ((entry_idx * 4 + 0x800) >> 12) & 0xfffff
+    lo = entry_idx * 4 - (hi << 12)
+    p[mepc_slot] = lui(t0, hi); p[mepc_slot + 1] = addi(t0, t0, lo)
+    p[mtvec_slot] = lui(t3, 0)
+    p[mtvec_slot + 1] = addi(t3, x0, handler * 4)
+    p[mtvec_slot + 2] = csrw(MTVEC, t3)
+    return p
+
+
+def m6sv39s():
+    return _m6_sv39_row(False, True)
+
+
+def m6sv39u():
+    return _m6_sv39_row(True, False)
+
+
+def m6dccmo():
+    """2e6: D-cache clean/invalidate coverage.  Four phases with cache ON:
+    (A) dirty vector line 0x2400 cleaned by MCOR=0x22;
+    (B) dirty vector line 0x2480 cleaned by dcache.call;
+    (C) dirty vector line 0x2500 cleaned+invalidated by dcache.ciall;
+    (D) clean cached line 0x2580, overwrite memory with cache bypassed, then
+        dcache.iall, and reload through the cache to observe the new words.
+    Clean phases disable the cache and check physical memory against the new
+    source block; the invalidate phase reloads/spills through the cache and
+    checks all eight words.  Final dst2010 = marker, accumulated mismatch,
+    first and last phase-D spill low bytes."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x600); emit(csrs(SSTATUS, t0))
+    emit(addi(t0, x0, 8)); emit(vsetvli(x0, t0, vt(2, 1)))  # e32,m2 vl=8
+    old_vals = [0xaaaaaaaa] * 8
+    new_vals = [0x1a1a1a1a, 0x2b2b2b2b, 0x3c3c3c3c, 0x4d4d4d4d,
+                0x5e5e5e5e, 0x6f6f6f6f, 0x70707070, 0x81818181]
+    # seed old target lines and the source block with cache OFF
+    for tgt in (0x2400, 0x2480, 0x2500, 0x2580):
+        li(p, a0, tgt)
+        for i, v in enumerate(old_vals):
+            li(p, t0, v); emit(sw(t0, a0, 4 * i))
+    li(p, a0, 0x2800)
+    for i, v in enumerate(new_vals):
+        li(p, t0, v); emit(sw(t0, a0, 4 * i))
+    emit(FENCE_IORW)
+    emit(addi(s5, x0, 0))                         # mismatch accumulator
+
+    def en():  emit(addi(t0, x0, 2)); emit(csrw(MHCR, t0))
+    def dis(): emit(addi(t0, x0, 0)); emit(csrw(MHCR, t0))
+    def dirty(tgt):
+        li(p, a1, tgt)
+        emit(vle32_m(8, a1, vm=1))               # allocate target line (old)
+        li(p, a2, 0x2800)
+        emit(vle32_m(16, a2, vm=1))              # new source
+        emit(vse32_m(16, a1, vm=1))              # hit -> dirty new
+    def verify_mem(tgt):
+        li(p, a1, tgt)
+        for i, v in enumerate(new_vals):
+            emit(lw(t3, a1, 4 * i))
+            _m6_check(p, t3, v, s5)
+
+    # A: MCOR clean-all (dcache clean only)
+    en(); dirty(0x2400)
+    li(p, t0, 0x22); emit(csrw(MCOR, t0))
+    dis(); verify_mem(0x2400)
+    # B: dcache.call instruction clean-all
+    en(); dirty(0x2480); emit(DCACHE_CALL)
+    dis(); verify_mem(0x2480)
+    # C: dcache.ciall clean+invalidate
+    en(); dirty(0x2500); emit(DCACHE_CIALL)
+    dis(); verify_mem(0x2500)
+    # D: fill clean old line, bypass-store new words, invalidate, re-enable & load
+    en(); li(p, a1, 0x2580); emit(vle32_m(8, a1, vm=1))
+    dis(); li(p, a1, 0x2580)
+    for i, v in enumerate(new_vals):
+        li(p, t0, v); emit(sw(t0, a1, 4 * i))
+    emit(DCACHE_IALL)
+    en(); li(p, a1, 0x2580); emit(vle32_m(8, a1, vm=1))
+    li(p, a3, 0x2200); emit(vse32_m(8, a3, vm=1))
+    dis(); emit(FENCE_IORW)
+    for i, v in enumerate(new_vals):
+        emit(lw(t3, a3, 4 * i))
+        _m6_check(p, t3, v, s5)
+    li(p, a2, 0x2010)
+    li(p, t3, 0x7ac0); emit(sw(t3, a2, 0))
+    emit(sw(s5, a2, 4))
+    emit(lw(t3, a3, 0));  emit(sw(t3, a2, 8))
+    emit(lw(t3, a3, 28)); emit(sw(t3, a2, 12))
+    emit(jal(x0, 0))
+    return p
+
+
+def m6dcfence():
+    """2e6: D-cache ON fence + STB drain.  A cached vector-line hit is made
+    dirty at 0x2400, then the same 32-byte vector block is stored to four
+    uncached miss lines 0x2500/2540/2580/25c0 so the STB carries multiple
+    store transactions.  FENCE_IORW must drain/order them; dcache.call then
+    cleans the dirty cache line; MHCR.DE is cleared and five physical lines
+    are checked against the source block with the cache bypassed.
+    dst2010 = marker, mismatch, first and last source low bytes."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x600); emit(csrs(SSTATUS, t0))
+    emit(addi(t0, x0, 8)); emit(vsetvli(x0, t0, vt(2, 1)))  # e32,m2 vl=8
+    new_vals = [0x1a1a1a1a, 0x2b2b2b2b, 0x3c3c3c3c, 0x4d4d4d4d,
+                0x5e5e5e5e, 0x6f6f6f6f, 0x70707070, 0x81818181]
+    li(p, a0, 0x2400)
+    for i in range(8):
+        li(p, t0, 0xaaaaaaaa); emit(sw(t0, a0, 4 * i))
+    li(p, a0, 0x2600)
+    for i, v in enumerate(new_vals):
+        li(p, t0, v); emit(sw(t0, a0, 4 * i))
+    emit(FENCE_IORW)
+    li(p, t0, 2); emit(csrw(MHCR, t0))            # D-cache ON
+    # allocate the cached target line clean, then fetch the new source block
+    li(p, a1, 0x2400); emit(vle32_m(8, a1, vm=1))
+    li(p, a2, 0x2600); emit(vle32_m(16, a2, vm=1))
+    # dirty cache hit on 0x2400
+    emit(vse32_m(16, a1, vm=1))
+    # four store misses feeding the STB (write-through, no allocation)
+    for tgt in (0x2500, 0x2540, 0x2580, 0x25c0):
+        li(p, a1, tgt); emit(vse32_m(16, a1, vm=1))
+    emit(FENCE_IORW)                              # drain the STB
+    emit(DCACHE_CALL)                             # write back the dirty line
+    li(p, t0, 0); emit(csrw(MHCR, t0))            # bypass cache for checks
+    emit(addi(s5, x0, 0))
+    for tgt in (0x2400, 0x2500, 0x2540, 0x2580, 0x25c0):
+        li(p, a1, tgt)
+        for i, v in enumerate(new_vals):
+            emit(lw(t3, a1, 4 * i))
+            _m6_check(p, t3, v, s5)
+    li(p, a2, 0x2010)
+    li(p, t3, 0x7ac0); emit(sw(t3, a2, 0))
+    emit(sw(s5, a2, 4))
+    li(p, t3, new_vals[0]); emit(sw(t3, a2, 8))
+    li(p, t3, new_vals[-1]); emit(sw(t3, a2, 12))
+    emit(jal(x0, 0))
+    return p
+
+
+def m6foftrig(first=False):
+    """2e6: fault-only-first unit-stride load with a real hardware mcontrol
+    address trigger.  Trigger 0 is configured in M-mode (type 2 mcontrol,
+    M=1, load=1, size=any (0), TCONTROL.MTE=1) at address 0x2400 when
+    `first` is set or 0x2408 otherwise -- element pair 0/1 or pair 2/3 of
+    e32/m1 vl=4 from 0x2400.  The AG reports a vector beat to the DTU as a
+    128-bit access, so a 32-bit size trigger never matches during the walk;
+    size=0 matches the address check.  The DTU cancels the triggering beat
+    before it reaches memory (AG gates the vector beat create while
+    dt_stall and maps the cancel to breakpoint cause 3).  The FOF filter
+    must not absorb the debug trap as a memory fault: the handler records
+    mcause=3, mepc=0xa8, mtval=0, vstart=0/2 in 0x3000 and skips the load;
+    dst2010 marker."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x600); emit(csrs(SSTATUS, t0))
+    emit(addi(t0, x0, 4)); emit(vsetvli(x0, t0, vt(2, 0)))  # e32,m1 vl=4
+    li(p, a4, 0x2400)
+    for i, v in enumerate([0x11111111, 0x22222222, 0x33333333, 0x44444444]):
+        li(p, t0, v); emit(sw(t0, a4, 4 * i))
+    emit(FENCE_IORW)
+    # trigger 0: mcontrol type 2, M=1, load=1, size=any (0)
+    emit(csrw(TSELECT, x0))
+    li64(p, t0, 0x2000000000000041, t1)
+    emit(csrw(TDATA1, t0))
+    li(p, t0, 0x2400 if first else 0x2408); emit(csrw(TDATA2, t0))
+    li(p, t0, 8); emit(csrw(TCONTROL, t0))
+    mtvec_slot = len(p); p.extend([0, 0, 0])
+    li(p, a0, 0x2400)
+    emit(FENCE_IORW)
+    emit(vle32ff(8, a0))              # FOF: beat 0/1 triggers at 0x2400/0x2408
+    emit(FENCE_IORW)
+    _m4_marker(p, 0x2010)
+    emit(jal(x0, 0))
+    handler = len(p)
+    li(p, a2, 0x3000)
+    emit(csrr(t0, MCAUSE)); emit(sw(t0, a2, 0))
+    emit(csrr(t0, MEPC));   emit(sw(t0, a2, 4))
+    emit(csrr(t0, MTVAL));  emit(sw(t0, a2, 8))
+    emit(csrr(t0, VSTART)); emit(sw(t0, a2, 12))
+    emit(csrr(t0, MEPC)); emit(addi(t0, t0, 4)); emit(csrw(MEPC, t0))
+    emit(MRET); emit(jal(x0, 0))
+    p[mtvec_slot] = lui(t3, 0)
+    p[mtvec_slot + 1] = addi(t3, x0, handler * 4)
+    p[mtvec_slot + 2] = csrw(MTVEC, t3)
+    return p
+
+
+def _m6_axi_err_row(store):
+    """2e6: AXI response-error path via the AHB err_gen window.  A scalar
+    load/store to 0x1f020000 reaches axi2ahb -> hsel_s3 err_gen, which returns
+    an AXI SLVERR.  The load takes an access fault (cause 5, mtval 0x1f020000)
+    delivered asynchronously by the LFB/DA path, so mepc is the next
+    instruction (0x60) and the handler's skip=0 resumes it; the handler
+    records cause/mepc/mtval/vstart at 0x3000.  The store reaches the same
+    AXI B-channel error response, but aq_biu_write_channel ignores
+    pad_biu_bresp (no consumer), so no exception is raised and the pin is the
+    0xbad0 no-trap sentinel.  Sig 0x3000 = cause/mepc/mtval/vstart (or 0xbad0
+    sentinel if no trap); dst2010 marker."""
+    p = []
+    emit, mtvec_slot = _m4_preamble(p, deny=False)
+    emit(addi(t0, x0, 4)); emit(vsetvli(x0, t0, vt(2, 0)))  # e32,m1 vl4
+    li(p, a0, 0x1f020000)
+    li(p, t3, 0xbad0); emit(sw(t3, a2, 0))
+    emit(FENCE_IORW)
+    if store:
+        li(p, t0, 0x12345678); emit(sw(t0, a0, 0))
+    else:
+        emit(lw(t3, a0, 0))
+    emit(FENCE_IORW)
+    _m4_marker(p, 0x2010)
+    emit(jal(x0, 0))
+    _m4_handler(p, mtvec_slot, skip=0)
+    return p
+
+
+def m6axild():
+    return _m6_axi_err_row(False)
+
+
+def m6axist():
+    return _m6_axi_err_row(True)
+
+
+def _m6_axi_vec_row(store):
+    """2e6: vector AXI response-error path.  A vector load/store targets
+    0x1f020000 (axi2ahb -> err_gen SLVERR).  The load traps cause 5 at
+    mepc=0x90 (the vector load instruction), mtval 0x1f020000, vstart 0; the
+    handler records mcause/mepc/mtval/vstart and jumps to a fixed continuation
+    after the vector op so an asynchronous LFB error cannot loop.  The vector
+    store's SLVERR B-channel response is ignored by aq_biu_write_channel, so
+    the row pins the 0xbad0 no-trap sentinel.  Sig 0x3000 =
+    cause/mepc/mtval/vstart (0xbad0 sentinel if no trap); dst2010 marker."""
+    p = []
+    emit, mtvec_slot = _m4_preamble(p, deny=False)
+    emit(addi(t0, x0, 4)); emit(vsetvli(x0, t0, vt(2, 0)))  # e32,m1 vl4
+    li(p, a0, 0x1f020000)
+    li(p, a1, 0x2400)
+    for i, v in enumerate([0x11111111, 0x22222222, 0x33333333, 0x44444444]):
+        li(p, t0, v); emit(sw(t0, a1, 4 * i))
+    li(p, t3, 0xbad0); emit(sw(t3, a2, 0))
+    emit(FENCE_IORW)
+    if store:
+        emit(vle32_m(8, a1, vm=1))
+        emit(FENCE_IORW)
+        emit(vse32_m(8, a0, vm=1))
+    else:
+        emit(vle32_m(8, a0, vm=1))
+    emit(FENCE_IORW)
+    cont = len(p) * 4
+    _m4_marker(p, 0x2010)
+    emit(jal(x0, 0))
+    handler = len(p)
+    li(p, a3, 0x3000)
+    emit(csrr(t0, MCAUSE)); emit(sw(t0, a3, 0))
+    emit(csrr(t0, MEPC));   emit(sw(t0, a3, 4))
+    emit(csrr(t0, MTVAL));  emit(sw(t0, a3, 8))
+    emit(csrr(t0, VSTART)); emit(sw(t0, a3, 12))
+    hi = ((cont + 0x800) >> 12) & 0xfffff
+    lo = cont - (hi << 12)
+    p.append(lui(t0, hi)); p.append(addi(t0, t0, lo))
+    emit(csrw(MEPC, t0))
+    emit(MRET); emit(jal(x0, 0))
+    p[mtvec_slot] = lui(t3, 0)
+    p[mtvec_slot + 1] = addi(t3, x0, handler * 4)
+    p[mtvec_slot + 2] = csrw(MTVEC, t3)
+    return p
+
+
+def m6axivld():
+    return _m6_axi_vec_row(False)
+
+
+def m6axivst():
+    return _m6_axi_vec_row(True)
+
+
+def m6irqmid():
+    """2e6: interrupt at a non-zero vector element.  e32/m1 vl=4 strided
+    element walk from 0x2400 (stride 4); the TB +RVV_IRQ_MID hook asserts
+    machine external interrupt pending once ele>=2 and the walk is not done.
+    The M-mode handler records mcause/mepc/mtval/vstart in 0x3000 and returns
+    to the same PC; the load then completes, spills to 0x2020 and all four
+    words are checked.  dst2010 = marker, mismatch, first and last low bytes."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x600); emit(csrs(SSTATUS, t0))
+    vals = [0x11111111, 0x22222222, 0x33333333, 0x44444444]
+    li(p, a4, 0x2400)
+    for i, v in enumerate(vals):
+        li(p, t0, v); emit(sw(t0, a4, 4 * i))
+    emit(addi(t0, x0, 4)); emit(vsetvli(x0, t0, vt(2, 0)))  # e32,m1 vl=4
+    emit(FENCE_IORW)
+    mtvec_slot = len(p); p.extend([0, 0, 0])
+    li(p, t0, 0x800); emit(csrw(MIE, t0))          # MEIE
+    li(p, t0, 0x6208); emit(csrw(MSTATUS, t0))     # FS=3, VS=Initial, MIE
+    li(p, a0, 0x2400)
+    emit(addi(t1, x0, 4))                          # stride 4 (one beat/element)
+    emit(FENCE_IORW)
+    emit(vlse32(8, a0, t1))
+    emit(FENCE_IORW)
+    li(p, a3, 0x2020); emit(vse32_m(8, a3, vm=1))
+    emit(FENCE_IORW)
+    emit(addi(s5, x0, 0))
+    for i, v in enumerate(vals):
+        emit(lw(t3, a3, 4 * i))
+        _m6_check(p, t3, v, s5)
+    li(p, a2, 0x2010)
+    li(p, t3, 0x7ac0); emit(sw(t3, a2, 0))
+    emit(sw(s5, a2, 4))
+    emit(lw(t3, a3, 0));  emit(sw(t3, a2, 8))
+    emit(lw(t3, a3, 12)); emit(sw(t3, a2, 12))
+    emit(FENCE_IORW)
+    emit(jal(x0, 0))
+    handler = len(p)
+    li(p, a2, 0x3000)
+    emit(csrr(t0, MCAUSE)); emit(sw(t0, a2, 0))
+    emit(csrr(t0, MEPC));   emit(sw(t0, a2, 4))
+    emit(csrr(t0, MTVAL));  emit(sw(t0, a2, 8))
+    emit(csrr(t0, VSTART)); emit(sw(t0, a2, 12))
+    emit(MRET); emit(jal(x0, 0))
+    p[mtvec_slot] = lui(t3, 0)
+    p[mtvec_slot + 1] = addi(t3, x0, handler * 4)
+    p[mtvec_slot + 2] = csrw(MTVEC, t3)
+    return p
+
+
 M4_MODES = ("faultldfirst", "faultstr", "faultstrst", "faultmask",
             "faultidx", "faultrestart", "fofld", "foffirst")
 P0_MODES = ("fpstfault", "fpfsdfull", "fpldflush", "fpldtrap", "fpsquash")
@@ -3831,6 +4347,30 @@ elif mode == "m6dcfwd":
     words = m6dcfwd()
 elif mode == "m6dcevict":
     words = m6dcevict()
+elif mode == "m6dccross":
+    words = m6dccross()
+elif mode == "m6sv39s":
+    words = m6sv39s()
+elif mode == "m6sv39u":
+    words = m6sv39u()
+elif mode == "m6dccmo":
+    words = m6dccmo()
+elif mode == "m6dcfence":
+    words = m6dcfence()
+elif mode == "m6foftrig":
+    words = m6foftrig()
+elif mode == "m6foftrig0":
+    words = m6foftrig(first=True)
+elif mode == "m6axild":
+    words = m6axild()
+elif mode == "m6axist":
+    words = m6axist()
+elif mode == "m6axivld":
+    words = m6axivld()
+elif mode == "m6axivst":
+    words = m6axivst()
+elif mode == "m6irqmid":
+    words = m6irqmid()
 elif mode == "m6ctx":
     words = m6ctx()
 elif mode == "m6ctx_ab":
@@ -3922,6 +4462,12 @@ elif mode == "fpsquash":
     words = fpsquash()
 else:
     raise SystemExit("unknown mode %s" % mode)
+# Optional 3rd argument "dcon" prepends an MHCR.DE=1 enable so the same
+# non-trapping row can be run with the D-cache ON (distinct from the
+# rvv_mem_via_lsu RTL switch).  Trap-address rows are not run in this mode
+# because prepending words shifts their absolute EPC pins.
+if len(sys.argv) > 3 and sys.argv[3] == "dcon":
+    words = [addi(t0, x0, 2), csrw(MHCR, t0)] + words
 out = sys.argv[1]
 io.open(out, "w").write("\n".join("".join("%02x" % b for b in w.to_bytes(4, "little")) for w in words) + "\n")
 print("wrote %s: %d words mode=%s" % (out, len(words), mode))

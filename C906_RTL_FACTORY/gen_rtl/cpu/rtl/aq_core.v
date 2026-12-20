@@ -3342,6 +3342,7 @@ aq_rvv_lsu_seq x_aq_rvv_lsu_seq (
     .inst_pc              (iu_rtu_ex1_cur_pc   ),
     .expt_cause           (lsu_vlsu_expt_vec  ),
     .expt_tval            (lsu_vlsu_expt_tval ),
+    .int_pending          (|cp0_rtu_int_vld   ),
     .seq_start            (rvv_lsu_seq_start   ),
     .seq_vl               (rvv_lsu_seq_vl      ),
     .seq_vstart           (rvv_lsu_seq_vstart  ),

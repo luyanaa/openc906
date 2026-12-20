@@ -402,6 +402,49 @@ always @(posedge clk) begin
       $fatal(1, "DC IDLE accepted valid without create latch: ag_ptw_vld=1 ag_dc_create_vld=0");
   end
 end
+
+// 2e6 fence+STB-drain check (opt-in; the M6 m6dcfence row runs with
+// +RVV_FENCE_CHK).  A completed CP0 fence must observe the LSU queues quiet,
+// including an empty store buffer, before the fence completes.
+always @(posedge clk) begin
+  if (saw_reset_low && rst_b && $test$plusargs("RVV_FENCE_CHK") &&
+      (`VCORE.x_aq_cp0_top.fence_top_cur_state == 3'b101)) begin
+    if (!(`VCORE.x_aq_lsu_top.lsu_fence_quiet && `VCORE.x_aq_lsu_top.stb_xx_idle))
+      $fatal(1, "fence completed with LSU/STB not drained: quiet=%b stbidle=%b",
+             `VCORE.x_aq_lsu_top.lsu_fence_quiet, `VCORE.x_aq_lsu_top.stb_xx_idle);
+  end
+end
+
+// Opt-in DTU/vector-trigger debug trace (+RVV_DBG_DTU).
+always @(posedge clk) begin
+  if ($test$plusargs("RVV_DBG_DTU") &&
+      (`VAG.ag_pipe_dt_cancel || `VCORE.x_aq_lsu_top.x_aq_lsu_dtif.dtif_ag_halt_info_up ||
+       `VSEQ.lsu_expt_vld || `VSEQ.trap)) begin
+    $display("%0t DTU dtc=%b hup=%b halt=%h ldaddr=%h ldvld=%b agexpt=%b vlsuexpt=%b trap=%b cause=%0d ele=%0d tag=%0d",
+      $time, `VAG.ag_pipe_dt_cancel,
+      `VCORE.x_aq_lsu_top.x_aq_lsu_dtif.dtif_ag_halt_info_up,
+      `VAG.ag_pipe_halt_info,
+      `VCORE.x_aq_lsu_top.lsu_dtu_ldst_addr,
+      `VCORE.x_aq_lsu_top.lsu_dtu_ldst_addr_vld,
+      `VAG.ag_dc_expt_vld,
+      `VSEQ.lsu_expt_vld,
+      `VSEQ.trap, `VSEQ.trap_cause, `VSEQ.ele, `VSEQ.beat_no);
+  end
+end
+
+// 2e6 interrupt-at-nonzero-element hook (+RVV_IRQ_MID).  Once the vector walk
+// has retired at least two elements and still has work remaining, force one
+// machine external interrupt pending; drop it when the interrupt retires.
+initial begin
+  if ($test$plusargs("RVV_IRQ_MID")) begin
+    wait (rst_b === 1'b0);
+    wait (rst_b === 1'b1);
+    wait (`VSEQ.busy && (`VSEQ.ele >= 8'd2) && (`VSEQ.ele < `VSEQ.vl_r));
+    force `VCORE.biu_cp0_me_int = 1'b1;
+    wait (`VCORE.rtu_hpcp_int_vld === 1'b1);
+    release `VCORE.biu_cp0_me_int;
+  end
+end
 always @(posedge clk) begin
   if ($test$plusargs("RVV_DBG8") &&
       (`VDC.vlsu_create_wdata_en || `VDC.ag_dc_create_vld))
@@ -450,9 +493,9 @@ end
 
 reg [7:0] dbg11_cnt;
 always @(posedge clk) begin
-  if (!(`VSEQ.busy && `VSEQ.state == 3'd5)) dbg11_cnt <= 8'd0;
+  if (!(`VSEQ.busy && `VSEQ.state == 4'd5)) dbg11_cnt <= 8'd0;
   else if (dbg11_cnt != 8'hff)              dbg11_cnt <= dbg11_cnt + 8'd1;
-  if ($test$plusargs("RVV_DBG11") && `VSEQ.busy && `VSEQ.state == 3'd5 &&
+  if ($test$plusargs("RVV_DBG11") && `VSEQ.busy && `VSEQ.state == 4'd5 &&
       dbg11_cnt < 8'd12)
     $display("%0t D stt=%0h pipedn=%b ptwv=%b create=%b sti=%b vfls=%b wdv=%b stbr=%b stagev=%b",
       $time, `VDC.dc_cur_state, `VDC.dc_stage_pipedown, `VDC.ag_ptw_vld_dp,
@@ -709,12 +752,12 @@ end
 // pointer can only serve the entry it names, so a pointer that names an entry
 // with nothing to do freezes the buffer with everything else still in it.
 // +RVV_DBG48
-wire [36:0] dbg48_sig = {`VLFB.lfb_rdl_ptr, `VLFB.lfb_bus_ptr,
+wire [36:0] dbg48_sig = 37'({`VLFB.lfb_rdl_ptr, `VLFB.lfb_bus_ptr,
                          `VLFB.lfb_create_ptr, `VLFB.lfb_pop_ptr,
                          `VLFB.lfb_entry_rdl_req, `VLFB.lfb_entry_vld,
                          `VLFB.x_aq_lsu_lfb_entry_3.lfb_cur_state,
                          `VLFB.x_aq_lsu_lfb_entry_2.lfb_cur_state,
-                         `VLFB.x_aq_lsu_lfb_entry_1.lfb_cur_state};
+                         `VLFB.x_aq_lsu_lfb_entry_1.lfb_cur_state});
 reg [36:0] dbg48_sig_q;
 reg [15:0] dbg48_cnt;
 always @(posedge clk) begin
@@ -733,9 +776,9 @@ end
 
 // Does a scalar store that never reaches memory get as far as the store buffer?
 // Printed whenever the buffer's occupancy or the handover changes.  +RVV_DBG49
-wire [22:0] dbg49_sig = {`CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_stb.stb_entry_vld, `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_stb.stb_create_ptr,
+wire [22:0] dbg49_sig = 23'({`CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_stb.stb_entry_vld, `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_stb.stb_create_ptr,
                          `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_stb.stb_pop_ptr, `CPU_TOP.x_aq_top_0.x_aq_core.x_aq_lsu_top.x_aq_lsu_stb.lfb_stb_done,
-                         `VDC.dc_stb_req, `VDC.dc_pa[11:0]};
+                         `VDC.dc_stb_req, `VDC.dc_pa[11:0]});
 reg [22:0] dbg49_sig_q;
 always @(posedge clk) begin
   dbg49_sig_q <= dbg49_sig;
@@ -748,10 +791,10 @@ end
 
 // The vector walk, one line per change: which beat it asks for, at which address,
 // and whether a delivery actually arrived for that beat.  +RVV_DBG50
-wire [78:0] dbg50_sig = {`VSEQ.ele, `VSEQ.state, `VSEQ.beat_no, `VSEQ.lsu_data_tag,
+wire [78:0] dbg50_sig = 79'({`VSEQ.ele, `VSEQ.state, `VSEQ.beat_no, `VSEQ.lsu_data_tag,
                          `VSEQ.beat_ok_r, `VSEQ.beat_idx_r, `VSEQ.vd_r,
                          `VSEQ.store_r, `VSEQ.lsu_data_vld, `VSEQ.data_seen,
-                         `VDC.dc_pa[15:0]};
+                         `VDC.dc_pa[15:0]});
 reg [78:0] dbg50_q;
 always @(posedge clk) begin
   dbg50_q <= dbg50_sig;
@@ -776,11 +819,11 @@ end
 
 // Same question as +RVV_DBG51 but change-triggered, which is the pattern that has
 // worked: the start qualification of every vector access, as it changes.  +RVV_DBG52
-wire [30:0] dbg52_sig = {`VCORE.idu_lsu_ex1_sel, `VCORE.idu_rvv_lsu_owns_ex1,
+wire [30:0] dbg52_sig = 31'({`VCORE.idu_lsu_ex1_sel, `VCORE.idu_rvv_lsu_owns_ex1,
                          `VCORE.rvv_vec_score_ok, `VCORE.rvv_lsu_seq_busy,
                          `VCORE.rvv_lsu_seq_req, `VCORE.rvv_mem_inst,
                          `VCORE.rvv_idu_ex1_inst[6:0], `VSEQ.state,
-                         `VSEQ.vd_r};
+                         `VSEQ.vd_r});
 reg [30:0] dbg52_q;
 always @(posedge clk) begin
   dbg52_q <= dbg52_sig;
@@ -823,10 +866,10 @@ end
 
 // Which term of idu_lsu_ex1_sel is false while the second vector load sits in EX1.
 // Everything here is the term itself, not a proxy.  +RVV_DBG55
-wire [22:0] dbg55_sig = {`VCTRL.ex1_eu_sel, `VCTRL.lsu_idu_full,
+wire [22:0] dbg55_sig = 23'({`VCTRL.ex1_eu_sel, `VCTRL.lsu_idu_full,
                          `VCTRL.rtu_idu_commit, `VCTRL.ctrl_ex1_internal_stall,
                          `VCTRL.ctrl_ex1_eu_full, `VCTRL.rvv_lsu_owns_ex1,
-                         `VCTRL.idu_lsu_ex1_sel};
+                         `VCTRL.idu_lsu_ex1_sel});
 reg [22:0] dbg55_q;
 always @(posedge clk) begin
   dbg55_q <= dbg55_sig;
@@ -840,12 +883,12 @@ end
 
 // Where a beat's address comes from.  Four candidates feed it, and only one of
 // them is the beat's own.  Change-triggered.  +RVV_DBG56
-wire [77:0] dbg56_sig = {`VAG.vlsu_beat_req, `VAG.vsplit_busy,
+wire [77:0] dbg56_sig = 78'({`VAG.vlsu_beat_req, `VAG.vsplit_busy,
                          `VAG.ag_req_buffer_vld_rep2, `VAG.vsplit_first_beat,
                          `VAG.ag_pipe_addr[15:0], `VAG.ag_pipe_addr_offset[15:0],
                          `VAG.ag_pipe_src0_data[15:0],
                          `VAG.ag_req_buffer_src1_data[15:0],
-                         `VAG.vsplit_start_off[15:0]};
+                         `VAG.vsplit_start_off[15:0]});
 reg [77:0] dbg56_q;
 always @(posedge clk) begin
   dbg56_q <= dbg56_sig;
@@ -859,9 +902,9 @@ end
 
 // The two gates beat_req depends on that nothing else prints: beat_created and the
 // DC stage's tag.  Change-triggered.  +RVV_DBG57
-wire [15:0] dbg57_sig = {`VSEQ.busy, `VSEQ.state, `VSEQ.store_r, `VSEQ.data_seen,
+wire [15:0] dbg57_sig = 16'({`VSEQ.busy, `VSEQ.state, `VSEQ.store_r, `VSEQ.data_seen,
                          `VSEQ.beat_created, `VSEQ.beat_no, `VSEQ.stage_busy,
-                         `VSEQ.stage_tag};
+                         `VSEQ.stage_tag});
 reg [15:0] dbg57_q;
 always @(posedge clk) begin
   dbg57_q <= dbg57_sig;
@@ -881,7 +924,7 @@ reg [15:0] dbg58_cnt;
 always @(posedge clk) begin
   if (dbg58_cnt != 16'hffff) dbg58_cnt <= dbg58_cnt + 16'd1;
   if ($test$plusargs("RVV_DBG58") && dbg58_cnt < 16'd30000) begin
-    if (`VSEQ.start && (`VSEQ.state == 3'd0))
+    if (`VSEQ.start && (`VSEQ.state == 4'd0))
       $display("%0t S8 START inst=%h vdin=%0d store=%b sew=%0d vl=%0d vst=%0d | ex1sel=%b owns=%b raw=%h",
         $time, `VCORE.rvv_idu_ex1_inst, `VCORE.rvv_idu_ex1_inst[11:7],
         `VCORE.rvv_lsu_seq_store, `VCORE.cp0_idu_vsew, `VCORE.cp0_idu_vl,
@@ -908,8 +951,8 @@ end
 // printed by +RVV_DBG58 with the store's own pa; this is the other end of the
 // same beat, so an address that changes in between is visible.  +RVV_DBG59
 reg [15:0] dbg59_cnt;
-wire [68:0] dbg59_sig = {`VDC.dc_stb_req, `VDC.dc_stb_data, `VDC.dc_stb_pa[15:0],
-                          `VDC.dc_stb_bytes_vld, `VDC.dc_stb_data_shift};
+wire [68:0] dbg59_sig = 69'({`VDC.dc_stb_req, `VDC.dc_stb_data, `VDC.dc_stb_pa[15:0],
+                          `VDC.dc_stb_bytes_vld, `VDC.dc_stb_data_shift});
 reg [68:0] dbg59_q;
 always @(posedge clk) begin
   dbg59_q <= dbg59_sig;
@@ -960,7 +1003,7 @@ end
 // "the first cycles the sequencer spends in S_WAITENG".
 reg [9:0] dbg62_cnt;
 always @(posedge clk) begin
-  if (`VSEQ.state == 3'd5) begin
+  if (`VSEQ.state == 4'd5) begin
     if (dbg62_cnt != 10'h3ff) dbg62_cnt <= dbg62_cnt + 10'd1;
     if ($test$plusargs("RVV_DBG62") && dbg62_cnt < 10'd400)
       $display("%0t W6 n=%0d engidle=%b ubusy=%b membusy=%b instready=%b | iss=%b ready=%b lsusel=%b istall=%b commit=%b ex1inst=%h",
@@ -975,10 +1018,10 @@ end
 // Every access the DC hands to DA, and the terms that decide whether it is
 // replayed: the vector load reply has no ack, so a replay shows up here as an
 // extra presentation.  +RVV_DBG63
-wire [39:0] dbg63_sig = {`VDC.da_inst_vld, `VDC.dc_da_data_vld, `VDC.dc_stage_vld,
+wire [39:0] dbg63_sig = 40'({`VDC.da_inst_vld, `VDC.dc_da_data_vld, `VDC.dc_stage_vld,
                          `VDC.lfb_dc_uncmplt_vreg, `VDC.dc_vls, `VDC.dc_ld_reply,
                          `VDC.dc_vlsu_stage_tag, `VDC.dc_vlsu_beat_tag,
-                         `VDC.dc_pa[15:0]};
+                         `VDC.dc_pa[15:0]});
 reg [39:0] dbg63_q;
 reg [15:0] dbg63_cnt;
 always @(posedge clk) begin
@@ -1064,10 +1107,10 @@ end
 
 // Which term of the AG's own stall is holding the pipe: the five that make
 // ag_self_stall, as they change.  +RVV_DBG70
-wire [12:0] dbg70_sig = {`VAG.ag_pipe_tlb_miss, `VAG.mcic_ag_stall, `VAG.dt_stall,
+wire [12:0] dbg70_sig = 13'({`VAG.ag_pipe_tlb_miss, `VAG.mcic_ag_stall, `VAG.dt_stall,
                          `VAG.vsplit_stall, `VAG.ag_dcache_grnt, `VAG.ag_pipe_ca,
                          `VAG.target_ca_ff, `VAG.ag_pipe_inst_vld,
-                         `VAG.ag_pipe_addr[15:0], `VAG.ag_self_stall};
+                         `VAG.ag_pipe_addr[15:0], `VAG.ag_self_stall});
 reg [12:0] dbg70_q;
 reg [15:0] dbg70_cnt;
 always @(posedge clk) begin
@@ -1156,10 +1199,10 @@ end
 
 // The AG's function bits for the access in the pipe, and the cache's decoded
 // load/store from the same bits.  +RVV_DBG74
-wire [31:0] dbg74_sig = {`VDC.ag_dc_create_vld, `VDC.ag_dc_addr[15:0],
+wire [31:0] dbg74_sig = 32'({`VDC.ag_dc_create_vld, `VDC.ag_dc_addr[15:0],
                          `VDC.dc_func[3:0], `VDC.dc_ld_inst, `VDC.dc_st_inst,
                          `VDC.dc_vls, `VDC.dc_bytes_vld,
-                         `VAG.ag_dc_func[6:0], `VAG.ag_inst_store};
+                         `VAG.ag_dc_func[6:0], `VAG.ag_inst_store});
 reg [31:0] dbg74_q;
 reg [15:0] dbg74_cnt;
 always @(posedge clk) begin
@@ -1198,11 +1241,11 @@ end
 
 // The cp0 fence FSM against the vector store's last beat.  State 1 is FNC_FENC,
 // the state in which cp0 waits for lsu_cp0_fence_ack.  +RVV_DBG76
-reg [31:0] dbg76_last_create;
+reg [63:0] dbg76_last_create;
 reg [2:0]  dbg76_fs_q;
 reg [15:0] dbg76_cnt;
 initial begin
-  dbg76_last_create = 32'd0;
+  dbg76_last_create = 64'd0;
   dbg76_fs_q        = 3'b0;
   dbg76_cnt         = 16'd0;
 end
@@ -1267,9 +1310,9 @@ end
 
 
 // Core-level vector-memory arming state and the vl the LSU is told.  +RVV_DBG80
-wire [16:0] dbg80_sig = {`VCORE.rvv_mem_via_lsu, `VCORE.rvv_lsu_seq_busy,
+wire [16:0] dbg80_sig = 17'({`VCORE.rvv_mem_via_lsu, `VCORE.rvv_lsu_seq_busy,
                          `VCORE.rvv_lsu_seq_pend, `VSEQ.busy, `VSEQ.state,
-                         `VCORE.cp0_idu_vl, `VCORE.cp0_idu_vsew};
+                         `VCORE.cp0_idu_vl, `VCORE.cp0_idu_vsew});
 reg  [16:0] dbg80_q;
 reg  [15:0] dbg80_cnt;
 reg         dbg80_on;
@@ -1697,15 +1740,15 @@ always @(posedge clk) begin
     for (d90_k = 0; d90_k < 16; d90_k = d90_k + 1)
       $display("  PC90 [%0d] pcg=%h agpc=%h nxt=%h inc=%h net=%h ifp=%h | npf=%h imm=%h | %b",
         d90_k,
-        d90_pcg [(d90_wp + d90_k) % 16],
-        d90_agpc[(d90_wp + d90_k) % 16],
-        d90_nxt [(d90_wp + d90_k) % 16],
-        d90_inc [(d90_wp + d90_k) % 16],
-        d90_net [(d90_wp + d90_k) % 16],
-        d90_ifp [(d90_wp + d90_k) % 16],
-        d90_npf [(d90_wp + d90_k) % 16],
-        d90_imm [(d90_wp + d90_k) % 16],
-        d90_flg [(d90_wp + d90_k) % 16]);
+        d90_pcg [(32'(d90_wp) + d90_k) % 16],
+        d90_agpc[(32'(d90_wp) + d90_k) % 16],
+        d90_nxt [(32'(d90_wp) + d90_k) % 16],
+        d90_inc [(32'(d90_wp) + d90_k) % 16],
+        d90_net [(32'(d90_wp) + d90_k) % 16],
+        d90_ifp [(32'(d90_wp) + d90_k) % 16],
+        d90_npf [(32'(d90_wp) + d90_k) % 16],
+        d90_imm [(32'(d90_wp) + d90_k) % 16],
+        d90_flg [(32'(d90_wp) + d90_k) % 16]);
     $display("  PC90L live pcg=%h agpc=%h nxt=%h inc=%h | cmpl=%b splt=%b sel=%b cond=%b tarv=%b brsel=%b | dep=%b depcmpl=%b nodepd=%b dpsel=%b | ex2pc=%h",
       `VCORE.x_aq_iu_top.x_aq_iu_bju.bju_pcgen_pc[15:0],
       `VCORE.x_aq_iu_top.x_aq_iu_bju.ag_bju_pc[15:0],
@@ -1760,10 +1803,10 @@ always @(posedge clk) begin
     for (d90_j = 0; d90_j < 16; d90_j = d90_j + 1)
       $display("  PC90E [%0d] pcg=%h npf=%h imm=%h | %b",
         d90_j,
-        d90_pcg [(d90_wp + d90_j) % 16],
-        d90_npf [(d90_wp + d90_j) % 16],
-        d90_imm [(d90_wp + d90_j) % 16],
-        d90_flg [(d90_wp + d90_j) % 16]);
+        d90_pcg [(32'(d90_wp) + d90_j) % 16],
+        d90_npf [(32'(d90_wp) + d90_j) % 16],
+        d90_imm [(32'(d90_wp) + d90_j) % 16],
+        d90_flg [(32'(d90_wp) + d90_j) % 16]);
   end
 end
 
@@ -2088,11 +2131,11 @@ end
 // vs2r.v -- yet fence executes in CP0 and never enters the LSU pipe.  The
 // question is what occupied EX1 and what the IDU really issued in the cycles
 // around the ghost create.  +RVV_DBG103
-wire [63:0] dbg103_sig = {`VCORE.rvv_lsu_seq_req, `VCORE.rvv_idu_ex1_inst[31:0],
+wire [63:0] dbg103_sig = 64'({`VCORE.rvv_lsu_seq_req, `VCORE.rvv_idu_ex1_inst[31:0],
                           `VAG.idu_lsu_ex1_sel, `VAG.idu_lsu_ex1_dp_sel,
                           `VAG.ag_dp_sel, `VAG.ag_pipe_dp_sel,
                           `VAG.ag_pipe_pc[15:0], `VCORE.rvv_vlsu_owns_ex1,
-                          `VAG.ag_pipe_func[19:0]};
+                          `VAG.ag_pipe_func[19:0]});
 reg [63:0] dbg103_q;
 always @(posedge clk) begin
   dbg103_q <= dbg103_sig;
@@ -2336,8 +2379,8 @@ initial begin
   else if ($test$plusargs("RVV_R3_SMOKE")) begin
     for (r3_beat = 0; r3_beat < 20; r3_beat = r3_beat + 1) begin
       r3_got = rvv_r2r3_via_lsu
-             ? (r3_beat[0] ? r2r3_sys_hi(19'h200 + r3_beat[31:1])
-                           : r2r3_sys_lo(19'h200 + r3_beat[31:1]))
+             ? (r3_beat[0] ? r2r3_sys_hi(19'h200 + {15'b0, r3_beat[4:1]})
+                           : r2r3_sys_lo(19'h200 + {15'b0, r3_beat[4:1]}))
              : `RVV_MEM.mem[16'h0400 + r3_beat];
       if (r3_got !== r3_expected(r3_beat))
         $fatal(1, "RVV_R3_FAIL beat=%0d got=%h expected=%h", r3_beat,

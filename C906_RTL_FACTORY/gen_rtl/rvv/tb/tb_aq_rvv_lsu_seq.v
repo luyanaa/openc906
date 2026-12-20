@@ -49,6 +49,7 @@ module tb_aq_rvv_lsu_seq;
     reg manual_deliv, inj_vld;
     reg [10 :0] inj_tag, old_tag, next_tag;
     reg fof;
+    reg int_pending;
     reg [4:0] expt_cause;
     reg [39:0] expt_tval;
     wire fof_vl_we;
@@ -97,6 +98,7 @@ module tb_aq_rvv_lsu_seq;
         // M4 (2e3): the fault-only-first and fault-packet ports are tied off
         // here; the directed fault cases live in the mk_fpseq family.
         .fof (fof), .inst_pc (40'b0),
+        .int_pending (int_pending),
         .expt_cause (expt_cause), .expt_tval (expt_tval),
         .seq_start (seq_start), .seq_vl (seq_vl), .seq_vstart (seq_vstart),
         .seq_sew (seq_sew),
@@ -389,7 +391,7 @@ module tb_aq_rvv_lsu_seq;
         lsu_data = 0; lsu_bytes_vld = 8'hff; lsu_expt_vld = 0; expt_tag = 11'h0;
         manual_deliv = 1'b0; inj_vld = 1'b0; inj_tag = 11'h0;
         old_tag = 11'h0; next_tag = 11'h0;
-        fof = 0; expt_cause = 0; expt_tval = 0;
+        fof = 0; int_pending = 0; expt_cause = 0; expt_tval = 0;
         create_d1 = 0; create_d2 = 0;
         st_vld_d = 0; rd_en_d = 0; n_req = 0; beat_req_d = 0;
         stage_busy = 0; stage_cnt = 0; take_q = 0; accept_q = 0; create_pulse = 0; stage_tag = 11'h7ff;
@@ -604,6 +606,57 @@ module tb_aq_rvv_lsu_seq;
         if (trap) fail("flush-id: unexpected trap on the new walk");
         manual_deliv = 1'b0; inj_vld = 1'b0; inj_tag = 11'h0;
         @(negedge clk); base_low = 3'b000;
+
+        // ---- 2e6: interrupt during a vector walk aborts at the next
+        // incomplete element (vl_upval = ele) and raises the trap packet so
+        // RTU can pair the pending interrupt with that vector PC/vstart ----
+        @(negedge clk);
+        sew = 2'd2; vl = 8'd4; vstart = 7'd0; vd = 5'd8; store = 1'b0;
+        base_low = 3'b100; fof = 1'b0; int_pending = 1'b0;
+        expt_cause = 5'd0; expt_tval = 40'd0;
+        lsu_expt_vld = 1'b0; expt_tag = 11'h0; eng_idle = 1'b1;
+        manual_deliv = 1'b1; inj_vld = 1'b0; inj_tag = 11'h0;
+        stage_busy = 1'b0; stage_cnt = 2'd0; take_q = 1'b0; accept_q = 1'b0;
+        create_pulse = 1'b0; stage_tag = 11'h7ff; rd_en_d = 1'b0; beat_req_d = 1'b0;
+        lsu_data = 64'hAAAA_5555_0f0f_f0f0; lsu_bytes_vld = 8'h0f;
+        n_req = 0; n_ack = 0; n_rd = 0; n_st = 0;
+        ag_idle = 1'b0;
+        @(negedge clk); start = 1'b1;
+        @(negedge clk); start = 1'b0; ag_idle = 1'b1;
+        guard = 0;
+        while (!stage_busy && guard < 40) begin @(posedge clk); #1; guard = guard + 1; end
+        checks = checks + 1;
+        if (!stage_busy) fail("irq-mid: first beat was never created");
+        // complete element 0 so the walk advances to element 1
+        old_tag = beat_tag;
+        @(negedge clk); inj_tag = old_tag; inj_vld = 1'b1;
+        @(posedge clk); #1;
+        @(negedge clk); inj_vld = 1'b0;
+        guard = 0;
+        while (!(n_ack >= 1 && stage_busy && (stage_tag !== old_tag)) &&
+               guard < 80) begin
+            @(posedge clk); #1; guard = guard + 1;
+        end
+        checks = checks + 2;
+        if (n_ack < 1) fail("irq-mid: first element did not complete");
+        if (!stage_busy || (stage_tag === old_tag))
+            fail("irq-mid: second beat was never created");
+        if (vl_upval !== 8'd1)
+            fail("irq-mid: resume element is not 1 before the interrupt");
+        // pending interrupt: abort immediately at element 1
+        @(negedge clk); int_pending = 1'b1;
+        @(posedge clk); #1;
+        checks = checks + 5;
+        if (busy) fail("irq-mid: interrupt did not stop the walk");
+        if (!trap) fail("irq-mid: interrupt did not raise the trap packet");
+        if (done) fail("irq-mid: interrupt marked the walk done");
+        if (vl_upval !== 8'd1) fail("irq-mid: vl_upval lost the resume element");
+        if (trap_cause !== 5'd0) fail("irq-mid: interrupt packet cause is not the RTU placeholder");
+        @(negedge clk); int_pending = 1'b0; flush = 1'b1;
+        @(posedge clk); #1; flush = 1'b0;
+        manual_deliv = 1'b0; stage_busy = 1'b0; stage_cnt = 2'd0;
+        base_low = 3'b000;
+        @(negedge clk);
 
         if (errors == 0)
             $display("PASS: aq_rvv_lsu_seq (%0d checks: element coverage, one ack per beat, one presentation per element, base-offset fallback, exception identity/FOF)", checks);
