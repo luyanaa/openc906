@@ -161,7 +161,9 @@ def fmadd_d(rd, rs1, rs2, rs3):    return (rs3 << 27) | (1 << 25) | (rs2 << 20) 
 def fmv_d_x(rd, rs1):             return (0x79 << 25) | (0 << 20) | (rs1 << 15) | (0 << 12) | (rd << 7) | 0x53
 def xor_(rd, rs1, rs2):           return (rs2 << 20) | (rs1 << 15) | (4 << 12) | (rd << 7) | 0x33
 def or_(rd, rs1, rs2):            return (rs2 << 20) | (rs1 << 15) | (6 << 12) | (rd << 7) | 0x33
+def and_(rd, rs1, rs2):           return (rs2 << 20) | (rs1 << 15) | (7 << 12) | (rd << 7) | 0x33
 def add(rd, rs1, rs2):            return (rs2 << 20) | (rs1 << 15) | (0 << 12) | (rd << 7) | 0x33
+def sub(rd, rs1, rs2):            return (rs2 << 20) | (rs1 << 15) | (0 << 12) | (0x20 << 25) | (rd << 7) | 0x33
 def srli(rd, rs1, shamt):         return enc_i(0x13, rd, 5, rs1, shamt & 0x3f)
 def slli(rd, rs1, shamt):         return enc_i(0x13, rd, 1, rs1, shamt & 0x3f)
 def sll(rd, rs1, rs2):            return (rs2 << 20) | (rs1 << 15) | (1 << 12) | (rd << 7) | 0x33
@@ -420,6 +422,7 @@ def csrc(csr, rs1):                return enc_i(0x73, 0, 3, rs1, csr)
 ECALL = 0x00000073
 MRET  = 0x30200073
 MSTATUS, MTVEC, MEPC, MCAUSE, MTVAL = 0x300, 0x305, 0x341, 0x342, 0x343
+MSCRATCH = 0x340
 
 # Encoder self-test (added in the 2dj review): csrw built funct3 2 (CSRRS),
 # so every skeleton "csrw" OR-ed -- the handler's mepc write computed
@@ -981,6 +984,7 @@ def vlse32(vd, rs1, rs2, vm=1):   return (vm << 25) | (2 << 26) | (rs2 << 20) | 
 def vsse32(vs3, rs1, rs2, vm=1):  return (vm << 25) | (2 << 26) | (rs2 << 20) | (rs1 << 15) | (6 << 12) | (vs3 << 7) | 0x27
 def vlse64(vd, rs1, rs2, vm=1):   return (vm << 25) | (2 << 26) | (rs2 << 20) | (rs1 << 15) | (7 << 12) | (vd << 7) | 0x07
 def vluxei8(vd, rs1, vs2, vm=1):  return (vm << 25) | (1 << 26) | (vs2 << 20) | (rs1 << 15) | (0 << 12) | (vd << 7) | 0x07
+def vluxei32(vd, rs1, vs2, vm=1): return (vm << 25) | (1 << 26) | (vs2 << 20) | (rs1 << 15) | (6 << 12) | (vd << 7) | 0x07
 def vloxei8(vd, rs1, vs2, vm=1):  return (vm << 25) | (3 << 26) | (vs2 << 20) | (rs1 << 15) | (0 << 12) | (vd << 7) | 0x07
 def vluxei16(vd, rs1, vs2, vm=1): return (vm << 25) | (1 << 26) | (vs2 << 20) | (rs1 << 15) | (5 << 12) | (vd << 7) | 0x07
 def vluxei64(vd, rs1, vs2, vm=1): return (vm << 25) | (1 << 26) | (vs2 << 20) | (rs1 << 15) | (7 << 12) | (vd << 7) | 0x07
@@ -1926,6 +1930,7 @@ VTYPE = 0xc21
 VLENB = 0xc22
 PMPCFG0, PMPADDR0 = 0x3a0, 0x3b0
 SATP, STVEC = 0x180, 0x105
+SIE, SIP = 0x104, 0x144
 MEDELEG, MIDELEG, MIE, MIP = 0x302, 0x303, 0x304, 0x344
 SEPC, SCAUSE, STVAL = 0x141, 0x142, 0x143
 MHCR, MCOR = 0x7c1, 0x7c2
@@ -4121,7 +4126,8 @@ def _m6_axi_err_row(store):
     records cause/mepc/mtval/vstart at 0x3000.  The store reaches the same
     AXI B-channel error response, but aq_biu_write_channel ignores
     pad_biu_bresp (no consumer), so no exception is raised and the pin is the
-    0xbad0 no-trap sentinel.  Sig 0x3000 = cause/mepc/mtval/vstart (or 0xbad0
+    0xbad0 no-trap sentinel; the regression classifies these rows XFAIL
+    (known limitation, pending the BIU store-error feedback work).  Sig 0x3000 = cause/mepc/mtval/vstart (or 0xbad0
     sentinel if no trap); dst2010 marker."""
     p = []
     emit, mtvec_slot = _m4_preamble(p, deny=False)
@@ -4155,7 +4161,8 @@ def _m6_axi_vec_row(store):
     handler records mcause/mepc/mtval/vstart and jumps to a fixed continuation
     after the vector op so an asynchronous LFB error cannot loop.  The vector
     store's SLVERR B-channel response is ignored by aq_biu_write_channel, so
-    the row pins the 0xbad0 no-trap sentinel.  Sig 0x3000 =
+    the row pins the 0xbad0 no-trap sentinel and is classified XFAIL (known
+    limitation, pending the BIU store-error feedback work).  Sig 0x3000 =
     cause/mepc/mtval/vstart (0xbad0 sentinel if no trap); dst2010 marker."""
     p = []
     emit, mtvec_slot = _m4_preamble(p, deny=False)
@@ -4201,13 +4208,73 @@ def m6axivst():
     return _m6_axi_vec_row(True)
 
 
+def _m6_irq_boot(p):
+    """Common M-mode interrupt setup: mtvec placeholder + MEIE + FS/VS/MIE and
+    the MSCRATCH arm sentinel (the TB +RVV_IRQ_MID hook waits for it so setup
+    vector loads never trigger the injection)."""
+    emit = p.append
+    li(p, t0, 0x600); emit(csrs(SSTATUS, t0))
+    mtvec_slot = len(p); p.extend([0, 0, 0])
+    li(p, t0, 0x800); emit(csrw(MIE, t0))
+    li(p, t0, 0x6208); emit(csrw(MSTATUS, t0))
+    li(p, t0, 1); emit(csrw(MSCRATCH, t0))
+    return mtvec_slot
+
+
+def _m6_irq_handler(p, mtvec_slot, modify_v8=False, new_src_addr=0x2500):
+    """M-mode interrupt handler.  Records mcause/mepc/mtval at 0x3000.. and
+    writes vstart with mcause[63] folded into bit 31, so the pin checks the
+    full interrupt-valid bit, not only the low cause id.  With modify_v8 it
+    rewrites v8 from new_src_addr before returning, after saving/restoring
+    the interrupted instruction's vstart (handler vector ops clear vstart).
+    Uses s8..s10 so main-row operand/stride registers (t1 etc.) survive the
+    return and the resumed vector instruction re-executes with intact state."""
+    emit = p.append
+    handler = len(p)
+    li(p, a2, 0x3000)
+    emit(csrr(s8, MCAUSE))
+    emit(srli(s9, s8, 63)); emit(slli(s9, s9, 31))
+    emit(sw(s8, a2, 0))
+    emit(csrr(s8, MEPC)); emit(sw(s8, a2, 4))
+    emit(csrr(s8, MTVAL)); emit(sw(s8, a2, 8))
+    emit(csrr(s8, VSTART)); emit(or_(s9, s9, s8))
+    emit(sw(s9, a2, 12))
+    if modify_v8:
+        emit(csrr(s6, VSTART))
+        emit(csrw(VSTART, x0))
+        li(p, s8, 4); emit(vsetvli(x0, s8, vt(2, 0)))
+        li(p, a3, new_src_addr); emit(vle32_m(8, a3, vm=1))
+        emit(csrw(VSTART, s6))
+    emit(MRET); emit(jal(x0, 0))
+    p[mtvec_slot] = lui(t3, 0)
+    p[mtvec_slot + 1] = addi(t3, x0, handler * 4)
+    p[mtvec_slot + 2] = csrw(MTVEC, t3)
+
+
+def _m6_irq_spill_check(p, src_reg, spill_addr, vals, expect_words=None):
+    """Spill a vector group and check it into the standard dst2010 layout."""
+    emit = p.append
+    li(p, a3, spill_addr)
+    emit(vse32_m(src_reg, a3, vm=1))
+    emit(FENCE_IORW)
+    emit(addi(s5, x0, 0))
+    for i, v in enumerate(vals):
+        emit(lw(t3, a3, 4 * i))
+        _m6_check(p, t3, v, s5)
+    li(p, a2, 0x2010)
+    li(p, t3, 0x7ac0); emit(sw(t3, a2, 0))
+    emit(sw(s5, a2, 4))
+    emit(lw(t3, a3, 0)); emit(sw(t3, a2, 8))
+    emit(lw(t3, a3, 4 * (len(vals) - 1))); emit(sw(t3, a2, 12))
+
+
 def m6irqmid():
-    """2e6: interrupt at a non-zero vector element.  e32/m1 vl=4 strided
-    element walk from 0x2400 (stride 4); the TB +RVV_IRQ_MID hook asserts
-    machine external interrupt pending once ele>=2 and the walk is not done.
-    The M-mode handler records mcause/mepc/mtval/vstart in 0x3000 and returns
-    to the same PC; the load then completes, spills to 0x2020 and all four
-    words are checked.  dst2010 = marker, mismatch, first and last low bytes."""
+    """2e6/2e7: interrupt at a non-zero vector element.  e32/m1 vl=4 strided
+    element walk from 0x2400 (stride 4); +RVV_IRQ_MID arms on MSCRATCH then
+    forces MEIP once ele>=2 while the walk is in flight.  The handler records
+    mcause/mepc/mtval and vstart|mcause[63]<<31 in 0x3000 and returns; the
+    load completes, spills and checks all four words.  dst2010 = marker,
+    mismatch, first and last low bytes."""
     p = []
     emit = p.append
     li(p, t0, 0x600); emit(csrs(SSTATUS, t0))
@@ -4217,37 +4284,614 @@ def m6irqmid():
         li(p, t0, v); emit(sw(t0, a4, 4 * i))
     emit(addi(t0, x0, 4)); emit(vsetvli(x0, t0, vt(2, 0)))  # e32,m1 vl=4
     emit(FENCE_IORW)
-    mtvec_slot = len(p); p.extend([0, 0, 0])
-    li(p, t0, 0x800); emit(csrw(MIE, t0))          # MEIE
-    li(p, t0, 0x6208); emit(csrw(MSTATUS, t0))     # FS=3, VS=Initial, MIE
+    mtvec_slot = _m6_irq_boot(p)
     li(p, a0, 0x2400)
     emit(addi(t1, x0, 4))                          # stride 4 (one beat/element)
     emit(FENCE_IORW)
     emit(vlse32(8, a0, t1))
     emit(FENCE_IORW)
+    _m6_irq_spill_check(p, 8, 0x2020, vals)
+    emit(jal(x0, 0))
+    _m6_irq_handler(p, mtvec_slot)
+    return p
+
+
+def m6irqmask():
+    """2e7: interrupt during a masked vector load (vle32.v vm=0, vl=4):
+    v0 mask bits 0..3 active; +RVV_IRQ_MID injects at ele>=2; handler records
+    cause[63]/mepc/mtval/vstart and returns from the same PC.  All four words
+    must be present after resume and spill.  dst2010 = marker, mismatch,
+    first and last low bytes."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x600); emit(csrs(SSTATUS, t0))
+    vals = [0x11111111, 0x22222222, 0x33333333, 0x44444444]
+    li(p, a4, 0x2400)
+    for i, v in enumerate(vals):
+        li(p, t0, v); emit(sw(t0, a4, 4 * i))
+    # v0 mask byte 0x0f in the low byte at 0x2600; e8/m1 vl=16
+    li(p, a4, 0x2600); li(p, t0, 0x0f); emit(sw(t0, a4, 0))
+    emit(addi(t0, x0, 16)); emit(vsetvli(x0, t0, vt(0, 0)))
+    emit(FENCE_IORW); emit(vle8(0, a4))
+    emit(addi(t0, x0, 4)); emit(vsetvli(x0, t0, vt(2, 0)))  # e32,m1 vl=4
+    emit(FENCE_IORW)
+    mtvec_slot = _m6_irq_boot(p)
+    li(p, a0, 0x2400)
+    emit(vle32_m(8, a0, vm=0))                     # masked load
+    emit(FENCE_IORW)
+    _m6_irq_spill_check(p, 8, 0x2020, vals)
+    emit(jal(x0, 0))
+    _m6_irq_handler(p, mtvec_slot)
+    return p
+
+
+def m6irqidx():
+    """2e7: interrupt during an indexed load with allowed source/destination
+    overlap: vluxei32.v v8,(a0),v8 (vs2==vd=v8, index EEW=SEW=e32/m1 vl=4).
+    v8 holds indices [0,4,8,12] (loaded from 0x2600), data at 0x2400.  After
+    elements 0,1 commit and overwrite v8[0],v8[1], the interrupt resumes at
+    vstart=2 and must read untouched v8[2],v8[3] indices; all four results
+    must be correct.  dst2010 = marker, mismatch, first and last low bytes."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x600); emit(csrs(SSTATUS, t0))
+    vals = [0x11111111, 0x22222222, 0x33333333, 0x44444444]
+    idxs = [0, 4, 8, 12]
+    li(p, a4, 0x2400)
+    for i, v in enumerate(vals):
+        li(p, t0, v); emit(sw(t0, a4, 4 * i))
+    li(p, a4, 0x2600)
+    for i, v in enumerate(idxs):
+        li(p, t0, v); emit(sw(t0, a4, 4 * i))
+    emit(addi(t0, x0, 4)); emit(vsetvli(x0, t0, vt(2, 0)))  # e32,m1 vl=4
+    emit(FENCE_IORW)
+    li(p, a4, 0x2600); emit(vle32_m(8, a4, vm=1))  # v8 = indices
+    emit(FENCE_IORW)
+    mtvec_slot = _m6_irq_boot(p)
+    li(p, a0, 0x2400)
+    emit(vluxei32(8, a0, 8))                        # vd == vs2 overlap
+    emit(FENCE_IORW)
+    _m6_irq_spill_check(p, 8, 0x2020, vals)
+    emit(jal(x0, 0))
+    _m6_irq_handler(p, mtvec_slot)
+    return p
+
+
+def m6irqseg():
+    """2e7: interrupt during a segment load (vlseg2e32.v v8,(a0), e32/m1
+    vl=4).  Memory holds [f0s0,f1s0,f0s1,f1s1,...]; +RVV_IRQ_MID injects at a
+    tuple boundary (ele>=2), the handler records cause[63]/mepc/mtval/vstart
+    and returns; resume completes both fields of segments 2,3.  v8/v9 are
+    spilled/checked as 8 words; dst2010 = marker, mismatch, first and last
+    low bytes."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x600); emit(csrs(SSTATUS, t0))
+    words = [0x11111111, 0x22222222, 0x33333333, 0x44444444,
+             0x55555555, 0x66666666, 0x77777777, 0x88888888]
+    li(p, a4, 0x2400)
+    for i, v in enumerate(words):
+        li(p, t0, v); emit(sw(t0, a4, 4 * i))
+    emit(addi(t0, x0, 4)); emit(vsetvli(x0, t0, vt(2, 0)))  # e32,m1 vl=4
+    emit(FENCE_IORW)
+    mtvec_slot = _m6_irq_boot(p)
+    li(p, a0, 0x2400)
+    emit(segop(0, 1, 8, a0, 6))                     # vlseg2e32 v8,(a0)
+    emit(FENCE_IORW)
+    li(p, a3, 0x2020); emit(vse32_m(8, a3, vm=1))
+    li(p, a3, 0x2040); emit(vse32_m(9, a3, vm=1))
+    emit(FENCE_IORW)
+    emit(addi(s5, x0, 0))
+    li(p, a3, 0x2020)
+    for i, v in enumerate([words[0], words[2], words[4], words[6]]):
+        emit(lw(t3, a3, 4 * i)); _m6_check(p, t3, v, s5)
+    li(p, a3, 0x2040)
+    for i, v in enumerate([words[1], words[3], words[5], words[7]]):
+        emit(lw(t3, a3, 4 * i)); _m6_check(p, t3, v, s5)
+    li(p, a2, 0x2010)
+    li(p, t3, 0x7ac0); emit(sw(t3, a2, 0))
+    emit(sw(s5, a2, 4))
+    li(p, a3, 0x2020); emit(lw(t3, a3, 0));  emit(sw(t3, a2, 8))
+    li(p, a3, 0x2040); emit(lw(t3, a3, 12)); emit(sw(t3, a2, 12))
+    emit(jal(x0, 0))
+    _m6_irq_handler(p, mtvec_slot)
+    return p
+
+
+def m6irqfo():
+    """2e7: interrupt during a fault-only-first unit-stride load
+    (vle32ff e32/m2 vl=8 from 0x2400).  +RVV_IRQ_MID injects at ele>=2 (four
+    beats total) and the handler returns to the same PC; resume completes the
+    remaining beats.  v8/v9 spill/check all 8 words; dst2010 = marker,
+    mismatch, first and last low bytes."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x600); emit(csrs(SSTATUS, t0))
+    vals = [0x11111111, 0x22222222, 0x33333333, 0x44444444,
+            0x55555555, 0x66666666, 0x77777777, 0x88888888]
+    li(p, a4, 0x2400)
+    for i, v in enumerate(vals):
+        li(p, t0, v); emit(sw(t0, a4, 4 * i))
+    emit(addi(t0, x0, 8)); emit(vsetvli(x0, t0, vt(2, 1)))  # e32,m2 vl=8
+    emit(FENCE_IORW)
+    mtvec_slot = _m6_irq_boot(p)
+    li(p, a0, 0x2400)
+    emit(vle32ff(8, a0))                           # FOF unit-stride load
+    emit(FENCE_IORW)
+    _m6_irq_spill_check(p, 8, 0x2020, vals)
+    emit(jal(x0, 0))
+    _m6_irq_handler(p, mtvec_slot)
+    return p
+
+
+def m6irqstore():
+    """2e7: interrupt during a strided vector store (vsse32.v v8,(a0),stride 4,
+    e32/m1 vl=4) after two elements are accepted into the STB.  The handler
+    saves/restores vstart, reloads v8 with new values from 0x2500, and
+    returns; memory must keep old values at committed elements (<vstart) and
+    new values only at resumed elements (>=vstart).  The program computes the
+    expected word from the recorded resume vstart: old[i] if i<vstart else
+    new[i], so a replay of a committed store or a skipped uncommitted store
+    fails.  dst2010 = marker, mismatch, first, last."""
+    p = []
+    emit = p.append
+    li(p, t0, 0x600); emit(csrs(SSTATUS, t0))
+    old = [0x11111111, 0x22222222, 0x33333333, 0x44444444]
+    new = [0x55555555, 0x66666666, 0x77777777, 0x88888888]
+    li(p, a4, 0x2500)
+    for i, v in enumerate(new):
+        li(p, t0, v); emit(sw(t0, a4, 4 * i))
+    li(p, a4, 0x2600)
+    for i, v in enumerate(old):
+        li(p, t0, v); emit(sw(t0, a4, 4 * i))
+    li(p, a4, 0x2400)
+    li(p, t0, 0xaaaaaaaa)
+    for i in range(4):
+        emit(sw(t0, a4, 4 * i))
+    emit(addi(t0, x0, 4)); emit(vsetvli(x0, t0, vt(2, 0)))  # e32,m1 vl=4
+    emit(FENCE_IORW)
+    li(p, a4, 0x2600); emit(vle32_m(8, a4, vm=1))  # v8 = old values
+    emit(FENCE_IORW)
+    mtvec_slot = _m6_irq_boot(p)
+    li(p, a0, 0x2400)
+    emit(addi(t1, x0, 4))
+    emit(vsse32(8, a0, t1))                        # strided store
+    emit(FENCE_IORW)
+    emit(FENCE_IORW)
+    # expected word i = old[i] if i < vstart else new[i].  Load recorded
+    # vstart (mask off bit31), compute with slt/branchless selects via sub/and.
+    li(p, a2, 0x2010)
+    li(p, a3, 0x3000); emit(lw(s6, a3, 12))
+    # drop the sign/bit31 flag and keep the 7-bit resume vstart
+    emit(slli(s6, s6, 33)); emit(srli(s6, s6, 33))
+    emit(addi(s5, x0, 0))
+    for i, (ov, nv) in enumerate(zip(old, new)):
+        li(p, t0, i)
+        # t1 = (i < s6) ? old : new; slt t0,t0,s6
+        p.append((s6 << 20) | (t0 << 15) | (2 << 12) | (t0 << 7) | 0x33)
+        li(p, t1, nv); li(p, t2, ov); emit(sub(t2, t2, t1))  # t2=ov-nv
+        emit(sub(t3, x0, t0)); emit(and_(t2, t2, t3)); emit(add(t1, t1, t2))
+        emit(lw(t3, a0, 4 * i))
+        emit(xor_(t3, t3, t1)); emit(or_(s5, s5, t3))
+    li(p, t3, 0x7ac0); emit(sw(t3, a2, 0))
+    emit(sw(s5, a2, 4))
+    emit(lw(t3, a0, 0)); emit(sw(t3, a2, 8))
+    emit(lw(t3, a0, 12)); emit(sw(t3, a2, 12))
+    emit(jal(x0, 0))
+    _m6_irq_handler(p, mtvec_slot, modify_v8=True, new_src_addr=0x2500)
+    return p
+
+
+def sfence_vma(rs1=0, rs2=0):
+    return 0x12000073 | ((rs2 & 0x1f) << 20) | ((rs1 & 0x1f) << 15)
+
+
+def _m6_patch_abs_li(p, slot, byte_addr, rd=t0):
+    hi = ((byte_addr + 0x800) >> 12) & 0xfffff
+    lo = byte_addr - (hi << 12)
+    p[slot] = lui(rd, hi)
+    p[slot + 1] = addi(rd, rd, lo)
+
+
+def _m6_pmp_allow_low64k(p):
+    emit = p.append
+    li(p, t0, 0x1e00); emit(csrw(PMPADDR0, t0))
+    li(p, t0, 0x1f);   emit(csrw(PMPCFG0, t0))
+
+
+def _m6_sv39_leaves(p, leaves):
+    """Write Sv39 3-level identity tables at 0xA000/B000/C000.
+    leaves maps VPN -> (ppn, flags) or None for an invalid leaf."""
+    emit = p.append
+    li(p, a0, 0xA000); emit(sw(x0, a0, 4)); emit(sw(x0, a0, 0))
+    li(p, t0, 0x2C01); emit(sw(t0, a0, 0))        # root -> L1
+    li(p, a0, 0xB000); emit(sw(x0, a0, 4)); emit(sw(x0, a0, 0))
+    li(p, t0, 0x3001); emit(sw(t0, a0, 0))        # L1 -> L0
+    li(p, a0, 0xC000)
+    for vpn, val in leaves.items():
+        if val is None:
+            emit(sw(x0, a0, 8 * vpn)); emit(sw(x0, a0, 8 * vpn + 4))
+        else:
+            ppn, flags = val
+            li(p, t0, ((ppn & 0xfffff) << 10) | (flags & 0xffffffff))
+            emit(sw(t0, a0, 8 * vpn))
+            li(p, t0, 0x78000000)                 # cacheable PMA bits
+            emit(sw(t0, a0, 8 * vpn + 4))
+
+
+def _m6_s_start(p, leaves, priv_mstatus=0x6a00, medeleg=0, mideleg=0,
+                sum_bit=False, satp=True, asid=0, mie=0):
+    """M-mode setup for a true S/U-mode body: PMP, Sv39 leaves, delegation,
+    stvec placeholder, satp/ASID, MIE, mstatus and mret.  Returns the stvec
+    patch slot, mepc patch slot and the S/U entry word index."""
+    emit = p.append
+    li(p, t0, 0x600); emit(csrs(SSTATUS, t0))
+    _m6_pmp_allow_low64k(p)
+    if leaves is not None:
+        _m6_sv39_leaves(p, leaves)
+    if medeleg:
+        li(p, t0, medeleg); emit(csrw(MEDELEG, t0))
+    if mideleg:
+        li(p, t0, mideleg); emit(csrw(MIDELEG, t0))
+    if mie:
+        li(p, t0, mie); emit(csrw(MIE, t0))
+    stvec_slot = len(p); p.extend([0, 0]); emit(csrw(STVEC, t0))
+    if satp:
+        val = (8 << 60) | ((asid & 0xffff) << 44) | 0xA
+        li64(p, t0, val, t4); emit(csrw(SATP, t0))
+    mv = priv_mstatus | (0x40000 if sum_bit else 0)
+    li(p, t0, mv); emit(csrw(MSTATUS, t0))
+    mepc_slot = len(p); p.extend([0, 0]); emit(csrw(MEPC, t0))
+    emit(MRET)
+    entry_idx = len(p)
+    return stvec_slot, mepc_slot, entry_idx
+
+
+def _m6_s_handler(p, stvec_slot, map_leaf=None, skip=0,
+                  word3="sstatus", clear_timer=False, set_sum=False):
+    """True S-mode trap handler (stvec target): records scause/sepc/stval and
+    either sstatus, vstart, or scause[63]|sstatus in 0x300c, optionally maps
+    a leaf, optionally skips the faulting 4-byte instruction, clears the S
+    timer enables, and sret returns to sepc."""
+    emit = p.append
+    handler = len(p)
+    li(p, a2, 0x3000)
+    emit(csrr(s9, SCAUSE)); emit(sw(s9, a2, 0))
+    emit(csrr(s8, SEPC));   emit(sw(s8, a2, 4))
+    emit(csrr(s8, STVAL));  emit(sw(s8, a2, 8))
+    if word3 == "sstatus":
+        emit(csrr(s8, SSTATUS)); emit(sw(s8, a2, 12))
+    elif word3 == "vstart":
+        emit(csrr(s8, VSTART)); emit(sw(s8, a2, 12))
+    elif word3 == "cause_msb_sstatus":
+        emit(srli(s8, s9, 63)); emit(slli(s8, s8, 31))
+        emit(csrr(s10, SSTATUS)); emit(or_(s8, s8, s10))
+        emit(sw(s8, a2, 12))
+    if map_leaf is not None:
+        vpn, ppn, flags = map_leaf
+        li(p, a3, 0xC000 + 8 * vpn)
+        li(p, s8, ((ppn & 0xfffff) << 10) | (flags & 0xffffffff))
+        emit(sw(s8, a3, 0))
+        li(p, s8, 0x78000000); emit(sw(s8, a3, 4))
+        emit(sfence_vma(0, 0))
+    if skip:
+        emit(csrr(s8, SEPC)); emit(addi(s8, s8, skip)); emit(csrw(SEPC, s8))
+    if set_sum:
+        li(p, s8, 0x40000); emit(csrs(SSTATUS, s8))
+    if clear_timer:
+        li(p, s8, 0x20)
+        emit(csrc(SSTATUS, s8))
+        emit(csrc(SIE, s8))
+    emit(0x10200073)                    # sret
+    emit(jal(x0, 0))
+    _m6_patch_abs_li(p, stvec_slot, handler * 4, t0)
+    return handler
+
+
+def m6ssum():
+    """2e7: PTE U-permission/SUM check.  Page 8 is mapped R/W/X/A/D/U, the
+    S-mode body starts with SUM=0 and vector-loads VA 0x8000; the delegated
+    S handler records the page fault, sets sstatus.SUM=1, and sret resumes
+    the load, which then completes and spills all four values."""
+    p = []
+    emit = p.append
+    vals = [0x11111111, 0x22222222, 0x33333333, 0x44444444]
+    leaves = {i: (i, 0xCF) for i in range(8)}
+    leaves[12] = (12, 0xCF)
+    leaves[8] = (8, 0xDF)           # U=1
+    li(p, a4, 0x8000)
+    for i, v in enumerate(vals):
+        li(p, t0, v); emit(sw(t0, a4, 4 * i))
+    stvec_slot, mepc_slot, entry_idx = _m6_s_start(
+        p, leaves, priv_mstatus=0x6a00, medeleg=0x2000, satp=True)
+    emit(addi(t0, x0, 4)); emit(vsetvli(x0, t0, vt(2, 0)))
+    emit(FENCE_IORW)
+    li(p, a0, 0x8000); emit(vle32_m(8, a0, vm=1))
+    emit(FENCE_IORW)
+    li(p, a3, 0x2020); emit(vse32_m(8, a3, vm=1))
+    emit(FENCE_IORW)
+    li(p, a3, 0x2020)
+    emit(addi(s5, x0, 0))
+    for i, v in enumerate(vals):
+        emit(lw(t3, a3, 4 * i)); _m6_check(p, t3, v, s5)
+    li(p, a2, 0x2010)
+    li(p, t3, 0x7ac0); emit(sw(t3, a2, 0))
+    emit(sw(s5, a2, 4))
+    emit(lw(t3, a3, 0)); emit(sw(t3, a2, 8))
+    emit(lw(t3, a3, 12)); emit(sw(t3, a2, 12))
+    emit(jal(x0, 0))
+    _m6_s_handler(p, stvec_slot, word3="sstatus", set_sum=True)
+    _m6_patch_abs_li(p, mepc_slot, entry_idx * 4, t0)
+    return p
+
+
+def _m6_s_vec_fault_row(user, store):
+    """2e7: true S-mode handler (or U-mode body delegated to S-mode handler)
+    resumes a cross-page RVV load/store fault from vstart.  Pages 0..7 are
+    identity-mapped (U=1 for the U row), page 8 is invalid; a cross-page
+    vector access from 0x7ff8 faults at element 2 (stval 0x8000, vstart 2,
+    cause 13 load / 15 store).  The S-mode stvec handler maps page 8 with
+    sfence.vma and sret; the resumed instruction completes and the spill or
+    memory check verifies all four elements.  Signature word3 is vstart."""
+    p = []
+    emit = p.append
+    vals = [0x11111111, 0x22222222, 0x33333333, 0x44444444]
+    leaf_flags = 0xDF if user else 0xCF
+    leaves = {i: (i, leaf_flags) for i in range(8)}
+    leaves[12] = (12, 0xCF)
+    leaves[8] = None
+    # seed the physical pages straddling the 0x8000 boundary (M mode)
+    li(p, a4, 0x7ff8)
+    for i, v in enumerate(vals):
+        li(p, t0, v); emit(sw(t0, a4, 4 * i))
+    if store:
+        li(p, a4, 0x2400)
+        for i, v in enumerate(vals):
+            li(p, t0, v); emit(sw(t0, a4, 4 * i))
+    medeleg = 0x8000 if store else 0x2000
+    priv = 0x6200 if user else 0x6a00
+    stvec_slot, mepc_slot, entry_idx = _m6_s_start(
+        p, leaves, priv_mstatus=priv, medeleg=medeleg, satp=True,
+        sum_bit=user)
+    # S/U body
+    emit(addi(t0, x0, 4)); emit(vsetvli(x0, t0, vt(2, 0)))
+    emit(FENCE_IORW)
+    if store:
+        li(p, a4, 0x2400); emit(vle32_m(8, a4, vm=1))
+        emit(FENCE_IORW)
+        li(p, a0, 0x7ff8); emit(vse32_m(8, a0, vm=1))
+        emit(FENCE_IORW)
+        emit(FENCE_IORW)
+        emit(addi(s5, x0, 0))
+        li(p, a0, 0x7ff8)
+        for i, v in enumerate(vals):
+            emit(lw(t3, a0, 4 * i)); _m6_check(p, t3, v, s5)
+        li(p, a2, 0x2010)
+        li(p, t3, 0x7ac0); emit(sw(t3, a2, 0))
+        emit(sw(s5, a2, 4))
+        li(p, a0, 0x7ff8)
+        emit(lw(t3, a0, 0)); emit(sw(t3, a2, 8))
+        emit(lw(t3, a0, 12)); emit(sw(t3, a2, 12))
+    else:
+        li(p, a0, 0x7ff8); emit(vle32_m(8, a0, vm=1))
+        emit(FENCE_IORW)
+        li(p, a3, 0x2020); emit(vse32_m(8, a3, vm=1))
+        emit(FENCE_IORW)
+        li(p, a3, 0x2020)
+        emit(addi(s5, x0, 0))
+        for i, v in enumerate(vals):
+            emit(lw(t3, a3, 4 * i)); _m6_check(p, t3, v, s5)
+        li(p, a2, 0x2010)
+        li(p, t3, 0x7ac0); emit(sw(t3, a2, 0))
+        emit(sw(s5, a2, 4))
+        emit(lw(t3, a3, 0)); emit(sw(t3, a2, 8))
+        emit(lw(t3, a3, 12)); emit(sw(t3, a2, 12))
+    emit(jal(x0, 0))
+    _m6_s_handler(p, stvec_slot, map_leaf=(8, 8, leaf_flags),
+                  word3="vstart")
+    _m6_patch_abs_li(p, mepc_slot, entry_idx * 4, t0)
+    return p
+
+
+def m6sspfload():
+    return _m6_s_vec_fault_row(user=False, store=False)
+
+
+def m6ssv39u():
+    return _m6_s_vec_fault_row(user=True, store=False)
+
+
+def m6sstore():
+    return _m6_s_vec_fault_row(user=False, store=True)
+
+
+def m6snonid():
+    """2e7: S-mode non-identity mapping.  VA page 9 (0x9000) maps to PA page 8
+    (0x8000); physical 0x8000 holds the seeded vector, while VA 0x9000 is
+    otherwise untouched, so the spill matching proves the translated address
+    is used."""
+    p = []
+    emit = p.append
+    vals = [0x11111111, 0x22222222, 0x33333333, 0x44444444]
+    leaves = {i: (i, 0xCF) for i in range(8)}
+    leaves[12] = (12, 0xCF)
+    leaves[9] = (8, 0xCF)
+    li(p, a4, 0x8000)
+    for i, v in enumerate(vals):
+        li(p, t0, v); emit(sw(t0, a4, 4 * i))
+    stvec_slot, mepc_slot, entry_idx = _m6_s_start(
+        p, leaves, priv_mstatus=0x6a00, satp=True)
+    emit(addi(t0, x0, 4)); emit(vsetvli(x0, t0, vt(2, 0)))
+    li(p, a0, 0x9000)
+    emit(FENCE_IORW)
+    emit(vle32_m(8, a0, vm=1))
+    emit(FENCE_IORW)
     li(p, a3, 0x2020); emit(vse32_m(8, a3, vm=1))
     emit(FENCE_IORW)
     emit(addi(s5, x0, 0))
     for i, v in enumerate(vals):
-        emit(lw(t3, a3, 4 * i))
-        _m6_check(p, t3, v, s5)
+        emit(lw(t3, a3, 4 * i)); _m6_check(p, t3, v, s5)
     li(p, a2, 0x2010)
     li(p, t3, 0x7ac0); emit(sw(t3, a2, 0))
     emit(sw(s5, a2, 4))
-    emit(lw(t3, a3, 0));  emit(sw(t3, a2, 8))
+    emit(lw(t3, a3, 0)); emit(sw(t3, a2, 8))
     emit(lw(t3, a3, 12)); emit(sw(t3, a2, 12))
-    emit(FENCE_IORW)
     emit(jal(x0, 0))
-    handler = len(p)
+    _m6_s_handler(p, stvec_slot, word3="sstatus")
+    _m6_patch_abs_li(p, mepc_slot, entry_idx * 4, t0)
+    return p
+
+
+def _m6_s_pte_fault_row(flags, store, expected_sig_cause, pte_expect,
+                        load_after_ok):
+    """2e7: S-mode PTE permission/A-D fault, delegated to the true S handler,
+    which records scause/sepc/stval/sstatus and skips the scalar access.  The
+    program re-reads the PTE word from VA 0xC040 and checks the hardware left
+    it unchanged (no A/D update); for D0/RO it also reads 0x8000 (allowed with
+    D=1/A=1/R=1) to prove the store did not retire."""
+    p = []
+    emit = p.append
+    leaves = {i: (i, 0xCF) for i in range(8)}
+    leaves[12] = (12, 0xCF)
+    leaves[8] = (8, flags)
+    # seed physical page 8 and signature sentinel
+    li(p, a4, 0x8000); li(p, t0, 0xaaaaaaaa); emit(sw(t0, a4, 0))
+    li(p, a4, 0x3000); li(p, t0, 0xbad0); emit(sw(t0, a4, 0))
+    medeleg = 0x8000 if store else 0x2000
+    stvec_slot, mepc_slot, entry_idx = _m6_s_start(
+        p, leaves, priv_mstatus=0x6a00, medeleg=medeleg, satp=True)
+    emit(addi(t0, x0, 4)); emit(vsetvli(x0, t0, vt(2, 0)))
+    li(p, a0, 0x8000)
+    if store:
+        li(p, t0, 0x12345678); emit(sw(t0, a0, 0))
+    else:
+        emit(lw(t3, a0, 0))
+    # after handler skip=4 returns here
+    li(p, a3, 0xC040)
+    emit(lw(s6, a3, 0))                 # PTE low word after the fault
+    emit(addi(s5, x0, 0))
+    _m6_check(p, s6, pte_expect, s5)
+    li(p, a2, 0x2010)
+    li(p, t3, 0x7ac0); emit(sw(t3, a2, 0))
+    emit(sw(s5, a2, 4))
+    emit(sw(s6, a2, 8))
+    if load_after_ok:
+        li(p, a3, 0x8000); emit(lw(t3, a3, 0)); emit(sw(t3, a2, 12))
+    else:
+        emit(sw(x0, a2, 12))
+    emit(jal(x0, 0))
+    _m6_s_handler(p, stvec_slot, skip=4, word3="sstatus")
+    _m6_patch_abs_li(p, mepc_slot, entry_idx * 4, t0)
+    return p
+
+
+def m6sa0():
+    """2e7: PTE A=0 load page fault (cause 13) with PTE left unmodified."""
+    return _m6_s_pte_fault_row(0x8F, False, 0x000d, 0x208F, False)
+
+
+def m6sd0():
+    """2e7: PTE A=1 D=0 store page fault (cause 15) with D left 0."""
+    return _m6_s_pte_fault_row(0x4F, True, 0x000f, 0x204F, True)
+
+
+def m6sro():
+    """2e7: read-only PTE (W=0) store page fault (cause 15), memory unchanged."""
+    return _m6_s_pte_fault_row(0xCB, True, 0x000f, 0x20CB, True)
+
+
+def m6sasid():
+    """2e7: ASID isolation, ASID-only/VMA shootdown and global PTE survival.
+    M setup enters S with ASID 1 and leaves VA page 9 -> PA page 8 (value
+    0x11111111), page 10 (global G=1) -> PA page 4 (0x22222222).  S changes
+    both leaf PTEs to the other physical page and checks: ASID1 still sees
+    its stale JTLB entry; ASID2 sees the new page; returning to ASID1 revives
+    the stale entry; sfence.vma x0,asid1 drops non-global page 9 but keeps
+    global page 10; sfence.vma x0,x0 drops page 10 too.  Sig words record
+    the four page-9 loads; mismatch s5 covers the remaining checks."""
+    p = []
+    emit = p.append
+    leaves = {i: (i, 0xCF) for i in range(8)}
+    leaves[12] = (12, 0xCF)
+    leaves[9] = (8, 0xCF)
+    leaves[10] = (4, 0xEF)              # G=1
+    li(p, a4, 0x8000); li(p, t0, 0x11111111); emit(sw(t0, a4, 0))
+    li(p, a4, 0x4000); li(p, t0, 0x22222222); emit(sw(t0, a4, 0))
+    stvec_slot, mepc_slot, entry_idx = _m6_s_start(
+        p, leaves, priv_mstatus=0x6a00, satp=True, asid=1)
+    emit(addi(t0, x0, 4)); emit(vsetvli(x0, t0, vt(2, 0)))
     li(p, a2, 0x3000)
-    emit(csrr(t0, MCAUSE)); emit(sw(t0, a2, 0))
-    emit(csrr(t0, MEPC));   emit(sw(t0, a2, 4))
-    emit(csrr(t0, MTVAL));  emit(sw(t0, a2, 8))
-    emit(csrr(t0, VSTART)); emit(sw(t0, a2, 12))
-    emit(MRET); emit(jal(x0, 0))
-    p[mtvec_slot] = lui(t3, 0)
-    p[mtvec_slot + 1] = addi(t3, x0, handler * 4)
-    p[mtvec_slot + 2] = csrw(MTVEC, t3)
+    emit(addi(s5, x0, 0))
+    li(p, a0, 0x9000)
+    emit(lw(t3, a0, 0)); emit(sw(t3, a2, 0))
+    _m6_check(p, t3, 0x11111111, s5)
+    # PTE9 -> PA page 4 (0x10CF)
+    li(p, a3, 0xC048); li(p, t0, 0x10CF); emit(sw(t0, a3, 0))
+    emit(lw(t3, a0, 0)); emit(sw(t3, a2, 4))
+    _m6_check(p, t3, 0x11111111, s5)
+    # switch to ASID2: misses ASID1 entry, walks updated PTE -> 0x22222222
+    li64(p, t0, 0x800020000000000A, t4); emit(csrw(SATP, t0))
+    emit(lw(t3, a0, 0)); emit(sw(t3, a2, 8))
+    _m6_check(p, t3, 0x22222222, s5)
+    # back to ASID1: stale ASID1 JTLB entry still returns 0x11111111
+    li64(p, t0, 0x800010000000000A, t4); emit(csrw(SATP, t0))
+    emit(lw(t3, a0, 0)); emit(sw(t3, a2, 12))
+    _m6_check(p, t3, 0x11111111, s5)
+    # populate the global page-10 TLB entry (PA page 4 -> 0x22222222) before
+    # changing its PTE; it must survive the ASID-only shootdown below
+    li(p, a1, 0xA000)
+    emit(lw(t3, a1, 0)); _m6_check(p, t3, 0x22222222, s5)
+    # PTE10 global -> PA page 8 (new value 0x11111111)
+    li(p, a3, 0xC050); li(p, t0, 0x20EF); emit(sw(t0, a3, 0))
+    # ASID-only sfence for current ASID1: page9 invalidated, global page10 kept
+    li(p, t1, 1); emit(sfence_vma(0, t1))
+    emit(lw(t3, a0, 0)); _m6_check(p, t3, 0x22222222, s5)
+    li(p, a1, 0xA000)
+    emit(lw(t3, a1, 0)); _m6_check(p, t3, 0x22222222, s5)
+    # all-entry sfence: global page10 now sees PA page 8 value 0x11111111
+    emit(sfence_vma(0, 0))
+    emit(lw(t3, a1, 0)); _m6_check(p, t3, 0x11111111, s5)
+    li(p, a2, 0x2010)
+    li(p, t3, 0x7ac0); emit(sw(t3, a2, 0))
+    emit(sw(s5, a2, 4))
+    li(p, t3, 0x11111111); emit(sw(t3, a2, 8))
+    li(p, t3, 0x22222222); emit(sw(t3, a2, 12))
+    emit(jal(x0, 0))
+    _m6_s_handler(p, stvec_slot, word3="sstatus")
+    _m6_patch_abs_li(p, mepc_slot, entry_idx * 4, t0)
+    return p
+
+
+def m6stimer():
+    """2e7: S-mode timer interrupt.  M setup programs CLINT STIMECMP=0
+    (pending immediately), delegates STIE via mideleg bit 5, installs the
+    S-mode stvec handler and enters S; S enables SIE/STIE and takes the
+    interrupt at stvec with scause=5 (bit63 folded into word3 bit31), then
+    clears its timer enables and sret returns to the marker path."""
+    p = []
+    emit = p.append
+    # sentinel in signature until the handler overwrites it
+    li(p, a2, 0x3000); li(p, t0, 0xbad0); emit(sw(t0, a2, 0))
+    # program the CLINT S timer comparator to 0 (mtime >= 0 -> STIP)
+    li64(p, a4, 0x400400D000, t4)
+    emit(sw(x0, a4, 0)); emit(sw(x0, a4, 4))
+    stvec_slot, mepc_slot, entry_idx = _m6_s_start(
+        p, leaves=None, priv_mstatus=0x6a00, mideleg=0x20, satp=False,
+        mie=0x20)
+    # S body: one vset to arm the smoke's VS-Dirty check; enable STIE in sie
+    # and SIE in sstatus, then take the delegated timer interrupt
+    emit(addi(t0, x0, 4)); emit(vsetvli(x0, t0, vt(2, 0)))
+    li(p, t0, 0x20); emit(csrw(SIE, t0))
+    li(p, t0, 0x2); emit(csrs(SSTATUS, t0))
+    for _ in range(4):
+        emit(addi(x0, x0, 0))
+    li(p, a2, 0x2010)
+    li(p, t3, 0x7ac0); emit(sw(t3, a2, 0))
+    li(p, t3, 0x55); emit(sw(t3, a2, 4))
+    emit(jal(x0, 0))
+    _m6_s_handler(p, stvec_slot, word3="cause_msb_sstatus",
+                  clear_timer=True)
+    _m6_patch_abs_li(p, mepc_slot, entry_idx * 4, t0)
     return p
 
 
@@ -4371,6 +5015,36 @@ elif mode == "m6axivst":
     words = m6axivst()
 elif mode == "m6irqmid":
     words = m6irqmid()
+elif mode == "m6irqmask":
+    words = m6irqmask()
+elif mode == "m6irqidx":
+    words = m6irqidx()
+elif mode == "m6irqseg":
+    words = m6irqseg()
+elif mode == "m6irqfo":
+    words = m6irqfo()
+elif mode == "m6irqstore":
+    words = m6irqstore()
+elif mode == "m6sspfload":
+    words = m6sspfload()
+elif mode == "m6ssv39u":
+    words = m6ssv39u()
+elif mode == "m6sstore":
+    words = m6sstore()
+elif mode == "m6snonid":
+    words = m6snonid()
+elif mode == "m6sa0":
+    words = m6sa0()
+elif mode == "m6sd0":
+    words = m6sd0()
+elif mode == "m6sro":
+    words = m6sro()
+elif mode == "m6sasid":
+    words = m6sasid()
+elif mode == "m6stimer":
+    words = m6stimer()
+elif mode == "m6ssum":
+    words = m6ssum()
 elif mode == "m6ctx":
     words = m6ctx()
 elif mode == "m6ctx_ab":

@@ -939,12 +939,17 @@ whole-register vs8r/vl8r, VS state/CSR races), and the 2e6 M6 review rows:
 D-cache-clean/invalidate (`m6dccmo`), cache-enabled mask/stride/index/segment
 (`dcon` variants), S/U-mode Sv39 page-fault map/restart (`m6sv39s`/`m6sv39u`),
 cross-page S-mode fault/restart (`m6dccross`), fence+STB drain
-(`m6dcfence`), interrupt at a non-zero element (`m6irqmid`), real DTU debug
-trigger on FOF (`m6foftrig`/`m6foftrig0`), AXI load SLVERR faults
-(`m6axild`/`m6axivld`, plus the no-trap store-response rows), natural-alignment
-element-walk fallback/trap controls, and D-cache-enabled
-hit/forward/eviction coherence rows.  The memory-operand model deliberately
-remains a decode-legality oracle only.
+(`m6dcfence`), interrupt at a non-zero element (`m6irqmid`, `m6irqmask`,
+`m6irqidx`, `m6irqseg`, `m6irqfo`, `m6irqstore` with mcause[63] pinning),
+real DTU debug trigger on FOF (`m6foftrig`/`m6foftrig0`), AXI load SLVERR
+faults (`m6axild`/`m6axivld`, plus the XFAIL-classified store-response rows),
+natural-alignment element-walk fallback/trap controls, D-cache-enabled
+hit/forward/eviction coherence rows, and the 2e7 true S-mode exception rows
+(`m6sspfload`/`m6ssv39u`/`m6sstore` delegated faults with stvec/SRET and
+vstart resume, `m6snonid`, `m6sa0`/`m6sd0`/`m6sro` PTE A/D/W checks,
+`m6ssum`, `m6sasid` ASID/shootdown/global, `m6stimer` CLINT STIMECMP
+interrupt).  The memory-operand model deliberately remains a
+decode-legality oracle only.
 
 ### The mask compares, and the execution work list
 

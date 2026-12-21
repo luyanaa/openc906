@@ -401,7 +401,19 @@ module aq_rvv_lsu_seq(
     // arrives later, and a fault-only-first partial completion never flushes).
     // seq_abort is combinational in the pulse's own cycle; the registered
     // trap / done and the fault packet are presented the cycle after.
-    wire int_hit = busy && int_pending && (state != S_IDLE);
+    // 2e7: an interrupt is accepted only at an architectural element commit
+    // boundary: beat walk S_REQ between beats (ele already advanced by n_b)
+    // and element walk S_SLOT with fld == 0 (before the first field of a
+    // segment tuple / before a masked/strided/indexed element).  In S_NEXT
+    // the element has been written back (or accepted by the STB) but ele/fld
+    // have not updated yet; aborting there would repeat a committed element
+    // on resume.  In S_ELEM/S_HOLD/aux states an access is in flight.  Hold
+    // int_pending until the boundary so vstart always names the first
+    // incomplete element and no committed side effect is replayed.
+    wire int_boundary = busy &&
+                        ((!elem_walk_r && (state == S_REQ)) ||
+                         ( elem_walk_r && (state == S_SLOT) && (fld == 3'd0)));
+    wire int_hit = int_pending && int_boundary;
     assign seq_abort  = (expt_hit || int_hit) && (state != S_IDLE);
     assign inst_pc_out = pc_r;
 
@@ -439,7 +451,8 @@ module aq_rvv_lsu_seq(
     // per cycle, with the second reply arriving long after the walk).
     assign beat_req   = busy && !beat_created && !stage_mine
                         && (!store_r || data_seen)
-                        && (!elem_walk_r || elem_req_phase);
+                        && (!elem_walk_r || elem_req_phase)
+                        && !int_hit;
     assign beat_store = store_r;
 
     // ---- one beat through the RF port ------------------------------------
@@ -611,8 +624,9 @@ module aq_rvv_lsu_seq(
                 end
             end
             else if (int_hit) begin
-                // Interrupt at the next incomplete element: preserve vstart
-                // through vl_upval = ele and let the pending interrupt vector
+                // Interrupt at an architectural element boundary: preserve
+                // vstart through vl_upval = ele (already updated past every
+                // committed element) and let the pending interrupt vector
                 // (RTU retire_int_inst) carry the architectural cause.  Clear
                 // the in-flight beat state and release the walk/AG on the
                 // same edge as a synchronous fault.

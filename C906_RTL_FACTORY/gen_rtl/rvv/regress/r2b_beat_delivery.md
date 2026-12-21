@@ -7423,3 +7423,121 @@ baseline:
   `RVV_R2_PASS` + `RVV_R3_PASS` on both switches; lint PASS as above.
 * The tree is restored to `assign rvv_mem_via_lsu = 1'b1;` after the OFF
   build.
+
+## 2e7. M6 review round 2: interrupt commit boundaries, true S-mode exception handlers, and XFAIL store errors
+
+This step closes the second review round on top of 2e6: the P0 element-commit
+vs interrupt race, the P1 AXI store-error gap (classified XFAIL), and true
+S-mode exception/interrupt handling.  Generated oracle/tables are untouched.
+
+### P0: interrupt acceptance at architectural element commit boundaries
+
+Static review found a real gap in the 2e6 `int_pending` abort: the old
+`int_hit = busy && int_pending && state != S_IDLE` could fire in `S_ELEM`,
+`S_HOLD`, `S_NEXT`, `S_AUX_*` or `S_PREP*`.  Loads write VRF (`we`) one cycle
+before `S_NEXT` updates `ele`; stores are accepted by the STB in `S_HOLD` one
+or more cycles before `S_NEXT` advances `ele`/`fld`.  Aborting there left
+`vl_upval = ele` pointing at an already-committed element/tuple, so a restart
+would replay committed loads/stores (including allowed indexed source/
+destination overlap and non-replayable targets).
+
+* `aq_rvv_lsu_seq.v`: `int_boundary` accepts a level `int_pending` only at
+  `S_REQ` of a beat walk (`ele` already advanced by `n_b`) or at `S_SLOT`
+  with `fld == 0` of an element walk (before a masked/strided/indexed element
+  or a segment tuple).  All in-flight states defer the pending interrupt
+  until that boundary.  `beat_req` is gated by `!int_hit`, `seq_abort`
+  releases AG/vsplit/rw, and the interrupt branch clears beat state,
+  advances `beat_no`, and presents the trap packet with `vl_upval = ele`.
+  RTU's pending-interrupt priority supplies the architectural mcause while
+  the trap packet supplies the vector PC/vstart.
+* `tb_aq_rvv_lsu_seq.v`: a per-cycle interrupt sweep injects a level
+  `int_pending` starting at every cycle offset of a walk, for beat load/store
+  and FOF (`e32/m1` vl4, plus engine-interlock `S_WAITENG`), strided load/
+  store and strided `vstart=1`, masked load/store, indexed load/store,
+  segment load/store (`nf=1`, two fields), combined masked segment load/store
+  (`nf=2`, three fields), indexed segment load, and segment FOF load.  For
+  every injection it asserts: trap occurs only from a boundary state; the
+  trap's `vl_upval` equals the exact committed element count (or tuple count
+  for segments, with field count divisible by NFIELDS); no RF write or store
+  accept continues after abort; busy drops and the trap clears; and the union
+  of baseline walks visits every sequencer state `0..10`.  The bench passes
+  12,061 checks (previously 8,741; the older trace/FOF/flush tests remain).
+* System rows (`+RVV_IRQ_MID`; the TB hook now waits for a non-zero MSCRATCH
+  arm written just before the target vector instruction, so setup vector
+  accesses never consume injection).  The M-mode handler records
+  `mcause/mepc/mtval` and folds `mcause[63]` into bit 31 of the vstart word,
+  so every pin carries `8000` in the high half of word 3 (checking the
+  interrupt-valid bit, not only the low cause code).
+
+| row | what it exercises | sig 3000 | dst2010 |
+|---|---|---|---|
+| `m6irqmid` | strided element-walk load, vstart 2 | `000b 0000 009c 0000 0000 0000 0002 8000` | `c0 00 11 44` |
+| `m6irqmask` | masked load (`vle32` vm=0, v0 bits 0..3) | `000b 0000 00b8 0000 0000 0000 0002 8000` | `c0 00 11 44` |
+| `m6irqidx` | indexed load with allowed `vd==vs2==v8` overlap (`vluxei32`) | `000b 0000 00dc 0000 0000 0000 0002 8000` | `c0 00 11 44` |
+| `m6irqseg` | segment load (`vlseg2e32`, four tuples) | `000b 0000 00c4 0000 0000 0000 0002 8000` | `c0 00 11 88` |
+| `m6irqfo` | FOF load (`vle32ff` e32/m2 vl8) | `000b 0000 00c4 0000 0000 0000 0002 8000` | `c0 00 11 88` |
+| `m6irqstore` | strided store; handler reloads v8 and restores vstart; memory keeps old committed elements and new resumed elements | `000b 0000 0100 0000 0000 0000 0002 8000` | `c0 00 11 88` |
+
+`m6irqstore`'s expected word is computed from the recorded resume vstart
+(`old[i]` if `i<vstart`, else `new[i]`) with a branchless select, so replaying
+a committed store or skipping an uncommitted store fails the mismatch.
+`m6irqidx` uses `vle32` initially to place indices `[0,4,8,12]` in v8 and
+loads with `vluxei32 v8,(a0),v8`: elements 0,1 overwrite v8[0],v8[1] before
+the interrupt, and resume at vstart 2 must read untouched v8[2],v8[3].
+
+### P1: true S-mode exception and interrupt verification
+
+The 2e6 Sv39 rows entered S/U mode but returned faults through an M-mode
+handler.  The following rows now run a true S-mode `stvec` handler (M setup
+only writes PMP, page tables, `medeleg`/`mideleg`, `stvec`, `satp`, mstatus):
+
+| row | verification | sig 3000 | dst2010 |
+|---|---|---|---|
+| `m6sspfload` | S-mode delegated load page fault on page 8 (`medeleg` bit 13); S handler maps leaf, `sfence.vma`, `sret`; resume from vstart 2 completes vector load | `000d 0000 01e8 0000 8000 0000 0002 0000` | `c0 00 11 44` |
+| `m6ssv39u` | U-mode vector load page fault delegated to S-mode handler (`SPP=0`, SUM=1, U leaf flags 0xDF), map/sfence/`sret` resumes U-mode | `000d 0000 01e8 0000 8000 0000 0002 0000` | `c0 00 11 44` |
+| `m6sstore` | S-mode vector store page fault cause 15 (`medeleg` bit 15), vstart 2; map/sfence/`sret` resumes; memory check confirms all four words | `000f 0000 0230 0000 8000 0000 0002 0000` | `c0 00 11 44` |
+| `m6snonid` | S-mode non-identity mapping VA page 9 -> PA page 8 vector load; data seeded only at PA 0x8000 proves translation | `0000 0000 0000 0000 0000 0000 0000 0000` | `c0 00 11 44` |
+| `m6sa0` | S-mode PTE A=0 load page fault (13); handler skips; PTE word remains 0x208F (no hardware A update) | `000d 0000 01e4 0000 8000 0000 6700 0000` | `c0 00 8f 00` |
+| `m6sd0` | S-mode PTE A=1 D=0 store page fault (15); handler skips; PTE remains 0x204F, memory unchanged | `000f 0000 01ec 0000 8000 0000 6700 0000` | `c0 00 4f aa` |
+| `m6sro` | S-mode read-only PTE (W=0) store page fault (15); PTE remains 0x20CB, memory unchanged | `000f 0000 01ec 0000 8000 0000 6700 0000` | `c0 00 cb aa` |
+| `m6ssum` | S-mode access to U=1 page with SUM=0 faults 13; S handler sets SUM=1, `sret` resumes load | `000d 0000 01f8 0000 8000 0000 6700 0000` | `c0 00 11 44` |
+| `m6sasid` | ASID1/ASID2 isolation, `sfence.vma x0,asid1` drops non-global page 9 but preserves global page 10, `sfence.vma x0,x0` drops it too | `1111 1111 1111 1111 2222 2222 1111 1111` | `c0 00 11 22` |
+| `m6stimer` | S-mode hardware CLINT STIP: M writes STIMECMP0=0 at `0x400400D000`, `mideleg` bit 5, stvec S handler; S enables SIE/STIE, takes `scause=5` with bit63 encoded in word3 | `0005 0000 00c0 0000 0000 0000 6720 8000` | `c0 55 00 00` |
+
+(Rows `m6sa0`/`m6sd0`/`m6sro` word3 is sstatus on the S trap = 0x6700; the
+`m6sa0`/`m6sd0`/`m6sro` handler records `sepc` of the faulting scalar access
+and skips it by 4.)  The C906 quirks confirmed by these tests: PTW/JTLB
+enforce A/D in hardware-visible flags but have no PTE writeback; ASID-only
+sfence clears matching non-global entries while preserving G; `satp` writes
+flush the uTLB but not the JTLB; `sfence.vma` from S requires TVM=0; in this RTL the S-mode U-page
+page-fault check also applies SUM to instruction fetch, so the U-mode rows
+set SUM=1 for the S-mode handler to fetch from U=1 pages; PMA cacheable bits
+live in PTE[62:59] (`0x78000000` upper word, with bit 63 So=0).
+
+### P1: AXI store response error -- XFAIL
+
+`m6axist` and `m6axivst` remain pinned to the observed `bad0` no-trap
+sentinel, but are now explicitly classified **XFAIL**, not normal PASS, in
+the regression runner (`summary: ... xfail=2 m6axist,m6axivst`) and docs.
+`axi2ahb.v` does generate `pad_biu_bresp = {ahb_tea,1'b0}`, while
+`aq_biu_write_channel.v` has no consumer for `pad_biu_bresp`; the store
+never faults and no precise PC/cause/restart state exists.  Follow-up work
+needed before store-error signoff: BRESP error feedback into the core,
+store-buffer request/ownership plumbing, precise PC/cause/vector-vstart
+reporting, and committed-vs-uncommitted store boundary semantics.  This does
+not block first Linux bring-up but remains a final exception-architecture
+gap.
+
+### Final gates (2e7)
+
+* ON `vtb_sw1_0590fe94` (full md5 `0590fe941285a22ef64810fd0514767f`)
+  against 2e6 ON `vtb_sw1_cd8a9489`: 142 fpseq rows -- 39 legacy bit-identical
+  (0 moves), 85 prior feature rows bit-identical, 16 new/changed rows PIN-OK,
+  2 store rows XFAIL; 38 `dcon` rows DCON-OK and 8 random-AXI rows RAND-OK;
+  0 failures.
+* OFF `vtb_sw0_d725a845` (full md5 `d725a845a0180d0acb9f568747690788`) against 2e6 OFF
+  `vtb_sw0_4c2853d9`: 59-row gate bit-identical (0 moves, 0 pin failures).
+* pcqdly matrix 43/43 PASS; trap kinds 12/12 identical ON and OFF; ab-18
+  bit-identical vs 2e6 on both switches (the documented `vl_all8` M5 re-pin
+  is unchanged); unit 74/74 (seq bench 12,061 checks); smoke R2/R3 PASS both;
+  lint PASS (0 errors, 233 warnings, none above unchanged baseline).

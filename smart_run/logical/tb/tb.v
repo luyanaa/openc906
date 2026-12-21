@@ -432,13 +432,16 @@ always @(posedge clk) begin
   end
 end
 
-// 2e6 interrupt-at-nonzero-element hook (+RVV_IRQ_MID).  Once the vector walk
-// has retired at least two elements and still has work remaining, force one
-// machine external interrupt pending; drop it when the interrupt retires.
+// 2e6/2e7 interrupt hook (+RVV_IRQ_MID).  Programs arm injection by writing a
+// non-zero MSCRATCH immediately before the target vector instruction, so setup
+// vector loads never consume the one-shot injection.  Once the walk has
+// retired at least two elements (and still has work), force one machine
+// external interrupt pending; drop it when the interrupt retires.
 initial begin
   if ($test$plusargs("RVV_IRQ_MID")) begin
     wait (rst_b === 1'b0);
     wait (rst_b === 1'b1);
+    wait (`VCORE.x_aq_cp0_top.x_aq_cp0_regs.x_aq_cp0_trap_csr.mscratch != 64'd0);
     wait (`VSEQ.busy && (`VSEQ.ele >= 8'd2) && (`VSEQ.ele < `VSEQ.vl_r));
     force `VCORE.biu_cp0_me_int = 1'b1;
     wait (`VCORE.rtu_hpcp_int_vld === 1'b1);

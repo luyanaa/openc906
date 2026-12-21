@@ -50,6 +50,13 @@ module tb_aq_rvv_lsu_seq;
     reg [10 :0] inj_tag, old_tag, next_tag;
     reg fof;
     reg int_pending;
+    reg masked, strided, indexed, seg;
+    reg [1:0] idx_sew;
+    reg [4:0] idx_vs2;
+    reg [63:0] stride;
+    reg [2:0] nf;
+    reg [7:0] vlmax;
+    wire seq_elem_mode;
     reg [4:0] expt_cause;
     reg [39:0] expt_tval;
     wire fof_vl_we;
@@ -77,10 +84,23 @@ module tb_aq_rvv_lsu_seq;
     reg  beat_create_q;
 
     integer errors, checks;
-    integer n_ack, n_st, n_acc, n_rd, n_ele, expect_ele, exp_beats, guard, n_req;
+    integer n_ack, n_st, n_acc, n_rd, n_we, n_ele, expect_ele, exp_beats, guard, n_req;
     integer per_beat, nele, i, e_w, slot_w, cap_w, room_w, n_w, msk;
     reg ack_r, st_vld_d, rd_en_d, beat_req_d;
     reg [7:0] got_ele [0:255];
+    reg [15:0] all_states;
+    // per-cycle irq sweep configuration and expected commit granularity
+    integer sw_fields, sw_beat_elems;
+    reg sw_elem_mode, sw_delay_eng;
+    reg [255:0] sw_name;
+    localparam S_IDLE = 4'd0, S_REQ = 4'd1, S_ELEM = 4'd2, S_HOLD = 4'd3,
+               S_NEXT = 4'd4, S_WAITENG = 4'd5, S_PREP = 4'd6,
+               S_PREP_STR = 4'd7, S_SLOT = 4'd8, S_AUX_REQ = 4'd9,
+               S_AUX_WAIT = 4'd10;
+    integer sw_j, sw_cyc, sw_guard, sw_base_cycles, sw_trap_n, sw_exp_n;
+    integer sw_saved_we, sw_saved_acc, sw_t;
+    reg sw_got_trap, sw_got_done;
+    reg [3:0] sw_st_before;
 
     aq_rvv_lsu_seq dut (
         .rvv_clk (clk), .cpurst_b (rst_b), .flush (flush),
@@ -88,13 +108,11 @@ module tb_aq_rvv_lsu_seq;
         .req_pend (req_pend),
         .store (store), .base_low (base_low), .sew (sew), .vl (vl), .vstart (vstart),
         .vd (vd),
-        // M3 (2e2): the beat-walk tests stay on the unmasked unit-stride
-        // form; the element-walk ports are tied off until their own tests.
-        .masked (1'b0), .strided (1'b0), .indexed (1'b0),
-        .idx_sew (2'b0), .idx_vs2 (5'b0), .stride (64'b0),
-        // M5 (2e4): the beat-walk tests stay non-segment; segment coverage
-        // lives in the fpseq family (fractional EMUL, masking, faults).
-        .seg (1'b0), .nf (3'b0), .vlmax (8'b0),
+        // M3/M5 walk configurations are driven by the per-cycle irq sweep
+        // below; the original tests leave all of them zero.
+        .masked (masked), .strided (strided), .indexed (indexed),
+        .idx_sew (idx_sew), .idx_vs2 (idx_vs2), .stride (stride),
+        .seg (seg), .nf (nf), .vlmax (vlmax),
         // M4 (2e3): the fault-only-first and fault-packet ports are tied off
         // here; the directed fault cases live in the mk_fpseq family.
         .fof (fof), .inst_pc (40'b0),
@@ -102,7 +120,7 @@ module tb_aq_rvv_lsu_seq;
         .expt_cause (expt_cause), .expt_tval (expt_tval),
         .seq_start (seq_start), .seq_vl (seq_vl), .seq_vstart (seq_vstart),
         .seq_sew (seq_sew),
-        .seq_elem_mode (), .seq_elem_offset (),
+        .seq_elem_mode (seq_elem_mode), .seq_elem_offset (),
         .seq_ack (seq_ack),
         .beat_req (beat_req), .beat_store (beat_store),
         .beat_tag (beat_tag), .stage_tag (stage_tag),
@@ -134,8 +152,19 @@ module tb_aq_rvv_lsu_seq;
         begin per_of = 8 >> s; end
     endfunction
 
-    // behavioural RF: one doubleword, one cycle after the enable
-    always @(posedge clk) if (rd_en) rd_dw <= 64'h1111_2222_3333_4444;
+    // behavioural RF: combinational data for the cycle the enable is raised
+    // (rw captures rd_lat at the end of its S_RD cycle, so the value must be
+    // present during that cycle).  The per-cycle irq sweep reads v0 as an
+    // all-active mask (reg 0), the indexed vs2 index as zero (reg 20), and
+    // ordinary data otherwise.
+    always @(*) begin
+        if (rd_reg == 5'd0)
+            rd_dw = 64'hffff_ffff_ffff_ffff;
+        else if (rd_reg == 5'd20)
+            rd_dw = 64'd0;
+        else
+            rd_dw = 64'h1111_2222_3333_4444;
+    end
 
     // ---- the AG and the DC, as far as this block can tell --------------------
     // A create happens when the sequencer asks for a beat and the DC stage is
@@ -211,11 +240,17 @@ module tb_aq_rvv_lsu_seq;
             // absolute, because the register file places element i at
             // i*EEW/8 regardless of vstart.  Counting from vstart here is the
             // bug this test has to catch, so the model must not repeat it.
-            slot_w = vl_upval % per_beat;
-            cap_w  = per_beat - slot_w;
-            room_w = nele - (vl_upval - vstart);
-            n_w    = (cap_w < room_w) ? cap_w : room_w;
-            msk    = ((8'hff >> (8 - n_w * (1 << sew))) << (slot_w * (1 << sew))) & 8'hff;
+            if (seq_elem_mode) begin
+                // One element/field per beat: the presented lanes are the
+                // element's own bytes right-justified.
+                msk = ((8'hff >> (8 - (1 << sew))) & 8'hff);
+            end else begin
+                slot_w = vl_upval % per_beat;
+                cap_w  = per_beat - slot_w;
+                room_w = nele - (vl_upval - vstart);
+                n_w    = (cap_w < room_w) ? cap_w : room_w;
+                msk    = ((8'hff >> (8 - n_w * (1 << sew))) << (slot_w * (1 << sew))) & 8'hff;
+            end
             checks = checks + 2;
             if (st_shift !== 4'd0)
                 fail("store shift is not 0, the beat is not shifted");
@@ -228,6 +263,7 @@ module tb_aq_rvv_lsu_seq;
         end
         rd_en_d <= rd_en;
         if (rd_en && !rd_en_d) begin n_rd = n_rd + 1; got_ele[n_rd-1] = vl_upval; end
+        if (we) n_we = n_we + 1;
         if (seq_ack) n_ack = n_ack + 1;
         if (st_accepted) n_acc = n_acc + 1;
     end
@@ -238,6 +274,123 @@ module tb_aq_rvv_lsu_seq;
             $display("FAIL %0s: sew=%0d vl=%0d vs=%0d store=%0d n_ack=%0d n_st=%0d n_rd=%0d",
                      w, sew, vl, vstart, store, n_ack, n_st, n_rd);
     end endtask
+
+    task irq_fail; input [255:0] why; begin
+        errors = errors + 1;
+        if (errors < 16)
+            $display("FAIL irq-%0s/%0s j=%0d cyc=%0d st=%0d fld=%0d vstart=%0d we=%0d acc=%0d busy=%b trap=%b done=%b: %0s",
+                     sw_name, why, sw_j, sw_cyc, sw_st_before, dut.fld,
+                     vl_upval, n_we, n_acc, busy, sw_got_trap, sw_got_done, why);
+    end endtask
+
+    task sweep_reset;
+        begin
+            @(negedge clk);
+            flush = 1'b1; start = 1'b0; int_pending = 1'b0; eng_idle = 1'b1;
+            @(posedge clk); #1;
+            stage_busy = 1'b0; stage_cnt = 2'd0; take_q = 1'b0; accept_q = 1'b0;
+            create_pulse = 1'b0; stage_tag = 11'h7ff;
+            create_d1 = 1'b0; create_d2 = 1'b0;
+            rd_en_d = 1'b0; beat_req_d = 1'b0;
+            n_ack = 0; n_st = 0; n_acc = 0; n_rd = 0; n_we = 0; n_req = 0;
+            lsu_expt_vld = 1'b0; expt_tag = 11'h0;
+            inj_vld = 1'b0; inj_tag = 11'h0; manual_deliv = 1'b0;
+            @(negedge clk); flush = 1'b0;
+        end
+    endtask
+
+    // Inject a level interrupt starting at every cycle offset j of a walk and
+    // check the architectural commit boundary: if accepted, vl_upval must
+    // equal the exact number of completed elements (or segment tuples) and
+    // no commit may continue after the abort; if the walk finishes first the
+    // interrupt is left for the next instruction boundary.
+    task irq_sweep_case;
+        begin
+            // baseline pass: measure walk length and state coverage
+            sweep_reset;
+            per_beat = per_of(sew);
+            nele = (vl > vstart) ? (vl - vstart) : 0;
+            @(negedge clk);
+            start = 1'b1; int_pending = 1'b0; ag_idle = 1'b1;
+            if (sw_delay_eng) eng_idle = 1'b0; else eng_idle = 1'b1;
+            @(negedge clk); start = 1'b0;
+            sw_cyc = 0; sw_guard = 0; sw_got_trap = 0; sw_got_done = 0;
+            while (!sw_got_trap && !sw_got_done && sw_guard < 300) begin
+                all_states[dut.state] = 1'b1;
+                if (sw_delay_eng && sw_cyc == 2) eng_idle = 1'b1;
+                @(posedge clk); #1;
+                sw_cyc = sw_cyc + 1; sw_guard = sw_guard + 1;
+                if (trap) sw_got_trap = 1'b1;
+                if (done) sw_got_done = 1'b1;
+            end
+            checks = checks + 1;
+            if (!sw_got_done || sw_got_trap)
+                irq_fail("baseline walk did not complete normally");
+            sw_base_cycles = sw_cyc;
+
+            for (sw_j = 0; sw_j <= sw_base_cycles + 2; sw_j = sw_j + 1) begin
+                sweep_reset;
+                @(negedge clk);
+                start = 1'b1; int_pending = 1'b0; ag_idle = 1'b1;
+                if (sw_delay_eng) eng_idle = 1'b0; else eng_idle = 1'b1;
+                @(negedge clk); start = 1'b0;
+                sw_cyc = 0; sw_guard = 0; sw_got_trap = 0; sw_got_done = 0;
+                sw_st_before = 4'hf;
+                while (!sw_got_trap && !sw_got_done && sw_guard < 300) begin
+                    if (sw_cyc == sw_j) int_pending = 1'b1;
+                    if (sw_delay_eng && sw_cyc == 2) eng_idle = 1'b1;
+                    all_states[dut.state] = 1'b1;
+                    sw_st_before = dut.state;
+                    @(posedge clk); #1;
+                    sw_cyc = sw_cyc + 1; sw_guard = sw_guard + 1;
+                    if (trap) sw_got_trap = 1'b1;
+                    if (done) sw_got_done = 1'b1;
+                end
+                if (sw_got_trap) begin
+                    checks = checks + 1;
+                    if (sw_elem_mode) begin
+                        if (sw_st_before !== S_SLOT || dut.fld !== 3'd0)
+                            irq_fail("interrupt accepted off element boundary");
+                    end else begin
+                        if (sw_st_before !== S_REQ)
+                            irq_fail("interrupt accepted off beat boundary");
+                    end
+                    sw_trap_n = store ? n_acc : n_we;
+                    if (sw_elem_mode) begin
+                        if ((sw_trap_n % sw_fields) != 0)
+                            irq_fail("segment interrupt inside tuple");
+                        sw_exp_n = vstart + (sw_trap_n / sw_fields);
+                    end else begin
+                        sw_exp_n = vstart + (sw_trap_n * sw_beat_elems);
+                    end
+                    checks = checks + 1;
+                    if (vl_upval !== sw_exp_n[7:0])
+                        irq_fail("vl_upval != committed elements");
+                    if (vl_upval > vl)
+                        irq_fail("vl_upval beyond vl");
+                    if (trap_cause !== 5'd0)
+                        irq_fail("interrupt trap placeholder cause");
+                    sw_saved_we = n_we; sw_saved_acc = n_acc;
+                    int_pending = 1'b0;
+                    for (sw_t = 0; sw_t < 3; sw_t = sw_t + 1) begin
+                        @(posedge clk); #1;
+                    end
+                    checks = checks + 1;
+                    if (n_we !== sw_saved_we || n_acc !== sw_saved_acc)
+                        irq_fail("commit continued after interrupt abort");
+                    if (busy) irq_fail("busy after interrupt abort");
+                    if (trap) irq_fail("trap did not clear in IDLE");
+                end else if (sw_got_done) begin
+                    checks = checks + 1;
+                    if (vl_upval !== vl)
+                        irq_fail("normal done vl_upval != vl");
+                    int_pending = 1'b0;
+                end else begin
+                    irq_fail("walk timeout");
+                end
+            end
+        end
+    endtask
 
     task run_one;
         begin
@@ -392,6 +545,9 @@ module tb_aq_rvv_lsu_seq;
         manual_deliv = 1'b0; inj_vld = 1'b0; inj_tag = 11'h0;
         old_tag = 11'h0; next_tag = 11'h0;
         fof = 0; int_pending = 0; expt_cause = 0; expt_tval = 0;
+        masked = 0; strided = 0; indexed = 0; seg = 0;
+        idx_sew = 0; idx_vs2 = 0; stride = 0; nf = 0; vlmax = 0;
+        n_we = 0; all_states = 16'h0;
         create_d1 = 0; create_d2 = 0;
         st_vld_d = 0; rd_en_d = 0; n_req = 0; beat_req_d = 0;
         stage_busy = 0; stage_cnt = 0; take_q = 0; accept_q = 0; create_pulse = 0; stage_tag = 11'h7ff;
@@ -607,19 +763,23 @@ module tb_aq_rvv_lsu_seq;
         manual_deliv = 1'b0; inj_vld = 1'b0; inj_tag = 11'h0;
         @(negedge clk); base_low = 3'b000;
 
-        // ---- 2e6: interrupt during a vector walk aborts at the next
-        // incomplete element (vl_upval = ele) and raises the trap packet so
-        // RTU can pair the pending interrupt with that vector PC/vstart ----
+        // ---- 2e6/2e7: interrupt during a vector walk is held until the
+        // architectural element boundary; a pending interrupt during an
+        // in-flight element does not abort it, and after the element commits
+        // the trap packet carries the next uncommitted element index ----
         @(negedge clk);
         sew = 2'd2; vl = 8'd4; vstart = 7'd0; vd = 5'd8; store = 1'b0;
-        base_low = 3'b100; fof = 1'b0; int_pending = 1'b0;
+        base_low = 3'b100; masked = 1'b0; strided = 1'b0; indexed = 1'b0;
+        seg = 1'b0; nf = 3'd0; vlmax = 8'd0; idx_sew = 2'd0; idx_vs2 = 5'd0;
+        stride = 64'd0;
+        fof = 1'b0; int_pending = 1'b0;
         expt_cause = 5'd0; expt_tval = 40'd0;
         lsu_expt_vld = 1'b0; expt_tag = 11'h0; eng_idle = 1'b1;
         manual_deliv = 1'b1; inj_vld = 1'b0; inj_tag = 11'h0;
         stage_busy = 1'b0; stage_cnt = 2'd0; take_q = 1'b0; accept_q = 1'b0;
         create_pulse = 1'b0; stage_tag = 11'h7ff; rd_en_d = 1'b0; beat_req_d = 1'b0;
         lsu_data = 64'hAAAA_5555_0f0f_f0f0; lsu_bytes_vld = 8'h0f;
-        n_req = 0; n_ack = 0; n_rd = 0; n_st = 0;
+        n_req = 0; n_ack = 0; n_rd = 0; n_st = 0; n_acc = 0; n_we = 0;
         ag_idle = 1'b0;
         @(negedge clk); start = 1'b1;
         @(negedge clk); start = 1'b0; ag_idle = 1'b1;
@@ -643,20 +803,108 @@ module tb_aq_rvv_lsu_seq;
             fail("irq-mid: second beat was never created");
         if (vl_upval !== 8'd1)
             fail("irq-mid: resume element is not 1 before the interrupt");
-        // pending interrupt: abort immediately at element 1
+        // pending interrupt while element 1 is in flight: must be deferred,
+        // not abort the rw/VRF commit-to-index gap
         @(negedge clk); int_pending = 1'b1;
         @(posedge clk); #1;
+        checks = checks + 2;
+        if (trap) fail("irq-mid: interrupt aborted an in-flight element");
+        if (!busy) fail("irq-mid: pending interrupt stopped the in-flight walk");
+        // now deliver element 1; it commits, then the boundary accepts the irq
+        @(negedge clk); inj_tag = beat_tag; inj_vld = 1'b1;
+        @(posedge clk); #1;
+        @(negedge clk); inj_vld = 1'b0;
+        guard = 0;
+        while (!trap && guard < 80) begin @(posedge clk); #1; guard = guard + 1; end
         checks = checks + 5;
+        if (!trap) fail("irq-mid: interrupt was not accepted at the next boundary");
         if (busy) fail("irq-mid: interrupt did not stop the walk");
-        if (!trap) fail("irq-mid: interrupt did not raise the trap packet");
         if (done) fail("irq-mid: interrupt marked the walk done");
-        if (vl_upval !== 8'd1) fail("irq-mid: vl_upval lost the resume element");
+        if (vl_upval !== 8'd2) fail("irq-mid: vl_upval is not the next uncommitted element");
         if (trap_cause !== 5'd0) fail("irq-mid: interrupt packet cause is not the RTU placeholder");
         @(negedge clk); int_pending = 1'b0; flush = 1'b1;
         @(posedge clk); #1; flush = 1'b0;
         manual_deliv = 1'b0; stage_busy = 1'b0; stage_cnt = 2'd0;
         base_low = 3'b000;
         @(negedge clk);
+
+        // ---- 2e7: inject a level interrupt at every cycle of a walk, for
+        // beat, masked, strided, indexed, segment, combined masked/segment,
+        // indexed segment, and FOF forms, load and store.  All mask bits are
+        // active and indexed offsets are zero; every commit boundary must
+        // report exactly the completed element/tuple count as vl_upval. ----
+        masked = 1'b0; strided = 1'b0; indexed = 1'b0; seg = 1'b0;
+        idx_sew = 2'd0; idx_vs2 = 5'd0; stride = 64'd0; nf = 3'd0; vlmax = 8'd0;
+        base_low = 3'b000; fof = 1'b0; int_pending = 1'b0; vd = 5'd8;
+        vstart = 7'd0; store = 1'b0; sew = 2'd2; vl = 8'd4;
+
+        sw_name = "beat-load"; sw_elem_mode = 1'b0; sw_fields = 1;
+        sw_beat_elems = 2; sw_delay_eng = 1'b1;
+        irq_sweep_case;
+
+        sw_name = "beat-store"; sw_delay_eng = 1'b0; store = 1'b1;
+        irq_sweep_case;
+
+        sw_name = "beat-fof-load"; store = 1'b0; fof = 1'b1;
+        irq_sweep_case;
+        fof = 1'b0;
+
+        sw_name = "strided-load"; strided = 1'b1; stride = 64'd16;
+        sw_elem_mode = 1'b1; sw_fields = 1; sw_delay_eng = 1'b0;
+        irq_sweep_case;
+
+        sw_name = "strided-store"; store = 1'b1;
+        irq_sweep_case;
+        sw_name = "strided-vs1-load"; vstart = 7'd1; store = 1'b0;
+        irq_sweep_case;
+        vstart = 7'd0; strided = 1'b0; store = 1'b0;
+
+        sw_name = "masked-load"; masked = 1'b1;
+        irq_sweep_case;
+
+        sw_name = "masked-store"; store = 1'b1;
+        irq_sweep_case;
+        masked = 1'b0; store = 1'b0;
+
+        sw_name = "indexed-load"; indexed = 1'b1; idx_sew = 2'd2;
+        idx_vs2 = 5'd20;
+        irq_sweep_case;
+
+        sw_name = "indexed-store"; store = 1'b1;
+        irq_sweep_case;
+        indexed = 1'b0; idx_sew = 2'd0; idx_vs2 = 5'd0; store = 1'b0;
+
+        sw_name = "segment-load"; seg = 1'b1; nf = 3'd1; vlmax = 8'd4;
+        vl = 8'd2; sw_fields = 2; sw_elem_mode = 1'b1;
+        irq_sweep_case;
+
+        sw_name = "segment-store"; store = 1'b1;
+        irq_sweep_case;
+        seg = 1'b0; store = 1'b0;
+
+        sw_name = "segmask-load"; seg = 1'b1; masked = 1'b1; nf = 3'd2;
+        vlmax = 8'd4; vl = 8'd2; sw_fields = 3; sw_elem_mode = 1'b1;
+        irq_sweep_case;
+
+        sw_name = "segmask-store"; store = 1'b1;
+        irq_sweep_case;
+        seg = 1'b0; masked = 1'b0; store = 1'b0; nf = 3'd0;
+
+        sw_name = "segidx-load"; seg = 1'b1; indexed = 1'b1;
+        idx_sew = 2'd2; idx_vs2 = 5'd20; nf = 3'd1; vlmax = 8'd4;
+        vl = 8'd2; sw_fields = 2; sw_elem_mode = 1'b1;
+        irq_sweep_case;
+
+        sw_name = "segfof-load"; seg = 1'b1; fof = 1'b1; indexed = 1'b0;
+        nf = 3'd1; vlmax = 8'd4; vl = 8'd2; sw_fields = 2; sw_elem_mode = 1'b1;
+        irq_sweep_case;
+        seg = 1'b0; fof = 1'b0; idx_sew = 2'd0; idx_vs2 = 5'd0;
+
+        checks = checks + 1;
+        if ((all_states & 16'h07ff) !== 16'h07ff) begin
+            $display("FAIL irq sweep state coverage %h (want states 0..10)", all_states);
+            errors = errors + 1;
+        end
 
         if (errors == 0)
             $display("PASS: aq_rvv_lsu_seq (%0d checks: element coverage, one ack per beat, one presentation per element, base-offset fallback, exception identity/FOF)", checks);
