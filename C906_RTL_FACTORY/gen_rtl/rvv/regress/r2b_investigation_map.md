@@ -1673,9 +1673,15 @@ behavior-neutral 188-row battery identical to 2e7), **A1 done 2e9**
 (mixed-EEW gearbox: decoder per-operand absolute EEW/EMUL metadata through
 uop_map/dispatch/engine, mixed-EEW `aq_rvv_beat_seq` addressing, engine
 descriptor fill, `aq_rvv_beat_conv` four-slot destination-beat FIFO + NARROW
-partial hold; behavior-neutral 188-row battery identical to 2e8), A2 raw
-product kernel, A3 widen/narrow/vsmul, A4 scalar FP MUL/FMA, A5 vector
-FP / Zfh, A6 unified math RF.  Before the generators (P3): the LSU and the
+partial hold; behavior-neutral 188-row battery identical to 2e8), **A2 done
+2e10** (shared `aq_rvv_prod_kernel` around `aq_rvv_mul64`: two-client raw
+128-bit request/response handshake, client-0 priority, mode/tag echo,
+response hold and same-cycle refill, flushable/non-flushable ownership;
+`aq_rvv_int_mdu` converted to a raw-product client with unchanged 2/3-edge
+latency; kernel instantiated in `aq_rvv_shared_mdu` and the engine local MDU
+path; behavior-neutral 188-row battery identical to 2e9), A3
+widen/narrow/vsmul, A4 scalar FP MUL/FMA, A5 vector FP / Zfh, A6 unified
+math RF.  Before the generators (P3): the LSU and the
 math engine hold their own instruction PC/length/epoch and
 completion/exception valids -- the 2dn/2do PC fix is a fixed-pipeline repair,
 not an interface, and no more global-PC-counter compensation.

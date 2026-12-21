@@ -246,6 +246,21 @@ described above.  Lanes stay behavior-neutral: executed instructions are
 same-width, e8/m1 metadata 0/0 preserves the A0 descriptor/writeback
 contract, and the 188-row ON / 59-row OFF battery is bit-identical to 2e8.
 
+Mainline A2 (2e10) adds the shared 128-bit raw product kernel.
+`aq_rvv_prod_kernel` wraps the single `aq_rvv_mul64` tile pair behind a
+two-client request/response handshake: client 0 has strict priority,
+requests capture mode/signed/a/b/tag/flushable, and the kernel returns the
+full raw 128-bit `prod` with mode/tag echo, stable hold under
+backpressure, same-cycle response-take/refill and per-request flushable
+cancellation (non-flushable work drains across flush).  `aq_rvv_int_mdu`
+becomes a raw product client and extracts the SEW low/high fields plus
+MAC/div exactly as before, preserving its 2-edge packed / 3-edge e64
+latency and single-outstanding contract.  `aq_rvv_shared_mdu` and the
+math engine's local MDU generate path instantiate the kernel beside
+`aq_rvv_int_mdu`; client 1 is tied off until A3-A5 wire widening and FP
+significand consumers.  Behavior-neutral: the 188-row ON / 59-row OFF
+battery is bit-identical to 2e9.
+
 ## P2g Integration
 
 P2g-1 implemented `aq_rvv_math_engine.v`, the first integrated integer

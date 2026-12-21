@@ -34,11 +34,40 @@ integer n, s, k, guard, hold;
 reg [63:0] pa [0:7], pb [0:7], pc [0:7];
 reg [63:0] exp64, got64;
 
+wire         p_req_valid, p_req_ready;
+wire [2:0]   p_req_mode;
+wire         p_req_signed_a, p_req_signed_b;
+wire [63:0]  p_req_a, p_req_b;
+wire         p_resp_valid, p_resp_ready;
+wire [127:0] p_resp_prod;
+
+aq_rvv_prod_kernel #(.TAG_W(4)) u_prod(
+    .rvv_clk(clk), .cpurst_b(cpurst_b), .flush(flush),
+    .c0_req_valid(p_req_valid), .c0_req_ready(p_req_ready),
+    .c0_req_mode(p_req_mode),
+    .c0_req_signed_a(p_req_signed_a), .c0_req_signed_b(p_req_signed_b),
+    .c0_req_a(p_req_a), .c0_req_b(p_req_b),
+    .c0_req_tag(4'd0), .c0_req_flushable(1'b1),
+    .c0_resp_valid(p_resp_valid), .c0_resp_ready(p_resp_ready),
+    .c1_req_valid(1'b0), .c1_req_ready(),
+    .c1_req_mode(3'd0), .c1_req_signed_a(1'b0), .c1_req_signed_b(1'b0),
+    .c1_req_a(64'd0), .c1_req_b(64'd0),
+    .c1_req_tag(4'd0), .c1_req_flushable(1'b0),
+    .c1_resp_valid(), .c1_resp_ready(1'b0),
+    .resp_prod(p_resp_prod), .resp_mode(), .resp_tag()
+);
+
 aq_rvv_int_mdu dut(
     .rvv_clk(clk), .cpurst_b(cpurst_b), .flush(flush),
     .req_valid(req_valid), .req_ready(req_ready),
     .req_op(req_op), .req_sew(req_sew),
     .req_a(req_a), .req_b(req_b), .req_c(req_c),
+    .prod_req_valid(p_req_valid), .prod_req_ready(p_req_ready),
+    .prod_req_mode(p_req_mode),
+    .prod_req_signed_a(p_req_signed_a), .prod_req_signed_b(p_req_signed_b),
+    .prod_req_a(p_req_a), .prod_req_b(p_req_b),
+    .prod_resp_valid(p_resp_valid), .prod_resp_ready(p_resp_ready),
+    .prod_resp_prod(p_resp_prod),
     .resp_valid(resp_valid), .resp_ready(resp_ready), .resp_data(resp_data)
 );
 

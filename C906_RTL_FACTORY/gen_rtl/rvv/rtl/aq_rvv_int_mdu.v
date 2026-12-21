@@ -22,10 +22,20 @@
 //   beat is computed independently: element k of a beat is a[SEW*k +: SEW]
 //   and its 2*SEW product occupies prod[2*SEW*k +: 2*SEW].
 //
-// Datapath: exactly one aq_rvv_mul64 (packed tile modes 4x8 / 2x16 /
-// 2x(1x32) / two-cycle 64x64), one aq_rvv_div (all element fields in
-// parallel) and one aq_rvv_adder64 for the MAC family.  There is no
-// behavioral '*' anywhere: nothing here can synthesize a multiplier.
+// Datapath: one shared aq_rvv_prod_kernel raw product client (which owns
+// the sole aq_rvv_mul64 with its packed tile modes 4x8 / 2x16 / 2x(1x32) /
+// two-cycle 64x64), one aq_rvv_div (all element fields in parallel) and
+// one aq_rvv_adder64 for the MAC family.  There is no behavioral '*'
+// anywhere: nothing here can synthesize a multiplier.
+//
+// Product-kernel contract (A2):
+//   - prod_req_valid launches the raw product request when a multiply op
+//     is accepted; prod_req_mode/signed/a/b are valid on that edge.
+//   - prod_resp_valid returns the full raw 128-bit product; this engine
+//     extracts the SEW fields, does the MAC add/sub and holds the 64-bit
+//     response until resp_ready.  The kernel response is consumed on the
+//     edge the engine captures it (prod_resp_ready), so the external
+//     latency below is unchanged.
 //
 // Latency, relative to the posedge that closes the accepting handshake
 // (cycle 0 = that edge; a new request can be accepted by the same edge
@@ -53,6 +63,17 @@ module aq_rvv_int_mdu(
     input  [63:0]       req_a,
     input  [63:0]       req_b,
     input  [63:0]       req_c,
+    // shared raw product kernel client
+    output              prod_req_valid,
+    input               prod_req_ready,
+    output    [2:0]     prod_req_mode,
+    output              prod_req_signed_a,
+    output              prod_req_signed_b,
+    output    [63:0]    prod_req_a,
+    output    [63:0]    prod_req_b,
+    input               prod_resp_valid,
+    output              prod_resp_ready,
+    input     [127:0]   prod_resp_prod,
     output reg          resp_valid,
     input               resp_ready,
     output reg [63:0]   resp_data
@@ -80,11 +101,12 @@ module aq_rvv_int_mdu(
     // handshake / ownership of the single outstanding request
     //------------------------------------------------------------------
     wire resp_taken = resp_valid & resp_ready;
-    assign req_ready = ~busy_r & ~flush & (~resp_valid | resp_taken);
+    wire base_ready = ~busy_r & ~flush & (~resp_valid | resp_taken);
+    assign req_ready = base_ready & (op_div | prod_req_ready);
     wire accept = req_valid & req_ready;
 
-    wire start_mul = accept & ~op_div;
-    wire start_div = accept &  op_div;
+    assign prod_req_valid    = req_valid & ~op_div & base_ready;
+    wire   start_div         = accept & op_div;
 
     //------------------------------------------------------------------
     // latched request metadata (operands live inside the kernels)
@@ -101,26 +123,17 @@ module aq_rvv_int_mdu(
     wire op_rem    = op_r[1];
 
     //------------------------------------------------------------------
-    // multiplier
+    // raw product kernel client
     //------------------------------------------------------------------
-    wire [127:0] mul_prod;
-    wire         mul_valid, mul_busy, mul_start_ready;
-
-    aq_rvv_mul64 u_mul(
-        .rvv_clk     (rvv_clk),
-        .cpurst_b    (cpurst_b),
-        .flush       (flush),
-        .start       (start_mul),
-        .signed_a    (op_sgn_a),
-        .signed_b    (op_sgn_b),
-        .mode        (mdu_mode),
-        .a           (mdu_a),
-        .b           (mdu_b),
-        .prod        (mul_prod),
-        .valid       (mul_valid),
-        .busy        (mul_busy),
-        .start_ready (mul_start_ready)
-    );
+    assign prod_req_mode     = mdu_mode;
+    assign prod_req_signed_a = op_sgn_a;
+    assign prod_req_signed_b = op_sgn_b;
+    assign prod_req_a        = mdu_a;
+    assign prod_req_b        = mdu_b;
+    // Capture the raw result on the edge it is presented; the engine's
+    // own resp_valid/resp_data register holds it until the consumer takes
+    // it.  Only a multiply request can produce a kernel response.
+    assign prod_resp_ready   = busy_r & ~op_r[3];
 
     // Field extraction: element k's product is the 2*SEW-bit field
     // prod[2*SEW*k +: 2*SEW]; the SEW-bit halves are the low/high result.
@@ -154,8 +167,8 @@ module aq_rvv_int_mdu(
         end
     endfunction
 
-    wire [63:0] prod_low  = sel_low(mul_prod, sew_r);
-    wire [63:0] prod_high = sel_high(mul_prod, sew_r);
+    wire [63:0] prod_low  = sel_low(prod_resp_prod, sew_r);
+    wire [63:0] prod_high = sel_high(prod_resp_prod, sew_r);
 
     //------------------------------------------------------------------
     // MAC family adder: one partitioned adder, per-element carry seeds
@@ -227,7 +240,7 @@ module aq_rvv_int_mdu(
                 addend_r <= op_bc ? req_a : req_c;
             end
 
-            if (mul_valid) begin
+            if (prod_resp_valid) begin
                 resp_data  <= mul_result;
                 resp_valid <= 1'b1;
                 busy_r     <= 1'b0;

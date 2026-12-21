@@ -7741,3 +7741,95 @@ wires it into the integrated mixed-width stream.
   identical on both switches (0 unexpected failures, 0 re-pins); smoke R2/R3
   PASS both switches; lint PASS (0 errors, 229 warnings, none above unchanged
   baseline).  Tree restored to `assign rvv_mem_via_lsu = 1'b1;`.
+
+## 2e10. Unified Math A2: shared 128-bit raw product kernel
+
+A2 replaces the direct `aq_rvv_int_mdu` -> `aq_rvv_mul64` hookup with a
+shared raw 128-bit product kernel.  It is behavior-neutral in the integrated
+core: the integer MDU keeps its exact latencies and handshakes, and the
+second kernel client is tied off until A3-A5 connect widening/FP significand
+consumers.
+
+### Kernel (`aq_rvv_prod_kernel.v`)
+
+`aq_rvv_prod_kernel` owns the single `aq_rvv_mul64` tile pair and exposes a
+two-client valid/ready request/response interface around the full 128-bit
+`prod`:
+
+| mode | raw operation | latency | product layout |
+|---|---|---|---|
+| 0 | 64x64 integer (independent signed_a/signed_b) | 2 edges | 128-bit integer product |
+| 1 | FP64 significand (unsigned) | 2 edges | 128-bit significand product |
+| 2 | two independent 32x32 integer elements | 1 edge | two 64-bit slots |
+| 3 | four independent 16x16 integer elements | 1 edge | four 32-bit slots |
+| 4 | eight independent 8x8 integer elements | 1 edge | eight 16-bit slots |
+| 5 | two FP32 significands (unsigned) | 1 edge | tile per half |
+| 6 | two FP16 significands (unsigned) | 1 edge | both in tile0 low 64 |
+
+The request fields `req_mode`, `req_signed_a/b`, `req_a/b`, `req_tag` and
+`req_flushable` are captured on the accepting edge; the response returns the
+full raw `resp_prod` with `resp_mode`/`resp_tag` echo and does not extract or
+saturate fields.  Client 0 (integer MDU) has strict priority; `c0_req_ready`
+does not depend on `c0_req_valid`, while `c1_req_ready` may depend on
+`c0_req_valid`.  Only the owner's `resp_valid` is asserted; the payload is
+shared and qualified by that valid.
+
+Response timing follows the raw multiplier: packed modes 2..6 present
+`resp_valid` after the next edge, modes 0/1 after the second edge.  The
+response is held in `hold_r/hold_prod_r` with stable `resp_prod/mode/tag`
+under backpressure; a new request may be accepted on the same edge a
+response is taken (same-client or cross-client refill), and acceptance is
+also gated by `mul_start_ready`.  `flush` blocks new requests; a flushable
+in-flight or held transaction is cancelled (`kill`, masking `resp_valid`
+combinationally and clearing the active slot), while a non-flushable
+transaction drains to its normal response across the flush and `mul64` is
+not cleared for it (`mul_flush = flush & (~active_r | flushable_r)`).
+
+### Integer MDU client and integration
+
+`aq_rvv_int_mdu` gains the raw-product client port group (`prod_req_valid`,
+`prod_req_ready`, `prod_req_mode`, `prod_req_signed_a/b`, `prod_req_a/b`,
+`prod_resp_valid`, `prod_resp_ready`, `prod_resp_prod`).  A multiply request
+is launched when a multiply op is accepted (`~op_div`), the engine's
+`req_ready` is qualified by `prod_req_ready`, and `prod_resp_ready` is
+`busy_r & ~op_r[3]`.  The full 128-bit product is captured into the existing
+SEW low/high field extraction, MAC adder and response register unchanged; the
+packed 2-edge / e64 3-edge multiply latency, 5/9/17/33-edge div latency,
+single-outstanding ownership, response hold and flush behavior are preserved.
+The divider path is untouched.
+
+`aq_rvv_shared_mdu` instantiates the kernel with its `kern_flush` and client
+0 wired to `aq_rvv_int_mdu` (`flushable=1` for vector-owned MDU work); the
+math engine's local `EXTERNAL_MDU=0` generate path instantiates the same
+kernel beside its `aq_rvv_int_mdu`.  In both places client 1 is tied off
+(`valid=0`) until A3-A5 route widening/FP significand products into it.
+`aq_rvv_p2g_top` and core external ports are unchanged.
+
+### Tests
+
+New `tb_aq_rvv_prod_kernel.v` covers all seven raw modes with both clients
+and directed/random signedness, the ready/priority convention, owner-only
+response routing, exact 1/2-edge response latency, response hold under
+backpressure, same-client and cross-client same-cycle refill, flush kill of
+in-flight and held flushable requests, drain of a non-flushable request
+across flush, mode/tag echo and recovery after flush.  `tb_aq_rvv_int_mdu.v`
+now wires the kernel client and retains its full all-ops/all-SEW suite;
+`tb_aq_rvv_shared_mdu.v` and the engine/dispatch benches continue to pass.
+
+### Final gates (2e10)
+
+* ON `vtb_sw1_a90be2ed` (md5 a90be2ed09ada03a041b05ca6c7b7bb8) vs 2e9 ON
+  `vtb_sw1_0dc3582d`: 188-row battery bit-identical (39 legacy IDENTICAL,
+  85 SAME-OK, 16 PIN-OK, 2 XFAIL-OK `m6axist`/`m6axivst`, 38 DCON-OK, 8
+  RAND-OK; 0 legacy moves, 0 pin failures, 0 DIFF).
+* OFF `vtb_sw0_02cfc5e5` (md5 02cfc5e514db42cd0b7ac6e41529348a) vs 2e9 OFF
+  `vtb_sw0_8ce21aff`: 59-row battery bit-identical (0 moves/failures/DIFF).
+* `run_unit.sh`: 76 passed / 0 failed / 0 skipped (new
+  `tb_aq_rvv_prod_kernel` plus existing PASS lines for beat_seq, beat_conv
+  (P2d), math_engine (P2g-2c), dispatch (P2g-3a), uop_map (P2g-3b), decd and
+  the other tests all PASS).
+* pcqdly matrix 43/43 PASS; trap kinds 12/12 identical ON and OFF (24/24
+  identical); ab-18 identical on both switches (0 unexpected failures, 0
+  re-pins); smoke R2/R3 PASS both switches; lint PASS (0 errors, 229
+  warnings, none above unchanged baseline).  Tree restored to
+  `assign rvv_mem_via_lsu = 1'b1;`.

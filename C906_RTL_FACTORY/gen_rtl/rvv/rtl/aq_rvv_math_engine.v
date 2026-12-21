@@ -359,11 +359,59 @@ module aq_rvv_math_engine #(
             assign exec_valid = mdu_resp_valid;
             assign exec_data = mdu_resp_data;
         end else begin : g_local_mdu
+            // Standalone/local vector MDU path: the shared raw product
+            // kernel sits beside int_mdu exactly as in aq_rvv_shared_mdu.
+            wire         lp_req_valid, lp_req_ready;
+            wire [2:0]   lp_req_mode;
+            wire         lp_req_signed_a, lp_req_signed_b;
+            wire [63:0]  lp_req_a, lp_req_b;
+            wire         lp_resp_valid, lp_resp_ready;
+            wire [127:0] lp_resp_prod;
+            aq_rvv_prod_kernel #(.TAG_W(4)) u_prod(
+                .rvv_clk            (rvv_clk),
+                .cpurst_b           (cpurst_b),
+                .flush              (flush),
+                .c0_req_valid       (lp_req_valid),
+                .c0_req_ready       (lp_req_ready),
+                .c0_req_mode        (lp_req_mode),
+                .c0_req_signed_a    (lp_req_signed_a),
+                .c0_req_signed_b    (lp_req_signed_b),
+                .c0_req_a           (lp_req_a),
+                .c0_req_b           (lp_req_b),
+                .c0_req_tag         (4'd0),
+                .c0_req_flushable   (1'b1),
+                .c0_resp_valid      (lp_resp_valid),
+                .c0_resp_ready      (lp_resp_ready),
+                .c1_req_valid       (1'b0),
+                .c1_req_ready       (),
+                .c1_req_mode        (3'd0),
+                .c1_req_signed_a    (1'b0),
+                .c1_req_signed_b    (1'b0),
+                .c1_req_a           (64'd0),
+                .c1_req_b           (64'd0),
+                .c1_req_tag         (4'd0),
+                .c1_req_flushable   (1'b0),
+                .c1_resp_valid      (),
+                .c1_resp_ready      (1'b0),
+                .resp_prod          (lp_resp_prod),
+                .resp_mode          (),
+                .resp_tag           ()
+            );
             aq_rvv_int_mdu mdu(
                 .rvv_clk(rvv_clk), .cpurst_b(cpurst_b), .flush(flush),
                 .req_valid(exec_req), .req_ready(exec_ready),
                 .req_op(op_r[3:0]), .req_sew(sew_r),
                 .req_a(op_a), .req_b(mdu_b), .req_c(op_c),
+                .prod_req_valid(lp_req_valid),
+                .prod_req_ready(lp_req_ready),
+                .prod_req_mode(lp_req_mode),
+                .prod_req_signed_a(lp_req_signed_a),
+                .prod_req_signed_b(lp_req_signed_b),
+                .prod_req_a(lp_req_a),
+                .prod_req_b(lp_req_b),
+                .prod_resp_valid(lp_resp_valid),
+                .prod_resp_ready(lp_resp_ready),
+                .prod_resp_prod(lp_resp_prod),
                 .resp_valid(exec_valid), .resp_ready(exec_resp_ready),
                 .resp_data(exec_data));
         end
