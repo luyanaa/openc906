@@ -1,21 +1,28 @@
 //======================================================================
 // aq_rvv_op_collector.v -- P2u-2 double-buffered A/B/C operand collector
 //
-// One request carries three VRF/FPR descriptors (vs2, vs1, vd-as-source).
-// Each descriptor maps to one of four 64-bit banks; the unified Math RF has
-// one read per bank.  The collector picks at most one row per bank each
-// cycle, reads every operand sharing that row once, and latches the three
-// operand values in a double buffer.
+// One request carries three per-operand descriptors (vs2, vs1, vd-as-source)
+// using the shared layout in aq_rvv_op_desc.vh.  Each descriptor maps to one
+// of four 64-bit banks through the unified Math RF; the collector picks at
+// most one row per bank each cycle, reads every operand sharing that row
+// once, and latches the three operand values in a double buffer.
 //
 //  * two request slots: a ready operand can be held while the next request
 //    is collected; issue order is preserved;
 //  * scalar broadcast data is latched at request acceptance and held with
 //    the operands (it never participates in RF reads);
-//  * a writeback descriptor matching a pending/captured operand forwards
-//    the writeback data, including after collection;
-//  * FPR/VRF descriptor bits and is_fp flags stay separate; NaN-boxing and
-//    vector tail/mask policy belong to the consumers.
+//  * descriptor fields (tag, is_fp, reg, beat, use, reserved eew/emul) are
+//    latched with the request and returned unchanged with the operands;
+//  * a tagged writeback descriptor matching a pending/captured operand
+//    forwards the writeback data, including same-cycle output forwarding;
+//    a writeback with the same tag as the consumer is its own result and is
+//    never forwarded onto that consumer's sources;
+//  * FPR/VRF descriptor bits stay separate; NaN-boxing and vector
+//    tail/mask policy belong to the consumers.
 //======================================================================
+`ifndef RVV_OP_DESC_VH
+`include "aq_rvv_op_desc.vh"
+`endif
 module aq_rvv_op_collector #(
     parameter VLEN   = 128,
     parameter NBEATS = VLEN / 64,
@@ -28,22 +35,19 @@ module aq_rvv_op_collector #(
     // request: three descriptors + optional scalar broadcast
     input                    req_valid,
     input      [TAG_W-1:0]   req_tag,
-    input      [2:0]         req_fp,     // bit0 A, bit1 B, bit2 C
-    input      [14:0]        req_reg,    // 5 bits each
-    input      [5:0]         req_beat,   // 2 bits each
+    input      [`RVV_OP_W-1:0] req_desc_a,
+    input      [`RVV_OP_W-1:0] req_desc_b,
+    input      [`RVV_OP_W-1:0] req_desc_c,
     input                    req_scalar_en,
     input      [63:0]        req_scalar,
-    // Which of the three descriptors the operation actually consumes, one bit
-    // per operand (A/vs2, B/vs1, C/vd).  A bit that is clear is marked done on
-    // entry with zero data, so it never costs a read: a two-source operation no
-    // longer reads the old vd, and a scalar form does not read vs1 either.
-    input      [2:0]         req_use,
     output                   req_ready,
     // collected operands (oldest first)
     input                    op_ready,
     output                   op_valid,
     output     [TAG_W-1:0]   op_tag,
-    output     [2:0]         op_fp,
+    output     [`RVV_OP_W-1:0] op_desc_a,
+    output     [`RVV_OP_W-1:0] op_desc_b,
+    output     [`RVV_OP_W-1:0] op_desc_c,
     output     [63:0]        op_a,
     output     [63:0]        op_b,
     output     [63:0]        op_c,
@@ -54,33 +58,42 @@ module aq_rvv_op_collector #(
     output     [3:0]         rf_rd_en,
     output     [4*ROW_W-1:0] rf_rd_row,
     input      [255:0]       rf_rd_data,
-    // unified writeback forwarding
+    // unified tagged writeback forwarding
     input                    wb_valid,
-    input                    wb_is_fp,
-    input      [4:0]         wb_reg,
-    input      [1:0]         wb_beat,
+    input      [TAG_W-1:0]   wb_tag,
+    input      [`RVV_OP_W-1:0] wb_desc,
     input      [63:0]        wb_data
 );
+    localparam DESC_W = `RVV_OP_W;
+
     // slot state packed by slot and operand:
     //   slot 0: operands 0..2, slot 1: operands 3..5
     reg        [1:0]   s_valid;
     reg        [5:0]   s_done;      // one bit per (slot,operand)
-    reg        [5:0]   s_fp;        // one bit per (slot,operand)
-    reg        [29:0]  s_reg;       // 5 bits per (slot,operand)
-    reg        [11:0]  s_beat;      // 2 bits per (slot,operand)
+    reg        [6*DESC_W-1:0] s_desc; // full descriptor per (slot,operand)
     reg        [383:0] s_data;      // 64 bits per (slot,operand)
-    reg        [5:0]   s_use;       // one bit per (slot,operand): does it read
     reg        [1:0]   s_scalar_en;
     reg        [127:0] s_scalar;
     reg        [2*TAG_W-1:0] s_tag;
 
+    // Tagged writeback match: physical RF coordinates only (the descriptor's
+    // eew/emul metadata and use bit do not change the storage location), and
+    // not the consumer's own result (equal tag).
+    // All inputs are explicit arguments: simulators only re-evaluate a
+    // continuous function assignment when its arguments change, and wb_valid
+    // can change without the descriptor/tag changing.
     function automatic wb_match;
-        input       is_fp;
-        input [4:0] reg_id;
-        input [1:0] beat;
+        input              wb_valid_i;
+        input [TAG_W-1:0]  wb_tag_i;
+        input [DESC_W-1:0] wb_desc_i;
+        input [DESC_W-1:0] desc;
+        input [TAG_W-1:0]  slot_tag;
         begin
-            wb_match = wb_valid && (wb_is_fp == is_fp) &&
-                       (wb_reg == reg_id) && (wb_beat == beat);
+            wb_match = wb_valid_i &&
+                       (wb_tag_i != slot_tag) &&
+                       (wb_desc_i[4:0] == desc[4:0]) &&
+                       (wb_desc_i[5] == desc[5]) &&
+                       (wb_desc_i[7:6] == desc[7:6]);
         end
     endfunction
     function automatic [63:0] bank_data;
@@ -113,9 +126,13 @@ module aq_rvv_op_collector #(
                   (!s_valid[0] && s_valid[1] && (s_done[1*3 +: 3] != 3'b111));
     wire sch_slot = (s_valid[0] && (s_done[0*3 +: 3] != 3'b111)) ? 1'b0 : 1'b1;
 
-    wire [2:0]  sch_fp   = s_fp[sch_slot*3 +: 3];
-    wire [14:0] sch_reg  = s_reg[sch_slot*15 +: 15];
-    wire [5:0]  sch_beat = s_beat[sch_slot*6 +: 6];
+    wire [DESC_W-1:0] sch_desc_a = s_desc[(sch_slot*3 + 0)*DESC_W +: DESC_W];
+    wire [DESC_W-1:0] sch_desc_b = s_desc[(sch_slot*3 + 1)*DESC_W +: DESC_W];
+    wire [DESC_W-1:0] sch_desc_c = s_desc[(sch_slot*3 + 2)*DESC_W +: DESC_W];
+    wire [2:0] sch_fp = {sch_desc_c[5], sch_desc_b[5], sch_desc_a[5]};
+    wire [14:0] sch_reg = {sch_desc_c[4:0], sch_desc_b[4:0], sch_desc_a[4:0]};
+    wire [5:0] sch_beat = {sch_desc_c[7:6], sch_desc_b[7:6], sch_desc_a[7:6]};
+    wire [TAG_W-1:0] sch_tag = s_tag[sch_slot*TAG_W +: TAG_W];
 
     wire [1:0] map_bank_a, map_bank_b, map_bank_c;
     wire [ROW_W-1:0] map_row_a, map_row_b, map_row_c;
@@ -150,9 +167,9 @@ module aq_rvv_op_collector #(
         cand_row[2*ROW_W +: ROW_W] = map_row_c;
         for (i = 0; i < 3; i = i + 1) begin
             cand_pend[i] = sch_en && !s_done[sch_slot*3 + i];
-            cand_wb[i]   = wb_match(s_fp[sch_slot*3 + i],
-                                    s_reg[(sch_slot*3 + i)*5 +: 5],
-                                    s_beat[(sch_slot*3 + i)*2 +: 2]);
+            cand_wb[i]   = wb_match(wb_valid, wb_tag, wb_desc,
+                                    s_desc[(sch_slot*3 + i)*DESC_W +: DESC_W],
+                                    sch_tag);
         end
         for (b = 0; b < 4; b = b + 1) begin
             for (i = 0; i < 3; i = i + 1) begin
@@ -176,20 +193,23 @@ module aq_rvv_op_collector #(
     assign rf_rd_row = sch_en ? rd_row_i : {4*ROW_W{1'b0}};
 
     // forwarded output value for the oldest complete slot
+    wire [DESC_W-1:0] op_desc_a_w = s_desc[(op_slot*3 + 0)*DESC_W +: DESC_W];
+    wire [DESC_W-1:0] op_desc_b_w = s_desc[(op_slot*3 + 1)*DESC_W +: DESC_W];
+    wire [DESC_W-1:0] op_desc_c_w = s_desc[(op_slot*3 + 2)*DESC_W +: DESC_W];
+    wire [TAG_W-1:0]  op_tag_w    = s_tag[op_slot*TAG_W +: TAG_W];
     wire [63:0] op_a_raw = s_data[(op_slot*3 + 0)*64 +: 64];
     wire [63:0] op_b_raw = s_data[(op_slot*3 + 1)*64 +: 64];
     wire [63:0] op_c_raw = s_data[(op_slot*3 + 2)*64 +: 64];
-    assign op_fp = s_fp[op_slot*3 +: 3];
-    assign op_a = wb_match(s_fp[op_slot*3 + 0],
-                           s_reg[(op_slot*3 + 0)*5 +: 5],
-                           s_beat[(op_slot*3 + 0)*2 +: 2]) ? wb_data : op_a_raw;
-    assign op_b = wb_match(s_fp[op_slot*3 + 1],
-                           s_reg[(op_slot*3 + 1)*5 +: 5],
-                           s_beat[(op_slot*3 + 1)*2 +: 2]) ? wb_data : op_b_raw;
-    assign op_c = wb_match(s_fp[op_slot*3 + 2],
-                           s_reg[(op_slot*3 + 2)*5 +: 5],
-                           s_beat[(op_slot*3 + 2)*2 +: 2]) ? wb_data : op_c_raw;
-    assign op_tag = s_tag[op_slot*TAG_W +: TAG_W];
+    wire op_a_m = wb_match(wb_valid, wb_tag, wb_desc, op_desc_a_w, op_tag_w);
+    wire op_b_m = wb_match(wb_valid, wb_tag, wb_desc, op_desc_b_w, op_tag_w);
+    wire op_c_m = wb_match(wb_valid, wb_tag, wb_desc, op_desc_c_w, op_tag_w);
+    assign op_desc_a = op_desc_a_w;
+    assign op_desc_b = op_desc_b_w;
+    assign op_desc_c = op_desc_c_w;
+    assign op_a = op_a_m ? wb_data : op_a_raw;
+    assign op_b = op_b_m ? wb_data : op_b_raw;
+    assign op_c = op_c_m ? wb_data : op_c_raw;
+    assign op_tag = op_tag_w;
     assign op_scalar_en = s_scalar_en[op_slot];
     assign op_scalar = s_scalar[op_slot*64 +: 64];
 
@@ -198,16 +218,15 @@ module aq_rvv_op_collector #(
         if (!rst_b || flush) begin
             s_valid <= 2'b00;
             s_done <= 6'b000000;
-            s_use  <= 6'b000000;
             s_scalar_en <= 2'b00;
         end else begin
             // writeback forwarding for every live slot, pending or captured
             for (sl = 0; sl < 2; sl = sl + 1) begin
                 if (s_valid[sl]) begin
                     for (k = 0; k < 3; k = k + 1) begin
-                        if (wb_match(s_fp[sl*3 + k],
-                                     s_reg[(sl*3 + k)*5 +: 5],
-                                     s_beat[(sl*3 + k)*2 +: 2])) begin
+                        if (wb_match(wb_valid, wb_tag, wb_desc,
+                                     s_desc[(sl*3 + k)*DESC_W +: DESC_W],
+                                     s_tag[sl*TAG_W +: TAG_W])) begin
                             s_done[sl*3 + k] <= 1'b1;
                             s_data[(sl*3 + k)*64 +: 64] <= wb_data;
                         end else if (sch_en && (sl == sch_slot) &&
@@ -221,18 +240,18 @@ module aq_rvv_op_collector #(
             if (op_ready && op_valid) begin
                 s_valid[op_slot] <= 1'b0;
                 s_done[op_slot*3 +: 3] <= 3'b000;
-                s_use[op_slot*3 +: 3]  <= 3'b000;
                 s_scalar_en[op_slot] <= 1'b0;
             end
             if (req_valid && req_ready) begin
                 s_valid[ins_slot] <= 1'b1;
                 // An operand the operation does not consume starts out done,
                 // with zero data, so the scheduler never issues a read for it.
-                s_done[ins_slot*3 +: 3] <= ~req_use;
-                s_use[ins_slot*3 +: 3]  <= req_use;
-                s_fp[ins_slot*3 +: 3] <= req_fp;
-                s_reg[ins_slot*15 +: 15] <= req_reg;
-                s_beat[ins_slot*6 +: 6] <= req_beat;
+                s_done[ins_slot*3 + 0] <= ~req_desc_a[`RVV_OP_USE_BIT];
+                s_done[ins_slot*3 + 1] <= ~req_desc_b[`RVV_OP_USE_BIT];
+                s_done[ins_slot*3 + 2] <= ~req_desc_c[`RVV_OP_USE_BIT];
+                s_desc[(ins_slot*3 + 0)*DESC_W +: DESC_W] <= req_desc_a;
+                s_desc[(ins_slot*3 + 1)*DESC_W +: DESC_W] <= req_desc_b;
+                s_desc[(ins_slot*3 + 2)*DESC_W +: DESC_W] <= req_desc_c;
                 s_data[ins_slot*192 +: 192] <= 192'b0;
                 s_scalar_en[ins_slot] <= req_scalar_en;
                 s_scalar[ins_slot*64 +: 64] <= req_scalar;

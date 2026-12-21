@@ -214,6 +214,18 @@ conflict percentages are identical; RF4 reduces the number of RF rows
 grows to 128 bits.  This is a structural/DFF proxy comparison only:
 no SRAM-macro, routing, timing, or PPA claim is made.
 
+Mainline A0 (2e8) makes the collector/engine boundary descriptor-based via
+`aq_rvv_op_desc.vh`: each operand carries `{use,eew,emul,beat,is_fp,reg}`
+(`RVV_OP_W=15`), with eew/emul reserved for the A1 mixed-EEW gearbox.  The
+collector latches and returns the full descriptor unchanged, uses its `use`
+bit for done-on-entry/no-read, and forwards tagged writebacks by physical
+`is_fp/reg/beat` while suppressing the consumer's own tag (`vd==vs2`).  The
+math-engine beat queue carries the three source descriptors, destination
+descriptor and a per-beat tag, and feeds `wb_valid/wb_tag/wb_desc/wb_data`
+back into the collector; the RF write map and v0 snoop use destination
+`is_fp`.  A0 is behavior-neutral: the full 188-row battery, smoke and lint
+are identical to 2e7.
+
 ## P2g Integration
 
 P2g-1 implemented `aq_rvv_math_engine.v`, the first integrated integer

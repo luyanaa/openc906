@@ -7541,3 +7541,83 @@ gap.
   bit-identical vs 2e6 on both switches (the documented `vl_all8` M5 re-pin
   is unchanged); unit 74/74 (seq bench 12,061 checks); smoke R2/R3 PASS both;
   lint PASS (0 errors, 233 warnings, none above unchanged baseline).
+
+## 2e8. Unified Math A0: shared per-operand descriptor and tagged writeback protocol
+
+This opens mainline A with the A0 contract.  The collector and math engine no
+longer pass loose `{reg,beat,fp}` vectors and `req_use` bits; both sides carry
+one descriptor per operand and a tagged writeback record.  A0 is
+behavior-neutral: the arithmetic datapath, beat sequencer, queue order and
+all existing architectural behavior are unchanged.
+
+### Shared record layout (`aq_rvv_op_desc.vh`)
+
+`RVV_OP_W = 15`, `RVV_OP_DESC(use,fp,reg,beat,eew,emul)` = `{use,eew,emul,beat,fp,reg}`:
+
+| bits | field | meaning |
+|---|---|---|
+| 4:0 | reg | VRF/FPR architectural register id |
+| 5 | is_fp | 0 VRF, 1 FPR (shared Math RF rows) |
+| 7:6 | beat | 64-bit beat within the register |
+| 10:8 | emul | per-operand EMUL override (0 = instruction LMUL), reserved A1 |
+| 13:11 | eew | per-operand EEW override (0 = instruction SEW), reserved A1 |
+| 14 | use | operand consumed; clear = complete on entry with zero data and no RF read |
+
+`RVV_WB_DESC(fp,reg,beat,eew,emul)` reuses the layout for the destination and
+forces `use=1`.  The header is listed in `C906_asic_rtl.fl` next to
+`aq_rvv_cfig.h`; RTL includes are wrapped in `ifndef RVV_OP_DESC_VH` so the
+Verilator filelist preprocessor uses the definitions once (the same convention
+as `RVV_VLEN`/`aq_rvv_cfig.h`), while Icarus unit builds resolve `-I rvv/rtl`.
+
+### Collector / engine protocol
+
+* `aq_rvv_op_collector.v` request/output/writeback ports carry full
+  descriptors (`req_desc_a/b/c`, `op_desc_a/b/c`, `wb_tag`, `wb_desc`).  The
+  descriptor is latched and returned unchanged, so reserved eew/emul fields
+  round-trip even though A0 ignores them internally.  A clear `use` bit marks
+  the operand done with zero data so it costs no RF read.
+* Tagged writeback forwarding matches physical RF coordinates only
+  (`wb_desc` `reg`/`is_fp`/`beat`), ignoring eew/emul and `use`.  A writeback
+  with `wb_tag == slot_tag` is the consumer's own result (e.g. `vd==vs2`) and
+  is suppressed, so it cannot feed back onto its source operands.  Forwarding
+  covers pending, captured and complete operands plus same-cycle output
+  forwarding.  `wb_match` takes every input as an explicit function argument
+  so Icarus re-evaluates when `wb_valid` changes with unchanged tag/descriptor.
+* `aq_rvv_math_engine.v` queue entries now carry `{tag, desc_a, desc_b,
+  desc_c, wdesc, active, mshift}`; `use` is resolved when a beat is queued
+  (vs2 always; vs1 skipped for scalar forms; old vd skipped only when all eight
+  elements are active; compare-mask/MAC always read it).  Beat tags increment
+  on every push and reset on reset/flush; the two-entry queue and issue order
+  are unchanged.  The engine exports `wb_valid/wb_tag/wb_desc/wb_data` from
+  the popped head (`wb_tag = col_op_tag`, `wb_desc = q0_wdesc`, `wb_data =
+  write_data`) and feeds them back into the collector.  The RF write map and
+  v0 write-snoop check now use the destination descriptor's `is_fp` bit.
+* `aq_rvv_dispatch.v` leaves the new engine `wb_*` outputs open (the one-uop
+  dispatch shell has no consumer yet).
+
+### Tests
+
+* `tb_aq_rvv_op_desc.v` locks widths, field positions and both packing
+  macros over 512 encodings.
+* `tb_aq_rvv_op_collector.v` (90 requests) covers descriptor round-trip with
+  non-zero reserved eew/emul, different-tag forwarding, FPR/VRF independence,
+  own-tag suppression, same-cycle forwarding/withdrawal, and unused-operand
+  no-read behavior.
+* `tb_aq_rvv_math_engine.v` adds `vd==vs2` full-beat and tail-beat checks
+  for the tagged writeback record and the non-forwarded source values.
+
+### Final gates (2e8)
+
+* ON `vtb_sw1_5d3054c0` (full md5 `5d3054c061f5fc387d06334515955687`)
+  against 2e7 ON `vtb_sw1_0590fe94`: the 188-row battery is bit-identical to
+  2e7 -- 142 fpseq rows (39 legacy + 103 feature rows including 16 PIN-OK and
+  2 XFAIL), 38 `dcon` rows DCON-OK and 8 random-AXI rows RAND-OK; 0 moves,
+  0 pin failures.
+* OFF `vtb_sw0_b9b9c039` (full md5 `b9b9c039ccf7a828436461260605e056`)
+  against 2e7 OFF `vtb_sw0_d725a845`: 59-row gate bit-identical (0 moves,
+  0 pin failures).
+* pcqdly matrix 43/43 PASS; trap kinds 12/12 identical ON and OFF; ab-18
+  identical on both switches (0 unexpected failures, 0 re-pins); `run_unit.sh`
+  75 passed / 0 failed / 0 skipped; smoke R2/R3 PASS both switches; lint PASS
+  (0 errors, 233 warnings, none above unchanged baseline).  Tree restored to
+  `assign rvv_mem_via_lsu = 1'b1;`.

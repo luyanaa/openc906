@@ -1,5 +1,6 @@
 `timescale 1ns/1ps
 `include "aq_rvv_cfig.h"
+`include "aq_rvv_op_desc.vh"
 //------------------------------------------------------------------------------
 // P2g-1 integrated math-engine slice test
 //   beat seq -> operand collector -> Math RF -> lane/ALU -> masked writeback
@@ -15,6 +16,8 @@ reg [3:0] ext_we; reg [23:0] ext_wr_row; reg [255:0] ext_wr_data;
 reg [3:0] ext_rd_en; reg [23:0] ext_rd_row; wire [255:0] ext_rd_data;
 reg ext_v0_we; reg [1:0] ext_v0_beat; reg [63:0] ext_v0_data;
 wire vxsat_set;
+wire wb_valid; wire [TAG_W-1:0] wb_tag;
+wire [`RVV_OP_W-1:0] wb_desc; wire [63:0] wb_data;
 
 aq_rvv_math_engine #(.VLEN(VLEN),.NBEATS(NBEATS),.ROW_W(ROW_W),.TAG_W(TAG_W)) dut(
     .rvv_clk(clk), .cpurst_b(cpurst_b), .flush(flush), .start(start),
@@ -26,6 +29,7 @@ aq_rvv_math_engine #(.VLEN(VLEN),.NBEATS(NBEATS),.ROW_W(ROW_W),.TAG_W(TAG_W)) du
     .mdu_resp_valid(1'b0), .mdu_resp_ready(), .mdu_resp_data(64'b0),
     .vd(vd), .vs2(vs2), .vs1(vs1), .start_ready(start_ready), .busy(busy), .done(done),
     .vxsat_set(vxsat_set), .exc(exc), .exc_code(exc_code),
+    .wb_valid(wb_valid), .wb_tag(wb_tag), .wb_desc(wb_desc), .wb_data(wb_data),
     .ext_we(ext_we), .ext_wr_row(ext_wr_row), .ext_wr_data(ext_wr_data),
     .ext_rd_en(ext_rd_en), .ext_rd_row(ext_rd_row), .ext_rd_data(ext_rd_data),
     .ext_v0_we(ext_v0_we), .ext_v0_beat(ext_v0_beat), .ext_v0_data(ext_v0_data));
@@ -287,6 +291,75 @@ task run_case; input [4:0] o; input [2:0] s; input [7:0] l;
   end
 endtask
 
+// A0 descriptor/writeback protocol:
+//  - vd==vs2 overlap is legal and must read the old source on every beat;
+//    the engine's own writeback carries the same beat tag and must not be
+//    forwarded back onto that source;
+//  - each beat exposes one tagged writeback record whose destination
+//    descriptor is v8/beat N, use=1, is_fp=0 with A0-default eew/emul;
+//  - tags are unique and consecutive per pushed beat.
+task check_wb_overlap;
+  input [255:0] nm;
+  input [7:0] l;
+  integer bb,e,base,cyc2,nb,got_beats;
+  reg [63:0] nw, expw, got;
+  reg [7:0] t0;
+  begin
+    load_all();
+    while (!start_ready) @(negedge clk);
+    @(negedge clk);
+    start=1; op=5'd0; sew=3'd0; vl=l; vstart=7'd0; vlmul=3'd0; vm=1'b1;
+    vd=5'd8; vs2=5'd8; vs1=5'd4; vxrm=2'd0;
+    @(posedge clk); #1; start=0;
+    cyc2=0; nb=0;
+    while (!done && cyc2<400) begin
+      @(negedge clk);
+      if (wb_valid) begin
+        if (nb==0) t0=wb_tag;
+        else if (wb_tag !== (t0 + nb[7:0])) begin
+          $display("FAIL %0s tag=%0d exp=%0d", nm, wb_tag, t0 + nb[7:0]);
+          errors=errors+1;
+        end
+        if (wb_desc !== `RVV_WB_DESC(1'b0, 5'd8, nb[1:0], 3'd0, 3'd0)) begin
+          $display("FAIL %0s wb_desc=%h beat=%0d", nm, wb_desc, nb);
+          errors=errors+1;
+        end
+        nw = elem_op(5'd0, 3'd0, rf_mem[8][nb[1:0]], rf_mem[4][nb[1:0]]);
+        expw = rf_mem[8][nb[1:0]];
+        base = nb*8;
+        for (e=0;e<8;e=e+1)
+          if ((base+e) < l) expw[e*8 +:8] = nw[e*8 +:8];
+        if (wb_data !== expw) begin
+          $display("FAIL %0s wb_data beat=%0d got=%h exp=%h", nm, nb, wb_data, expw);
+          errors=errors+1;
+        end
+        nb = nb + 1;
+      end
+      @(posedge clk); #1; cyc2 = cyc2 + 1;
+    end
+    if (!done) begin $display("FAIL %0s timeout", nm); errors=errors+1; end
+    got_beats = (l + 8'd7) >> 3;
+    if (nb != got_beats) begin
+      $display("FAIL %0s wb count=%0d exp=%0d", nm, nb, got_beats); errors=errors+1;
+    end
+    while (busy) @(posedge clk);
+    // verify the actual RF writeback agrees with the tagged record
+    for (bb=0;bb<got_beats;bb=bb+1) begin
+      nw = elem_op(5'd0, 3'd0, rf_mem[8][bb], rf_mem[4][bb]);
+      expw = rf_mem[8][bb];
+      base = bb*8;
+      for (e=0;e<8;e=e+1)
+        if ((base+e) < l) expw[e*8 +:8] = nw[e*8 +:8];
+      ext_read(5'd8, bb[1:0], got);
+      if (got !== expw) begin
+        $display("FAIL %0s rf beat=%0d got=%h exp=%h", nm, bb, got, expw);
+        errors=errors+1;
+      end
+    end
+    n=n+1;
+  end
+endtask
+
 initial begin
   clk=0; cpurst_b=0; flush=0; start=0; op=0; sew=0; vl=0; vstart=0; vlmul=0; vm=1; vxrm=0;
   vd=0; vs2=0; vs1=0; ext_we=0; ext_wr_row=0; ext_wr_data=0;
@@ -303,6 +376,11 @@ initial begin
   run_case(5'd2,3'd0,8'd32,7'd0,3'd1,1'b1,5'd4,5'd8,5'd12,64'b0);
   $display("P2g-1: vl0 no-op");
   run_case(5'd0,3'd0,8'd0,7'd0,3'd0,1'b1,5'd4,5'd8,5'd12,64'b0);
+
+  $display("A0: vd==vs2 tagged writeback full beats");
+  check_wb_overlap("wb overlap full", 8'd16);
+  $display("A0: vd==vs2 tagged writeback partial/tail beat");
+  check_wb_overlap("wb overlap tail", 8'd4);
 
   $display("P2g-2: compare mask -> v0 shadow -> masked add");
   run_compare();

@@ -115,6 +115,7 @@ module aq_rvv_dispatch #(
         .mdu_resp_data(mdu_resp_data),
         .start_ready(eng_start_ready), .busy(eng_busy), .done(eng_done),
         .vxsat_set(eng_vxsat_set),
+        .wb_valid(), .wb_tag(), .wb_desc(), .wb_data(),
         .exc(eng_exc), .exc_code(eng_exc_code),
         .ext_we(ext_we), .ext_wr_row(ext_wr_row), .ext_wr_data(ext_wr_data),
         .ext_rd_en(ext_rd_en), .ext_rd_row(ext_rd_row), .ext_rd_data(ext_rd_data),

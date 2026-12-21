@@ -14,6 +14,9 @@
 `ifndef RVV_VLEN
 `include "aq_rvv_cfig.h"
 `endif
+`ifndef RVV_OP_DESC_VH
+`include "aq_rvv_op_desc.vh"
+`endif
 module aq_rvv_math_engine #(
     parameter VLEN   = 128,
     parameter NBEATS = VLEN / 64,
@@ -55,6 +58,11 @@ module aq_rvv_math_engine #(
     output               vxsat_set,
     output               exc,
     output     [1:0]     exc_code,
+    // tagged unified writeback record (also forwarded into the collector)
+    output               wb_valid,
+    output     [TAG_W-1:0] wb_tag,
+    output     [`RVV_OP_W-1:0] wb_desc,
+    output     [63:0]    wb_data,
     // external RF load/inspect (temporary P4 VLSU stand-in)
     input      [3:0]     ext_we,
     input      [4*ROW_W-1:0] ext_wr_row,
@@ -68,9 +76,19 @@ module aq_rvv_math_engine #(
     input      [63:0]    ext_v0_data
 );
     localparam integer BEAT_W = (NBEATS > 1) ? $clog2(NBEATS) : 1;
-    // descriptor: {mshift[5:0], active[7:0], wbeat[1:0], wreg[4:0],
-    //              req_beats[5:0], req_regs[14:0]}
-    localparam integer QW = 6 + 8 + 2 + 5 + 6 + 15;
+    localparam DESC_W = `RVV_OP_W;
+    // descriptor queue entry layout:
+    //   {mshift[5:0], active[7:0], wdesc[DESC_W-1:0],
+    //    desc_c[DESC_W-1:0], desc_b[DESC_W-1:0], desc_a[DESC_W-1:0],
+    //    tag[TAG_W-1:0]}
+    localparam integer Q_TAG_LSB     = 0;
+    localparam integer Q_DESC_A_LSB  = TAG_W;
+    localparam integer Q_DESC_B_LSB  = TAG_W + DESC_W;
+    localparam integer Q_DESC_C_LSB  = TAG_W + 2*DESC_W;
+    localparam integer Q_WDESC_LSB   = TAG_W + 3*DESC_W;
+    localparam integer Q_ACTIVE_LSB  = TAG_W + 4*DESC_W;
+    localparam integer Q_MSHIFT_LSB  = TAG_W + 4*DESC_W + 8;
+    localparam integer QW            = TAG_W + 4*DESC_W + 14;
 
     reg        state;
     reg  [1:0] q_count;
@@ -85,6 +103,7 @@ module aq_rvv_math_engine #(
     reg [63:0] scalar_r;
     reg        mdu_pending;
     reg  [1:0] vxrm_r;
+    reg  [TAG_W-1:0] tag_r;
     wire       is_mdu_r = op_r >= `RVV_MDU_MUL && op_r <= `RVV_MDU_REM;
     wire       busy_i = (state == 1'b1) || bs_busy;
 
@@ -173,36 +192,50 @@ module aq_rvv_math_engine #(
         .wr_data(v0_wr_data), .rd_beat(bs_v0_rbank[BEAT_W-1:0]), .rd_data(v0_rd));
     assign v0_rdata = v0_rd;
 
-    // new descriptor from the current beat
+    // new descriptors from the current beat (same-width A0 view; eew/emul
+    // overrides stay zero and are reserved for A1's mixed-EEW gearbox)
+    wire        mac_needs_c = is_mdu_r && (op_r[3:0] >= 4'd4) && (op_r[3:0] <= 4'd7);
     wire [4:0]  new_c_reg   = is_cmp_r ? bs_mask_dst_reg : bs_vd_reg;
     wire [1:0]  new_c_beat  = is_cmp_r ? bs_mask_dst_bank : beat_sel2;
     wire [4:0]  new_wreg    = is_cmp_r ? bs_mask_dst_reg : bs_vd_reg;
     wire [1:0]  new_wbeat   = is_cmp_r ? bs_mask_dst_bank : beat_sel2;
-    wire [14:0] new_reqs    = {new_c_reg, bs_vs1_reg, bs_vs2_reg};
-    wire [5:0]  new_rbeats = {new_c_beat, beat_sel2, beat_sel2};
-    wire [QW-1:0] new_q = {bs_mask_dst_shift, bs_active, new_wbeat, new_wreg,
-                           new_rbeats, new_reqs};
+    wire [DESC_W-1:0] new_desc_a =
+        `RVV_OP_DESC(1'b1, 1'b0, bs_vs2_reg, beat_sel2, 3'd0, 3'd0);
+    wire [DESC_W-1:0] new_desc_b =
+        `RVV_OP_DESC(!scalar_en_r, 1'b0, bs_vs1_reg, beat_sel2, 3'd0, 3'd0);
+    wire [DESC_W-1:0] new_desc_c =
+        `RVV_OP_DESC(is_cmp_r | mac_needs_c | !(&bs_active), 1'b0,
+                     new_c_reg, new_c_beat, 3'd0, 3'd0);
+    wire [DESC_W-1:0] new_wdesc =
+        `RVV_WB_DESC(1'b0, new_wreg, new_wbeat, 3'd0, 3'd0);
+    wire [TAG_W-1:0] new_tag = tag_r;
+    wire [QW-1:0] new_q = {bs_mask_dst_shift, bs_active, new_wdesc,
+                           new_desc_c, new_desc_b, new_desc_a, new_tag};
 
     // queue head fields
-    wire [14:0] q0_reqs  = q0[14:0];
-    wire [14:0] q1_reqs  = q1[14:0];
-    wire [5:0]  q0_rbeat = q0[20:15];
-    wire [5:0]  q1_rbeat = q1[20:15];
-    wire [4:0]  q0_wreg  = q0[25:21];
-    wire [4:0]  q1_wreg  = q1[25:21];
-    wire [1:0]  q0_wbeat = q0[27:26];
-    wire [1:0]  q1_wbeat = q1[27:26];
-    wire [7:0]  q0_active= q0[35:28];
-    wire [7:0]  q1_active= q1[35:28];
-    wire [5:0]  q0_mshift= q0[41:36];
-    wire [5:0]  q1_mshift= q1[41:36];
+    wire [TAG_W-1:0]  q0_tag    = q0[Q_TAG_LSB +: TAG_W];
+    wire [TAG_W-1:0]  q1_tag    = q1[Q_TAG_LSB +: TAG_W];
+    wire [DESC_W-1:0] q0_desc_a = q0[Q_DESC_A_LSB +: DESC_W];
+    wire [DESC_W-1:0] q1_desc_a = q1[Q_DESC_A_LSB +: DESC_W];
+    wire [DESC_W-1:0] q0_desc_b = q0[Q_DESC_B_LSB +: DESC_W];
+    wire [DESC_W-1:0] q1_desc_b = q1[Q_DESC_B_LSB +: DESC_W];
+    wire [DESC_W-1:0] q0_desc_c = q0[Q_DESC_C_LSB +: DESC_W];
+    wire [DESC_W-1:0] q1_desc_c = q1[Q_DESC_C_LSB +: DESC_W];
+    wire [DESC_W-1:0] q0_wdesc  = q0[Q_WDESC_LSB +: DESC_W];
+    wire [4:0]  q0_wreg  = q0_wdesc[4:0];
+    wire [1:0]  q0_wbeat = q0_wdesc[7:6];
+    wire        q0_wfp   = q0_wdesc[5];
+    wire [7:0]  q0_active= q0[Q_ACTIVE_LSB +: 8];
+    wire [7:0]  q1_active= q1[Q_ACTIVE_LSB +: 8];
+    wire [5:0]  q0_mshift= q0[Q_MSHIFT_LSB +: 6];
+    wire [5:0]  q1_mshift= q1[Q_MSHIFT_LSB +: 6];
 
     // ---------------------------------------------------------------
     // operand collector / Math RF
     // ---------------------------------------------------------------
     wire        col_req_ready, col_op_valid;
     wire [TAG_W-1:0] col_op_tag;
-    wire [2:0]  col_op_fp;
+    wire [DESC_W-1:0] col_op_desc_a, col_op_desc_b, col_op_desc_c;
     wire [63:0] op_a, op_b, op_c;
     wire        op_scalar_en;
     wire [63:0] op_scalar;
@@ -217,37 +250,30 @@ module aq_rvv_math_engine #(
                             (q_count == 2'd2 && q0_issued && !q1_issued));
     wire req_sel0 = col_req_valid && (q_count != 0) && !q0_issued;
     wire req_sel1 = col_req_valid && !req_sel0;
-    wire [14:0] req_regs = req_sel0 ? q0_reqs : q1_reqs;
-    wire [5:0]  req_beats = req_sel0 ? q0_rbeat : q1_rbeat;
+    wire [TAG_W-1:0]  req_tag    = req_sel0 ? q0_tag    : q1_tag;
+    wire [DESC_W-1:0] req_desc_a = req_sel0 ? q0_desc_a : q1_desc_a;
+    wire [DESC_W-1:0] req_desc_b = req_sel0 ? q0_desc_b : q1_desc_b;
+    wire [DESC_W-1:0] req_desc_c = req_sel0 ? q0_desc_c : q1_desc_c;
 
-    // Which sources this instruction actually reads.  vs2 always is.  vs1 is a
-    // register only outside the .vx/.vi forms, where the second operand arrives
-    // as the scalar broadcast -- there the vs1 read is pure waste, and it is a
-    // property of the encoding, so it can be dropped at issue.
-    //
-    // The old vd is different: it is the merge value for every element the beat
-    // does not write, so it is only skippable when the beat writes all eight.
-    // That is a property of the mask and the tail, not of the opcode, so it is
-    // decided per beat from the activity mask; the mask compares and the two MAC
-    // families also read it as a real operand whatever the mask says.
-    wire       sel_active_c = req_sel0 ? (&q0_active) : (&q1_active);
-    wire       mac_needs_c  = is_mdu_r && (op_r[3:0] >= 4'd4) && (op_r[3:0] <= 4'd7);
-    wire [2:0] req_use = {is_cmp_r | mac_needs_c | !sel_active_c,
-                          !scalar_en_r,
-                          1'b1};
-
+    // Per-operand `use` bits were resolved when the beat descriptor was
+    // queued: vs2 always is used; vs1 is skipped for .vx/.vi scalar forms;
+    // the old vd is skipped only when every element of the beat is written,
+    // while compare-mask and accumulating MDU families always read it.
     aq_rvv_op_collector #(.VLEN(VLEN), .NBEATS(NBEATS), .ROW_W(ROW_W), .TAG_W(TAG_W)) col(
         .rvv_clk(rvv_clk), .rst_b(cpurst_b), .flush(flush),
-        .req_valid(col_req_valid), .req_tag({TAG_W{1'b0}}), .req_fp(3'b000),
-        .req_reg(req_regs), .req_beat(req_beats),
+        .req_valid(col_req_valid), .req_tag(req_tag),
+        .req_desc_a(req_desc_a), .req_desc_b(req_desc_b),
+        .req_desc_c(req_desc_c),
         .req_scalar_en(scalar_en_r), .req_scalar(scalar_r),
-        .req_use(req_use), .req_ready(col_req_ready),
+        .req_ready(col_req_ready),
         .op_ready(pop), .op_valid(col_op_valid), .op_tag(col_op_tag),
-        .op_fp(col_op_fp), .op_a(op_a), .op_b(op_b), .op_c(op_c),
+        .op_desc_a(col_op_desc_a), .op_desc_b(col_op_desc_b),
+        .op_desc_c(col_op_desc_c),
+        .op_a(op_a), .op_b(op_b), .op_c(op_c),
         .op_scalar_en(op_scalar_en), .op_scalar(op_scalar), .busy(col_busy),
         .rf_rd_en(col_rd_en), .rf_rd_row(col_rd_row), .rf_rd_data(rf_rd_data),
-        .wb_valid(1'b0), .wb_is_fp(1'b0), .wb_reg(5'd0),
-        .wb_beat(2'd0), .wb_data(64'b0));
+        .wb_valid(wb_valid), .wb_tag(wb_tag), .wb_desc(wb_desc),
+        .wb_data(wb_data));
 
     function [7:0] active_bytes;
         input [2:0] s;
@@ -358,7 +384,8 @@ module aq_rvv_math_engine #(
     wire [1:0] wbank;
     wire [ROW_W-1:0] wrow;
     aq_rvv_math_rf_map #(.VLEN(VLEN), .NBEATS(NBEATS), .ROW_W(ROW_W)) wmap(
-        .is_fp(1'b0), .reg_id(q0_wreg), .beat(q0_wbeat), .bank(wbank), .row(wrow));
+        .is_fp(q0_wfp), .reg_id(q0_wreg), .beat(q0_wbeat),
+        .bank(wbank), .row(wrow));
 
     wire [3:0] eng_we = (pop && !flush) ? (4'b0001 << wbank) : 4'b0000;
     wire [4*ROW_W-1:0] eng_wr_row = ({{(4*ROW_W-ROW_W){1'b0}}, wrow} << (wbank*ROW_W));
@@ -374,7 +401,8 @@ module aq_rvv_math_engine #(
         .rd_data(rf_rd_data), .we(rf_we), .wr_row(rf_wr_row), .wr_data(rf_wr_data_mux));
     assign ext_rd_data = rf_rd_data;
 
-    assign v0_we = (state == 1'b1) ? (pop && !flush && (q0_wreg == 5'd0)) : ext_v0_we;
+    assign v0_we = (state == 1'b1)
+        ? (pop && !flush && !q0_wfp && (q0_wreg == 5'd0)) : ext_v0_we;
     assign v0_wr_beat = (state == 1'b1) ? q0_wbeat[BEAT_W-1:0] : ext_v0_beat[BEAT_W-1:0];
     assign v0_wr_data = (state == 1'b1) ? write_data : ext_v0_data;
 
@@ -383,6 +411,14 @@ module aq_rvv_math_engine #(
     // ---------------------------------------------------------------
     wire pop = (state == 1'b1) && (q_count != 2'd0) && q0_issued && col_op_valid &&
                (!is_mdu_r || (mdu_pending && exec_valid));
+
+    // Unified tagged writeback record: the destination descriptor and beat
+    // tag travel together with the result.  The collector receives the same
+    // record and forwards it into any operand that has not read this row yet.
+    assign wb_valid = pop && !flush;
+    assign wb_tag   = col_op_tag;
+    assign wb_desc  = q0_wdesc;
+    assign wb_data  = write_data;
     wire [1:0] free_after_pop = q_count - pop;
     wire push_ok = (state == 1'b1) && bs_beat_vld && !all_issued && !done_r &&
                    (free_after_pop < 2'd2) &&
@@ -451,17 +487,20 @@ module aq_rvv_math_engine #(
             sat_seen <= 1'b0;
             op_r <= 6'd0; sew_r <= 3'd0; is_cmp_r <= 1'b0; vxrm_r <= 2'd0;
             scalar_en_r <= 1'b0; scalar_r <= 64'b0; mdu_pending <= 1'b0;
+            tag_r <= {TAG_W{1'b0}};
         end else if (flush) begin
             state <= 1'b0; q_count <= 2'd0; q0 <= {QW{1'b0}}; q1 <= {QW{1'b0}};
             q0_issued <= 1'b0; q1_issued <= 1'b0; all_issued <= 1'b0;
             done_r <= 1'b0; exc_r <= 1'b0; exc_code_r <= 2'd0;
             sat_seen <= 1'b0;
             mdu_pending <= 1'b0;
+            tag_r <= {TAG_W{1'b0}};
         end else begin
             exc_r <= 1'b0; exc_code_r <= 2'd0;
             done_r <= 1'b0;
             if (exec_req && exec_ready) mdu_pending <= 1'b1;
             else if (pop) mdu_pending <= 1'b0;
+            if (push) tag_r <= tag_r + {{(TAG_W-1){1'b0}}, 1'b1};
             if (state == 1'b0) begin
                 if (start) begin
                     if (op_unsupported) begin
