@@ -38,6 +38,13 @@ module aq_rvv_math_engine #(
     input      [4:0]     vd,
     input      [4:0]     vs2,
     input      [4:0]     vs1,
+    // per-operand absolute EEW/EMUL metadata (ISA width / vlmul encodings)
+    input      [2:0]     vd_eew,
+    input      [2:0]     vd_emul,
+    input      [2:0]     vs2_eew,
+    input      [2:0]     vs2_emul,
+    input      [2:0]     vs1_eew,
+    input      [2:0]     vs1_emul,
     input                scalar_en,
     input      [63:0]    scalar,
     output               mdu_req_valid,
@@ -98,6 +105,9 @@ module aq_rvv_math_engine #(
     reg        exc_r; reg [1:0] exc_code_r;
     reg  [5:0] op_r;
     reg  [2:0] sew_r;
+    reg  [2:0] vd_eew_r, vd_emul_r;
+    reg  [2:0] vs2_eew_r, vs2_emul_r;
+    reg  [2:0] vs1_eew_r, vs1_emul_r;
     reg        is_cmp_r;
     reg        scalar_en_r;
     reg [63:0] scalar_r;
@@ -141,6 +151,7 @@ module aq_rvv_math_engine #(
     wire [7:0]  bs_beat_idx, bs_elem_base, bs_body, bs_v0, bs_active;
     wire [4:0]  bs_vd_reg, bs_vs2_reg, bs_vs1_reg;
     wire [1:0]  bs_vd_bank, bs_vs2_bank, bs_vs1_bank;
+    wire [1:0]  bs_vd_beat, bs_vs2_beat, bs_vs1_beat;
     wire [4:0]  bs_mask_dst_reg;
     wire [1:0]  bs_mask_dst_bank;
     wire [5:0]  bs_mask_dst_shift;
@@ -168,17 +179,18 @@ module aq_rvv_math_engine #(
         .start(start_ok), .beat_ack(beat_ack),
         .vl(vl), .vstart(vstart), .vsew(sew), .vlmul(vlmul), .vm(vm),
         .vd(vd), .vs2(vs2), .vs1(vs1),
+        .vd_eew(vd_eew), .vd_emul(vd_emul),
+        .vs2_eew(vs2_eew), .vs2_emul(vs2_emul),
+        .vs1_eew(vs1_eew), .vs1_emul(vs1_emul),
         .v0_rdata(v0_rdata), .v0_rbank(bs_v0_rbank),
         .start_ready(bs_start_ready), .busy(bs_busy), .done(bs_done),
         .beat_vld(bs_beat_vld), .beat_idx(bs_beat_idx), .elem_base(bs_elem_base),
         .body_mask(bs_body), .v0_mask(bs_v0), .active_mask(bs_active),
         .vd_reg(bs_vd_reg), .vs2_reg(bs_vs2_reg), .vs1_reg(bs_vs1_reg),
         .vd_bank(bs_vd_bank), .vs2_bank(bs_vs2_bank), .vs1_bank(bs_vs1_bank),
+        .vd_beat(bs_vd_beat), .vs2_beat(bs_vs2_beat), .vs1_beat(bs_vs1_beat),
         .mask_dst_reg(bs_mask_dst_reg), .mask_dst_bank(bs_mask_dst_bank),
         .mask_dst_shift(bs_mask_dst_shift), .last_beat());
-
-    wire [BEAT_W-1:0] beat_sel = bs_beat_idx[BEAT_W-1:0];
-    wire [1:0] beat_sel2 = {{(2-BEAT_W){1'b0}}, beat_sel};
 
     // ---------------------------------------------------------------
     // v0 shadow
@@ -192,22 +204,25 @@ module aq_rvv_math_engine #(
         .wr_data(v0_wr_data), .rd_beat(bs_v0_rbank[BEAT_W-1:0]), .rd_data(v0_rd));
     assign v0_rdata = v0_rd;
 
-    // new descriptors from the current beat (same-width A0 view; eew/emul
-    // overrides stay zero and are reserved for A1's mixed-EEW gearbox)
+    // new descriptors from the current beat: per-operand EEW/EMUL and
+    // operand-local beat positions come from the mixed-EEW beat sequencer
     wire        mac_needs_c = is_mdu_r && (op_r[3:0] >= 4'd4) && (op_r[3:0] <= 4'd7);
     wire [4:0]  new_c_reg   = is_cmp_r ? bs_mask_dst_reg : bs_vd_reg;
-    wire [1:0]  new_c_beat  = is_cmp_r ? bs_mask_dst_bank : beat_sel2;
+    wire [1:0]  new_c_beat  = is_cmp_r ? bs_mask_dst_bank : bs_vd_beat;
     wire [4:0]  new_wreg    = is_cmp_r ? bs_mask_dst_reg : bs_vd_reg;
-    wire [1:0]  new_wbeat   = is_cmp_r ? bs_mask_dst_bank : beat_sel2;
+    wire [1:0]  new_wbeat   = is_cmp_r ? bs_mask_dst_bank : bs_vd_beat;
     wire [DESC_W-1:0] new_desc_a =
-        `RVV_OP_DESC(1'b1, 1'b0, bs_vs2_reg, beat_sel2, 3'd0, 3'd0);
+        `RVV_OP_DESC(1'b1, 1'b0, bs_vs2_reg, bs_vs2_beat,
+                     vs2_eew_r, vs2_emul_r);
     wire [DESC_W-1:0] new_desc_b =
-        `RVV_OP_DESC(!scalar_en_r, 1'b0, bs_vs1_reg, beat_sel2, 3'd0, 3'd0);
+        `RVV_OP_DESC(!scalar_en_r, 1'b0, bs_vs1_reg, bs_vs1_beat,
+                     vs1_eew_r, vs1_emul_r);
     wire [DESC_W-1:0] new_desc_c =
         `RVV_OP_DESC(is_cmp_r | mac_needs_c | !(&bs_active), 1'b0,
-                     new_c_reg, new_c_beat, 3'd0, 3'd0);
+                     new_c_reg, new_c_beat, vd_eew_r, vd_emul_r);
     wire [DESC_W-1:0] new_wdesc =
-        `RVV_WB_DESC(1'b0, new_wreg, new_wbeat, 3'd0, 3'd0);
+        `RVV_WB_DESC(1'b0, new_wreg, new_wbeat,
+                     vd_eew_r, vd_emul_r);
     wire [TAG_W-1:0] new_tag = tag_r;
     wire [QW-1:0] new_q = {bs_mask_dst_shift, bs_active, new_wdesc,
                            new_desc_c, new_desc_b, new_desc_a, new_tag};
@@ -486,6 +501,9 @@ module aq_rvv_math_engine #(
             done_r <= 1'b0; exc_r <= 1'b0; exc_code_r <= 2'd0;
             sat_seen <= 1'b0;
             op_r <= 6'd0; sew_r <= 3'd0; is_cmp_r <= 1'b0; vxrm_r <= 2'd0;
+            vd_eew_r <= 3'd0; vd_emul_r <= 3'd0;
+            vs2_eew_r <= 3'd0; vs2_emul_r <= 3'd0;
+            vs1_eew_r <= 3'd0; vs1_emul_r <= 3'd0;
             scalar_en_r <= 1'b0; scalar_r <= 64'b0; mdu_pending <= 1'b0;
             tag_r <= {TAG_W{1'b0}};
         end else if (flush) begin
@@ -509,6 +527,9 @@ module aq_rvv_math_engine #(
                         state <= 1'b1;
                         op_r <= op; sew_r <= sew; is_cmp_r <= is_cmp;
                         vxrm_r <= vxrm;
+                        vd_eew_r <= vd_eew; vd_emul_r <= vd_emul;
+                        vs2_eew_r <= vs2_eew; vs2_emul_r <= vs2_emul;
+                        vs1_eew_r <= vs1_eew; vs1_emul_r <= vs1_emul;
                         scalar_en_r <= scalar_en; scalar_r <= scalar;
                         q_count <= 2'd0; q0 <= {QW{1'b0}}; q1 <= {QW{1'b0}};
                         q0_issued <= 1'b0; q1_issued <= 1'b0;

@@ -122,6 +122,11 @@ module aq_rvv_p2g_top #(
     wire [2:0]  uop_sew, uop_vlmul;
     wire [7:0]  uop_vl;
     wire [6:0]  uop_vstart;
+    // per-operand EEW/EMUL metadata: decoder -> mapper -> dispatch -> engine
+    wire [2:0]  vec_dst_eew, vec_dst_emul, vec_s0_eew, vec_s0_emul;
+    wire [2:0]  vec_s1_eew, vec_s1_emul;
+    wire [2:0]  uop_vd_eew, uop_vd_emul, uop_vs2_eew, uop_vs2_emul;
+    wire [2:0]  uop_vs1_eew, uop_vs1_emul;
 
     wire [1:0]  vset_kind = vec_vsetvl ? 2'd1 : (vec_vset_imm ? 2'd2 : 2'd0);
     wire        vset_run  = (state == S_VSET);
@@ -130,7 +135,8 @@ module aq_rvv_p2g_top #(
         .inst(inst_r), .rvv_vill(active_vill), .rvv_vsew(active_vsew),
         .rvv_vlmul(active_vlmul), .rvv_vstart(active_vstart),
         .cp0_frm(3'd0), .cp0_fs(2'd2), .vec_vld(vec_vld),
-        .vec_illegal(vec_illegal), .vec_grp(), .vec_form(vec_form),
+        .vec_illegal(vec_illegal), .vec_op_legal(), .vec_grp(),
+        .vec_form(vec_form),
         .vec_eu(), .vec_func(), .vec_vset(vec_vset), .vec_vsetvl(vec_vsetvl),
         .vec_vset_imm(vec_vset_imm), .vec_imm_zero(),
         .vec_imm_kind(imm_kind), .vec_vm(vec_vm),
@@ -142,7 +148,10 @@ module aq_rvv_p2g_top #(
         .vec_srcvm_vld(), .vec_srcv0_reg(), .vec_srcv1_reg(),
         .vec_srcv2_reg(), .vec_src0_vld(), .vec_src1_vld(),
         .vec_src1_imm_vld(), .vec_srcf1_vld(), .vec_lsu_load(),
-        .vec_lsu_store());
+        .vec_lsu_store(),
+        .vec_dst_eew(vec_dst_eew), .vec_dst_emul(vec_dst_emul),
+        .vec_s0_eew(vec_s0_eew), .vec_s0_emul(vec_s0_emul),
+        .vec_s1_eew(vec_s1_eew), .vec_s1_emul(vec_s1_emul));
 
     wire [63:0] requested_vtype =
         (vset_kind == 2'd1) ? {56'b0, inst_r[31:24]} :
@@ -181,7 +190,14 @@ module aq_rvv_p2g_top #(
         .supported(uop_supported), .uop_op(uop_op), .uop_sew(uop_sew),
         .uop_vlmul(uop_vlmul), .uop_vl(uop_vl), .uop_vstart(uop_vstart),
         .uop_vm(uop_vm), .uop_vd(uop_vd), .uop_vs2(uop_vs2),
-        .uop_vs1(uop_vs1), .uop_scalar_en(uop_scalar_en));
+        .uop_vs1(uop_vs1),
+        .dst_eew(vec_dst_eew), .dst_emul(vec_dst_emul),
+        .s0_eew(vec_s0_eew), .s0_emul(vec_s0_emul),
+        .s1_eew(vec_s1_eew), .s1_emul(vec_s1_emul),
+        .uop_vd_eew(uop_vd_eew), .uop_vd_emul(uop_vd_emul),
+        .uop_vs2_eew(uop_vs2_eew), .uop_vs2_emul(uop_vs2_emul),
+        .uop_vs1_eew(uop_vs1_eew), .uop_vs1_emul(uop_vs1_emul),
+        .uop_scalar_en(uop_scalar_en));
 
     wire        disp_ready, disp_done, disp_exc, disp_busy;
     wire [1:0]  disp_exc_code;
@@ -195,6 +211,9 @@ module aq_rvv_p2g_top #(
         .uop_op(uop_op), .uop_sew(uop_sew), .uop_vl(uop_vl),
         .uop_vstart(uop_vstart), .uop_vlmul(uop_vlmul), .uop_vm(uop_vm),
         .uop_vd(uop_vd), .uop_vs2(uop_vs2), .uop_vs1(uop_vs1),
+        .uop_vd_eew(uop_vd_eew), .uop_vd_emul(uop_vd_emul),
+        .uop_vs2_eew(uop_vs2_eew), .uop_vs2_emul(uop_vs2_emul),
+        .uop_vs1_eew(uop_vs1_eew), .uop_vs1_emul(uop_vs1_emul),
         .vxrm(cp0_vxrm),
         .uop_pc(pc_r), .uop_inst(inst_r), .uop_done(disp_done),
         .uop_vxsat_set(vxsat_set),

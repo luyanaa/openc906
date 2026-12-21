@@ -11,12 +11,15 @@ wire [7:0] uop_vl;
 wire [6:0] uop_vstart;
 wire uop_vm;
 wire [4:0] uop_vd, uop_vs2, uop_vs1;
+wire [2:0] uop_vd_eew, uop_vd_emul, uop_vs2_eew, uop_vs2_emul;
+wire [2:0] uop_vs1_eew, uop_vs1_emul;
+wire       uop_scalar_en;
 integer errors;
 
 aq_rvv_decd dec(
     .inst(inst), .rvv_vill(1'b0), .rvv_vsew(3'd2), .rvv_vlmul(3'd0),
     .rvv_vstart(7'd0), .cp0_frm(3'd0), .cp0_fs(2'd2),
-    .vec_vld(vec_vld), .vec_illegal(vec_illegal), .vec_grp(),
+    .vec_vld(vec_vld), .vec_illegal(vec_illegal), .vec_op_legal(), .vec_grp(),
     .vec_form(form), .vec_eu(), .vec_func(), .vec_vset(), .vec_vsetvl(),
     .vec_vset_imm(), .vec_imm_zero(), .vec_imm_kind(),
     .vec_vm(vm), .vec_vd(vd),
@@ -26,14 +29,24 @@ aq_rvv_decd dec(
     .vec_srcv0_vld(), .vec_srcv1_vld(), .vec_srcv2_vld(), .vec_srcvm_vld(),
     .vec_srcv0_reg(), .vec_srcv1_reg(), .vec_srcv2_reg(), .vec_src0_vld(),
     .vec_src1_vld(), .vec_src1_imm_vld(), .vec_srcf1_vld(),
-    .vec_lsu_load(), .vec_lsu_store());
+    .vec_lsu_load(), .vec_lsu_store(),
+    .vec_dst_eew(), .vec_dst_emul(),
+    .vec_s0_eew(), .vec_s0_emul(),
+    .vec_s1_eew(), .vec_s1_emul());
 
 aq_rvv_uop_map map(
     .form(form), .funct6(inst[31:26]), .vm(vm), .vs2(vs2), .vs1(vs1), .vd(vd),
     .vsew(3'd2), .vlmul(3'd0), .vl(8'd16), .vstart(7'd0),
+    .dst_eew(3'd2), .dst_emul(3'd0),
+    .s0_eew(3'd2), .s0_emul(3'd0),
+    .s1_eew(3'd2), .s1_emul(3'd0),
     .supported(supported), .uop_op(uop_op), .uop_sew(uop_sew),
     .uop_vlmul(uop_vlmul), .uop_vl(uop_vl), .uop_vstart(uop_vstart),
-    .uop_vm(uop_vm), .uop_vd(uop_vd), .uop_vs2(uop_vs2), .uop_vs1(uop_vs1));
+    .uop_vm(uop_vm), .uop_vd(uop_vd), .uop_vs2(uop_vs2), .uop_vs1(uop_vs1),
+    .uop_vd_eew(uop_vd_eew), .uop_vd_emul(uop_vd_emul),
+    .uop_vs2_eew(uop_vs2_eew), .uop_vs2_emul(uop_vs2_emul),
+    .uop_vs1_eew(uop_vs1_eew), .uop_vs1_emul(uop_vs1_emul),
+    .uop_scalar_en(uop_scalar_en));
 
 function [31:0] mk;
     input [5:0] f6; input v; input [4:0] s2, s1, d; input [2:0] fm;
@@ -47,6 +60,14 @@ task chk; input [255:0] nm; input [5:0] f6; input v; input [4:0] s2,s1,d;
         if (supported !== esup || (esup && uop_op !== eop)) begin
             $display("FAIL %0s form=%0d f6=%h got sup=%b op=%0d exp sup=%b op=%0d",
                      nm, fm, f6, supported, uop_op, esup, eop);
+            errors = errors + 1;
+        end
+        if (uop_vd_eew !== 3'd2 || uop_vd_emul !== 3'd0 ||
+            uop_vs2_eew !== 3'd2 || uop_vs2_emul !== 3'd0 ||
+            uop_vs1_eew !== 3'd2 || uop_vs1_emul !== 3'd0) begin
+            $display("FAIL %0s metadata pass-through d=%0d/%0d s0=%0d/%0d s1=%0d/%0d",
+                     nm, uop_vd_eew, uop_vd_emul, uop_vs2_eew, uop_vs2_emul,
+                     uop_vs1_eew, uop_vs1_emul);
             errors = errors + 1;
         end
     end

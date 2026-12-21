@@ -9,10 +9,15 @@
 //     [4:0]   reg       architectural register id (VRF/FPR index)
 //     [5]     is_fp     0 = VRF, 1 = FPR (shared Math RF rows)
 //     [7:6]   beat      64-bit beat within the register
-//     [10:8]  emul      per-operand EMUL override (0 = instruction LMUL;
-//                       reserved for A1 mixed-EEW gearbox)
-//     [13:11] eew       per-operand EEW override (0 = instruction SEW;
-//                       reserved for A1)
+//     [10:8]  emul      EMUL in ISA vlmul encoding:
+//                         000=m1 001=m2 010=m4 011=m8
+//                         101=mf8 110=mf4 111=mf2 (100 reserved)
+//                       The decoder fills this per operand from the
+//                       instruction family; it is a signed log2 EMUL.
+//     [13:11] eew       EEW in ISA width encoding:
+//                         000=8b 001=16b 010=32b 011=64b (bit 2 reserved 0)
+//                       EEW/EMUL are absolute operand widths, not overrides:
+//                       a destination may be 2*SEW while its sources are SEW.
 //     [14]    use       operation consumes this operand; a clear operand is
 //                       complete on entry with zero data and costs no RF read
 //
@@ -33,9 +38,11 @@
 // is the consumer's own result (e.g. vd==vs2 overlap), which must not feed
 // back onto its source operands.
 //
-// The reserved emul/eew fields are zero in A0 engine requests; the
-// descriptor round-trip bench carries non-zero values through the collector
-// to lock the contract before A1 starts filling them from the decoder.
+// A0 carried zero eew/emul in engine requests; A1 fills them from the decoder
+// per role (destination, vs2, vs1).  e8/m1 encodes as eew=0/emul=0, so the A0
+// writeback expectation for an e8/m1 beat is unchanged.  The descriptor
+// round-trip bench also carries non-zero values through the collector to keep
+// the encoding contract locked.
 //======================================================================
 `ifndef RVV_OP_DESC_VH
 `define RVV_OP_DESC_VH

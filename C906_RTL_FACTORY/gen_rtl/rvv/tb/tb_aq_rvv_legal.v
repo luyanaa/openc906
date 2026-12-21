@@ -78,7 +78,9 @@ module tb_aq_rvv_legal;
         .vec_srcvm_vld(sm), .vec_srcv0_reg(r0), .vec_srcv1_reg(r1),
         .vec_srcv2_reg(r2), .vec_src0_vld(a0), .vec_src1_vld(a1),
         .vec_src1_imm_vld(ai), .vec_srcf1_vld(af),
-        .vec_lsu_load(ld), .vec_lsu_store(st)
+        .vec_lsu_load(ld), .vec_lsu_store(st),
+        .vec_dst_eew(), .vec_dst_emul(), .vec_s0_eew(), .vec_s0_emul(),
+        .vec_s1_eew(), .vec_s1_emul()
     );
 
     reg  [2:0] o_form;

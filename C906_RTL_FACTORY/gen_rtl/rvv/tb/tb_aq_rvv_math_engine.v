@@ -11,6 +11,7 @@ localparam VLEN=128, NBEATS=2, ROW_W=6, TAG_W=8;
 reg clk, cpurst_b, flush, start;
 reg [5:0] op; reg [2:0] sew; reg [7:0] vl; reg [6:0] vstart; reg [2:0] vlmul;
 reg vm; reg [4:0] vd,vs2,vs1; reg [1:0] vxrm;
+reg [2:0] vd_eew,vd_emul,vs2_eew,vs2_emul,vs1_eew,vs1_emul;
 wire start_ready,busy,done,exc; wire [1:0] exc_code;
 reg [3:0] ext_we; reg [23:0] ext_wr_row; reg [255:0] ext_wr_data;
 reg [3:0] ext_rd_en; reg [23:0] ext_rd_row; wire [255:0] ext_rd_data;
@@ -22,6 +23,9 @@ wire [`RVV_OP_W-1:0] wb_desc; wire [63:0] wb_data;
 aq_rvv_math_engine #(.VLEN(VLEN),.NBEATS(NBEATS),.ROW_W(ROW_W),.TAG_W(TAG_W)) dut(
     .rvv_clk(clk), .cpurst_b(cpurst_b), .flush(flush), .start(start),
     .op(op), .sew(sew), .vl(vl), .vstart(vstart), .vlmul(vlmul), .vm(vm),
+    .vd_eew(vd_eew), .vd_emul(vd_emul),
+    .vs2_eew(vs2_eew), .vs2_emul(vs2_emul),
+    .vs1_eew(vs1_eew), .vs1_emul(vs1_emul),
     .vxrm(vxrm),
     .scalar_en(1'b0), .scalar(64'b0),
     .mdu_req_valid(), .mdu_req_ready(1'b0), .mdu_req_op(), .mdu_req_sew(),
@@ -36,6 +40,14 @@ aq_rvv_math_engine #(.VLEN(VLEN),.NBEATS(NBEATS),.ROW_W(ROW_W),.TAG_W(TAG_W)) du
 
 reg [63:0] rf_mem [0:31][0:1];
 integer errors, cyc, n, max_q;
+
+task set_md; input [2:0] s; input [2:0] lm;
+  begin
+    vd_eew = s; vd_emul = lm;
+    vs2_eew = s; vs2_emul = lm;
+    vs1_eew = s; vs1_emul = lm;
+  end
+endtask
 
 function [1:0] fbank; input [4:0] r; input [1:0] bt;
   begin fbank = r[1:0] ^ r[3:2] ^ {1'b0,r[4]} ^ {1'b0,bt[0]}; end
@@ -101,6 +113,7 @@ task check_satcommit;
     while (!start_ready) @(negedge clk);
     @(negedge clk); start=1; op=`RVV_ALU_SADDU; sew=sw; vl=l; vstart=7'd0;
     vlmul=3'd0; vm=m; vd=5'd8; vs2=5'd12; vs1=5'd4;
+    set_md(sw, 3'd0);
     @(posedge clk); #1; start=0;
     cyc=0;
     while (!done && cyc<400) begin @(posedge clk); #1; cyc=cyc+1; end
@@ -123,6 +136,7 @@ task check_fp;
     while (!start_ready) @(negedge clk);
     @(negedge clk); start=1; op=o; sew=sw; vl=8'd16; vstart=7'd0;
     vlmul=3'd0; vm=1'b1; vd=5'd8; vs2=5'd12; vs1=5'd4; vxrm=vx;
+    set_md(sw, 3'd0);
     @(posedge clk); #1; start=0;
     cyc=0;
     while (!done && cyc<400) begin @(posedge clk); #1; cyc=cyc+1; end
@@ -234,6 +248,10 @@ function [63:0] elem_op; input [4:0] o; input [2:0] s; input [63:0] a,b;
       x8=a[i*8 +:8]; y8=b[i*8 +:8];
       elem_op[i*8 +:8] = (o==5'd0)?(x8+y8):((o==5'd1)?(x8-y8):(x8&y8));
     end
+    3'd1: for(i=0;i<4;i=i+1) begin
+      x16=a[i*16 +:16]; y16=b[i*16 +:16];
+      elem_op[i*16 +:16] = (o==5'd0)?(x16+y16):((o==5'd1)?(x16-y16):(x16&y16));
+    end
     3'd2: for(i=0;i<2;i=i+1) begin
       x32=a[i*32 +:32]; y32=b[i*32 +:32];
       elem_op[i*32 +:32] = (o==5'd0)?(x32+y32):((o==5'd1)?(x32-y32):(x32&y32));
@@ -257,6 +275,7 @@ task run_case; input [4:0] o; input [2:0] s; input [7:0] l;
     while (!start_ready) @(negedge clk);
     @(negedge clk);
     start=1; op=o; sew=s; vl=l; vstart=vs; vlmul=lm; vm=m;
+    set_md(s, lm);
     vd=d; vs2=s2; vs1=s1;
     @(posedge clk); #1; start=0;
     cyc=0;
@@ -360,9 +379,223 @@ task check_wb_overlap;
   end
 endtask
 
+// A1 per-operand eew/emul metadata through the beat sequencer, queue and
+// tagged writeback record for a same-width operation.  e8/m2 exercises the
+// non-zero emul field and group register/beat mapping; e32/m1 exercises a
+// non-zero eew field.  (e8/m1 unchanged wb_desc is pinned by check_wb_overlap
+// above.)
+task check_wb_meta_same;
+  input [255:0] nm;
+  input [2:0] sw, lm;
+  input [7:0] l;
+  input [4:0] d, s2, s1;
+  integer bb, e, off, bank, ec, base, el, cyc2, nb, got_beats, epb;
+  reg [63:0] nw, expw, got;
+  reg [7:0] t0;
+  reg [4:0] er;
+  reg [1:0] eb;
+  begin
+    load_all();
+    while (!start_ready) @(negedge clk);
+    @(negedge clk);
+    start=1; op=5'd0; sew=sw; vl=l; vstart=7'd0; vlmul=lm; vm=1'b1;
+    vd=d; vs2=s2; vs1=s1; vxrm=2'd0;
+    set_md(sw, lm);
+    @(posedge clk); #1; start=0;
+    cyc2=0; nb=0;
+    while (!done && cyc2<400) begin
+      @(negedge clk);
+      if (wb_valid) begin
+        if (nb==0) t0=wb_tag;
+        else if (wb_tag !== (t0 + nb[7:0])) begin
+          $display("FAIL %0s tag=%0d exp=%0d", nm, wb_tag, t0 + nb[7:0]);
+          errors=errors+1;
+        end
+        off  = nb >> 1;
+        bank = nb & 1;
+        er   = d + off;
+        eb   = bank[1:0];
+        if (wb_desc !== `RVV_WB_DESC(1'b0, er, eb, sw, lm)) begin
+          $display("FAIL %0s wb_desc=%h beat=%0d exp reg=%0d beat=%0d eew=%0d emul=%0d",
+                   nm, wb_desc, nb, er, eb, sw, lm);
+          errors=errors+1;
+        end
+        nw = elem_op(5'd0, sw, rf_mem[s2+off][bank], rf_mem[s1+off][bank]);
+        expw = rf_mem[d+off][bank];
+        ec = (sw==3'd0)?8:((sw==3'd1)?4:((sw==3'd2)?2:1));
+        base = (off*2 + bank)*ec;
+        for (e=0;e<ec;e=e+1) begin
+          el = base + e;
+          if (el < l) begin
+            case (sw)
+            3'd0: expw[e*8 +:8] = nw[e*8 +:8];
+            3'd1: expw[e*16 +:16] = nw[e*16 +:16];
+            3'd2: expw[e*32 +:32] = nw[e*32 +:32];
+            default: expw = nw;
+            endcase
+          end
+        end
+        if (wb_data !== expw) begin
+          $display("FAIL %0s wb_data beat=%0d got=%h exp=%h", nm, nb, wb_data, expw);
+          errors=errors+1;
+        end
+        nb = nb + 1;
+      end
+      @(posedge clk); #1; cyc2 = cyc2 + 1;
+    end
+    if (!done) begin $display("FAIL %0s timeout", nm); errors=errors+1; end
+    epb = (sw==3'd0)?8:((sw==3'd1)?4:((sw==3'd2)?2:1));
+    got_beats = (l + epb - 1) / epb;
+    if (nb != got_beats) begin
+      $display("FAIL %0s wb count=%0d exp=%0d", nm, nb, got_beats); errors=errors+1;
+    end
+    while (busy) @(posedge clk);
+    // verify the RF writes landed on the per-register beats in wb_desc
+    for (bb=0;bb<got_beats;bb=bb+1) begin
+      off = bb >> 1; bank = bb & 1;
+      nw = elem_op(5'd0, sw, rf_mem[s2+off][bank], rf_mem[s1+off][bank]);
+      expw = rf_mem[d+off][bank];
+      ec = (sw==3'd0)?8:((sw==3'd1)?4:((sw==3'd2)?2:1));
+      base = (off*2 + bank)*ec;
+      for (e=0;e<ec;e=e+1) begin
+        el = base + e;
+        if (el < l) begin
+          case (sw)
+          3'd0: expw[e*8 +:8] = nw[e*8 +:8];
+          3'd1: expw[e*16 +:16] = nw[e*16 +:16];
+          3'd2: expw[e*32 +:32] = nw[e*32 +:32];
+          default: expw = nw;
+          endcase
+        end
+      end
+      eb = bank[1:0];
+      ext_read(d+off, eb, got);
+      if (got !== expw) begin
+        $display("FAIL %0s rf beat=%0d got=%h exp=%h", nm, bb, got, expw);
+        errors=errors+1;
+      end
+    end
+    n=n+1;
+  end
+endtask
+
+// Mixed destination/source EEW: vadd at SEW=16/m1 with an e16/m1 destination
+// and e8/m1 sources, vl=8.  The e16 destination has two 64-bit beats; both
+// beats are supplied by source beat 0 (four e8 elements per e16 beat in the
+// beat-rate sense, one e8 beat spans both destination beats).  The writeback
+// descriptors must carry destination eew=1/emul=0, and the lane still
+// computes at the instruction SEW=16 from the source beat 0 data.
+task check_md_mixed;
+  integer bb, nb, cyc2;
+  reg [63:0] expw, got;
+  reg [7:0] t0;
+  reg [1:0] eb;
+  begin
+    load_all();
+    while (!start_ready) @(negedge clk);
+    @(negedge clk);
+    start=1; op=5'd0; sew=3'd1; vl=8'd8; vstart=7'd0; vlmul=3'd0; vm=1'b1;
+    vd=5'd4; vs2=5'd8; vs1=5'd12; vxrm=2'd0;
+    vd_eew=3'd1; vd_emul=3'd0;            // destination e16/m1
+    vs2_eew=3'd0; vs2_emul=3'd0;          // sources e8/m1
+    vs1_eew=3'd0; vs1_emul=3'd0;
+    @(posedge clk); #1; start=0;
+    cyc2=0; nb=0;
+    while (!done && cyc2<400) begin
+      @(negedge clk);
+      if (wb_valid) begin
+        if (nb==0) t0=wb_tag;
+        else if (wb_tag !== (t0 + nb[7:0])) begin
+          $display("FAIL mixed md tag=%0d exp=%0d", wb_tag, t0 + nb[7:0]);
+          errors=errors+1;
+        end
+        eb = nb[1:0];
+        if (wb_desc !== `RVV_WB_DESC(1'b0, 5'd4, eb, 3'd1, 3'd0)) begin
+          $display("FAIL mixed md wb_desc=%h beat=%0d", wb_desc, nb);
+          errors=errors+1;
+        end
+        expw = elem_op(5'd0, 3'd1, rf_mem[8][0], rf_mem[12][0]);
+        if (wb_data !== expw) begin
+          $display("FAIL mixed md wb_data beat=%0d got=%h exp=%h", nb, wb_data, expw);
+          errors=errors+1;
+        end
+        nb = nb + 1;
+      end
+      @(posedge clk); #1; cyc2 = cyc2 + 1;
+    end
+    if (!done) begin $display("FAIL mixed md timeout"); errors=errors+1; end
+    if (nb != 2) begin $display("FAIL mixed md beat count=%0d exp=2", nb); errors=errors+1; end
+    while (busy) @(posedge clk);
+    expw = elem_op(5'd0, 3'd1, rf_mem[8][0], rf_mem[12][0]);
+    for (bb=0;bb<2;bb=bb+1) begin
+      ext_read(5'd4, bb[1:0], got);
+      if (got !== expw) begin
+        $display("FAIL mixed md rf beat=%0d got=%h exp=%h", bb, got, expw);
+        errors=errors+1;
+      end
+    end
+    n=n+1;
+  end
+endtask
+
+// Compare-mask destination descriptors: both e8/m1 compare beats write the
+// mask word of vd (reg=vd, beat=mask bank 0) and carry the vd metadata.
+task check_wb_compare_md;
+  integer bb, e, base, nb, cyc2;
+  reg [63:0] expmask, av, bv, got;
+  reg sv;
+  reg [7:0] t0;
+  begin
+    load_all();
+    while (!start_ready) @(negedge clk);
+    @(negedge clk);
+    start=1; op=`RVV_ALU_SLT; sew=3'd0; vl=8'd16; vstart=7'd0; vlmul=3'd0; vm=1'b1;
+    vd=5'd0; vs2=5'd8; vs1=5'd12; vxrm=2'd0;
+    set_md(3'd0, 3'd0);
+    @(posedge clk); #1; start=0;
+    cyc2=0; nb=0;
+    while (!done && cyc2<400) begin
+      @(negedge clk);
+      if (wb_valid) begin
+        if (nb==0) t0=wb_tag;
+        else if (wb_tag !== (t0 + nb[7:0])) begin
+          $display("FAIL compare md tag=%0d exp=%0d", wb_tag, t0 + nb[7:0]);
+          errors=errors+1;
+        end
+        if (wb_desc !== `RVV_WB_DESC(1'b0, 5'd0, 2'd0, 3'd0, 3'd0)) begin
+          $display("FAIL compare md wb_desc=%h beat=%0d", wb_desc, nb);
+          errors=errors+1;
+        end
+        nb = nb + 1;
+      end
+      @(posedge clk); #1; cyc2 = cyc2 + 1;
+    end
+    if (!done) begin $display("FAIL compare md timeout"); errors=errors+1; end
+    if (nb != 2) begin $display("FAIL compare md beat count=%0d exp=2", nb); errors=errors+1; end
+    while (busy) @(posedge clk);
+    expmask = rf_mem[0][0];
+    for (bb=0;bb<2;bb=bb+1) begin
+      base = bb*8;
+      for (e=0;e<8;e=e+1) begin
+        av = rf_mem[8][bb]; bv = rf_mem[12][bb];
+        sv = ($signed(av[e*8 +:8]) < $signed(bv[e*8 +:8]));
+        expmask[base+e] = sv;
+      end
+    end
+    ext_read(5'd0, 1'd0, got);
+    if (got !== expmask) begin
+      $display("FAIL compare md mask got=%h exp=%h", got, expmask);
+      errors=errors+1;
+    end
+    n=n+1;
+  end
+endtask
+
 initial begin
   clk=0; cpurst_b=0; flush=0; start=0; op=0; sew=0; vl=0; vstart=0; vlmul=0; vm=1; vxrm=0;
-  vd=0; vs2=0; vs1=0; ext_we=0; ext_wr_row=0; ext_wr_data=0;
+  vd=0; vs2=0; vs1=0;
+  vd_eew=0; vd_emul=0; vs2_eew=0; vs2_emul=0; vs1_eew=0; vs1_emul=0;
+  ext_we=0; ext_wr_row=0; ext_wr_data=0;
   ext_rd_en=0; ext_rd_row=0; ext_v0_we=0; ext_v0_beat=0; ext_v0_data=0; errors=0; n=0; max_q=0;
   repeat(3) @(posedge clk); cpurst_b=1; repeat(2) @(posedge clk);
 
@@ -381,6 +614,14 @@ initial begin
   check_wb_overlap("wb overlap full", 8'd16);
   $display("A0: vd==vs2 tagged writeback partial/tail beat");
   check_wb_overlap("wb overlap tail", 8'd4);
+
+  $display("A1: e8/m2 and e32/m1 wb_desc metadata fields");
+  check_wb_meta_same("wb meta e8/m2", 3'd0, 3'd1, 8'd32, 5'd4, 5'd8, 5'd12);
+  check_wb_meta_same("wb meta e32/m1", 3'd2, 3'd0, 8'd4, 5'd4, 5'd8, 5'd12);
+  $display("A1: mixed destination/source EEW descriptors");
+  check_md_mixed();
+  $display("A1: compare-mask destination descriptor");
+  check_wb_compare_md();
 
   $display("P2g-2: compare mask -> v0 shadow -> masked add");
   run_compare();
@@ -501,6 +742,7 @@ task check_sat; input [255:0] nm; input [5:0] o; input [2:0] sw;
     while (!start_ready) @(negedge clk);
     @(negedge clk); start=1; op=o; sew=sw; vl=8'd8;
     vstart=7'd0; vlmul=3'd0; vm=1'b1; vd=5'd8; vs2=5'd12; vs1=5'd4;
+    set_md(sw, 3'd0);
     @(posedge clk); #1; start=0;
     cyc=0;
     while (!done && cyc<400) begin @(posedge clk); #1; cyc=cyc+1; end

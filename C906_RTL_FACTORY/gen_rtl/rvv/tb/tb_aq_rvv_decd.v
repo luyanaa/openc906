@@ -34,13 +34,15 @@ wire        s0, s1, s2, sm;
 wire [4:0]  r0, r1, r2;
 wire        a0, a1, ai, af;
 wire        ld, st;
+wire [2:0]  md_d_eew, md_d_emul, md_s0_eew, md_s0_emul, md_s1_eew, md_s1_emul;
 
 integer errors;
 
 aq_rvv_decd dut (
     .inst(inst), .rvv_vill(vill), .rvv_vsew(vsew), .rvv_vlmul(vlmul),
     .rvv_vstart(vstart), .cp0_frm(frm), .cp0_fs(fs),
-    .vec_vld(vld), .vec_illegal(ill), .vec_grp(grp), .vec_form(form),
+    .vec_vld(vld), .vec_illegal(ill), .vec_op_legal(), .vec_grp(grp),
+    .vec_form(form),
     .vec_eu(eu), .vec_func(func), .vec_vset(vset), .vec_vsetvl(vsetvl),
     .vec_vset_imm(vset_imm), .vec_imm_zero(imm_zero),
     .vec_imm_kind(imm_kind),
@@ -53,7 +55,10 @@ aq_rvv_decd dut (
     .vec_srcvm_vld(sm), .vec_srcv0_reg(r0), .vec_srcv1_reg(r1),
     .vec_srcv2_reg(r2), .vec_src0_vld(a0), .vec_src1_vld(a1),
     .vec_src1_imm_vld(ai), .vec_srcf1_vld(af),
-    .vec_lsu_load(ld), .vec_lsu_store(st)
+    .vec_lsu_load(ld), .vec_lsu_store(st),
+    .vec_dst_eew(md_d_eew), .vec_dst_emul(md_d_emul),
+    .vec_s0_eew(md_s0_eew), .vec_s0_emul(md_s0_emul),
+    .vec_s1_eew(md_s1_eew), .vec_s1_emul(md_s1_emul)
 );
 
 //------------------------------------------------------------------------------
@@ -98,10 +103,16 @@ aq_rvv_uop_map um (
     .form(um_form), .funct6(um_f6), .vm(um_vm),
     .vs2(um_vs2), .vs1(um_vs1), .vd(um_vd),
     .vsew(um_vsew), .vlmul(um_vlmul), .vl(um_vl), .vstart(um_vstart),
+    .dst_eew(3'd2), .dst_emul(3'd0),
+    .s0_eew(3'd2), .s0_emul(3'd0),
+    .s1_eew(3'd2), .s1_emul(3'd0),
     .supported(um_sup), .uop_op(um_op), .uop_sew(um_sew),
     .uop_vlmul(um_lmul), .uop_vl(um_vl_o), .uop_vstart(um_vstart_o),
     .uop_vm(um_vm_o), .uop_vd(um_vd_o), .uop_vs2(um_vs2_o),
-    .uop_vs1(um_vs1_o), .uop_scalar_en(um_scalar));
+    .uop_vs1(um_vs1_o), .uop_scalar_en(um_scalar),
+    .uop_vd_eew(), .uop_vd_emul(),
+    .uop_vs2_eew(), .uop_vs2_emul(),
+    .uop_vs1_eew(), .uop_vs1_emul());
 
 localparam [9:0] EU_CP0   = 10'b0000010000,
                  EU_VFMAU = 10'b1000000001,
@@ -203,6 +214,23 @@ task chk_regs;
         if (r0 !== e_r0 || r1 !== e_r1 || r2 !== e_r2) begin
             $display("FAIL %0s regs: r0=%0d/%0d r1=%0d/%0d r2=%0d/%0d",
                      nm, r0,e_r0, r1,e_r1, r2,e_r2);
+            errors = errors + 1;
+        end
+    end
+endtask
+
+task chk_md;
+    input [255:0] nm;
+    input [2:0] e_de, e_dm, e_s0e, e_s0m, e_s1e, e_s1m;
+    begin
+        #1;
+        if (md_d_eew !== e_de || md_d_emul !== e_dm ||
+            md_s0_eew !== e_s0e || md_s0_emul !== e_s0m ||
+            md_s1_eew !== e_s1e || md_s1_emul !== e_s1m) begin
+            $display("FAIL %0s metadata: d=%0d/%0d s0=%0d/%0d s1=%0d/%0d exp d=%0d/%0d s0=%0d/%0d s1=%0d/%0d",
+                     nm, md_d_eew, md_d_emul, md_s0_eew, md_s0_emul,
+                     md_s1_eew, md_s1_emul,
+                     e_de, e_dm, e_s0e, e_s0m, e_s1e, e_s1m);
             errors = errors + 1;
         end
     end
@@ -1121,6 +1149,120 @@ initial begin
         $display("FAIL imm kind: a .vv form must not be classified as .vi");
         errors = errors + 1;
     end
+
+
+    //------------------------------------------------------------------
+    // Per-operand EEW/EMUL metadata
+    //
+    // Encoding: EEW 0..3 = 8/16/32/64b; EMUL 0..3 = m1/m2/m4/m8,
+    // 5/6/7 = mf8/mf4/mf2 (bit 2 selects fractional).  Same-width
+    // arithmetic starts every role at SEW/LMUL; the directed cases below
+    // pin the widening/narrowing/ext/reduction/memory/single/mask roles.
+    //------------------------------------------------------------------
+    // non-vector and vset decode to 0/0
+    setv(3'd2, 3'd0, 7'd0);
+    inst = 32'h00000013;                                  // addi x0, x0, 0
+    chk_md("non-vector", 3'd0, 3'd0, 3'd0, 3'd0, 3'd0, 3'd0);
+    inst = 32'h0c007057;                                  // vsetvli
+    chk_md("vsetvli", 3'd0, 3'd0, 3'd0, 3'd0, 3'd0, 3'd0);
+    inst = 32'h80007057;                                  // vsetvl
+    chk_md("vsetvl", 3'd0, 3'd0, 3'd0, 3'd0, 3'd0, 3'd0);
+    inst = 32'hc0007057;                                  // vsetivli
+    chk_md("vsetivli", 3'd0, 3'd0, 3'd0, 3'd0, 3'd0, 3'd0);
+
+    // same-width arithmetic: e8/m1, e32/m1, e64/m2
+    setv(3'd0, 3'd0, 7'd0);
+    inst = opv(3'b000, 6'h00, 1'b1, 5'd2, 5'd3, 5'd1);    // vadd.vv
+    chk_md("vadd e8 m1", 3'd0, 3'd0, 3'd0, 3'd0, 3'd0, 3'd0);
+    setv(3'd2, 3'd0, 7'd0);
+    inst = opv(3'b000, 6'h00, 1'b1, 5'd2, 5'd3, 5'd1);    // vadd.vv
+    chk_md("vadd e32 m1", 3'd2, 3'd0, 3'd2, 3'd0, 3'd2, 3'd0);
+    setv(3'd3, 3'd1, 7'd0);
+    inst = opv(3'b000, 6'h00, 1'b1, 5'd2, 5'd4, 5'd6);    // vadd.vv m2
+    chk_md("vadd e64 m2", 3'd3, 3'd1, 3'd3, 3'd1, 3'd3, 3'd1);
+
+    // widening: dest 2*SEW / 2*LMUL
+    setv(3'd2, 3'd0, 7'd0);                               // e32, m1
+    inst = opv(3'b010, 6'h31, 1'b1, 5'd0, 5'd1, 5'd2);    // vwadd.vv
+    chk_md("vwadd.vv", 3'd3, 3'd1, 3'd2, 3'd0, 3'd2, 3'd0);
+    // .w form: vs2 is already double-width, vs1 stays SEW/LMUL
+    inst = opv(3'b010, 6'h35, 1'b1, 5'd0, 5'd1, 5'd2);    // vwadd.wv
+    chk_md("vwadd.wv", 3'd3, 3'd1, 3'd3, 3'd1, 3'd2, 3'd0);
+    // FP widening add/sub has the same destination widening
+    inst = opv(3'b001, 6'h30, 1'b1, 5'd0, 5'd1, 5'd2);    // vfwadd.vv
+    chk_md("vfwadd.vv", 3'd3, 3'd1, 3'd2, 3'd0, 3'd2, 3'd0);
+
+    // narrowing: vs2 is 2*SEW / 2*LMUL, vs1 stays SEW/LMUL
+    inst = opv(3'b000, 6'h2c, 1'b1, 5'd0, 5'd1, 5'd2);    // vnsrl.wv e32
+    chk_md("vnsrl.wv", 3'd2, 3'd0, 3'd3, 3'd1, 3'd2, 3'd0);
+
+    // vzext/vsext narrow the source: SEW/LMUL describe the destination
+    setv(3'd2, 3'd1, 7'd0);                               // e32, m2
+    inst = opv(3'b010, 6'h12, 1'b1, 5'd0, 5'd6, 5'd2);    // vzext.vf2
+    chk_md("vzext.vf2", 3'd2, 3'd1, 3'd1, 3'd0, 3'd2, 3'd1);
+    setv(3'd2, 3'd0, 7'd0);                               // e32, m1
+    inst = opv(3'b010, 6'h12, 1'b1, 5'd0, 5'd4, 5'd2);    // vzext.vf4
+    chk_md("vzext.vf4", 3'd2, 3'd0, 3'd0, 3'd6, 3'd2, 3'd0);
+    setv(3'd3, 3'd1, 7'd0);                               // e64, m2
+    inst = opv(3'b010, 6'h12, 1'b1, 5'd0, 5'd7, 5'd2);    // vsext.vf2
+    chk_md("vsext.vf2", 3'd3, 3'd1, 3'd2, 3'd0, 3'd3, 3'd1);
+
+    // reductions: scalar dest/accumulator are m1; vs2 keeps SEW/LMUL
+    setv(3'd2, 3'd1, 7'd0);                               // e32, m2
+    inst = opv(3'b010, 6'h00, 1'b1, 5'd2, 5'd0, 5'd4);    // vredsum.vs
+    chk_md("vredsum.vs m2", 3'd2, 3'd0, 3'd2, 3'd1, 3'd2, 3'd0);
+    setv(3'd2, 3'd0, 7'd0);                               // e32, m1
+    inst = opv(3'b000, 6'h31, 1'b1, 5'd2, 5'd0, 5'd4);    // vwredsum.vs
+    chk_md("vwredsum.vs", 3'd3, 3'd0, 3'd2, 3'd0, 3'd3, 3'd0);
+
+    // single-register roles: compare/mask dest, mask operands, vmv.x.s
+    setv(3'd2, 3'd1, 7'd0);                               // e32, m2
+    inst = opv(3'b000, 6'h18, 1'b1, 5'd2, 5'd4, 5'd1);    // vmseq.vv
+    chk_md("vmseq.vv m2", 3'd2, 3'd0, 3'd2, 3'd1, 3'd2, 3'd1);
+    inst = opv(3'b010, 6'h19, 1'b1, 5'd2, 5'd4, 5'd1);    // vmand.mm
+    chk_md("vmand.mm m2", 3'd2, 3'd0, 3'd2, 3'd0, 3'd2, 3'd0);
+    inst = opv(3'b010, 6'h10, 1'b1, 5'd2, 5'd0, 5'd1);    // vmv.x.s
+    chk_md("vmv.x.s m2", 3'd2, 3'd1, 3'd2, 3'd0, 3'd2, 3'd1);
+
+    // vmv<nr>r.v: destination and vs2 span NREG, vs1 is the count field
+    setv(3'd1, 3'd0, 7'd0);                               // e16, m1
+    inst = opv(3'b011, 6'h27, 1'b1, 5'd0, 5'd3, 5'd4);    // vmv4r.v
+    chk_md("vmv4r.v", 3'd1, 3'd2, 3'd1, 3'd2, 3'd1, 3'd0);
+
+    // gather16: vs1 index is 16-bit, EMUL=(16/SEW)*LMUL
+    setv(3'd0, 3'd0, 7'd0);                               // e8, m1
+    inst = opv(3'b000, 6'h0e, 1'b1, 5'd2, 5'd4, 5'd8);    // vrgatherei16.vv
+    chk_md("vrgatherei16 e8", 3'd0, 3'd0, 3'd0, 3'd0, 3'd1, 3'd1);
+    setv(3'd2, 3'd0, 7'd0);                               // e32, m1
+    inst = opv(3'b000, 6'h0e, 1'b1, 5'd2, 5'd0, 5'd8);    // vrgatherei16.vv
+    chk_md("vrgatherei16 e32", 3'd2, 3'd0, 3'd2, 3'd0, 3'd1, 3'd7);
+
+    // memory forms
+    setv(3'd2, 3'd0, 7'd0);                               // e32, m1
+    // unit-stride load e8: data EEW=8, EMUL=(8/32)*LMUL=mf4
+    inst = memop(1'b0, 3'd0, 1'b0, 2'b00, 1'b1, 5'b00000, 5'd5, 3'b000, 5'd4);
+    chk_md("vle8.v @e32", 3'd0, 3'd6, 3'd2, 3'd0, 3'd0, 3'd6);
+    // strided load e16: EMUL=mf2
+    inst = memop(1'b0, 3'd0, 1'b0, 2'b10, 1'b1, 5'd0, 5'd5, 3'b101, 5'd4);
+    chk_md("vlse16.v @e32", 3'd1, 3'd7, 3'd2, 3'd0, 3'd1, 3'd7);
+    // indexed load e8: data stays SEW/LMUL, vs2 index is width/i_log2
+    inst = memop(1'b0, 3'd0, 1'b0, 2'b01, 1'b1, 5'd0, 5'd5, 3'b000, 5'd4);
+    chk_md("vluxei8.v @e32", 3'd2, 3'd0, 3'd0, 3'd6, 3'd2, 3'd0);
+    // indexed store: data in the s1 slot, index in s0
+    inst = memop(1'b1, 3'd0, 1'b0, 2'b01, 1'b1, 5'd0, 5'd5, 3'b000, 5'd4);
+    chk_md("vsuxei8.v @e32", 3'd2, 3'd0, 3'd0, 3'd6, 3'd2, 3'd0);
+    // whole-register load: width/nreg override vtype
+    setv(3'd2, 3'd0, 7'd0);
+    inst = memop(1'b0, 3'd3, 1'b0, 2'b00, 1'b1, 5'b01000, 5'd5, 3'b110, 5'd8);
+    chk_md("vl4re32.v", 3'd2, 3'd2, 3'd2, 3'd0, 3'd2, 3'd2);
+    // whole-register store: e8, nreg=8 (nf=7), width must be 000
+    inst = memop(1'b1, 3'd7, 1'b0, 2'b00, 1'b1, 5'b01000, 5'd5, 3'b000, 5'd8);
+    chk_md("vs8r.v", 3'd0, 3'd3, 3'd2, 3'd0, 3'd0, 3'd3);
+    // mask load/store: e8/m1 regardless of vtype
+    inst = memop(1'b0, 3'd0, 1'b0, 2'b00, 1'b1, 5'b01011, 5'd5, 3'b000, 5'd4);
+    chk_md("vlm.v", 3'd0, 3'd0, 3'd2, 3'd0, 3'd0, 3'd0);
+    inst = memop(1'b1, 3'd0, 1'b0, 2'b00, 1'b1, 5'b01011, 5'd5, 3'b000, 5'd4);
+    chk_md("vsm.v", 3'd0, 3'd0, 3'd2, 3'd0, 3'd0, 3'd0);
 
     if (errors == 0) $display("PASS: aq_rvv_decd directed tests");
     else             $display("FAIL: %0d checks failed", errors);

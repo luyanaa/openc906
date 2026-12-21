@@ -7559,8 +7559,8 @@ all existing architectural behavior are unchanged.
 | 4:0 | reg | VRF/FPR architectural register id |
 | 5 | is_fp | 0 VRF, 1 FPR (shared Math RF rows) |
 | 7:6 | beat | 64-bit beat within the register |
-| 10:8 | emul | per-operand EMUL override (0 = instruction LMUL), reserved A1 |
-| 13:11 | eew | per-operand EEW override (0 = instruction SEW), reserved A1 |
+| 10:8 | emul | per-operand EMUL, ISA `vlmul` encoding (000/001/010/011 = m1/m2/m4/m8, 101/110/111 = mf8/mf4/mf2, 100 invalid); reserved in A0, filled by A1 |
+| 13:11 | eew | per-operand EEW (000/001/010/011 = 8/16/32/64 bits, bit 2 reserved 0); reserved in A0, filled by A1 |
 | 14 | use | operand consumed; clear = complete on entry with zero data and no RF read |
 
 `RVV_WB_DESC(fp,reg,beat,eew,emul)` reuses the layout for the destination and
@@ -7573,8 +7573,9 @@ as `RVV_VLEN`/`aq_rvv_cfig.h`), while Icarus unit builds resolve `-I rvv/rtl`.
 
 * `aq_rvv_op_collector.v` request/output/writeback ports carry full
   descriptors (`req_desc_a/b/c`, `op_desc_a/b/c`, `wb_tag`, `wb_desc`).  The
-  descriptor is latched and returned unchanged, so reserved eew/emul fields
-  round-trip even though A0 ignores them internally.  A clear `use` bit marks
+  descriptor is latched and returned unchanged, so the eew/emul fields
+  round-trip even though A0 ignores them internally (A1 assigns them
+  meaning below).  A clear `use` bit marks
   the operand done with zero data so it costs no RF read.
 * Tagged writeback forwarding matches physical RF coordinates only
   (`wb_desc` `reg`/`is_fp`/`beat`), ignoring eew/emul and `use`.  A writeback
@@ -7600,7 +7601,7 @@ as `RVV_VLEN`/`aq_rvv_cfig.h`), while Icarus unit builds resolve `-I rvv/rtl`.
 * `tb_aq_rvv_op_desc.v` locks widths, field positions and both packing
   macros over 512 encodings.
 * `tb_aq_rvv_op_collector.v` (90 requests) covers descriptor round-trip with
-  non-zero reserved eew/emul, different-tag forwarding, FPR/VRF independence,
+  non-zero eew/emul, different-tag forwarding, FPR/VRF independence,
   own-tag suppression, same-cycle forwarding/withdrawal, and unused-operand
   no-read behavior.
 * `tb_aq_rvv_math_engine.v` adds `vd==vs2` full-beat and tail-beat checks
@@ -7621,3 +7622,122 @@ as `RVV_VLEN`/`aq_rvv_cfig.h`), while Icarus unit builds resolve `-I rvv/rtl`.
   75 passed / 0 failed / 0 skipped; smoke R2/R3 PASS both switches; lint PASS
   (0 errors, 233 warnings, none above unchanged baseline).  Tree restored to
   `assign rvv_mem_via_lsu = 1'b1;`.
+
+## 2e9. Unified Math A1: per-operand EEW/EMUL metadata, mixed-EEW beat sequencing, destination-beat buffering
+
+A1 opens the mixed-EEW gearbox metadata path.  It is behavior-neutral in the
+integrated core: the executed instruction subset is still same-width and the
+e8/m1 metadata encoding (0/0) preserves the A0 descriptor/writeback contract
+(`wb_desc` for an e8/m1 beat is still `RVV_WB_DESC(1'b0,5'd8,nb[1:0],3'd0,3'd0)`).
+
+### Absolute EEW/EMUL encoding
+
+The descriptor's per-operand `eew`/`emul` fields are absolute operand widths,
+not overrides relative to the instruction SEW/LMUL:
+
+* EEW `[2:0]`: `000/001/010/011` = 8/16/32/64 bits; bit 2 is reserved 0.
+* EMUL `[2:0]`: ISA `vlmul` encoding -- `000/001/010/011` = m1/m2/m4/m8,
+  `101/110/111` = mf8/mf4/mf2, `100` reserved.  Signed log2 `l` maps to
+  `l >= 0 ? l : l + 8`; the decoder's encoders collapse out-of-range values to
+  the deterministic 8b/m1 encodings so reserved fields are never emitted.
+
+### Decoder metadata (`aq_rvv_decd.v`)
+
+`vec_dst_{eew,emul}`, `vec_s0_{eew,emul}`, `vec_s1_{eew,emul}` export the
+per-role metadata (dst = vd, s0 = vs2, s1 = vs1; store data uses the s1 slot,
+reduction accumulator uses vs1).  The outputs are gated by
+`md_vld = vld_r && (cls_r != C_VSET)`, so non-vector and vset/vsetvl/vsetivli
+decode to 0/0.  Every role starts at SEW/LMUL and the family rules apply:
+widening destination `+1/+1` (`f_widen_r || f_fp_widen_r || f_fp_cvt_w_r`);
+widening/narrowing source 0 `+1/+1` (`f_widen_w_r || f_narrow_r ||
+f_fp_widen_w_r || f_fp_narrow_r`); extension source 0 `-ext`;
+reductions destination/accumulator m1 and widened by `red_widen/fp_redw` while
+vs2 stays SEW/LMUL; whole-register load/store width and `nreg` count, mask
+load/store 8b/m1, indexed data SEW/LMUL with vs2 index width/`i_log2`,
+unit-stride/strided data width/`d_log2`; `vrgatherei16` vs1 EEW=16 with
+`i_log2`; `vmv<nr>r.v` destination/vs2 `nreg`; single-register roles force
+EMUL m1 while keeping EEW.  All decoder instantiations (IDU, p2g top, legal and
+semantic benches) connect the new ports explicitly or open.
+
+### Metadata path and engine descriptors
+
+`aq_rvv_uop_map.v` passes the six metadata fields straight through as
+`uop_vd_{eew,emul}`, `uop_vs2_{eew,emul}`, `uop_vs1_{eew,emul}` without
+touching the mapping table.  `aq_rvv_dispatch.v` latches them on uop start
+(reset to 0; flush does not clear, matching existing op/vd state).
+`aq_rvv_math_engine.v` latches them at engine start (reset to 0, not cleared on
+flush) and fills the beat descriptors from the beat sequencer's per-operand
+beat positions: `new_desc_a` uses vs2 metadata with `use=1`; `new_desc_b` uses
+vs1 metadata with `use=!scalar_en`; `new_desc_c` uses vd metadata with
+`use=is_cmp | mac_needs_c | !(&bs_active)` and, for compares, the mask
+destination coordinates; `new_wdesc` uses vd metadata.  The queue packing,
+`wb_desc = q0_wdesc`, v0 write beat and RF write map consume the descriptor
+beat fields unchanged.
+
+### Mixed-EEW beat sequencing (`aq_rvv_beat_seq.v`)
+
+The sequencer now takes explicit `{vd,vs2,vs1}_{eew,emul}` inputs and emits
+per-operand `{vd,vs2,vs1}_beat[1:0]`.  The destination EEW drives the element
+base/ecount, total beats, first beat, v0 mask window and compare-mask
+destination shift.  For destination beat `b`, an operand beat is
+`b << (o_eew - d_eew)` or `b >> (d_eew - o_eew)`; the operand beat addresses
+architectural register offset `beat >> 1` and beat-within-register
+`beat & 1` (VLEN=128, DLEN=64).  Fractional EMUL (encoding bit 2 set) forces
+register 0/bank 0/beat 0.  The legacy whole-instruction `vsew/vlmul` inputs
+remain for port compatibility but are unused: callers pass each role's
+metadata, and same-width callers supply `eew=vsew`, `emul=vlmul` (0/0 means
+e8/m1, not "use vsew/vlmul").
+
+### Destination-beat buffering (`aq_rvv_beat_conv.v`)
+
+The converter now has a four-slot destination-beat FIFO (`f_data/f_mask/f_cnt`)
+with a combinational pop-shift/push path: `free_slots = 4 - f_cnt + pop`; WIDEN
+needs two free slots, SAME and the second NARROW beat need one; the first
+NARROW beat is always accepted (when no partial beat is held) into the
+`n_have/hold_data/hold_mask/n_sew` partial register.  `src_ready` accounts
+for a simultaneous destination pop; `dst_valid/dst_data/dst_mask` are
+registered from the next FIFO head; flush
+clears the FIFO, partial NARROW beat and outputs.  The existing
+single-transaction directed timing is preserved.  `aq_rvv_beat_conv` remains a
+standalone block in A1 (the behavior-neutral engine lane still reads/executes/
+writes one beat per issue and all executed instructions are same-width); A3
+wires it into the integrated mixed-width stream.
+
+### Tests
+
+* `tb_aq_rvv_beat_conv.v` adds `check_widen_b2b`, `check_narrow_flow`,
+  `check_narrow_fifo` and 500-cycle per-mode random streaming with a reference
+  destination-beat queue (valid, head data/mask, overflow and drain checks).
+* `tb_aq_rvv_decd.v` adds `chk_md` and directed metadata checks for non-vector
+  and vset forms, same-width e8/e32/e64, widening `vwadd.vv/.wv`, `vfwadd`,
+  narrowing `vnsrl`, `vzext/vsext` vf2/vf4/vf8, reductions, single-register
+  roles, `vmv4r`, `vrgatherei16`, memory unit/strided/indexed loads/stores,
+  whole-register `vl4re32/vs8r` and mask `vlm/vsm`.
+* `tb_aq_rvv_beat_seq.v` adds mixed-EEW cases: widen e32->e64, narrow
+  e64->e32, fractional source EMUL, destination-EEW body/v0 mask window,
+  fractional destination EMUL and explicit per-operand beat outputs.
+* `tb_aq_rvv_math_engine.v` adds `check_wb_meta_same` (e8/m2 and e32/m1
+  `wb_desc` metadata and results), `check_md_mixed` (vd e16/m1 with e8/m1
+  sources, vl=8 over two beats) and `check_wb_compare_md` (e8 compare mask
+  writeback descriptor and mask result).
+* `tb_aq_rvv_dispatch.v` drives non-zero metadata and checks the latched
+  registers and engine inputs; `tb_aq_rvv_uop_map.v` checks metadata
+  pass-through on every mapped case.
+
+### Final gates (2e9)
+
+* ON `vtb_sw1_0dc3582d` (md5 0dc3582dd0ad60686073f75363b1c84d) vs 2e8 ON
+  `vtb_sw1_5d3054c0`: 188-row battery bit-identical (39 legacy IDENTICAL,
+  85 SAME-OK, 16 PIN-OK, 2 XFAIL-OK `m6axist`/`m6axivst`, 38 DCON-OK, 8
+  RAND-OK; 0 legacy moves, 0 pin failures, 0 DIFF).
+* OFF `vtb_sw0_8ce21aff` (md5 8ce21affc8243d925704501a28d13eea) vs 2e8 OFF
+  `vtb_sw0_b9b9c039`: 59-row battery bit-identical (0 moves/failures).
+* `tb_aq_rvv_beat_conv` (buffered directed + random stream stress),
+  `tb_aq_rvv_beat_seq`, `tb_aq_rvv_decd` (metadata cases), including the
+  existing PASS lines for beat_seq, beat_conv (P2d), math_engine (P2g-2c),
+  dispatch (P2g-3a), uop_map (P2g-3b) and decd directed tests, all PASS in
+  `run_unit.sh`: 75 passed / 0 failed / 0 skipped.
+* pcqdly matrix 43/43 PASS; trap kinds 12/12 identical ON and OFF; ab-18
+  identical on both switches (0 unexpected failures, 0 re-pins); smoke R2/R3
+  PASS both switches; lint PASS (0 errors, 229 warnings, none above unchanged
+  baseline).  Tree restored to `assign rvv_mem_via_lsu = 1'b1;`.

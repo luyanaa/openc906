@@ -135,9 +135,15 @@ The 64-bit baseline is being built under `rvv/rtl`:
   registered 1:1 pass.  Per-element masks are remapped with the rate
   change; a valid/ready stream holds each destination beat until
   `dst_ready`.  SEW 8/16/32 are supported (SEW=64 would exceed ELEN).
-  This is a one-transaction-at-a-time block; the beat sequencer is still
-  same-width, and the per-operand EMUL/EEW address generators plus the
-  integrated stream are P2g work.
+  A1 adds destination-beat buffering: a four-slot destination-beat
+  FIFO decouples source acceptance from destination backpressure (a
+  WIDEN source beat needs two free slots, SAME and NARROW's second beat
+  need one, and a simultaneous destination pop counts as free space),
+  and NARROW always accepts its first source beat into a partial
+  register until the second arrives (the second may be accepted on the
+  cycle a destination beat is consumed).  Flush discards both the queued
+  destination beats and the partial NARROW beat.  The block is
+  standalone; A3 wires it into the integrated mixed-width stream.
 ## P2u Unified Math RF (before FPU/P2g)
 
 The single-issue, in-order 64-bit Math Engine can share one physical RF
@@ -216,7 +222,7 @@ no SRAM-macro, routing, timing, or PPA claim is made.
 
 Mainline A0 (2e8) makes the collector/engine boundary descriptor-based via
 `aq_rvv_op_desc.vh`: each operand carries `{use,eew,emul,beat,is_fp,reg}`
-(`RVV_OP_W=15`), with eew/emul reserved for the A1 mixed-EEW gearbox.  The
+(`RVV_OP_W=15`); the decoder fills per-operand eew/emul in A1.  The
 collector latches and returns the full descriptor unchanged, uses its `use`
 bit for done-on-entry/no-read, and forwards tagged writebacks by physical
 `is_fp/reg/beat` while suppressing the consumer's own tag (`vd==vs2`).  The
@@ -225,6 +231,20 @@ descriptor and a per-beat tag, and feeds `wb_valid/wb_tag/wb_desc/wb_data`
 back into the collector; the RF write map and v0 snoop use destination
 `is_fp`.  A0 is behavior-neutral: the full 188-row battery, smoke and lint
 are identical to 2e7.
+
+Mainline A1 (2e9) adds the mixed-EEW gearbox metadata path.  The decoder
+exports absolute per-role EEW/EMUL (`vec_{dst,s0,s1}_{eew,emul}`, EEW
+0..3 = 8/16/32/64 bits, EMUL in ISA `vlmul` encoding); `aq_rvv_uop_map`
+passes them through, dispatch latches them, and the engine latches them at
+start and fills `new_desc_a/b/c`/`new_wdesc` with the role metadata and
+operand-local beat positions.  `aq_rvv_beat_seq` takes explicit per-role
+metadata and generates operand-local register/bank/beat addresses:
+destination EEW drives beat expansion and v0 mask windows, while each
+operand beat shifts between EEWs and fractional EMUL stays in register
+0/bank 0.  `aq_rvv_beat_conv` gains the destination-beat FIFO buffering
+described above.  Lanes stay behavior-neutral: executed instructions are
+same-width, e8/m1 metadata 0/0 preserves the A0 descriptor/writeback
+contract, and the 188-row ON / 59-row OFF battery is bit-identical to 2e8.
 
 ## P2g Integration
 

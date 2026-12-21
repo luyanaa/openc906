@@ -82,7 +82,17 @@ module aq_rvv_decd (
     output        vec_src1_imm_vld,
     output        vec_srcf1_vld,
     output        vec_lsu_load,
-    output        vec_lsu_store
+    output        vec_lsu_store,
+    // Per-operand absolute EEW/EMUL metadata (ISA width / vlmul encodings).
+    // dest -> vd, s0 -> vs2, s1 -> vs1 (store data uses vs3 in the s1 slot).
+    // EEW 000/001/010/011 = 8/16/32/64b (bit2 reserved 0);
+    // EMUL 000/001/010/011 = m1/m2/m4/m8, 101/110/111 = mf8/mf4/mf2.
+    output [2:0]  vec_dst_eew,
+    output [2:0]  vec_dst_emul,
+    output [2:0]  vec_s0_eew,
+    output [2:0]  vec_s0_emul,
+    output [2:0]  vec_s1_eew,
+    output [2:0]  vec_s1_emul
 );
 
 //------------------------------------------------------------------------------
@@ -1114,11 +1124,45 @@ reg [3:0] nreg;
 reg [4:0] d_chk_reg, s0_chk_reg, s1_chk_reg;
 integer   d_chk_log, s0_chk_log, s1_chk_log;
 reg [3:0] d_chk_nf, s0_chk_nf, s1_chk_nf;
+integer   md_d_eew_l2, md_d_emul_l, md_s0_eew_l2, md_s0_emul_l,
+          md_s1_eew_l2, md_s1_emul_l;
+integer   md_nreg_log;
 
 function automatic emul_ok;
     input integer l;
     begin
         emul_ok = (l >= -3) && (l <= 3);   // 1/8 <= EMUL <= 8
+    end
+endfunction
+
+// Absolute EEW/EMUL metadata encoders.  Out-of-range values (not normally
+// produced for a legal instruction) collapse to the deterministic 8b/m1
+// encodings so the reserved EMUL 100 and EEW bit2=1 are never emitted.
+function automatic [2:0] enc_eew;
+    input integer l2;
+    begin
+        case (l2)
+        3:       enc_eew = 3'd0;
+        4:       enc_eew = 3'd1;
+        5:       enc_eew = 3'd2;
+        6:       enc_eew = 3'd3;
+        default: enc_eew = 3'd0;
+        endcase
+    end
+endfunction
+function automatic [2:0] enc_emul;
+    input integer l;
+    begin
+        case (l)
+        -3:      enc_emul = 3'd5;   // mf8
+        -2:      enc_emul = 3'd6;   // mf4
+        -1:      enc_emul = 3'd7;   // mf2
+        0:       enc_emul = 3'd0;   // m1
+        1:       enc_emul = 3'd1;   // m2
+        2:       enc_emul = 3'd2;   // m4
+        3:       enc_emul = 3'd3;   // m8
+        default: enc_emul = 3'd0;
+        endcase
     end
 endfunction
 
@@ -1393,6 +1437,104 @@ always @(*) begin
 
     // vadc/vsbc cannot write v0
     if (f_vd_nz_r && (vd == 5'b0)) ovl_chk_r = 1'b0;
+
+    //------------------------------------------------------------------
+    // Per-role EEW/EMUL metadata
+    //
+    // The engine descriptors carry the absolute operand widths, not just
+    // the ISA-level SEW/LMUL.  Each role starts at SEW/LMUL and the family
+    // rules below apply the same widening/narrowing/ext/index/mask/single
+    // roles the legality checks above use.  Non-vector instructions are
+    // gated to 0/0 at the outputs.
+    //------------------------------------------------------------------
+    md_d_eew_l2  = sew_l2;
+    md_d_emul_l  = lmul_l2;
+    md_s0_eew_l2 = sew_l2;
+    md_s0_emul_l = lmul_l2;
+    md_s1_eew_l2 = sew_l2;
+    md_s1_emul_l = lmul_l2;
+    md_nreg_log  = (nreg == 4'd1) ? 0 : (nreg == 4'd2) ? 1 :
+                   (nreg == 4'd4) ? 2 : (nreg == 4'd8) ? 3 : 0;
+
+    // arithmetic effective-width factors
+    if (f_widen_r || f_fp_widen_r || f_fp_cvt_w_r) begin
+        md_d_eew_l2 = sew_l2 + 1;
+        md_d_emul_l = lmul_l2 + 1;
+    end
+    if (f_widen_w_r || f_narrow_r || f_fp_widen_w_r || f_fp_narrow_r) begin
+        md_s0_eew_l2 = sew_l2 + 1;
+        md_s0_emul_l = lmul_l2 + 1;
+    end
+    if (f_ext_r != 3'd0) begin
+        md_s0_eew_l2 = sew_l2 - {29'd0, f_ext_r};
+        md_s0_emul_l = lmul_l2 - {29'd0, f_ext_r};
+    end
+
+    // reductions: scalar destination and accumulator in element 0 of one
+    // register; widening reductions widen both by one element width, while
+    // the vs2 source group stays at SEW/LMUL.
+    if (cls_r == C_RED) begin
+        md_d_eew_l2  = (f_red_widen_r || f_fp_redw_r) ? (sew_l2 + 1) : sew_l2;
+        md_d_emul_l  = 0;
+        md_s1_eew_l2 = (f_red_widen_r || f_fp_redw_r) ? (sew_l2 + 1) : sew_l2;
+        md_s1_emul_l = 0;
+    end
+
+    // memory forms
+    if (cls_r == C_LOAD || cls_r == C_STORE) begin
+        if (f_whole_r) begin
+            // whole-register access ignores vtype: EEW is the encoded width,
+            // EMUL is the register count.
+            md_d_eew_l2  = 3 + {28'd0, width_l2};
+            md_d_emul_l  = md_nreg_log;
+            md_s1_eew_l2 = 3 + {28'd0, width_l2};
+            md_s1_emul_l = md_nreg_log;
+        end
+        else if (f_maskmem_r) begin
+            // mask load/store: EEW=8, EMUL=m1
+            md_d_eew_l2  = 3;
+            md_d_emul_l  = 0;
+            md_s1_eew_l2 = 3;
+            md_s1_emul_l = 0;
+        end
+        else if (mop == 2'b01 || mop == 2'b11) begin
+            // indexed: data stays SEW/LMUL, vs2 index uses width/i_log2
+            md_d_eew_l2  = sew_l2;
+            md_d_emul_l  = lmul_l2;
+            md_s1_eew_l2 = sew_l2;
+            md_s1_emul_l = lmul_l2;
+            md_s0_eew_l2 = 3 + {28'd0, width_l2};
+            md_s0_emul_l = i_log2;
+        end
+        else begin
+            // unit-stride / strided: data uses the encoded memory width and
+            // the d_log2 group
+            md_d_eew_l2  = 3 + {28'd0, width_l2};
+            md_d_emul_l  = d_log2;
+            md_s1_eew_l2 = 3 + {28'd0, width_l2};
+            md_s1_emul_l = d_log2;
+        end
+    end
+
+    // gather16: vs1 index is 16-bit with i_log2 group
+    if ((cls_r == C_GATHER) && f_gather16_r) begin
+        md_s1_eew_l2 = 4;
+        md_s1_emul_l = i_log2;
+    end
+
+    // vmv<nr>r.v: destination and vs2 source both cover NREG registers
+    if (f_vmvnr_r) begin
+        md_d_eew_l2  = sew_l2;
+        md_d_emul_l  = md_nreg_log;
+        md_s0_eew_l2 = sew_l2;
+        md_s0_emul_l = md_nreg_log;
+    end
+
+    // single-register roles (mask destination/source, scalar element
+    // transfers, vcompress vs1): EMUL m1, EEW kept at the role's SEW
+    if (f_single_dst_r) md_d_emul_l  = 0;
+    if (f_single_s0_r)  md_s0_emul_l = 0;
+    if (f_single_s1_r)  md_s1_emul_l = 0;
 end
 
 //------------------------------------------------------------------------------
@@ -1484,5 +1626,13 @@ assign vec_src1_vld      = src1_r;
 assign vec_src1_imm_vld  = src1_imm_r;
 assign vec_srcf1_vld     = srcf1_r;
 
-// width -> log2 (000=8b, 101=16b, 110=32b, 111=64b)
+// Per-operand metadata is meaningful only for vector arithmetic/memory
+// operations; non-vector and vset/vsetvl/vsetivli decode to 0/0.
+wire   md_vld = vld_r && (cls_r != C_VSET);
+assign vec_dst_eew  = md_vld ? enc_eew(md_d_eew_l2)   : 3'd0;
+assign vec_dst_emul = md_vld ? enc_emul(md_d_emul_l)  : 3'd0;
+assign vec_s0_eew   = md_vld ? enc_eew(md_s0_eew_l2)  : 3'd0;
+assign vec_s0_emul  = md_vld ? enc_emul(md_s0_emul_l) : 3'd0;
+assign vec_s1_eew   = md_vld ? enc_eew(md_s1_eew_l2)  : 3'd0;
+assign vec_s1_emul  = md_vld ? enc_emul(md_s1_emul_l) : 3'd0;
 endmodule

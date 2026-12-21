@@ -18,10 +18,14 @@
 // vl path.  The source and destination are valid/ready streams; the
 // destination holds a beat until dst_ready.
 //
-// This is a one-transaction-at-a-time converter (no deep FIFO): a new
-// source is accepted only after the previous transaction's destination
-// beats have been consumed.  P2g can add a skid buffer if back-to-back
-// source beats are needed on the integrated path.
+// A1 (2e9): destination-beat buffering.  Four destination-beat slots
+// decouple the source stream from destination backpressure, so adjacent
+// source beats can be accepted back-to-back (a WIDEN source beat occupies
+// two slots, SAME/NARROW one).  NARROW's first beat is held in a partial
+// register until its second beat arrives, which may itself be accepted in
+// the cycle the previous destination beat is consumed.  src_ready counts
+// a simultaneous destination pop as free space.  Flush discards both the
+// queued destination beats and the partial NARROW beat.
 //======================================================================
 `ifndef RVV_VLEN
 `include "aq_rvv_cfig.h"
@@ -51,21 +55,25 @@ module aq_rvv_beat_conv(
     localparam [1:0] M_NARROW = 2'd1;
     localparam [1:0] M_SAME   = 2'd2;
 
-    localparam [2:0] S_IDLE = 3'd0;
-    localparam [2:0] S_W0   = 3'd1;
-    localparam [2:0] S_W1   = 3'd2;
-    localparam [2:0] S_N0   = 3'd3;
-    localparam [2:0] S_N1   = 3'd4;
-    localparam [2:0] S_S0   = 3'd5;
+    localparam integer FIFO_DEPTH = 4;
 
-    reg [2:0]  state;
-    reg [1:0]  mode_r;
-    reg [2:0]  sew_r;
-    reg        sign_r;
+    reg [63:0] f_data [0:FIFO_DEPTH-1];
+    reg [7:0]  f_mask [0:FIFO_DEPTH-1];
+    reg [2:0]  f_cnt;
+
+    reg        n_have;          // first NARROW source beat held
     reg [63:0] hold_data;
     reg [7:0]  hold_mask;
+    reg [2:0]  n_sew;
 
-    assign src_ready = (state == S_IDLE) || (state == S_N0);
+    reg [63:0] next_data [0:FIFO_DEPTH-1];
+    reg [7:0]  next_mask [0:FIFO_DEPTH-1];
+    reg [2:0]  next_cnt;
+    integer    qi;
+
+    wire pop = dst_ready && (f_cnt != 3'd0);
+    wire [3:0] free_slots = FIFO_DEPTH[3:0] - {1'b0, f_cnt} +
+                            (pop ? 4'd1 : 4'd0);
 
     //------------------------------------------------------------------
     // Widen one source beat into phase 0 (low half) or phase 1 (high half)
@@ -155,98 +163,107 @@ module aq_rvv_beat_conv(
         end
     endfunction
 
+    //------------------------------------------------------------------
+    // Source acceptance and destination-beat pushes
+    //------------------------------------------------------------------
+    wire do_accept = src_valid &&
+        (n_have ? (free_slots >= 4'd1) :
+         (mode == M_NARROW) ? 1'b1 :
+         (mode == M_WIDEN)  ? (free_slots >= 4'd2) :
+                              (free_slots >= 4'd1));
+    assign src_ready = n_have ? (free_slots >= 4'd1) :
+                       (mode == M_NARROW) ? 1'b1 :
+                       (mode == M_WIDEN)  ? (free_slots >= 4'd2) :
+                                            (free_slots >= 4'd1);
+
+    wire is_narrow_second = do_accept && n_have;
+    wire is_narrow_first  = do_accept && !n_have && (mode == M_NARROW);
+    wire is_widen         = do_accept && !n_have && (mode == M_WIDEN);
+    wire is_same          = do_accept && !n_have && (mode != M_WIDEN) &&
+                            (mode != M_NARROW);
+    wire [1:0] push_cnt   = is_widen ? 2'd2 :
+                            (is_narrow_second || is_same) ? 2'd1 : 2'd0;
+
+    wire [63:0] push_d0 = is_widen ? widen_beat(src_data, sew, sign_ext, 1'b0) :
+                          is_narrow_second ? narrow_beat(hold_data, src_data, n_sew) :
+                                                     src_data;
+    wire [7:0]  push_m0 = is_widen ? widen_mask(src_mask, sew, 1'b0) :
+                          is_narrow_second ? narrow_mask(hold_mask, src_mask, n_sew) :
+                                                     src_mask;
+    wire [63:0] push_d1 = widen_beat(src_data, sew, sign_ext, 1'b1);
+    wire [7:0]  push_m1 = widen_mask(src_mask, sew, 1'b1);
+
+    always @(*) begin
+        for (qi = 0; qi < FIFO_DEPTH; qi = qi + 1) begin
+            next_data[qi] = f_data[qi];
+            next_mask[qi] = f_mask[qi];
+        end
+        next_cnt = f_cnt;
+        if (pop) begin
+            for (qi = 0; qi < FIFO_DEPTH-1; qi = qi + 1) begin
+                next_data[qi] = f_data[qi+1];
+                next_mask[qi] = f_mask[qi+1];
+            end
+            next_data[FIFO_DEPTH-1] = 64'b0;
+            next_mask[FIFO_DEPTH-1] = 8'b0;
+            next_cnt = next_cnt - 3'd1;
+        end
+        if (push_cnt != 2'd0) begin
+            next_data[next_cnt] = push_d0;
+            next_mask[next_cnt] = push_m0;
+            next_cnt = next_cnt + 3'd1;
+        end
+        if (push_cnt == 2'd2) begin
+            next_data[next_cnt] = push_d1;
+            next_mask[next_cnt] = push_m1;
+            next_cnt = next_cnt + 3'd1;
+        end
+    end
+
     always @(posedge rvv_clk or negedge cpurst_b) begin
         if (!cpurst_b) begin
-            state      <= S_IDLE;
-            mode_r     <= M_SAME;
-            sew_r      <= 3'd0;
-            sign_r     <= 1'b0;
-            hold_data  <= 64'b0;
-            hold_mask  <= 8'b0;
-            dst_valid  <= 1'b0;
-            dst_data   <= 64'b0;
-            dst_mask   <= 8'b0;
+            f_cnt     <= 3'd0;
+            for (qi = 0; qi < FIFO_DEPTH; qi = qi + 1) begin
+                f_data[qi] <= 64'b0;
+                f_mask[qi] <= 8'b0;
+            end
+            n_have    <= 1'b0;
+            hold_data <= 64'b0;
+            hold_mask <= 8'b0;
+            n_sew     <= 3'd0;
+            dst_valid <= 1'b0;
+            dst_data  <= 64'b0;
+            dst_mask  <= 8'b0;
         end
         else if (flush) begin
-            state     <= S_IDLE;
+            f_cnt     <= 3'd0;
+            for (qi = 0; qi < FIFO_DEPTH; qi = qi + 1) begin
+                f_data[qi] <= 64'b0;
+                f_mask[qi] <= 8'b0;
+            end
+            n_have    <= 1'b0;
             dst_valid <= 1'b0;
             dst_data  <= 64'b0;
             dst_mask  <= 8'b0;
         end
         else begin
-            case (state)
-            S_IDLE: begin
-                if (src_valid) begin
-                    mode_r    <= mode;
-                    sew_r     <= sew;
-                    sign_r    <= sign_ext;
-                    hold_data <= src_data;
-                    hold_mask <= src_mask;
-                    case (mode)
-                    M_WIDEN: begin
-                        dst_data  <= widen_beat(src_data, sew, sign_ext, 1'b0);
-                        dst_mask  <= widen_mask(src_mask, sew, 1'b0);
-                        dst_valid <= 1'b1;
-                        state     <= S_W0;
-                    end
-                    M_NARROW: begin
-                        dst_valid <= 1'b0;
-                        state     <= S_N0;
-                    end
-                    default: begin
-                        dst_data  <= src_data;
-                        dst_mask  <= src_mask;
-                        dst_valid <= 1'b1;
-                        state     <= S_S0;
-                    end
-                    endcase
-                end
+            f_cnt <= next_cnt;
+            for (qi = 0; qi < FIFO_DEPTH; qi = qi + 1) begin
+                f_data[qi] <= next_data[qi];
+                f_mask[qi] <= next_mask[qi];
             end
-
-            S_W0: begin
-                if (dst_ready) begin
-                    dst_data  <= widen_beat(hold_data, sew_r, sign_r, 1'b1);
-                    dst_mask  <= widen_mask(hold_mask, sew_r, 1'b1);
-                    dst_valid <= 1'b1;
-                    state     <= S_W1;
-                end
+            if (is_narrow_first) begin
+                n_have    <= 1'b1;
+                hold_data <= src_data;
+                hold_mask <= src_mask;
+                n_sew     <= sew;
             end
-
-            S_W1: begin
-                if (dst_ready) begin
-                    dst_valid <= 1'b0;
-                    state     <= S_IDLE;
-                end
+            else if (is_narrow_second) begin
+                n_have <= 1'b0;
             end
-
-            S_N0: begin
-                if (src_valid) begin
-                    dst_data  <= narrow_beat(hold_data, src_data, sew_r);
-                    dst_mask  <= narrow_mask(hold_mask, src_mask, sew_r);
-                    dst_valid <= 1'b1;
-                    state     <= S_N1;
-                end
-            end
-
-            S_N1: begin
-                if (dst_ready) begin
-                    dst_valid <= 1'b0;
-                    state     <= S_IDLE;
-                end
-            end
-
-            S_S0: begin
-                if (dst_ready) begin
-                    dst_valid <= 1'b0;
-                    state     <= S_IDLE;
-                end
-            end
-
-            default: begin
-                state     <= S_IDLE;
-                dst_valid <= 1'b0;
-            end
-            endcase
+            dst_valid <= (next_cnt != 3'd0);
+            dst_data  <= next_data[0];
+            dst_mask  <= next_mask[0];
         end
     end
 

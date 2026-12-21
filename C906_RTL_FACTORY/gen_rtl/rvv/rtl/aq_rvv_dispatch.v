@@ -29,6 +29,13 @@ module aq_rvv_dispatch #(
     input      [4:0]     uop_vd,
     input      [4:0]     uop_vs2,
     input      [4:0]     uop_vs1,
+    // per-operand decoder metadata
+    input      [2:0]     uop_vd_eew,
+    input      [2:0]     uop_vd_emul,
+    input      [2:0]     uop_vs2_eew,
+    input      [2:0]     uop_vs2_emul,
+    input      [2:0]     uop_vs1_eew,
+    input      [2:0]     uop_vs1_emul,
     input      [1:0]     vxrm,
     input      [63:0]    uop_pc,
     input      [31:0]    uop_inst,
@@ -70,6 +77,9 @@ module aq_rvv_dispatch #(
     reg [5:0]  op_r;
     reg [4:0]  vd_r, vs2_r, vs1_r;
     reg [2:0]  sew_r, vlmul_r;
+    reg [2:0]  vd_eew_r, vd_emul_r;
+    reg [2:0]  vs2_eew_r, vs2_emul_r;
+    reg [2:0]  vs1_eew_r, vs1_emul_r;
     reg [7:0]  vl_r;
     reg [6:0]  vstart_r;
     reg        vm_r;
@@ -107,6 +117,9 @@ module aq_rvv_dispatch #(
         .start(run && !issued), .op(op_r), .sew(sew_r), .vl(vl_r),
         .vstart(vstart_r), .vlmul(vlmul_r), .vm(vm_r), .vxrm(vxrm_r),
         .vd(vd_r), .vs2(vs2_r), .vs1(vs1_r),
+        .vd_eew(vd_eew_r), .vd_emul(vd_emul_r),
+        .vs2_eew(vs2_eew_r), .vs2_emul(vs2_emul_r),
+        .vs1_eew(vs1_eew_r), .vs1_emul(vs1_emul_r),
         .scalar_en(scalar_en_r), .scalar(scalar_r),
         .mdu_req_valid(mdu_req_valid), .mdu_req_ready(mdu_req_ready),
         .mdu_req_op(mdu_req_op), .mdu_req_sew(mdu_req_sew),
@@ -126,6 +139,9 @@ module aq_rvv_dispatch #(
             run <= 1'b0; issued <= 1'b0; done_r <= 1'b0; exc_r <= 1'b0;
             vxsat_r <= 1'b0;
             exc_code_r <= 2'd0; cause_r <= 4'd0; tval_r <= 64'b0; epc_r <= 64'b0;
+            vd_eew_r <= 3'd0; vd_emul_r <= 3'd0;
+            vs2_eew_r <= 3'd0; vs2_emul_r <= 3'd0;
+            vs1_eew_r <= 3'd0; vs1_emul_r <= 3'd0;
         end else if (flush) begin
             run <= 1'b0; issued <= 1'b0; done_r <= 1'b0; exc_r <= 1'b0;
             vxsat_r <= 1'b0;
@@ -143,6 +159,9 @@ module aq_rvv_dispatch #(
                     vstart_r <= uop_vstart; vlmul_r <= uop_vlmul; vm_r <= uop_vm;
                     scalar_en_r <= uop_scalar_en; scalar_r <= uop_scalar;
                     vd_r <= uop_vd; vs2_r <= uop_vs2; vs1_r <= uop_vs1;
+                    vd_eew_r <= uop_vd_eew; vd_emul_r <= uop_vd_emul;
+                    vs2_eew_r <= uop_vs2_eew; vs2_emul_r <= uop_vs2_emul;
+                    vs1_eew_r <= uop_vs1_eew; vs1_emul_r <= uop_vs1_emul;
                     vxrm_r <= vxrm;
                     pc_r <= uop_pc; inst_r <= uop_inst;
                 end

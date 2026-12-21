@@ -1669,8 +1669,12 @@ Mainline M (memory/system), the review's ordering:
 Mainline A (unified math): **A0 done 2e8** (shared `aq_rvv_op_desc.vh`
 per-operand descriptor/request/writeback record; collector tagged forwarding
 connected with own-tag suppression; engine queue/tag/writeback wiring;
-behavior-neutral 188-row battery identical to 2e7), A1 mixed-EEW gearbox,
-A2 raw product kernel, A3 widen/narrow/vsmul, A4 scalar FP MUL/FMA, A5 vector
+behavior-neutral 188-row battery identical to 2e7), **A1 done 2e9**
+(mixed-EEW gearbox: decoder per-operand absolute EEW/EMUL metadata through
+uop_map/dispatch/engine, mixed-EEW `aq_rvv_beat_seq` addressing, engine
+descriptor fill, `aq_rvv_beat_conv` four-slot destination-beat FIFO + NARROW
+partial hold; behavior-neutral 188-row battery identical to 2e8), A2 raw
+product kernel, A3 widen/narrow/vsmul, A4 scalar FP MUL/FMA, A5 vector
 FP / Zfh, A6 unified math RF.  Before the generators (P3): the LSU and the
 math engine hold their own instruction PC/length/epoch and
 completion/exception valids -- the 2dn/2do PC fix is a fixed-pipeline repair,

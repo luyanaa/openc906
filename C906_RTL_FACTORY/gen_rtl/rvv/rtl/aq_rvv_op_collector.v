@@ -11,8 +11,8 @@
 //    is collected; issue order is preserved;
 //  * scalar broadcast data is latched at request acceptance and held with
 //    the operands (it never participates in RF reads);
-//  * descriptor fields (tag, is_fp, reg, beat, use, reserved eew/emul) are
-//    latched with the request and returned unchanged with the operands;
+//  * descriptor fields (tag, is_fp, reg, beat, use, eew/emul) are latched
+//    with the request and returned unchanged with the operands;
 //  * a tagged writeback descriptor matching a pending/captured operand
 //    forwards the writeback data, including same-cycle output forwarding;
 //    a writeback with the same tag as the consumer is its own result and is

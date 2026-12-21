@@ -13,6 +13,7 @@ reg clk, cpurst_b, flush, start, beat_ack;
 reg [7:0] vl;
 reg [6:0] vstart;
 reg [2:0] vsew, vlmul;
+reg [2:0] vd_eew, vd_emul, vs2_eew, vs2_emul, vs1_eew, vs1_emul;
 reg vm;
 reg [4:0] vd, vs2, vs1;
 reg [63:0] v0_rdata;
@@ -22,6 +23,7 @@ wire start_ready, busy, done, beat_vld, last_beat;
 wire [7:0] beat_idx, elem_base, body_mask, v0_mask, active_mask;
 wire [4:0] vd_reg, vs2_reg, vs1_reg;
 wire [1:0] vd_bank, vs2_bank, vs1_bank;
+wire [1:0] vd_beat, vs2_beat, vs1_beat;
 wire [4:0] mask_dst_reg;
 wire [1:0] mask_dst_bank;
 wire [5:0] mask_dst_shift;
@@ -33,12 +35,16 @@ aq_rvv_beat_seq dut (
     .start(start), .beat_ack(beat_ack),
     .vl(vl), .vstart(vstart), .vsew(vsew), .vlmul(vlmul), .vm(vm),
     .vd(vd), .vs2(vs2), .vs1(vs1),
+    .vd_eew(vd_eew), .vd_emul(vd_emul),
+    .vs2_eew(vs2_eew), .vs2_emul(vs2_emul),
+    .vs1_eew(vs1_eew), .vs1_emul(vs1_emul),
     .v0_rdata(v0_rdata), .v0_rbank(v0_rbank),
     .start_ready(start_ready), .busy(busy), .done(done),
     .beat_vld(beat_vld), .beat_idx(beat_idx), .elem_base(elem_base),
     .body_mask(body_mask), .v0_mask(v0_mask), .active_mask(active_mask),
     .vd_reg(vd_reg), .vs2_reg(vs2_reg), .vs1_reg(vs1_reg),
     .vd_bank(vd_bank), .vs2_bank(vs2_bank), .vs1_bank(vs1_bank),
+    .vd_beat(vd_beat), .vs2_beat(vs2_beat), .vs1_beat(vs1_beat),
     .mask_dst_reg(mask_dst_reg), .mask_dst_bank(mask_dst_bank),
     .mask_dst_shift(mask_dst_shift), .last_beat(last_beat)
 );
@@ -51,12 +57,22 @@ always @(*) begin
     endcase
 end
 
-task do_start;
+task launch;
     begin
         @(negedge clk);
         start = 1'b1;
         @(posedge clk); #1;
         start = 1'b0;
+    end
+endtask
+
+// Same-width launches copy the legacy vsew/vlmul into the per-role metadata.
+task do_start;
+    begin
+        vd_eew = vsew; vd_emul = vlmul;
+        vs2_eew = vsew; vs2_emul = vlmul;
+        vs1_eew = vsew; vs1_emul = vlmul;
+        launch();
     end
 endtask
 
@@ -84,6 +100,7 @@ task chk_beat;
             body_mask !== ebody || v0_mask !== ev0 || active_mask !== eactive ||
             vd_reg !== evd || vs2_reg !== evs2 || vs1_reg !== evs1 ||
             vd_bank !== evdb || vs2_bank !== evs2b || vs1_bank !== evs1b ||
+            vd_beat !== evdb || vs2_beat !== evs2b || vs1_beat !== evs1b ||
             mask_dst_reg !== emdst || mask_dst_bank !== emdstb ||
             mask_dst_shift !== emdsts || last_beat !== elast) begin
             $display("FAIL %0s: beat=%0d elem=%0d body=%h v0=%h act=%h reg=%0d/%0d/%0d bank=%0d/%0d/%0d mdst=%0d/%0d/%0d last=%b",
@@ -104,6 +121,8 @@ initial begin
     cpurst_b = 0;
     flush = 0; start = 0; beat_ack = 0;
     vl = 0; vstart = 0; vsew = 0; vlmul = 0; vm = 1;
+    vd_eew = 0; vd_emul = 0; vs2_eew = 0; vs2_emul = 0;
+    vs1_eew = 0; vs1_emul = 0;
     vd = 0; vs2 = 0; vs1 = 0;
     errors = 0;
 
@@ -246,6 +265,106 @@ initial begin
     @(negedge clk); flush = 1'b1;
     @(posedge clk); #1; flush = 1'b0;
     if (busy || done) begin $display("FAIL flush busy=%b done=%b", busy, done); errors=errors+1; end
+
+
+    //--------------------------------------------------------------
+    // Mixed-EEW addressing (A1)
+    //--------------------------------------------------------------
+    // Widening vwadd at SEW=32/m1: vd e64/m2, vs2/vs1 e32/m1, vl=4.
+    // One 64-bit beat of e32 sources covers two e64 destination beats.
+    vl = 8'd4; vstart = 0; vm = 1;
+    vsew = 3'd3; vlmul = 3'd1;              // legacy fields ignored
+    vd = 5'd2; vs2 = 5'd8; vs1 = 5'd12;
+    vd_eew = 3'd3;  vd_emul = 3'd1;         // e64/m2
+    vs2_eew = 3'd2; vs2_emul = 3'd0;        // e32/m1
+    vs1_eew = 3'd2; vs1_emul = 3'd0;
+    launch();
+    chk_beat("mixed widen b0", 8'd0, 8'd0, 8'h01, 8'h01, 8'h01,
+             5'd2, 5'd8, 5'd12, 2'd0, 2'd0, 2'd0,
+             5'd2, 2'd0, 6'd0, 1'b0);
+    do_ack();
+    chk_beat("mixed widen b1", 8'd1, 8'd1, 8'h01, 8'h00, 8'h01,
+             5'd2, 5'd8, 5'd12, 2'd1, 2'd0, 2'd0,
+             5'd2, 2'd0, 6'd1, 1'b0);
+    do_ack();
+    chk_beat("mixed widen b2", 8'd2, 8'd2, 8'h01, 8'h01, 8'h01,
+             5'd3, 5'd8, 5'd12, 2'd0, 2'd1, 2'd1,
+             5'd2, 2'd0, 6'd2, 1'b0);
+    do_ack();
+    chk_beat("mixed widen b3", 8'd3, 8'd3, 8'h01, 8'h00, 8'h01,
+             5'd3, 5'd8, 5'd12, 2'd1, 2'd1, 2'd1,
+             5'd2, 2'd0, 6'd3, 1'b1);
+    do_ack();
+    if (!done || busy) begin $display("FAIL mixed widen done"); errors=errors+1; end
+
+    // Narrowing vnsrl at SEW=32/m1: vd e32/m1, vs2 e64/m2, vl=4.
+    // Destination beat b takes the source beat b<<1 (the second beat of the
+    // pair is gathered by the beat converter).
+    vl = 8'd4; vstart = 0; vm = 1;
+    vd = 5'd4; vs2 = 5'd2; vs1 = 5'd8;
+    vd_eew = 3'd2;  vd_emul = 3'd0;         // e32/m1
+    vs2_eew = 3'd3; vs2_emul = 3'd1;        // e64/m2
+    vs1_eew = 3'd2; vs1_emul = 3'd0;
+    launch();
+    chk_beat("mixed narrow b0", 8'd0, 8'd0, 8'h03, 8'h01, 8'h03,
+             5'd4, 5'd2, 5'd8, 2'd0, 2'd0, 2'd0,
+             5'd4, 2'd0, 6'd0, 1'b0);
+    do_ack();
+    chk_beat("mixed narrow b1", 8'd1, 8'd2, 8'h03, 8'h01, 8'h03,
+             5'd4, 5'd3, 5'd8, 2'd1, 2'd0, 2'd1,
+             5'd4, 2'd0, 6'd2, 1'b1);
+    do_ack();
+    if (!done || busy) begin $display("FAIL mixed narrow done"); errors=errors+1; end
+
+    // Fractional source EMUL: vzext.vf4 has source e8/mf4, so the source
+    // address stays at its base register, bank 0, beat 0 for every beat.
+    vl = 8'd4; vstart = 0; vm = 1;
+    vd = 5'd4; vs2 = 5'd2; vs1 = 5'd8;
+    vd_eew = 3'd2;  vd_emul = 3'd0;         // e32/m1
+    vs2_eew = 3'd0; vs2_emul = 3'd6;        // e8/mf4
+    vs1_eew = 3'd2; vs1_emul = 3'd0;
+    launch();
+    chk_beat("mixed frac b0", 8'd0, 8'd0, 8'h03, 8'h01, 8'h03,
+             5'd4, 5'd2, 5'd8, 2'd0, 2'd0, 2'd0,
+             5'd4, 2'd0, 6'd0, 1'b0);
+    do_ack();
+    chk_beat("mixed frac b1", 8'd1, 8'd2, 8'h03, 8'h01, 8'h03,
+             5'd4, 5'd2, 5'd8, 2'd1, 2'd0, 2'd1,
+             5'd4, 2'd0, 6'd2, 1'b1);
+    do_ack();
+    if (!done || busy) begin $display("FAIL mixed frac done"); errors=errors+1; end
+
+    // Destination EEW drives body/mask geometry: widening vwadd at SEW=8,
+    // vd e16/m2, vs2/vs1 e8/m1, vl=8 masked by v0.
+    vl = 8'd8; vstart = 0; vm = 0;
+    vd = 5'd2; vs2 = 5'd8; vs1 = 5'd12;
+    vd_eew = 3'd1;  vd_emul = 3'd1;         // e16/m2
+    vs2_eew = 3'd0; vs2_emul = 3'd0;        // e8/m1
+    vs1_eew = 3'd0; vs1_emul = 3'd0;
+    launch();
+    chk_beat("mixed dest-e16 b0", 8'd0, 8'd0, 8'h0F, 8'h05, 8'h05,
+             5'd2, 5'd8, 5'd12, 2'd0, 2'd0, 2'd0,
+             5'd2, 2'd0, 6'd0, 1'b0);
+    do_ack();
+    chk_beat("mixed dest-e16 b1", 8'd1, 8'd4, 8'h0F, 8'h0A, 8'h0A,
+             5'd2, 5'd8, 5'd12, 2'd1, 2'd0, 2'd0,
+             5'd2, 2'd0, 6'd4, 1'b1);
+    do_ack();
+    if (!done || busy) begin $display("FAIL mixed dest-e16 done"); errors=errors+1; end
+
+    // Fractional destination EMUL: all roles stay at their base register
+    // even though the destination beat index advances (only one beat).
+    vl = 8'd4; vstart = 0; vm = 1;
+    vd = 5'd4; vs2 = 5'd8; vs1 = 5'd12;
+    vd_eew = 3'd1;  vd_emul = 3'd7;         // e16/mf2
+    vs2_eew = 3'd1; vs2_emul = 3'd7;
+    vs1_eew = 3'd1; vs1_emul = 3'd7;
+    launch();
+    chk_beat("mixed frac dst", 8'd0, 8'd0, 8'h0F, 8'h05, 8'h0F,
+             5'd4, 5'd8, 5'd12, 2'd0, 2'd0, 2'd0,
+             5'd4, 2'd0, 6'd0, 1'b1);
+    do_ack();
+    if (!done || busy) begin $display("FAIL mixed frac dst done"); errors=errors+1; end
 
     if (errors == 0) $display("PASS: aq_rvv_beat_seq");
     else             $display("FAIL: %0d checks failed", errors);

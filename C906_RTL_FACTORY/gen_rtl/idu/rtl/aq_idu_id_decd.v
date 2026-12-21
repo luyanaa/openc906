@@ -3725,6 +3725,7 @@ aq_rvv_decd u_aq_rvv_decd (
     .cp0_fs       (cp0_idu_fs[1:0]),
     .vec_vld      (vec_vld),
     .vec_illegal  (vec_illegal),
+    .vec_op_legal (),
     .vec_grp      (vec_grp),
     .vec_form     (vec_form),
     .vec_eu       (vec_eu),
@@ -3733,6 +3734,7 @@ aq_rvv_decd u_aq_rvv_decd (
     .vec_vsetvl   (vec_vsetvl),
     .vec_vset_imm (vec_vset_imm),
     .vec_imm_zero (vec_imm_zero),
+    .vec_imm_kind (),
     .vec_vm       (vec_vm),
     .vec_vd       (vec_vd),
     .vec_vs1      (vec_vs1),
@@ -3760,7 +3762,13 @@ aq_rvv_decd u_aq_rvv_decd (
     .vec_src1_imm_vld(vec_src1_imm_vld),
     .vec_srcf1_vld(vec_srcf1_vld),
     .vec_lsu_load (vec_lsu_load),
-    .vec_lsu_store(vec_lsu_store)
+    .vec_lsu_store(vec_lsu_store),
+    .vec_dst_eew  (),
+    .vec_dst_emul (),
+    .vec_s0_eew   (),
+    .vec_s0_emul  (),
+    .vec_s1_eew   (),
+    .vec_s1_emul  ()
 );
 
 assign decd_inst_vec = vec_vld;

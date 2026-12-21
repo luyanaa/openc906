@@ -31,6 +31,13 @@ module aq_rvv_uop_map (
     input      [2:0] vlmul,
     input      [7:0] vl,
     input      [6:0] vstart,
+    // per-role decoder metadata, passed through to the dispatch/engine
+    input      [2:0] dst_eew,
+    input      [2:0] dst_emul,
+    input      [2:0] s0_eew,
+    input      [2:0] s0_emul,
+    input      [2:0] s1_eew,
+    input      [2:0] s1_emul,
     output reg       supported,
     output reg [5:0] uop_op,
     output     [2:0] uop_sew,
@@ -41,6 +48,12 @@ module aq_rvv_uop_map (
     output     [4:0] uop_vd,
     output     [4:0] uop_vs2,
     output     [4:0] uop_vs1,
+    output     [2:0] uop_vd_eew,
+    output     [2:0] uop_vd_emul,
+    output     [2:0] uop_vs2_eew,
+    output     [2:0] uop_vs2_emul,
+    output     [2:0] uop_vs1_eew,
+    output     [2:0] uop_vs1_emul,
     output           uop_scalar_en
 );
     localparam [2:0] F_OPMVX = 3'b110;
@@ -69,6 +82,12 @@ module aq_rvv_uop_map (
     assign uop_vd     = vd;
     assign uop_vs2    = vs2;
     assign uop_vs1    = vs1;
+    assign uop_vd_eew  = dst_eew;
+    assign uop_vd_emul = dst_emul;
+    assign uop_vs2_eew = s0_eew;
+    assign uop_vs2_emul= s0_emul;
+    assign uop_vs1_eew = s1_eew;
+    assign uop_vs1_emul= s1_emul;
     // Every scalar form takes its second operand from outside the vector
     // register file: the .vx forms from x[rs1], the .vi forms from a
     // sign-extended immediate in the vs1 field.  The engine does not need to

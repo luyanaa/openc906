@@ -64,7 +64,7 @@ wire        a0, a1, ai, af, ld, st;
 aq_rvv_decd dut (
     .inst(inst), .rvv_vill(vill), .rvv_vsew(vsew), .rvv_vlmul(vlmul),
     .rvv_vstart(vstart), .cp0_frm(frm), .cp0_fs(fs),
-    .vec_vld(vld), .vec_illegal(ill), .vec_grp(grp), .vec_form(form),
+    .vec_vld(vld), .vec_illegal(ill), .vec_op_legal(), .vec_grp(grp), .vec_form(form),
     .vec_eu(eu), .vec_func(func), .vec_vset(vset), .vec_vsetvl(vsetvl),
     .vec_vset_imm(vset_imm), .vec_imm_zero(imm_zero),
     .vec_imm_kind(),
@@ -77,7 +77,9 @@ aq_rvv_decd dut (
     .vec_srcvm_vld(svm), .vec_srcv0_reg(or0), .vec_srcv1_reg(or1),
     .vec_srcv2_reg(or2), .vec_src0_vld(a0), .vec_src1_vld(a1),
     .vec_src1_imm_vld(ai), .vec_srcf1_vld(af),
-    .vec_lsu_load(ld), .vec_lsu_store(st)
+    .vec_lsu_load(ld), .vec_lsu_store(st),
+    .vec_dst_eew(), .vec_dst_emul(), .vec_s0_eew(), .vec_s0_emul(),
+    .vec_s1_eew(), .vec_s1_emul()
 );
 
 //--- generated semantics table ------------------------------------------------

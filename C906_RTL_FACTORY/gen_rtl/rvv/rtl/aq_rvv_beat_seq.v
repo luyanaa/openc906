@@ -1,10 +1,11 @@
 //======================================================================
 // aq_rvv_beat_seq.v -- RVV 1.0 beat/element sequencer (64-bit baseline)
 //
-// One architectural vector instruction is expanded into DLEN=64 beats.
-// The sequencer owns the per-beat:
-//   - absolute beat / element base
-//   - register + bank for vd / vs2 / vs1 (same-width operands)
+// One architectural vector instruction is expanded into DLEN=64 beats at
+// the destination EEW.  The sequencer owns the per-beat:
+//   - absolute destination beat / element base
+//   - register + bank + beat-within-register for vd / vs2 / vs1, using each
+//     operand's own EEW/EMUL metadata (mixed-EEW gearbox)
 //   - body mask   : [vstart, vl) clipped to this beat
 //   - v0 mask     : the v0 bits for this beat
 //   - active mask : body & (vm ? all-ones : v0)
@@ -15,8 +16,15 @@
 // so this is architecturally legal and avoids the agnostic write path in
 // the first cut.
 //
-// Same-width operands only: P2 widening/narrowing will add per-operand
-// EMUL/EEW address generators; the beat/body/mask core stays.
+// Mixed-EEW addressing (A1): metadata is absolute ISA EEW/EMUL per role.
+// A destination beat b maps to operand beat
+//   oeew >= deew : b << (oeew - deew)
+//   oeew <  deew : b >> (deew - oeew)
+// and an operand beat addresses architectural register offset beat/2 and
+// beat-within-register beat%2 (VLEN=128, DLEN=64).  Fractional EMUL
+// (encoding bit 2 set) stays in register 0/bank 0/beat 0.  Same-width
+// callers pass vd/vs2/vs1 eew = vsew and emul = vlmul, which reproduces the
+// P2g addressing exactly.
 //
 // LANES=1 only: the mask window is one 64-bit v0 bank (E<=8 never
 // crosses a bank boundary).  The future LANES=2 sequencer will read a
@@ -46,6 +54,13 @@ module aq_rvv_beat_seq #(
     input  [VREG_W-1:0]         vd,
     input  [VREG_W-1:0]         vs2,
     input  [VREG_W-1:0]         vs1,
+    // per-role absolute EEW/EMUL metadata (ISA width / vlmul encodings)
+    input  [2:0]                vd_eew,
+    input  [2:0]                vd_emul,
+    input  [2:0]                vs2_eew,
+    input  [2:0]                vs2_emul,
+    input  [2:0]                vs1_eew,
+    input  [2:0]                vs1_emul,
 
     // dedicated v0 mask read (one 64-bit bank)
     input  [DLEN-1:0]           v0_rdata,
@@ -67,6 +82,9 @@ module aq_rvv_beat_seq #(
     output [BANK_SEL_W-1:0]     vd_bank,
     output [BANK_SEL_W-1:0]     vs2_bank,
     output [BANK_SEL_W-1:0]     vs1_bank,
+    output [1:0]                vd_beat,
+    output [1:0]                vs2_beat,
+    output [1:0]                vs1_beat,
 
     output [VREG_W-1:0]         mask_dst_reg,
     output [BANK_SEL_W-1:0]     mask_dst_bank,
@@ -76,6 +94,11 @@ module aq_rvv_beat_seq #(
     localparam BEATS_PER_REG = VLEN / DLEN;   // 2 for the 64-bit build
     localparam EMAX          = DLEN / 8;      // 8 elements per beat at e8
 
+    // The legacy whole-instruction width/group inputs are kept so existing
+    // instantiations do not change; the per-role metadata below is
+    // authoritative (0/0 means e8/m1, not "use vsew/vlmul").
+    wire unused_vsew_vlmul = &{1'b0, vsew, vlmul};
+
     reg        busy_r;
     reg        done_r;
     reg [7:0]  beat_r;
@@ -83,10 +106,11 @@ module aq_rvv_beat_seq #(
 
     reg [7:0]  vl_r;
     reg [6:0]  vstart_r;
-    reg [2:0]  vsew_r;
-    reg [2:0]  vlmul_r;
     reg        vm_r;
     reg [VREG_W-1:0] vd_r, vs2_r, vs1_r;
+    reg [2:0]  vd_eew_r, vd_emul_r;
+    reg [2:0]  vs2_eew_r, vs2_emul_r;
+    reg [2:0]  vs1_eew_r, vs1_emul_r;
 
     integer    i;
     integer    ecount;
@@ -98,9 +122,49 @@ module aq_rvv_beat_seq #(
     reg [7:0]  mask_ec;
     reg [5:0]  v0_shift_c;
     reg [2:0]  elem_shift_c;
-    reg [5:0]  reg_off_c;
-    reg [1:0]  bank_c;
+    reg [7:0]  vs2_ob_c, vs1_ob_c;
+    reg [5:0]  vd_reg_off_c, vs2_reg_off_c, vs1_reg_off_c;
+    reg [1:0]  vd_bank_c, vs2_bank_c, vs1_bank_c;
+    reg [1:0]  vd_beat_c, vs2_beat_c, vs1_beat_c;
     reg [5:0]  vd_reg_c, vs2_reg_c, vs1_reg_c;
+
+    // Operand beat index for destination beat b at the operand's EEW.
+    function [7:0] op_beat_of;
+        input [7:0] b;
+        input [2:0] oeew;
+        input [2:0] deew;
+        begin
+            if (oeew >= deew) op_beat_of = b << (oeew - deew);
+            else              op_beat_of = b >> (deew - oeew);
+        end
+    endfunction
+
+    // Register offset, bank and beat-within-register from the operand beat.
+    // Fractional EMUL (encoding bit 2 set) occupies part of register 0.
+    function [5:0] op_reg_off;
+        input [7:0] ob;
+        input [2:0] emul;
+        begin
+            if (emul[2]) op_reg_off = 6'd0;
+            else         op_reg_off = {2'b0, ob[4:1]};
+        end
+    endfunction
+    function [1:0] op_bank_of;
+        input [7:0] ob;
+        input [2:0] emul;
+        begin
+            if (emul[2]) op_bank_of = 2'd0;
+            else         op_bank_of = {1'b0, ob[0]};
+        end
+    endfunction
+    function [1:0] op_beat_out;
+        input [7:0] ob;
+        input [2:0] emul;
+        begin
+            if (emul[2]) op_beat_out = 2'd0;
+            else         op_beat_out = {1'b0, ob[0]};
+        end
+    endfunction
 
     assign start_ready = !busy_r;
     assign busy        = busy_r;
@@ -110,7 +174,7 @@ module aq_rvv_beat_seq #(
 
     // Per-beat element arithmetic (combinational from the registered beat)
     always @(*) begin
-        elem_shift_c = 3'd3 - vsew_r;       // 0..3
+        elem_shift_c = 3'd3 - vd_eew_r;     // 0..3
         ecount       = 1 << elem_shift_c;
         elem_base_c  = beat_r << elem_shift_c;
         v0_shift_c   = elem_base_c[5:0];
@@ -126,7 +190,7 @@ module aq_rvv_beat_seq #(
         end
 
         // v0 bits for this beat (E<=8 fits in one 64-bit bank)
-        case (vsew_r)
+        case (vd_eew_r)
         3'd0: mask_ec = 8'hFF;
         3'd1: mask_ec = 8'h0F;
         3'd2: mask_ec = 8'h03;
@@ -134,14 +198,22 @@ module aq_rvv_beat_seq #(
         endcase
         v0m_c = (v0_rdata[63:0] >> v0_shift_c) & mask_ec;
 
-        // register/bank mapping: one register is BEATS_PER_REG beats.
-        // Fractional LMUL (vlmul[2]) occupies part of one register -> bank 0.
-        reg_off_c = vlmul_r[2] ? 6'd0 : {1'b0, beat_r[4:1]};
-        bank_c    = vlmul_r[2] ? 2'd0 : {1'b0, beat_r[0]};
+        // per-operand beat/register/bank mapping
+        vs2_ob_c     = op_beat_of(beat_r, vs2_eew_r, vd_eew_r);
+        vs1_ob_c     = op_beat_of(beat_r, vs1_eew_r, vd_eew_r);
+        vd_reg_off_c = op_reg_off(beat_r, vd_emul_r);
+        vs2_reg_off_c= op_reg_off(vs2_ob_c, vs2_emul_r);
+        vs1_reg_off_c= op_reg_off(vs1_ob_c, vs1_emul_r);
+        vd_bank_c    = op_bank_of(beat_r, vd_emul_r);
+        vs2_bank_c   = op_bank_of(vs2_ob_c, vs2_emul_r);
+        vs1_bank_c   = op_bank_of(vs1_ob_c, vs1_emul_r);
+        vd_beat_c    = op_beat_out(beat_r, vd_emul_r);
+        vs2_beat_c   = op_beat_out(vs2_ob_c, vs2_emul_r);
+        vs1_beat_c   = op_beat_out(vs1_ob_c, vs1_emul_r);
 
-        vd_reg_c  = {1'b0, vd_r}  + reg_off_c;
-        vs2_reg_c = {1'b0, vs2_r} + reg_off_c;
-        vs1_reg_c = {1'b0, vs1_r} + reg_off_c;
+        vd_reg_c  = {1'b0, vd_r}  + vd_reg_off_c;
+        vs2_reg_c = {1'b0, vs2_r} + vs2_reg_off_c;
+        vs1_reg_c = {1'b0, vs1_r} + vs1_reg_off_c;
     end
 
     assign elem_base     = elem_base_c;
@@ -152,9 +224,12 @@ module aq_rvv_beat_seq #(
     assign vd_reg        = vd_reg_c[VREG_W-1:0];
     assign vs2_reg       = vs2_reg_c[VREG_W-1:0];
     assign vs1_reg       = vs1_reg_c[VREG_W-1:0];
-    assign vd_bank       = bank_c;
-    assign vs2_bank      = bank_c;
-    assign vs1_bank      = bank_c;
+    assign vd_bank       = vd_bank_c;
+    assign vs2_bank      = vs2_bank_c;
+    assign vs1_bank      = vs1_bank_c;
+    assign vd_beat       = vd_beat_c;
+    assign vs2_beat      = vs2_beat_c;
+    assign vs1_beat      = vs1_beat_c;
 
     assign mask_dst_reg  = vd_r;
     assign mask_dst_bank = {1'b0, elem_base_c[6]};
@@ -170,12 +245,13 @@ module aq_rvv_beat_seq #(
             total_r <= 8'd0;
             vl_r    <= 8'd0;
             vstart_r<= 7'd0;
-            vsew_r  <= 3'd0;
-            vlmul_r <= 3'd0;
             vm_r    <= 1'b0;
             vd_r    <= {VREG_W{1'b0}};
             vs2_r   <= {VREG_W{1'b0}};
             vs1_r   <= {VREG_W{1'b0}};
+            vd_eew_r  <= 3'd0; vd_emul_r  <= 3'd0;
+            vs2_eew_r <= 3'd0; vs2_emul_r <= 3'd0;
+            vs1_eew_r <= 3'd0; vs1_emul_r <= 3'd0;
         end
         else if (flush) begin
             busy_r <= 1'b0;
@@ -189,16 +265,17 @@ module aq_rvv_beat_seq #(
                 if (start) begin
                     vl_r     <= vl;
                     vstart_r <= vstart;
-                    vsew_r   <= vsew;
-                    vlmul_r  <= vlmul;
                     vm_r     <= vm;
                     vd_r     <= vd;
                     vs2_r    <= vs2;
                     vs1_r    <= vs1;
+                    vd_eew_r  <= vd_eew;  vd_emul_r  <= vd_emul;
+                    vs2_eew_r <= vs2_eew; vs2_emul_r <= vs2_emul;
+                    vs1_eew_r <= vs1_eew; vs1_emul_r <= vs1_emul;
 
-                    first_beat  = {1'b0, vstart} >> (3'd3 - vsew);
-                    total_beats = (vl + (8'd1 << (3'd3 - vsew)) - 8'd1)
-                                  >> (3'd3 - vsew);
+                    first_beat  = {1'b0, vstart} >> (3'd3 - vd_eew);
+                    total_beats = (vl + (8'd1 << (3'd3 - vd_eew)) - 8'd1)
+                                  >> (3'd3 - vd_eew);
 
                     total_r <= total_beats;
                     if ((vl == 8'd0) || (first_beat >= total_beats)) begin
