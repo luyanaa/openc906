@@ -56,8 +56,10 @@ F3 = {n: i for i, n in enumerate(FORMS)}
 # Family codes.  Keep in step with tb_aq_rvv_sem.v.
 SAME, CMP, WIDEN, NARROW, EXT, VMV = 0, 1, 2, 3, 4, 5
 UNMODELED = 6
+WIDEN_W = 7
 FAM_NAME = {SAME: "SAME", CMP: "CMP", WIDEN: "WIDEN", NARROW: "NARROW",
-            EXT: "EXT", VMV: "VMV", UNMODELED: "UNMODELED"}
+            EXT: "EXT", VMV: "VMV", UNMODELED: "UNMODELED",
+            WIDEN_W: "WIDEN_W"}
 
 # Ordered rules; first match wins, and a mnemonic that matches none is UNMODELED
 # rather than an error (the space is much bigger than what we describe).
@@ -80,9 +82,13 @@ RULES = [
     (r"^vmv\.v\.",                             VMV),
 ]
 
-# .w forms change which operand is wide, and the family model above cannot say
-# which without another oracle, so they are excluded on purpose.
-W_FORMS = re.compile(r"\.w[vx]$")
+# .w forms change which operand is wide.  The integer widening add/sub .wv/.wx
+# forms have a 2*SEW vs2 and a SEW vs1; the narrowing .wv/.wx/.wi forms keep
+# the NARROW family (vs2 2*SEW, vs1 SEW).  Anything else that happens to carry
+# a .w suffix is left UNMODELED.
+W_FORMS = re.compile(r"\.w[vxi]$")
+WIDE_W_RE = re.compile(r"^vw(?:add|addu|sub|subu)$")
+NARROW_W_RE = re.compile(r"^(?:vnsrl|vnsra|vnclip|vnclipu)$")
 
 
 class Bad(Exception):
@@ -112,6 +118,10 @@ def disasm(words):
            re.finditer(r"<stdin>:(\d+):\d+: (?:warning|error): invalid",
                        p.stderr)}
     good = p.stdout.splitlines()
+    # llvm-mc prints the current section directive before the decoded
+    # instructions; it is not one of the input lines.
+    if good and good[0].strip() == ".text":
+        good = good[1:]
     if len(good) != len(words) - len(bad):
         raise Bad("disassembler output does not line up: %d lines for %d"
                   " accepted words" % (len(good), len(words) - len(bad)))
@@ -146,6 +156,10 @@ def family_of(mn):
             return fam, mn
     base, suf = split_suffix(mn)
     if W_FORMS.search(suf):
+        if suf in (".wv", ".wx") and WIDE_W_RE.match(base):
+            return WIDEN_W, base
+        if NARROW_W_RE.match(base):
+            return NARROW, base
         return UNMODELED, base
     for pat, fam in RULES:
         if re.match(pat, base):
@@ -268,12 +282,12 @@ def emit(rows):
     a("    input      [5:0]  funct6,")
     a("    input             vm,")
     a("    input      [4:0]  vs1,")
-    a("    output reg [3:0]  family,   // 0 SAME 1 CMP 2 WIDEN 3 NARROW 4 EXT 5 UNMODELED")
+    a("    output reg [3:0]  family,   // 0 SAME 1 CMP 2 WIDEN 3 NARROW 4 EXT 5 VMV 6 UNMODELED 7 WIDEN_W")
     a("    output reg [2:0]  ext_f,    // log2(SEW/EEW) for EXT, else 0")
     a("    output reg        known     // an entry exists for this key")
     a(");")
     a("    always @(*) begin")
-    a("        family = 4'd5;")
+    a("        family = 4'd6;")
     a("        ext_f  = 3'd0;")
     a("        known  = 1'b0;")
     a("        case (form)")
@@ -306,7 +320,7 @@ def emit(rows):
                     sel = ", ".join("5'd%d" % v for v in sorted(vs))
                     a("                    %s: begin family = 4'd%d; ext_f = 3'd%d;"
                       " known = 1'b1; end" % (sel, fam, fac))
-                a("                    default: begin family = 4'd5; ext_f = 3'd0;"
+                a("                    default: begin family = 4'd6; ext_f = 3'd0;"
                   " known = 1'b0; end")
                 a("                endcase")
                 a("            end")

@@ -160,6 +160,68 @@ task build_expected;
 endtask
 
 //----------------------------------------------------------------------
+// Widening raw product requests (req_op 12..15):
+//   req_sew[1:0] = base SEW (0..2 -> e8/e16/e32)
+//   req_sew[2]   = destination beat phase (low/high 64-bit half)
+// The signed pair is encoded in req_op:
+//   12 u*u, 13 s*s, 14 s*u, 15 u*s.
+//----------------------------------------------------------------------
+task do_wide;
+    input [3:0]  op;
+    input [2:0]  base_sew;
+    input        phase;
+    input [63:0] av, bv;
+    integer ew, nf, e;
+    reg [127:0] tot, p, pa, pb, pmask;
+    reg [63:0] ae, be, msk, data0;
+    reg [2:0] sew3;
+    begin
+        ew = 8 << base_sew;
+        nf = 64 / ew;
+        tot = 128'b0;
+        for (e = 0; e < nf; e = e + 1) begin
+            msk = ~64'b0 >> (64 - ew);
+            ae = (av >> (ew*e)) & msk;
+            be = (bv >> (ew*e)) & msk;
+            pa = {64'b0, ae};
+            pb = {64'b0, be};
+            if (((op == 4'd13) || (op == 4'd14)) && ae[ew-1])
+                pa = pa - (128'd1 << ew);
+            if (((op == 4'd13) || (op == 4'd15)) && be[ew-1])
+                pb = pb - (128'd1 << ew);
+            p = pa * pb;
+            pmask = (128'd1 << (2*ew)) - 128'd1;
+            p = p & pmask;
+            tot = tot | (p << (2*ew*e));
+        end
+        exp64 = phase ? tot[127:64] : tot[63:0];
+        sew3 = {phase, base_sew[1:0]};
+        @(negedge clk);
+        req_valid = 1'b1; req_op = op; req_sew = sew3;
+        req_a = av; req_b = bv; req_c = 64'b0;
+        guard = 0;
+        @(posedge clk);
+        while (!req_ready && guard < 10) begin
+            @(posedge clk); guard = guard + 1;
+        end
+        if (!req_ready) $fatal(1, "wide req_ready stuck");
+        @(negedge clk); req_valid = 1'b0;
+        guard = 0;
+        while (!resp_valid && guard < 80) begin
+            @(posedge clk); #1; guard = guard + 1;
+        end
+        if (!resp_valid) $fatal(1, "no wide MDU response");
+        data0 = resp_data;
+        @(negedge clk); resp_ready = 1'b1;
+        @(posedge clk); #1;
+        @(negedge clk); resp_ready = 1'b0;
+        @(posedge clk); #1;
+        if (resp_valid) fail("wide response not released");
+        if (data0 !== exp64) fail("wide data");
+    end
+endtask
+
+//----------------------------------------------------------------------
 // issue / consume with handshake checking and optional backpressure
 //----------------------------------------------------------------------
 task do_op;
@@ -235,6 +297,25 @@ initial begin
             for (k = 0; k < 12; k = k + 1) begin
                 do_op(k[3:0], s[2:0], {$random, $random}, {$random, $random},
                       {$random, $random}, 0);
+            end
+        end
+    end
+
+    // widening raw product opcodes (A3): all sign combinations, all base
+    // SEWs and both destination phases
+    for (s = 0; s < 3; s = s + 1) begin
+        for (k = 12; k < 16; k = k + 1) begin
+            for (n = 0; n < 8; n = n + 1) begin
+                do_wide(k[3:0], s[2:0], 1'b0, pa[n], pb[n]);
+                do_wide(k[3:0], s[2:0], 1'b1, pa[n], pb[n]);
+            end
+        end
+    end
+    for (s = 0; s < 3; s = s + 1) begin
+        for (k = 12; k < 16; k = k + 1) begin
+            for (n = 0; n < 12; n = n + 1) begin
+                do_wide(k[3:0], s[2:0], n[0],
+                        {$random, $random}, {$random, $random});
             end
         end
     end

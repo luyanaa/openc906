@@ -29,6 +29,7 @@
 //   4 EXT     src0 SEW/2^f                      dst SEW      source only at top
 //   5 VMV     src0 SEW                          dst SEW      (no vs1 operand)
 //   6 UNMODELED -- counted and skipped
+//   7 WIDEN_W src0 2*SEW  src1 SEW              dst 2*SEW    vs2 same width, vs1 top
 //
 // Two ratchets: over-accept (decoder runs what the model rejects) and
 // under-accept (decoder rejects what the model allows).  Both must be zero.
@@ -92,8 +93,8 @@ aq_rvv_sem sem (
 
 //--- reference model ----------------------------------------------------------
 integer errors, n_over, n_under, n_checked, n_skipped;
-integer over_fam [0:6];
-integer under_fam[0:6];
+integer over_fam [0:7];
+integer under_fam[0:7];
 integer q0, q1, found, lmul_l2, sew_l2;
 integer i, f3, f6, vmi, v, s, l, p;
 integer key_f3 [0:1023];
@@ -173,12 +174,16 @@ function expected_ill;
         has_s1_vec = 1'b1;
 
         case (kf)
-        0, 1, 2, 3: begin
+        0, 1, 2, 3, 7: begin
             // src1 is a vector only for the .vv spellings; .vx takes a scalar
             // and .vi an immediate, in every one of these families
             has_s1_vec = (if3 == 0) || (if3 == 1) || (if3 == 2);
             if (kf == 2) d_delta  = 1;   // WIDEN:  destination is 2*SEW
             if (kf == 3) s0_delta = 1;   // NARROW: first source is 2*SEW
+            if (kf == 7) begin           // WIDEN_W: widest both dst/vs2
+                d_delta  = 1;
+                s0_delta = 1;
+            end
         end
         4: begin                          // EXT: source is SEW/2^f
             s0_delta   = -kf_f;
@@ -222,8 +227,8 @@ function expected_ill;
         end
         if (ok && has_s1_vec && overlaps(r_vd, d_emul, r_vs1, lmul_l2)) begin
             case (kf)
-            2: ok = (lmul_l2 >= 0) &&
-                    (r_vs1 == (r_vd + regs_of(d_emul) - regs_of(lmul_l2)));
+            2, 7: ok = (lmul_l2 >= 0) &&
+                       (r_vs1 == (r_vd + regs_of(d_emul) - regs_of(lmul_l2)));
             default: ;
             endcase
         end
@@ -232,6 +237,9 @@ function expected_ill;
         // compares and viota-style mask writers are the exemption, because
         // their destination *is* a mask and v0 is a legal mask register.
         if (ok && !v_vm && (r_vd == 5'd0) && (kf != 1)) ok = 1'b0;
+        // vlmul encoding 100 is reserved/vill regardless of the operand
+        // families; the loop visits l=4 (log2 -4) to check that global rule.
+        if (lmul_l2 < -3) ok = 1'b0;
 
         expected_ill = !ok;
     end
@@ -281,7 +289,7 @@ endfunction
 
 initial begin
     errors = 0; n_over = 0; n_under = 0; n_checked = 0; n_skipped = 0;
-    for (q0 = 0; q0 < 7; q0 = q0 + 1) begin
+    for (q0 = 0; q0 < 8; q0 = q0 + 1) begin
         over_fam[q0] = 0; under_fam[q0] = 0;
     end
     vill = 1'b0; vstart = 7'd0; frm = 3'd0; fs = 2'b11;
@@ -373,8 +381,8 @@ initial begin
     $display("tb_aq_rvv_sem: %0d keys, %0d checks, %0d unmodeled spaces",
              nkeys, n_checked, n_skipped);
     $display("tb_aq_rvv_sem: %0d over-accept, %0d under-accept", n_over, n_under);
-    $display("  family   over  under   (0 SAME 1 CMP 2 WIDEN 3 NARROW 4 EXT 5 VMV)");
-    for (q0 = 0; q0 < 6; q0 = q0 + 1)
+    $display("  family   over  under   (0 SAME 1 CMP 2 WIDEN 3 NARROW 4 EXT 5 VMV 6 UNMOD 7 WIDEN_W)");
+    for (q0 = 0; q0 < 8; q0 = q0 + 1)
         $display("  %0d      %6d %6d", q0, over_fam[q0], under_fam[q0]);
     if (n_over == 0 && n_under == 0) $display("PASS tb_aq_rvv_sem");
     else                             $display("FAIL: %0d + %0d operand mismatches", n_over, n_under);

@@ -26,12 +26,12 @@ module aq_rvv_sem (
     input      [5:0]  funct6,
     input             vm,
     input      [4:0]  vs1,
-    output reg [3:0]  family,   // 0 SAME 1 CMP 2 WIDEN 3 NARROW 4 EXT 5 UNMODELED
+    output reg [3:0]  family,   // 0 SAME 1 CMP 2 WIDEN 3 NARROW 4 EXT 5 VMV 6 UNMODELED 7 WIDEN_W
     output reg [2:0]  ext_f,    // log2(SEW/EEW) for EXT, else 0
     output reg        known     // an entry exists for this key
 );
     always @(*) begin
-        family = 4'd5;
+        family = 4'd6;
         ext_f  = 3'd0;
         known  = 1'b0;
         case (form)
@@ -58,7 +58,7 @@ module aq_rvv_sem (
             6'h17: begin
                 case (vs1)
                     5'd0, 5'd1, 5'd2, 5'd3, 5'd4, 5'd5, 5'd6, 5'd7, 5'd8, 5'd9, 5'd10, 5'd11, 5'd12, 5'd13, 5'd14, 5'd15, 5'd16, 5'd17, 5'd18, 5'd19, 5'd20, 5'd21, 5'd22, 5'd23, 5'd24, 5'd25, 5'd26, 5'd27, 5'd28, 5'd29, 5'd30, 5'd31: begin family = 4'd6; ext_f = 3'd0; known = 1'b1; end
-                    default: begin family = 4'd5; ext_f = 3'd0; known = 1'b0; end
+                    default: begin family = 4'd6; ext_f = 3'd0; known = 1'b0; end
                 endcase
             end
             6'h18: begin family = 4'd1; known = 1'b1; end
@@ -77,10 +77,10 @@ module aq_rvv_sem (
             6'h29: begin family = 4'd0; known = 1'b1; end
             6'h2a: begin family = 4'd6; known = 1'b1; end
             6'h2b: begin family = 4'd6; known = 1'b1; end
-            6'h2c: begin family = 4'd6; known = 1'b1; end
-            6'h2d: begin family = 4'd6; known = 1'b1; end
-            6'h2e: begin family = 4'd6; known = 1'b1; end
-            6'h2f: begin family = 4'd6; known = 1'b1; end
+            6'h2c: begin family = 4'd3; known = 1'b1; end
+            6'h2d: begin family = 4'd3; known = 1'b1; end
+            6'h2e: begin family = 4'd3; known = 1'b1; end
+            6'h2f: begin family = 4'd3; known = 1'b1; end
             6'h30: begin family = 4'd6; known = 1'b1; end
             6'h31: begin family = 4'd6; known = 1'b1; end
             6'h35: begin family = 4'd2; known = 1'b1; end
@@ -152,7 +152,7 @@ module aq_rvv_sem (
                     5'd4, 5'd5: begin family = 4'd4; ext_f = 3'd2; known = 1'b1; end
                     5'd2, 5'd3: begin family = 4'd4; ext_f = 3'd3; known = 1'b1; end
                     5'd8, 5'd9, 5'd10, 5'd12, 5'd13, 5'd14: begin family = 4'd6; ext_f = 3'd0; known = 1'b1; end
-                    default: begin family = 4'd5; ext_f = 3'd0; known = 1'b0; end
+                    default: begin family = 4'd6; ext_f = 3'd0; known = 1'b0; end
                 endcase
             end
             6'h14: begin family = 4'd6; known = 1'b1; end
@@ -181,10 +181,10 @@ module aq_rvv_sem (
             6'h31: begin family = 4'd2; known = 1'b1; end
             6'h32: begin family = 4'd2; known = 1'b1; end
             6'h33: begin family = 4'd2; known = 1'b1; end
-            6'h34: begin family = 4'd6; known = 1'b1; end
-            6'h35: begin family = 4'd6; known = 1'b1; end
-            6'h36: begin family = 4'd6; known = 1'b1; end
-            6'h37: begin family = 4'd6; known = 1'b1; end
+            6'h34: begin family = 4'd7; known = 1'b1; end
+            6'h35: begin family = 4'd7; known = 1'b1; end
+            6'h36: begin family = 4'd7; known = 1'b1; end
+            6'h37: begin family = 4'd7; known = 1'b1; end
             6'h38: begin family = 4'd2; known = 1'b1; end
             6'h3a: begin family = 4'd2; known = 1'b1; end
             6'h3b: begin family = 4'd2; known = 1'b1; end
@@ -211,7 +211,7 @@ module aq_rvv_sem (
             6'h17: begin
                 case (vs1)
                     5'd0, 5'd1, 5'd2, 5'd3, 5'd4, 5'd5, 5'd6, 5'd7, 5'd8, 5'd9, 5'd10, 5'd11, 5'd12, 5'd13, 5'd14, 5'd15, 5'd16, 5'd17, 5'd18, 5'd19, 5'd20, 5'd21, 5'd22, 5'd23, 5'd24, 5'd25, 5'd26, 5'd27, 5'd28, 5'd29, 5'd30, 5'd31: begin family = 4'd6; ext_f = 3'd0; known = 1'b1; end
-                    default: begin family = 4'd5; ext_f = 3'd0; known = 1'b0; end
+                    default: begin family = 4'd6; ext_f = 3'd0; known = 1'b0; end
                 endcase
             end
             6'h18: begin family = 4'd1; known = 1'b1; end
@@ -261,7 +261,7 @@ module aq_rvv_sem (
             6'h17: begin
                 case (vs1)
                     5'd0, 5'd1, 5'd2, 5'd3, 5'd4, 5'd5, 5'd6, 5'd7, 5'd8, 5'd9, 5'd10, 5'd11, 5'd12, 5'd13, 5'd14, 5'd15, 5'd16, 5'd17, 5'd18, 5'd19, 5'd20, 5'd21, 5'd22, 5'd23, 5'd24, 5'd25, 5'd26, 5'd27, 5'd28, 5'd29, 5'd30, 5'd31: begin family = 4'd6; ext_f = 3'd0; known = 1'b1; end
-                    default: begin family = 4'd5; ext_f = 3'd0; known = 1'b0; end
+                    default: begin family = 4'd6; ext_f = 3'd0; known = 1'b0; end
                 endcase
             end
             6'h18: begin family = 4'd1; known = 1'b1; end
@@ -282,10 +282,16 @@ module aq_rvv_sem (
             6'h29: begin family = 4'd0; known = 1'b1; end
             6'h2a: begin family = 4'd6; known = 1'b1; end
             6'h2b: begin family = 4'd6; known = 1'b1; end
-            6'h2c: begin family = 4'd6; known = 1'b1; end
-            6'h2d: begin family = 4'd6; known = 1'b1; end
-            6'h2e: begin family = 4'd6; known = 1'b1; end
-            6'h2f: begin family = 4'd6; known = 1'b1; end
+            6'h2c: begin
+                case (vs1)
+                    5'd1, 5'd2, 5'd3, 5'd4, 5'd5, 5'd6, 5'd7, 5'd8, 5'd9, 5'd10, 5'd11, 5'd12, 5'd13, 5'd14, 5'd15, 5'd16, 5'd17, 5'd18, 5'd19, 5'd20, 5'd21, 5'd22, 5'd23, 5'd24, 5'd25, 5'd26, 5'd27, 5'd28, 5'd29, 5'd30, 5'd31: begin family = 4'd3; ext_f = 3'd0; known = 1'b1; end
+                    5'd0: begin family = 4'd6; ext_f = 3'd0; known = 1'b1; end
+                    default: begin family = 4'd6; ext_f = 3'd0; known = 1'b0; end
+                endcase
+            end
+            6'h2d: begin family = 4'd3; known = 1'b1; end
+            6'h2e: begin family = 4'd3; known = 1'b1; end
+            6'h2f: begin family = 4'd3; known = 1'b1; end
             6'h35: begin family = 4'd2; known = 1'b1; end
             default: ;
             endcase
@@ -358,22 +364,22 @@ module aq_rvv_sem (
                 case (vs1)
                     5'd1, 5'd2, 5'd3, 5'd4, 5'd5, 5'd6, 5'd7, 5'd8, 5'd9, 5'd10, 5'd11, 5'd12, 5'd13, 5'd14, 5'd15, 5'd16, 5'd17, 5'd18, 5'd19, 5'd20, 5'd21, 5'd22, 5'd23, 5'd24, 5'd25, 5'd26, 5'd27, 5'd28, 5'd29, 5'd30, 5'd31: begin family = 4'd2; ext_f = 3'd0; known = 1'b1; end
                     5'd0: begin family = 4'd6; ext_f = 3'd0; known = 1'b1; end
-                    default: begin family = 4'd5; ext_f = 3'd0; known = 1'b0; end
+                    default: begin family = 4'd6; ext_f = 3'd0; known = 1'b0; end
                 endcase
             end
             6'h31: begin
                 case (vs1)
                     5'd1, 5'd2, 5'd3, 5'd4, 5'd5, 5'd6, 5'd7, 5'd8, 5'd9, 5'd10, 5'd11, 5'd12, 5'd13, 5'd14, 5'd15, 5'd16, 5'd17, 5'd18, 5'd19, 5'd20, 5'd21, 5'd22, 5'd23, 5'd24, 5'd25, 5'd26, 5'd27, 5'd28, 5'd29, 5'd30, 5'd31: begin family = 4'd2; ext_f = 3'd0; known = 1'b1; end
                     5'd0: begin family = 4'd6; ext_f = 3'd0; known = 1'b1; end
-                    default: begin family = 4'd5; ext_f = 3'd0; known = 1'b0; end
+                    default: begin family = 4'd6; ext_f = 3'd0; known = 1'b0; end
                 endcase
             end
             6'h32: begin family = 4'd2; known = 1'b1; end
             6'h33: begin family = 4'd2; known = 1'b1; end
-            6'h34: begin family = 4'd6; known = 1'b1; end
-            6'h35: begin family = 4'd6; known = 1'b1; end
-            6'h36: begin family = 4'd6; known = 1'b1; end
-            6'h37: begin family = 4'd6; known = 1'b1; end
+            6'h34: begin family = 4'd7; known = 1'b1; end
+            6'h35: begin family = 4'd7; known = 1'b1; end
+            6'h36: begin family = 4'd7; known = 1'b1; end
+            6'h37: begin family = 4'd7; known = 1'b1; end
             6'h38: begin family = 4'd2; known = 1'b1; end
             6'h3a: begin family = 4'd2; known = 1'b1; end
             6'h3b: begin family = 4'd2; known = 1'b1; end

@@ -20,7 +20,7 @@ module aq_rvv_dispatch #(
     input                uop_valid,
     output               uop_ready,
     output               uop_vxsat_set,
-    input      [5:0]     uop_op,
+    input      [6:0]     uop_op,
     input      [2:0]     uop_sew,
     input      [7:0]     uop_vl,
     input      [6:0]     uop_vstart,
@@ -74,7 +74,7 @@ module aq_rvv_dispatch #(
     reg        vxsat_r;
     reg  [1:0] vxrm_r;
     reg [1:0]  exc_code_r;
-    reg [5:0]  op_r;
+    reg [6:0]  op_r;
     reg [4:0]  vd_r, vs2_r, vs1_r;
     reg [2:0]  sew_r, vlmul_r;
     reg [2:0]  vd_eew_r, vd_emul_r;

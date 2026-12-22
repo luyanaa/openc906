@@ -67,7 +67,7 @@ def read_tbl():
                 raise Bad("%s:%d: bad form %r" % (TBL, n, f))
         if vm not in ("any", "1"):
             raise Bad("%s:%d: bad vm %r" % (TBL, n, vm))
-        if guard not in ("none", "vs2=0"):
+        if guard not in ("none", "vs2=0", "vs1"):
             raise Bad("%s:%d: bad guard %r" % (TBL, n, guard))
         rows.append(dict(line=n, mnemonic=mn, forms=forms, uop=uop,
                          vm=vm, guard=guard))
@@ -78,10 +78,10 @@ def read_cfig():
     """macro -> (declared width, value).
 
     The width is kept because the generated concatenation has to pad to the
-    operation field's six bits: a 5-bit macro concatenated without padding puts
-    the supported bit in the wrong place, and a 6-bit macro padded anyway loses
-    it.  Both mistakes produce a table that looks plausible and rejects
-    everything, which is why the width is read rather than assumed.
+    operation field's seven bits: a 5-bit macro concatenated without padding
+    puts the supported bit in the wrong place, and a 6-bit macro padded anyway
+    loses a bit.  Both mistakes produce a table that looks plausible and
+    rejects everything, which is why the width is read rather than assumed.
     """
     vals = {}
     for line in open(CFIG):
@@ -123,6 +123,8 @@ def operand_candidates(form, row):
     """
     if row["guard"] == "vs2=0":
         return ["v8, v2"]                       # vmv.v.v vd, vs2
+    if row["guard"] == "vs1":
+        return ["v8, v2"]                       # vzext.vfN vd, vs2
     if form in ("OPMVX", "OPIVX"):
         return ["v8, v2, a1", "v8, a1, v2"]
     if form == "OPIVI":
@@ -132,11 +134,25 @@ def operand_candidates(form, row):
 
 SUFFIX = {"OPIVV": ".vv", "OPMVV": ".vv", "OPFVV": ".vv",
           "OPIVX": ".vx", "OPMVX": ".vx", "OPFVF": ".vf", "OPIVI": ".vi"}
+W_SUFFIX = {"OPIVV": ".wv", "OPMVV": ".wv", "OPFVV": ".wv",
+            "OPIVX": ".wx", "OPMVX": ".wx", "OPFVF": ".wx", "OPIVI": ".wi"}
+EXT_SUFFIX = (".vf2", ".vf4", ".vf8")
 
 
 def mnemonic_for_form(mn, form):
-    # The table's spelling is only a base name; the form decides the suffix.
+    # Extension spellings carry the source-width selector in the mnemonic
+    # itself and have no operand-form suffix: vzext.vf2 is not a .vv form of
+    # vzext.vf2, it is the whole spelling.
+    for s in EXT_SUFFIX:
+        if mn.endswith(s):
+            return mn
+    # The .w forms change the wide operand's suffix (.wv/.wx/.wi) rather than
+    # the plain form suffix (.vv/.vx/.vi).  Detect the variant from the table
+    # spelling and apply the form-appropriate substitution.
     base = mn
+    for s in (".wv", ".wx", ".wi"):
+        if base.endswith(s):
+            return base[:-3] + W_SUFFIX[form]
     for s in (".vv", ".vx", ".vi", ".vf"):
         if base.endswith(s):
             base = base[:-3]
@@ -150,7 +166,8 @@ def encode(rows):
     for row in rows:
         for form in row["forms"]:
             # A guard row names one exact instruction (vmv.v.v is not the
-            # .vv form of something called vmv.v), so it is not rewritten.
+            # .vv form of something called vmv.v; vzext.vf2 names the
+            # selector in its spelling), so it is not rewritten.
             mn = (row["mnemonic"] if row["guard"] != "none"
                   else mnemonic_for_form(row["mnemonic"], form))
             # Every spelling that assembles is recorded, not just the first.
@@ -177,21 +194,38 @@ def encode(rows):
                     problems.append("line %d: %s is listed vm=1 but assembles"
                                     " with vm=%d" % (row["line"], mn, vm))
                     continue
-                got[(words >> 26) & 0x3F] = 1
+                f6 = (words >> 26) & 0x3F
+                if row["guard"] == "vs1":
+                    # The selector is part of the encoding, read from the
+                    # assembler rather than written in the table.
+                    got[(f6, (words >> 15) & 0x1F)] = 1
+                else:
+                    got[(f6, None)] = 1
             if not got:
                 problems.append("line %d: %s" % (row["line"], err))
                 continue
-            for f6 in sorted(got):
-                out.append((row["mnemonic"], form, f6))
+            for (f6, vs1) in sorted(got, key=lambda k: (k[0], -1 if k[1] is None else k[1])):
+                out.append((row["mnemonic"], form, f6, vs1))
     if problems:
         raise Bad("table rejected\n" + "\n".join("  " + p for p in problems))
 
     seen = {}
-    for mn, form, f6 in out:
-        if (form, f6) in seen and seen[(form, f6)] != mn:
-            raise Bad("%s and %s both claim %s funct6=0x%02x"
-                      % (seen[(form, f6)], mn, form, f6))
-        seen[(form, f6)] = mn
+    for mn, form, f6, vs1 in out:
+        key = (form, f6, vs1)
+        if key in seen and seen[key] != mn:
+            raise Bad("%s and %s both claim %s funct6=0x%02x vs1=%s"
+                      % (seen[key], mn, form, f6,
+                         "any" if vs1 is None else str(vs1)))
+        seen[key] = mn
+    # A selector-specific row cannot share its (form,funct6) with an
+    # unconstrained row: the unconstrained row would also claim the selector.
+    for form, f6 in {(f, n) for (_, f, n, _) in out}:
+        specific = {v for (m, f, n, v) in out
+                    if f == form and n == f6 and v is not None}
+        if any(v is None for (m, f, n, v) in out if f == form and n == f6):
+            if specific:
+                raise Bad("%s funct6=0x%02x has both an unconstrained row and"
+                          " vs1 selector rows" % (form, f6))
     return out
 
 
@@ -206,10 +240,17 @@ def write_enc(out, rows):
          "# Regenerate (needs a RISC-V assembler):",
          "#     python3 rvv/isa/gen_rvv_isa.py --encode",
          "#",
-         "# mnemonic      form   funct6"]
-    for mn, form, f6 in sorted(out, key=lambda t: (FORM_ORDER.index(t[1]), t[2])):
-        r = by[mn]
-        L.append("%-13s %-5s  0x%02x" % (mn, form, f6))
+         "# vs1 is `any` for the usual data/register field and the exact 5-bit",
+         "# selector value for the vzext/vsext extension space.",
+         "#",
+         "# mnemonic      form   funct6  vs1"]
+    def sort_key(t):
+        mn, form, f6, vs1 = t
+        return (FORM_ORDER.index(form), f6, -1 if vs1 is None else vs1)
+    for mn, form, f6, vs1 in sorted(out, key=sort_key):
+        L.append("%-13s %-5s  0x%02x   %s"
+                 % (mn, form, f6,
+                    "any" if vs1 is None else "0x%02x" % vs1))
     return "\n".join(L) + "\n"
 
 
@@ -220,21 +261,27 @@ def read_enc():
         if not s:
             continue
         f = s.split()
-        if len(f) != 3:
-            raise Bad("%s:%d: expected 3 columns, got %d" % (ENC, n, len(f)))
-        mn, form, f6 = f
+        if len(f) != 4:
+            raise Bad("%s:%d: expected 4 columns, got %d" % (ENC, n, len(f)))
+        mn, form, f6, vs1 = f
         if form not in FORM_FUNCT3:
             raise Bad("%s:%d: bad form %r" % (ENC, n, form))
-        rows.append((mn, form, int(f6, 16)))
+        if vs1 == "any":
+            v = None
+        else:
+            v = int(vs1, 16)
+            if v < 0 or v > 31:
+                raise Bad("%s:%d: bad vs1 selector %r" % (ENC, n, vs1))
+        rows.append((mn, form, int(f6, 16), v))
     return rows
 
 
 # ---------------------------------------------------------------- emit
-OP_W = 6
+OP_W = 7
 
 
 def op_expr(uop):
-    """7-bit {supported, uop_op} with the operation padded to six bits."""
+    """8-bit {supported, uop_op} with the operation padded to seven bits."""
     width = CFIG_CACHE[uop][0]
     pad = OP_W - width
     if pad < 0:
@@ -280,8 +327,8 @@ def check_semantics(rows):
 
 def build_entries(rows, enc):
     by = {r["mnemonic"]: r for r in rows}
-    entries = {}
-    for mn, form, f6 in enc:
+    grouped = {}
+    for mn, form, f6, vs1 in enc:
         if mn not in by:
             raise Bad("%s lists %s, which is not in rvv_int_isa.tbl; rerun"
                       " --encode" % (ENC, mn))
@@ -291,19 +338,59 @@ def build_entries(rows, enc):
                       " --encode" % (ENC, mn, form, "/".join(r["forms"])))
         if r["uop"] not in CFIG_CACHE:
             raise Bad("line %d: unknown uop macro %s" % (r["line"], r["uop"]))
-        entries[(form, f6)] = (r["uop"], r["vm"], r["guard"], mn)
+        if r["guard"] == "vs1":
+            if vs1 is None:
+                raise Bad("%s needs a vs1 selector but %s says any; rerun"
+                          " --encode" % (mn, ENC))
+        elif vs1 is not None:
+            raise Bad("%s has vs1 selector %d but the table guard is %r"
+                      % (mn, vs1, r["guard"]))
+        e = dict(uop=r["uop"], vm=r["vm"], guard=r["guard"], vs1=vs1,
+                 mnemonic=mn)
+        grouped.setdefault((form, f6), []).append(e)
     want = {(r["mnemonic"], f) for r in rows for f in r["forms"]}
-    have = {(mn, form) for mn, form, _ in enc}
+    have = {(mn, form) for mn, form, _, _ in enc}
     missing = want - have
     if missing:
         raise Bad("%s is missing %d row(s), e.g. %s; rerun --encode"
                   % (ENC, len(missing), sorted(missing)[0]))
-    return entries
+    # Deterministic order inside a (form,funct6): selector-specific rows by
+    # ascending selector, then the unconstrained rows.
+    for k in grouped:
+        grouped[k].sort(key=lambda e: (e["vs1"] is None,
+                                       -1 if e["vs1"] is None else e["vs1"]))
+    # Reject predicate overlap: two entries in one space may only be listed if
+    # their decode conditions are disjoint.
+    for (form, f6), es in grouped.items():
+        for i in range(len(es)):
+            for j in range(i + 1, len(es)):
+                a, b = es[i], es[j]
+                av = a["vs1"]; bv = b["vs1"]
+                same_vs2 = ((a["guard"] == "vs2=0") ==
+                            (b["guard"] == "vs2=0"))
+                if a["guard"] == "vs1" or b["guard"] == "vs1":
+                    same_v1 = (av == bv)
+                else:
+                    same_v1 = True
+                # vm=1 and vm=any can both match; both are checked only via
+                # the common predicates.  Any pair that can match at the same
+                # time would make the table ambiguous.
+                if same_vs2 and same_v1:
+                    raise Bad("%s funct6=0x%02x has overlapping rows %s and"
+                              " %s" % (form, f6, a["mnemonic"],
+                                       b["mnemonic"]))
+    return grouped
 
 
 def emit(entries, mc_note):
-    order = sorted(entries, key=lambda k: (FORM_ORDER.index(k[0]), k[1]))
-    n = len(order)
+    # entries: {(form, funct6): [entry dicts]}
+    all_rows = []
+    for form in FORM_ORDER:
+        for (ef, f6) in sorted((k for k in entries if k[0] == form),
+                               key=lambda k: k[1]):
+            for e in entries[(ef, f6)]:
+                all_rows.append((ef, f6, e))
+    n = len(all_rows)
     L = []
     a = L.append
     a("//======================================================================")
@@ -334,40 +421,64 @@ def emit(entries, mc_note):
     a("`define AQ_RVV_ISA_N %d        // rows in the table below" % n)
     a("`endif")
     a("")
-    a("// %d executable (form, funct6) encodings" % n)
-    for form, f6 in order:
-        uop, vm, guard, mn = entries[(form, f6)]
-        a("//   %-13s %-5s funct6=0x%02x vm=%-3s guard=%-5s -> %s"
-          % (mn, form, f6, vm, guard, uop))
+    a("// %d executable encodings" % n)
+    for form, f6, e in all_rows:
+        guard = e["guard"]
+        sel_note = ("vs1=%d" % e["vs1"]) if guard == "vs1" else ("guard=%s" % guard)
+        a("//   %-13s %-5s funct6=0x%02x vm=%-3s %-11s -> %s"
+          % (e["mnemonic"], form, f6, e["vm"], sel_note, e["uop"]))
     a("//")
     a("module aq_rvv_isa_tbl (")
     a("    input      [2:0] form,")
     a("    input      [5:0] funct6,")
     a("    input            vm,")
     a("    input      [4:0] vs2,")
-    a("    output reg [6:0] sel             // {supported, uop_op}")
+    a("    input      [4:0] vs1,")
+    a("    output reg [7:0] sel             // {supported, uop_op[6:0]}")
     a(");")
     a("    always @(*) begin")
-    a("        sel = 7'd0;")
+    a("        sel = 8'd0;")
     a("        case (form)")
     for form in FORM_ORDER:
-        keys = [k for k in order if k[0] == form]
+        keys = sorted(k[1] for k in entries if k[0] == form)
         if not keys:
             continue
         a("        3'b%s: begin                   // %s"
           % (format(FORM_FUNCT3[form], "03b"), form))
         a("            case (funct6)")
-        for _, f6 in keys:
-            uop, vm, guard, mn = entries[(form, f6)]
-            cond = ""
-            if vm == "1" and guard == "vs2=0":
-                cond = " if (vm && (vs2 == 5'd0))"
-            elif vm == "1":
-                cond = " if (vm)"
-            elif guard == "vs2=0":
-                cond = " if (vs2 == 5'd0)"
-            a("            6'h%02x:%s sel = %-24s;  // %s"
-              % (f6, cond, op_expr(uop), mn))
+        for f6 in keys:
+            es = entries[(form, f6)]
+            def cond_of(e):
+                cs = []
+                if e["vm"] == "1":
+                    cs.append("vm")
+                if e["guard"] == "vs2=0":
+                    cs.append("(vs2 == 5'd0)")
+                if e["guard"] == "vs1":
+                    cs.append("(vs1 == 5'd%d)" % e["vs1"])
+                return " && ".join(cs)
+            if len(es) == 1 and cond_of(es[0]) == "":
+                e = es[0]
+                a("            6'h%02x: sel = %-28s;  // %s"
+                  % (f6, op_expr(e["uop"]), e["mnemonic"]))
+                continue
+            a("            6'h%02x: begin" % f6)
+            open_cond = False
+            for i, e in enumerate(es):
+                c = cond_of(e)
+                if i == 0 and c:
+                    a("                if (%s)" % c)
+                    open_cond = True
+                elif c:
+                    a("                else if (%s)" % c)
+                else:
+                    if open_cond:
+                        a("                else")
+                    else:
+                        a("                if (1'b1)")
+                a("                    sel = %-28s; // %s"
+                  % (op_expr(e["uop"]), e["mnemonic"]))
+            a("            end")
         a("            default: ;")
         a("            endcase")
         a("        end")
@@ -377,28 +488,34 @@ def emit(entries, mc_note):
     a("endmodule")
     a("")
     a("`ifndef SYNTHESIS")
-    a("// Golden tuples for the unit test.  Layout: [20:18] form, [17:12] funct6,")
-    a("// [11] vm required, [10:6] vs2 predicate value, [5:0] uop_op.  A test")
-    a("// that needs to know whether an encoding is executable asks this array")
-    a("// rather than keeping another list.")
+    a("// Golden tuples for the unit test.  Layout: [21:19] form, [18:13] funct6,")
+    a("// [12] vm required, [11:7] predicate value (vs2 value for vs2=0 and")
+    a("// unconstrained rows; vs1 selector for the extension rows), [6:0] uop_op.")
+    a("// A test that needs to know whether an encoding is executable asks this")
+    a("// array rather than keeping another list.")
     a("module aq_rvv_isa_golden (")
     # The index must span the row count: a fixed 6-bit index silently
     # aliases every row from 64 up, which is invisible until the table
     # crosses 64 entries.
     a("    input  [%d:0]  i," % (max(1, (n - 1).bit_length() - 1)))
-    a("    output reg [20:0] g")
+    a("    output reg [21:0] g")
     a(");")
     a("    always @(*) begin")
-    a("        g = 21'd0;")
+    a("        g = 22'd0;")
     a("        case (i)")
-    for i, (form, f6) in enumerate(order):
-        uop, vm, guard, mn = entries[(form, f6)]
-        a("        %2d: g = {3'b%s, 6'h%02x, %s, %s, %-24s}; // %s"
+    for i, (form, f6, e) in enumerate(all_rows):
+        guard = e["guard"]
+        if guard == "vs2=0":
+            pred = 0
+        elif guard == "vs1":
+            pred = e["vs1"]
+        else:
+            pred = 2
+        a("        %2d: g = {3'b%s, 6'h%02x, %s, 5'd%-2d, %-25s}; // %s"
           % (i, format(FORM_FUNCT3[form], "03b"), f6,
-             "1'b1" if vm == "1" else "1'b0",
-             "5'd0" if guard == "vs2=0" else "5'd2",
-             op_expr(uop).replace("{1'b1, ", "").rstrip("}"),
-             mn))
+             "1'b1" if e["vm"] == "1" else "1'b0", pred,
+             op_expr(e["uop"]).replace("{1'b1, ", "").rstrip("}"),
+             e["mnemonic"]))
     a("        default: ;")
     a("        endcase")
     a("    end")
@@ -450,12 +567,12 @@ def main():
                           " or the table changed without regenerating)" % OUT)
             if not args.quiet:
                 print("gen_rvv_isa --check: up to date, %d encodings"
-                      % len(entries))
+                      % sum(len(v) for v in entries.values()))
             return
 
         open(OUT, "w").write(text)
         if not args.quiet:
-            print("gen_rvv_isa: wrote %s (%d encodings)" % (OUT, len(entries)))
+            print("gen_rvv_isa: wrote %s (%d encodings)" % (OUT, sum(len(v) for v in entries.values())))
     except Bad as e:
         sys.exit("gen_rvv_isa: %s" % e)
 

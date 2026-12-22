@@ -39,7 +39,7 @@ module aq_rvv_uop_map (
     input      [2:0] s1_eew,
     input      [2:0] s1_emul,
     output reg       supported,
-    output reg [5:0] uop_op,
+    output reg [6:0] uop_op,
     output     [2:0] uop_sew,
     output     [2:0] uop_vlmul,
     output     [7:0] uop_vl,
@@ -58,20 +58,23 @@ module aq_rvv_uop_map (
 );
     localparam [2:0] F_OPMVX = 3'b110;
 
-    // The table resolves {form, funct6, vm, vs2} to {supported, uop_op}.
-    wire [6:0] sel;
+    // The table resolves {form, funct6, vm, vs2, vs1} to
+    // {supported, uop_op[6:0]}.  vs1 is only a predicate for the selector
+    // spaces (vzext/vsext); everywhere else it carries register/immediate data.
+    wire [7:0] sel;
 
     aq_rvv_isa_tbl u_isa (
         .form   (form),
         .funct6 (funct6),
         .vm     (vm),
         .vs2    (vs2),
+        .vs1    (vs1),
         .sel    (sel)
     );
 
     always @(*) begin
-        supported = sel[6];
-        uop_op    = sel[6] ? sel[5:0] : 6'd0;
+        supported = sel[7];
+        uop_op    = sel[7] ? sel[6:0] : 7'd0;
     end
 
     assign uop_sew    = vsew;

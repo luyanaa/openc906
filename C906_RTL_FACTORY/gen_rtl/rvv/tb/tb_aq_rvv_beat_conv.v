@@ -13,6 +13,7 @@ module tb_aq_rvv_beat_conv;
 reg         clk, cpurst_b, flush;
 reg  [1:0]  mode;
 reg  [2:0]  sew;
+reg  [1:0]  wfactor;
 reg         sign_ext;
 reg         src_valid;
 reg  [63:0] src_data;
@@ -34,11 +35,35 @@ reg [7:0] exp_hold_mask;
 
 aq_rvv_beat_conv dut (
     .rvv_clk(clk), .cpurst_b(cpurst_b), .flush(flush),
-    .mode(mode), .sew(sew), .sign_ext(sign_ext),
+    .mode(mode), .sew(sew), .wfactor(wfactor), .sign_ext(sign_ext),
     .src_valid(src_valid), .src_data(src_data), .src_mask(src_mask),
     .src_ready(src_ready),
     .dst_ready(dst_ready), .dst_valid(dst_valid),
     .dst_data(dst_data), .dst_mask(dst_mask)
+);
+
+// Second converter with the eight-slot FIFO used by the engine's vf4/vf8
+// widening stream.  It has its own control set so the depth-4 FIFO tests
+// above keep their original timing.
+reg         w8_flush;
+reg  [1:0]  w8_mode, w8_wfactor;
+reg  [2:0]  w8_sew;
+reg         w8_sign_ext;
+reg         w8_src_valid, w8_dst_ready;
+reg  [63:0] w8_src_data;
+reg  [7:0]  w8_src_mask;
+wire        w8_src_ready, w8_dst_valid;
+wire [63:0] w8_dst_data;
+wire [7:0]  w8_dst_mask;
+
+aq_rvv_beat_conv #(.FIFO_DEPTH(8)) dut8 (
+    .rvv_clk(clk), .cpurst_b(cpurst_b), .flush(w8_flush),
+    .mode(w8_mode), .sew(w8_sew), .wfactor(w8_wfactor),
+    .sign_ext(w8_sign_ext),
+    .src_valid(w8_src_valid), .src_data(w8_src_data), .src_mask(w8_src_mask),
+    .src_ready(w8_src_ready),
+    .dst_ready(w8_dst_ready), .dst_valid(w8_dst_valid),
+    .dst_data(w8_dst_data), .dst_mask(w8_dst_mask)
 );
 
 //------------------------------------------------------------------
@@ -119,6 +144,61 @@ function [7:0] nmref;
         3'd1: nmref = {mb[1:0], ma[1:0]};
         default: nmref = {mb[0], ma[0]};
         endcase
+    end
+endfunction
+
+function [63:0] wrefn;
+    input [63:0] x;
+    input [2:0]  sv;
+    input [2:0]  dv;
+    input        sx;
+    input [2:0]  ph;
+    integer i, j, de;
+    reg [63:0] sv64;
+    reg [7:0]  b;
+    reg [15:0] h;
+    reg [31:0] w;
+    begin
+        wrefn = 64'b0;
+        de = 1 << (3 - dv);
+        for (i = 0; i < de; i = i + 1) begin
+            j = ph * de + i;
+            case (sv)
+            3'd0: begin
+                b = x[j*8 +: 8];
+                sv64 = sx ? {{56{b[7]}}, b} : {56'b0, b};
+            end
+            3'd1: begin
+                h = x[j*16 +: 16];
+                sv64 = sx ? {{48{h[15]}}, h} : {48'b0, h};
+            end
+            default: begin
+                w = x[j*32 +: 32];
+                sv64 = sx ? {{32{w[31]}}, w} : {32'b0, w};
+            end
+            endcase
+            case (dv)
+            3'd1: wrefn[i*16 +: 16] = sv64[15:0];
+            3'd2: wrefn[i*32 +: 32] = sv64[31:0];
+            default: wrefn[i*64 +: 64] = sv64;
+            endcase
+        end
+    end
+endfunction
+
+function [7:0] wmrefn;
+    input [7:0] m;
+    input [2:0] sv;
+    input [2:0] dv;
+    input [2:0] ph;
+    integer i, j, de;
+    begin
+        wmrefn = 8'b0;
+        de = 1 << (3 - dv);
+        for (i = 0; i < de; i = i + 1) begin
+            j = ph * de + i;
+            if (j < 8) wmrefn[i] = m[j];
+        end
     end
 endfunction
 
@@ -399,12 +479,60 @@ task check_narrow_fifo;
     end
 endtask
 
+// Drive one source beat through the 8-slot converter and check every
+// destination beat this factor produces.
+task check_wide_n;
+    input [255:0] nm;
+    input [2:0] sv, dv;
+    input [1:0] wf;
+    input       sx;
+    input [63:0] x;
+    input [7:0] m;
+    integer p, nph;
+    begin
+        nph = 1 << (dv - sv);
+        @(negedge clk);
+        w8_flush = 1'b1; w8_mode = 2'd0; w8_sew = sv; w8_wfactor = wf;
+        w8_sign_ext = sx; w8_src_valid = 1'b0; w8_dst_ready = 1'b0;
+        w8_src_data = 0; w8_src_mask = 0;
+        @(posedge clk); #1; w8_flush = 1'b0;
+        @(negedge clk);
+        w8_src_valid = 1'b1; w8_src_data = x; w8_src_mask = m;
+        #1;
+        if (!w8_src_ready) begin
+            $display("FAIL %0s source not ready", nm); errors = errors + 1;
+        end
+        @(posedge clk); #1;
+        w8_src_valid = 1'b0;
+        for (p = 0; p < nph; p = p + 1) begin
+            if (!w8_dst_valid ||
+                w8_dst_data !== wrefn(x, sv, dv, sx, p[2:0]) ||
+                w8_dst_mask !== wmrefn(m, sv, dv, p[2:0])) begin
+                $display("FAIL %0s phase=%0d valid=%b data=%h/%h mask=%h/%h",
+                         nm, p, w8_dst_valid, w8_dst_data,
+                         wrefn(x, sv, dv, sx, p[2:0]),
+                         w8_dst_mask, wmrefn(m, sv, dv, p[2:0]));
+                errors = errors + 1;
+            end
+            w8_dst_ready = 1'b1;
+            @(posedge clk); #1;
+            w8_dst_ready = 1'b0;
+        end
+        if (w8_dst_valid) begin
+            $display("FAIL %0s leftover valid", nm); errors = errors + 1;
+        end
+    end
+endtask
+
 initial begin
     clk = 0;
     cpurst_b = 0;
-    flush = 0; mode = 2'd2; sew = 0; sign_ext = 0;
+    flush = 0; mode = 2'd2; sew = 0; wfactor = 2'd0; sign_ext = 0;
     src_valid = 0; src_data = 0; src_mask = 0;
     dst_ready = 1;
+    w8_flush = 0; w8_mode = 0; w8_wfactor = 0; w8_sew = 0;
+    w8_sign_ext = 0; w8_src_valid = 0; w8_dst_ready = 0;
+    w8_src_data = 0; w8_src_mask = 0;
     errors = 0;
 
     repeat (3) @(posedge clk);
@@ -597,6 +725,47 @@ initial begin
         flush = 1'b1;
         @(posedge clk); #1; flush = 1'b0;
     end
+
+    // A3: factor-4 and factor-8 widening in the 8-slot engine converter
+    check_wide_n("vf4 e8->e32 sx", 3'd0, 3'd2, 2'd1, 1'b1,
+                 64'h807F01FF11223344, 8'hA5);
+    check_wide_n("vf4 e8->e32 zx", 3'd0, 3'd2, 2'd1, 1'b0,
+                 64'h807F01FF11223344, 8'h5A);
+    check_wide_n("vf8 e8->e64 sx", 3'd0, 3'd3, 2'd2, 1'b1,
+                 64'h80FF7F01A55A33CC, 8'hF0);
+    check_wide_n("vf8 e8->e64 zx", 3'd0, 3'd3, 2'd2, 1'b0,
+                 64'h80FF7F01A55A33CC, 8'h0F);
+    check_wide_n("vf4 e16->e64 sx", 3'd1, 3'd3, 2'd1, 1'b1,
+                 64'h80007FFF12345678, 8'h0F);
+
+    // full 8-slot FIFO backpressure: an 8-beat push needs all eight slots,
+    // and one popped slot is not enough for another factor-8 source beat.
+    @(negedge clk);
+    w8_flush = 1'b1; w8_mode = 2'd0; w8_sew = 3'd0; w8_wfactor = 2'd2;
+    w8_sign_ext = 1'b0; w8_src_valid = 1'b0; w8_dst_ready = 1'b0;
+    @(posedge clk); #1; w8_flush = 1'b0;
+    @(negedge clk);
+    w8_src_valid = 1'b1; w8_src_data = 64'h0123456789ABCDEF;
+    w8_src_mask = 8'hFF;
+    #1;
+    if (!w8_src_ready) begin $display("FAIL vf8 full initial ready"); errors = errors + 1; end
+    @(posedge clk); #1;
+    #1;
+    if (w8_src_ready) begin $display("FAIL vf8 full accepted second"); errors = errors + 1; end
+    // pop one output -> one free slot, still less than eight
+    w8_src_valid = 1'b0; w8_dst_ready = 1'b1;
+    @(posedge clk); #1;
+    w8_dst_ready = 1'b0;
+    w8_src_valid = 1'b1;
+    #1;
+    if (w8_src_ready) begin $display("FAIL vf8 one slot enough"); errors = errors + 1; end
+    @(posedge clk); #1;
+    w8_src_valid = 1'b0;
+    // flush clears the remaining outputs
+    @(negedge clk); w8_flush = 1'b1;
+    @(posedge clk); #1; w8_flush = 1'b0;
+    #1;
+    if (w8_dst_valid) begin $display("FAIL vf8 flush left valid"); errors = errors + 1; end
 
     if (errors == 0) $display("PASS: aq_rvv_beat_conv (P2d)");
     else             $display("FAIL: %0d checks failed", errors);

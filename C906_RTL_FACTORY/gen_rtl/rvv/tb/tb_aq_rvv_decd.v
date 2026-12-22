@@ -86,7 +86,7 @@ reg  [2:0]  um_vsew, um_vlmul;
 reg  [7:0]  um_vl;
 reg  [6:0]  um_vstart;
 wire        um_sup;
-wire [5:0]  um_op;
+wire [6:0]  um_op;
 wire [2:0]  um_sew, um_lmul;
 wire [7:0]  um_vl_o;
 wire [6:0]  um_vstart_o;
@@ -1002,9 +1002,13 @@ initial begin
                     // even vd so group alignment and overlap rules are free
                     setv(3'd2, 3'd0, 7'd0);
                     fs = 2'b11; frm = 3'b000;
-                    inst = opv(x_frm3, xf6[5:0], xvmi[0], x_v2sel, 5'd2, 5'd8);
+                    // vs1=6 is a legal vzext.vf2 selector at e32; using a
+                    // selector that is itself illegal at the benign vtype
+                    // would make the table/decoder agreement check fail on an
+                    // encoding that is legal at wider SEWs instead.
+                    inst = opv(x_frm3, xf6[5:0], xvmi[0], x_v2sel, 5'd6, 5'd8);
                     um_form = x_frm3; um_f6 = xf6[5:0]; um_vm = xvmi[0];
-                    um_vs2 = x_v2sel; um_vs1 = 5'd2; um_vd = 5'd8;
+                    um_vs2 = x_v2sel; um_vs1 = 5'd6; um_vd = 5'd8;
                     um_vsew = vsew; um_vlmul = vlmul;
                     um_vl = 8'd4; um_vstart = vstart;
                     #1;

@@ -7,112 +7,167 @@
 # Regenerate (needs a RISC-V assembler):
 #     python3 rvv/isa/gen_rvv_isa.py --encode
 #
-# mnemonic      form   funct6
-vadd.vv       OPIVV  0x00
-vsub.vv       OPIVV  0x02
-vminu.vv      OPIVV  0x04
-vmin.vv       OPIVV  0x05
-vmaxu.vv      OPIVV  0x06
-vmax.vv       OPIVV  0x07
-vand.vv       OPIVV  0x09
-vor.vv        OPIVV  0x0a
-vxor.vv       OPIVV  0x0b
-vror.vv       OPIVV  0x14
-vrol.vv       OPIVV  0x15
-vmv.v.v       OPIVV  0x17
-vmseq.vv      OPIVV  0x18
-vmsne.vv      OPIVV  0x19
-vmsltu.vv     OPIVV  0x1a
-vmslt.vv      OPIVV  0x1b
-vmsleu.vv     OPIVV  0x1c
-vmsle.vv      OPIVV  0x1d
-vsaddu.vv     OPIVV  0x20
-vsadd.vv      OPIVV  0x21
-vssubu.vv     OPIVV  0x22
-vssub.vv      OPIVV  0x23
-vsll.vv       OPIVV  0x25
-vsrl.vv       OPIVV  0x28
-vsra.vv       OPIVV  0x29
-vssrl.vv      OPIVV  0x2a
-vssra.vv      OPIVV  0x2b
-vaaddu.vv     OPMVV  0x08
-vaadd.vv      OPMVV  0x09
-vasubu.vv     OPMVV  0x0a
-vasub.vv      OPMVV  0x0b
-vdivu.vv      OPMVV  0x20
-vdiv.vv       OPMVV  0x21
-vremu.vv      OPMVV  0x22
-vrem.vv       OPMVV  0x23
-vmulhu.vv     OPMVV  0x24
-vmul.vv       OPMVV  0x25
-vmulhsu.vv    OPMVV  0x26
-vmulh.vv      OPMVV  0x27
-vmadd.vv      OPMVV  0x29
-vnmsub.vv     OPMVV  0x2b
-vmacc.vv      OPMVV  0x2d
-vnmsac.vv     OPMVV  0x2f
-vaaddu.vv     OPMVX  0x08
-vaadd.vv      OPMVX  0x09
-vasubu.vv     OPMVX  0x0a
-vasub.vv      OPMVX  0x0b
-vdivu.vv      OPMVX  0x20
-vdiv.vv       OPMVX  0x21
-vremu.vv      OPMVX  0x22
-vrem.vv       OPMVX  0x23
-vmulhu.vv     OPMVX  0x24
-vmul.vv       OPMVX  0x25
-vmulhsu.vv    OPMVX  0x26
-vmulh.vv      OPMVX  0x27
-vmadd.vv      OPMVX  0x29
-vnmsub.vv     OPMVX  0x2b
-vmacc.vv      OPMVX  0x2d
-vnmsac.vv     OPMVX  0x2f
-vadd.vv       OPIVX  0x00
-vsub.vv       OPIVX  0x02
-vrsub.vx      OPIVX  0x03
-vminu.vv      OPIVX  0x04
-vmin.vv       OPIVX  0x05
-vmaxu.vv      OPIVX  0x06
-vmax.vv       OPIVX  0x07
-vand.vv       OPIVX  0x09
-vor.vv        OPIVX  0x0a
-vxor.vv       OPIVX  0x0b
-vror.vv       OPIVX  0x14
-vrol.vv       OPIVX  0x15
-vmseq.vv      OPIVX  0x18
-vmsne.vv      OPIVX  0x19
-vmsltu.vv     OPIVX  0x1a
-vmslt.vv      OPIVX  0x1b
-vmsleu.vv     OPIVX  0x1c
-vmsle.vv      OPIVX  0x1d
-vmsgtu.vx     OPIVX  0x1e
-vmsgt.vx      OPIVX  0x1f
-vsaddu.vv     OPIVX  0x20
-vsadd.vv      OPIVX  0x21
-vssubu.vv     OPIVX  0x22
-vssub.vv      OPIVX  0x23
-vsll.vv       OPIVX  0x25
-vsrl.vv       OPIVX  0x28
-vsra.vv       OPIVX  0x29
-vssrl.vv      OPIVX  0x2a
-vssra.vv      OPIVX  0x2b
-vadd.vv       OPIVI  0x00
-vrsub.vx      OPIVI  0x03
-vand.vv       OPIVI  0x09
-vor.vv        OPIVI  0x0a
-vxor.vv       OPIVI  0x0b
-vror.vv       OPIVI  0x14
-vror.vv       OPIVI  0x15
-vmseq.vv      OPIVI  0x18
-vmsne.vv      OPIVI  0x19
-vmsleu.vv     OPIVI  0x1c
-vmsle.vv      OPIVI  0x1d
-vmsgtu.vx     OPIVI  0x1e
-vmsgt.vx      OPIVI  0x1f
-vsaddu.vv     OPIVI  0x20
-vsadd.vv      OPIVI  0x21
-vsll.vv       OPIVI  0x25
-vsrl.vv       OPIVI  0x28
-vsra.vv       OPIVI  0x29
-vssrl.vv      OPIVI  0x2a
-vssra.vv      OPIVI  0x2b
+# vs1 is `any` for the usual data/register field and the exact 5-bit
+# selector value for the vzext/vsext extension space.
+#
+# mnemonic      form   funct6  vs1
+vadd.vv       OPIVV  0x00   any
+vsub.vv       OPIVV  0x02   any
+vminu.vv      OPIVV  0x04   any
+vmin.vv       OPIVV  0x05   any
+vmaxu.vv      OPIVV  0x06   any
+vmax.vv       OPIVV  0x07   any
+vand.vv       OPIVV  0x09   any
+vor.vv        OPIVV  0x0a   any
+vxor.vv       OPIVV  0x0b   any
+vror.vv       OPIVV  0x14   any
+vrol.vv       OPIVV  0x15   any
+vmv.v.v       OPIVV  0x17   any
+vmseq.vv      OPIVV  0x18   any
+vmsne.vv      OPIVV  0x19   any
+vmsltu.vv     OPIVV  0x1a   any
+vmslt.vv      OPIVV  0x1b   any
+vmsleu.vv     OPIVV  0x1c   any
+vmsle.vv      OPIVV  0x1d   any
+vsaddu.vv     OPIVV  0x20   any
+vsadd.vv      OPIVV  0x21   any
+vssubu.vv     OPIVV  0x22   any
+vssub.vv      OPIVV  0x23   any
+vsll.vv       OPIVV  0x25   any
+vsmul.vv      OPIVV  0x27   any
+vsrl.vv       OPIVV  0x28   any
+vsra.vv       OPIVV  0x29   any
+vssrl.vv      OPIVV  0x2a   any
+vssra.vv      OPIVV  0x2b   any
+vnsrl.wv      OPIVV  0x2c   any
+vnsra.wv      OPIVV  0x2d   any
+vnclipu.wv    OPIVV  0x2e   any
+vnclip.wv     OPIVV  0x2f   any
+vwsll.vv      OPIVV  0x35   any
+vaaddu.vv     OPMVV  0x08   any
+vaadd.vv      OPMVV  0x09   any
+vasubu.vv     OPMVV  0x0a   any
+vasub.vv      OPMVV  0x0b   any
+vzext.vf8     OPMVV  0x12   0x02
+vsext.vf8     OPMVV  0x12   0x03
+vzext.vf4     OPMVV  0x12   0x04
+vsext.vf4     OPMVV  0x12   0x05
+vzext.vf2     OPMVV  0x12   0x06
+vsext.vf2     OPMVV  0x12   0x07
+vdivu.vv      OPMVV  0x20   any
+vdiv.vv       OPMVV  0x21   any
+vremu.vv      OPMVV  0x22   any
+vrem.vv       OPMVV  0x23   any
+vmulhu.vv     OPMVV  0x24   any
+vmul.vv       OPMVV  0x25   any
+vmulhsu.vv    OPMVV  0x26   any
+vmulh.vv      OPMVV  0x27   any
+vmadd.vv      OPMVV  0x29   any
+vnmsub.vv     OPMVV  0x2b   any
+vmacc.vv      OPMVV  0x2d   any
+vnmsac.vv     OPMVV  0x2f   any
+vwaddu.vv     OPMVV  0x30   any
+vwadd.vv      OPMVV  0x31   any
+vwsubu.vv     OPMVV  0x32   any
+vwsub.vv      OPMVV  0x33   any
+vwaddu.wv     OPMVV  0x34   any
+vwadd.wv      OPMVV  0x35   any
+vwsubu.wv     OPMVV  0x36   any
+vwsub.wv      OPMVV  0x37   any
+vwmulu.vv     OPMVV  0x38   any
+vwmulsu.vv    OPMVV  0x3a   any
+vwmul.vv      OPMVV  0x3b   any
+vwmaccu.vv    OPMVV  0x3c   any
+vwmacc.vv     OPMVV  0x3d   any
+vwmaccsu.vv   OPMVV  0x3f   any
+vaaddu.vv     OPMVX  0x08   any
+vaadd.vv      OPMVX  0x09   any
+vasubu.vv     OPMVX  0x0a   any
+vasub.vv      OPMVX  0x0b   any
+vdivu.vv      OPMVX  0x20   any
+vdiv.vv       OPMVX  0x21   any
+vremu.vv      OPMVX  0x22   any
+vrem.vv       OPMVX  0x23   any
+vmulhu.vv     OPMVX  0x24   any
+vmul.vv       OPMVX  0x25   any
+vmulhsu.vv    OPMVX  0x26   any
+vmulh.vv      OPMVX  0x27   any
+vmadd.vv      OPMVX  0x29   any
+vnmsub.vv     OPMVX  0x2b   any
+vmacc.vv      OPMVX  0x2d   any
+vnmsac.vv     OPMVX  0x2f   any
+vwaddu.vv     OPMVX  0x30   any
+vwadd.vv      OPMVX  0x31   any
+vwsubu.vv     OPMVX  0x32   any
+vwsub.vv      OPMVX  0x33   any
+vwaddu.wv     OPMVX  0x34   any
+vwadd.wv      OPMVX  0x35   any
+vwsubu.wv     OPMVX  0x36   any
+vwsub.wv      OPMVX  0x37   any
+vwmulu.vv     OPMVX  0x38   any
+vwmulsu.vv    OPMVX  0x3a   any
+vwmul.vv      OPMVX  0x3b   any
+vwmaccu.vv    OPMVX  0x3c   any
+vwmacc.vv     OPMVX  0x3d   any
+vwmaccus.vx   OPMVX  0x3e   any
+vwmaccsu.vv   OPMVX  0x3f   any
+vadd.vv       OPIVX  0x00   any
+vsub.vv       OPIVX  0x02   any
+vrsub.vx      OPIVX  0x03   any
+vminu.vv      OPIVX  0x04   any
+vmin.vv       OPIVX  0x05   any
+vmaxu.vv      OPIVX  0x06   any
+vmax.vv       OPIVX  0x07   any
+vand.vv       OPIVX  0x09   any
+vor.vv        OPIVX  0x0a   any
+vxor.vv       OPIVX  0x0b   any
+vror.vv       OPIVX  0x14   any
+vrol.vv       OPIVX  0x15   any
+vmseq.vv      OPIVX  0x18   any
+vmsne.vv      OPIVX  0x19   any
+vmsltu.vv     OPIVX  0x1a   any
+vmslt.vv      OPIVX  0x1b   any
+vmsleu.vv     OPIVX  0x1c   any
+vmsle.vv      OPIVX  0x1d   any
+vmsgtu.vx     OPIVX  0x1e   any
+vmsgt.vx      OPIVX  0x1f   any
+vsaddu.vv     OPIVX  0x20   any
+vsadd.vv      OPIVX  0x21   any
+vssubu.vv     OPIVX  0x22   any
+vssub.vv      OPIVX  0x23   any
+vsll.vv       OPIVX  0x25   any
+vsmul.vv      OPIVX  0x27   any
+vsrl.vv       OPIVX  0x28   any
+vsra.vv       OPIVX  0x29   any
+vssrl.vv      OPIVX  0x2a   any
+vssra.vv      OPIVX  0x2b   any
+vnsrl.wv      OPIVX  0x2c   any
+vnsra.wv      OPIVX  0x2d   any
+vnclipu.wv    OPIVX  0x2e   any
+vnclip.wv     OPIVX  0x2f   any
+vwsll.vv      OPIVX  0x35   any
+vadd.vv       OPIVI  0x00   any
+vrsub.vx      OPIVI  0x03   any
+vand.vv       OPIVI  0x09   any
+vor.vv        OPIVI  0x0a   any
+vxor.vv       OPIVI  0x0b   any
+vror.vv       OPIVI  0x14   any
+vror.vv       OPIVI  0x15   any
+vmseq.vv      OPIVI  0x18   any
+vmsne.vv      OPIVI  0x19   any
+vmsleu.vv     OPIVI  0x1c   any
+vmsle.vv      OPIVI  0x1d   any
+vmsgtu.vx     OPIVI  0x1e   any
+vmsgt.vx      OPIVI  0x1f   any
+vsaddu.vv     OPIVI  0x20   any
+vsadd.vv      OPIVI  0x21   any
+vsll.vv       OPIVI  0x25   any
+vsrl.vv       OPIVI  0x28   any
+vsra.vv       OPIVI  0x29   any
+vssrl.vv      OPIVI  0x2a   any
+vssra.vv      OPIVI  0x2b   any
+vnsrl.wv      OPIVI  0x2c   any
+vnsra.wv      OPIVI  0x2d   any
+vnclipu.wv    OPIVI  0x2e   any
+vnclip.wv     OPIVI  0x2f   any
+vwsll.vv      OPIVI  0x35   any

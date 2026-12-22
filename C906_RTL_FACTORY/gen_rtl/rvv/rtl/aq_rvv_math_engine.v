@@ -10,6 +10,13 @@
 //
 // The integration still owns one instruction at a time; dispatch/IDU,
 // precise traps, FP/LSU and the resource reservation table are separate.
+//
+// A3 (2e11) integrates the mixed-width stream: A3 uops (7-bit codes 64..86)
+// serialize through one beat entry, format narrow operands through
+// aq_rvv_beat_conv WIDEN (up to vf8 phases), narrow wide sources through
+// lane steps + aq_rvv_beat_conv NARROW, run vsmul from two integer MDU
+// product responses, and use the shared product kernel's widening raw modes
+// for vwmul/vwmacc.  Legacy same-width ops keep the 2-entry prefetch path.
 //======================================================================
 `ifndef RVV_VLEN
 `include "aq_rvv_cfig.h"
@@ -28,7 +35,7 @@ module aq_rvv_math_engine #(
     input                cpurst_b,
     input                flush,
     input                start,
-    input      [5:0]     op,
+    input      [6:0]     op,
     input      [2:0]     sew,
     input      [7:0]     vl,
     input      [6:0]     vstart,
@@ -82,6 +89,38 @@ module aq_rvv_math_engine #(
     input      [1:0]     ext_v0_beat,
     input      [63:0]    ext_v0_data
 );
+    localparam [6:0] OP_ALU_ADD         = {2'b0, `RVV_ALU_ADD};
+    localparam [6:0] OP_ALU_BSRL        = {2'b0, `RVV_ALU_BSRL};
+    localparam [6:0] OP_ALU_RSUB        = {2'b0, `RVV_ALU_RSUB};
+    localparam [6:0] OP_ALU_SADDU       = {1'b0, `RVV_ALU_SADDU};
+    localparam [6:0] OP_ALU_SEQ         = {2'b0, `RVV_ALU_SEQ};
+    localparam [6:0] OP_ALU_SGTU        = {2'b0, `RVV_ALU_SGTU};
+    localparam [6:0] OP_ALU_SLT         = {2'b0, `RVV_ALU_SLT};
+    localparam [6:0] OP_ALU_SLTU        = {2'b0, `RVV_ALU_SLTU};
+    localparam [6:0] OP_ALU_SSRL        = {1'b0, `RVV_ALU_SSRL};
+    localparam [6:0] OP_ALU_SSUB        = {1'b0, `RVV_ALU_SSUB};
+    localparam [6:0] OP_ALU_VASUB       = {1'b0, `RVV_ALU_VASUB};
+    localparam [6:0] OP_ALU_VNCLIP      = `RVV_ALU_VNCLIP;
+    localparam [6:0] OP_ALU_VNSRL       = `RVV_ALU_VNSRL;
+    localparam [6:0] OP_ALU_VSEXT       = `RVV_ALU_VSEXT;
+    localparam [6:0] OP_ALU_VSMUL       = `RVV_ALU_VSMUL;
+    localparam [6:0] OP_ALU_VWSLL       = `RVV_ALU_VWSLL;
+    localparam [6:0] OP_ALU_VZEXT       = `RVV_ALU_VZEXT;
+    localparam [6:0] OP_ALU_WADD        = `RVV_ALU_WADD;
+    localparam [6:0] OP_ALU_WADDU       = `RVV_ALU_WADDU;
+    localparam [6:0] OP_ALU_WADDW       = `RVV_ALU_WADDW;
+    localparam [6:0] OP_ALU_WSUB        = `RVV_ALU_WSUB;
+    localparam [6:0] OP_ALU_WSUBW       = `RVV_ALU_WSUBW;
+    localparam [6:0] OP_MDU_MUL         = {1'b0, `RVV_MDU_MUL};
+    localparam [6:0] OP_MDU_REM         = {1'b0, `RVV_MDU_REM};
+    localparam [6:0] OP_MDU_WMACC       = `RVV_MDU_WMACC;
+    localparam [6:0] OP_MDU_WMACCSU     = `RVV_MDU_WMACCSU;
+    localparam [6:0] OP_MDU_WMACCU      = `RVV_MDU_WMACCU;
+    localparam [6:0] OP_MDU_WMACCUS     = `RVV_MDU_WMACCUS;
+    localparam [6:0] OP_MDU_WMUL        = `RVV_MDU_WMUL;
+    localparam [6:0] OP_MDU_WMULSU      = `RVV_MDU_WMULSU;
+    localparam [6:0] OP_MDU_WMULU       = `RVV_MDU_WMULU;
+
     localparam integer BEAT_W = (NBEATS > 1) ? $clog2(NBEATS) : 1;
     localparam DESC_W = `RVV_OP_W;
     // descriptor queue entry layout:
@@ -95,7 +134,8 @@ module aq_rvv_math_engine #(
     localparam integer Q_WDESC_LSB   = TAG_W + 3*DESC_W;
     localparam integer Q_ACTIVE_LSB  = TAG_W + 4*DESC_W;
     localparam integer Q_MSHIFT_LSB  = TAG_W + 4*DESC_W + 8;
-    localparam integer QW            = TAG_W + 4*DESC_W + 14;
+    localparam integer Q_BEAT_LSB    = TAG_W + 4*DESC_W + 14;
+    localparam integer QW            = TAG_W + 4*DESC_W + 22;
 
     reg        state;
     reg  [1:0] q_count;
@@ -103,7 +143,7 @@ module aq_rvv_math_engine #(
     reg        q0_issued, q1_issued;
     reg        all_issued, done_r;
     reg        exc_r; reg [1:0] exc_code_r;
-    reg  [5:0] op_r;
+    reg  [6:0] op_r;
     reg  [2:0] sew_r;
     reg  [2:0] vd_eew_r, vd_emul_r;
     reg  [2:0] vs2_eew_r, vs2_emul_r;
@@ -114,7 +154,31 @@ module aq_rvv_math_engine #(
     reg        mdu_pending;
     reg  [1:0] vxrm_r;
     reg  [TAG_W-1:0] tag_r;
-    wire       is_mdu_r = op_r >= `RVV_MDU_MUL && op_r <= `RVV_MDU_REM;
+    // A3 mixed-width stream state
+    reg         npref_done, pref_sent;
+    reg  [63:0] narrow_b_r;
+    reg  [3:0]  ca_cnt, cb_cnt;
+    reg  [2:0]  ca_phase, cb_phase;
+    localparam [2:0] NF_IDLE = 3'd0, NF_STEPB = 3'd1, NF_WAIT = 3'd2;
+    reg  [2:0]  nf_state;
+    reg         nsat_a_r, nsat_b_r;
+    localparam [2:0] SM_IDLE = 3'd0, SM_LOW_WAIT = 3'd1, SM_HIGH_REQ = 3'd2,
+                     SM_HIGH_WAIT = 3'd3, SM_DONE = 3'd4;
+    reg  [2:0]  sm_state;
+    reg  [63:0] sm_low_r, sm_high_r;
+    // Operation classes.  The legacy MDU block and ALU codes are unchanged;
+    // A3 adds ALU codes 64..79 and widening MDU codes 80..86.
+    wire       is_old_mdu_r = (op_r >= OP_MDU_MUL) && (op_r <= OP_MDU_REM);
+    wire       is_wmul_r    = (op_r >= OP_MDU_WMULU) && (op_r <= OP_MDU_WMULSU);
+    wire       is_wmacc_r   = (op_r >= OP_MDU_WMACCU) && (op_r <= OP_MDU_WMACCSU);
+    wire       is_wmdu_r    = is_wmul_r || is_wmacc_r;
+    wire       is_mdu_1r_r  = is_old_mdu_r || is_wmdu_r;
+    wire       is_vsmul_r   = (op_r == OP_ALU_VSMUL);
+    wire       is_narrow_r  = (op_r >= OP_ALU_VNSRL) && (op_r <= OP_ALU_VNCLIP);
+    wire       is_unary_r   = (op_r == OP_ALU_VZEXT) || (op_r == OP_ALU_VSEXT);
+    wire       is_waddsub_r = (op_r >= OP_ALU_WADDU) && (op_r <= OP_ALU_WSUBW);
+    wire       is_widen_alu_r = is_waddsub_r || (op_r == OP_ALU_VWSLL) || is_unary_r;
+    wire       is_a3_r      = (op_r >= OP_ALU_WADDU) && (op_r <= OP_MDU_WMACCSU);
     wire       busy_i = (state == 1'b1) || bs_busy;
 
     // beat_ack is driven below (assign beat_ack = push) and consumed by
@@ -133,16 +197,18 @@ module aq_rvv_math_engine #(
     // purpose: the lane can shift a neighbour in, but the engine drives
     // slide_src to zero and the element sequencer never crosses a beat
     // boundary, so slide1 must trap until it does.
-    wire op_in_range = (op <= `RVV_ALU_BSRL) || (op == `RVV_ALU_RSUB) ||
-                       (op >= `RVV_ALU_SEQ && op <= `RVV_ALU_SGTU) ||
-                       (op >= `RVV_ALU_SADDU && op <= `RVV_ALU_SSUB) ||
-                       (op >= `RVV_ALU_SSRL && op <= `RVV_ALU_VASUB) ||
-                       (op >= `RVV_MDU_MUL && op <= `RVV_MDU_REM);
+    wire op_in_range = (op <= OP_ALU_BSRL) || (op == OP_ALU_RSUB) ||
+                       (op >= OP_ALU_SEQ && op <= OP_ALU_SGTU) ||
+                       (op >= OP_ALU_SADDU && op <= OP_ALU_SSUB) ||
+                       (op >= OP_ALU_SSRL && op <= OP_ALU_VASUB) ||
+                       (op >= OP_MDU_MUL && op <= OP_MDU_REM) ||
+                       (op >= OP_ALU_WADDU && op <= OP_ALU_VNCLIP) ||
+                       (op >= OP_MDU_WMULU && op <= OP_MDU_WMACCSU);
     wire op_unsupported = !op_in_range;
     // every mask-destination compare writes only vd's LSBs, so each of them
     // selects the mask write port instead of the full-width one
-    wire is_cmp = (op == `RVV_ALU_SLT) || (op == `RVV_ALU_SLTU) ||
-                  (op >= `RVV_ALU_SEQ && op <= `RVV_ALU_SGTU);
+    wire is_cmp = (op == OP_ALU_SLT) || (op == OP_ALU_SLTU) ||
+                  (op >= OP_ALU_SEQ && op <= OP_ALU_SGTU);
 
     // ---------------------------------------------------------------
     // beat sequencer and masks
@@ -206,7 +272,8 @@ module aq_rvv_math_engine #(
 
     // new descriptors from the current beat: per-operand EEW/EMUL and
     // operand-local beat positions come from the mixed-EEW beat sequencer
-    wire        mac_needs_c = is_mdu_r && (op_r[3:0] >= 4'd4) && (op_r[3:0] <= 4'd7);
+    wire        mac_needs_c = (is_old_mdu_r && (op_r[3:0] >= 4'd4) &&
+                               (op_r[3:0] <= 4'd7)) || is_wmacc_r;
     wire [4:0]  new_c_reg   = is_cmp_r ? bs_mask_dst_reg : bs_vd_reg;
     wire [1:0]  new_c_beat  = is_cmp_r ? bs_mask_dst_bank : bs_vd_beat;
     wire [4:0]  new_wreg    = is_cmp_r ? bs_mask_dst_reg : bs_vd_reg;
@@ -215,7 +282,7 @@ module aq_rvv_math_engine #(
         `RVV_OP_DESC(1'b1, 1'b0, bs_vs2_reg, bs_vs2_beat,
                      vs2_eew_r, vs2_emul_r);
     wire [DESC_W-1:0] new_desc_b =
-        `RVV_OP_DESC(!scalar_en_r, 1'b0, bs_vs1_reg, bs_vs1_beat,
+        `RVV_OP_DESC(!scalar_en_r && !is_unary_r, 1'b0, bs_vs1_reg, bs_vs1_beat,
                      vs1_eew_r, vs1_emul_r);
     wire [DESC_W-1:0] new_desc_c =
         `RVV_OP_DESC(is_cmp_r | mac_needs_c | !(&bs_active), 1'b0,
@@ -224,7 +291,7 @@ module aq_rvv_math_engine #(
         `RVV_WB_DESC(1'b0, new_wreg, new_wbeat,
                      vd_eew_r, vd_emul_r);
     wire [TAG_W-1:0] new_tag = tag_r;
-    wire [QW-1:0] new_q = {bs_mask_dst_shift, bs_active, new_wdesc,
+    wire [QW-1:0] new_q = {bs_beat_idx, bs_mask_dst_shift, bs_active, new_wdesc,
                            new_desc_c, new_desc_b, new_desc_a, new_tag};
 
     // queue head fields
@@ -244,10 +311,13 @@ module aq_rvv_math_engine #(
     wire [7:0]  q1_active= q1[Q_ACTIVE_LSB +: 8];
     wire [5:0]  q0_mshift= q0[Q_MSHIFT_LSB +: 6];
     wire [5:0]  q1_mshift= q1[Q_MSHIFT_LSB +: 6];
+    wire [7:0]  q0_bidx  = q0[Q_BEAT_LSB +: 8];
+    wire [7:0]  q1_bidx  = q1[Q_BEAT_LSB +: 8];
 
     // ---------------------------------------------------------------
     // operand collector / Math RF
     // ---------------------------------------------------------------
+    wire        pop;             // assigned after the lane/conv/MDU gates
     wire        col_req_ready, col_op_valid;
     wire [TAG_W-1:0] col_op_tag;
     wire [DESC_W-1:0] col_op_desc_a, col_op_desc_b, col_op_desc_c;
@@ -259,21 +329,46 @@ module aq_rvv_math_engine #(
     wire [4*ROW_W-1:0] col_rd_row;
     wire [255:0] rf_rd_data;
     wire        col_req_valid;
+    wire        col_req_is_pref;
 
-    assign col_req_valid = (state == 1'b1) && !pop &&
-                           ((q_count != 2'd0 && !q0_issued) ||
-                            (q_count == 2'd2 && q0_issued && !q1_issued));
-    wire req_sel0 = col_req_valid && (q_count != 0) && !q0_issued;
-    wire req_sel1 = col_req_valid && !req_sel0;
-    wire [TAG_W-1:0]  req_tag    = req_sel0 ? q0_tag    : q1_tag;
-    wire [DESC_W-1:0] req_desc_a = req_sel0 ? q0_desc_a : q1_desc_a;
-    wire [DESC_W-1:0] req_desc_b = req_sel0 ? q0_desc_b : q1_desc_b;
-    wire [DESC_W-1:0] req_desc_c = req_sel0 ? q0_desc_c : q1_desc_c;
+    // Narrow second-source prefetch.  A narrowing destination beat consumes
+    // two 2*SEW source beats; the beat sequencer supplies the first beat's
+    // descriptor and the second is the same register's other 64-bit beat.
+    // One extra collector request fetches it before the main A/B/C request,
+    // and its response is held in narrow_b_r until the beat pops.
+    wire is_narrow_run = (state == 1'b1) && (q_count != 2'd0) && is_narrow_r;
+    wire narrow_pref_phase = is_narrow_run && !npref_done;
+    wire pref_req_valid = narrow_pref_phase && !pref_sent && !flush;
+    wire pref_grab = is_narrow_run && !npref_done && pref_sent &&
+                     col_op_valid && !flush;
+    wire [DESC_W-1:0] pref_desc_a =
+        {q0_desc_a[DESC_W-1:8], 2'b01, q0_desc_a[5:0]};
+    wire [DESC_W-1:0] pref_desc_z =
+        `RVV_OP_DESC(1'b0, 1'b0, 5'd0, 2'd0, 3'd0, 3'd0);
+
+    wire main_req_valid = (state == 1'b1) && !pop &&
+                          !narrow_pref_phase &&
+                          ((q_count != 2'd0 && !q0_issued) ||
+                           (q_count == 2'd2 && q0_issued && !q1_issued));
+    assign col_req_valid = pref_req_valid || main_req_valid;
+    assign col_req_is_pref = pref_req_valid;
+    wire req_sel0 = main_req_valid && (q_count != 0) && !q0_issued;
+    wire req_sel1 = main_req_valid && !req_sel0;
+    wire [TAG_W-1:0]  req_tag    = pref_req_valid ? q0_tag :
+                                   (req_sel0 ? q0_tag : q1_tag);
+    wire [DESC_W-1:0] req_desc_a = pref_req_valid ? pref_desc_a :
+                                   (req_sel0 ? q0_desc_a : q1_desc_a);
+    wire [DESC_W-1:0] req_desc_b = pref_req_valid ? pref_desc_z :
+                                   (req_sel0 ? q0_desc_b : q1_desc_b);
+    wire [DESC_W-1:0] req_desc_c = pref_req_valid ? pref_desc_z :
+                                   (req_sel0 ? q0_desc_c : q1_desc_c);
+    wire col_op_ready = pop || pref_grab;
 
     // Per-operand `use` bits were resolved when the beat descriptor was
-    // queued: vs2 always is used; vs1 is skipped for .vx/.vi scalar forms;
-    // the old vd is skipped only when every element of the beat is written,
-    // while compare-mask and accumulating MDU families always read it.
+    // queued: vs2 always is used; vs1 is skipped for .vx/.vi scalar forms and
+    // unary vzext/vsext; the old vd is skipped only when every element of the
+    // beat is written, while compare-mask and accumulating MDU families
+    // always read it.  The collector also owns tagged writeback forwarding.
     aq_rvv_op_collector #(.VLEN(VLEN), .NBEATS(NBEATS), .ROW_W(ROW_W), .TAG_W(TAG_W)) col(
         .rvv_clk(rvv_clk), .rst_b(cpurst_b), .flush(flush),
         .req_valid(col_req_valid), .req_tag(req_tag),
@@ -281,7 +376,7 @@ module aq_rvv_math_engine #(
         .req_desc_c(req_desc_c),
         .req_scalar_en(scalar_en_r), .req_scalar(scalar_r),
         .req_ready(col_req_ready),
-        .op_ready(pop), .op_valid(col_op_valid), .op_tag(col_op_tag),
+        .op_ready(col_op_ready), .op_valid(col_op_valid), .op_tag(col_op_tag),
         .op_desc_a(col_op_desc_a), .op_desc_b(col_op_desc_b),
         .op_desc_c(col_op_desc_c),
         .op_a(op_a), .op_b(op_b), .op_c(op_c),
@@ -303,6 +398,7 @@ module aq_rvv_math_engine #(
         end
     endfunction
     wire [7:0] active_bytes_v = active_bytes(sew_r, q0_active);
+
     // One broadcast for every consumer of a scalar operand: the ALU takes the
     // scalar in place of vs1 for the .vx/.vi forms, and the MDU has always
     // taken it in place of the multiplier.  The immediate forms are
@@ -320,44 +416,266 @@ module aq_rvv_math_engine #(
             endcase
         end
     endfunction
+    // Widening scalar: low SEW bits of the x/immediate value sign- or
+    // zero-extended to the destination EEW and replicated across every
+    // destination element (measured against qemu for .vx and .wx).
+    function [63:0] bcast_ext;
+        input [2:0]  s;
+        input [2:0]  d;
+        input [63:0] v;
+        input        sg;
+        reg [63:0] e;
+        begin
+            case (s)
+            3'd0: e = sg ? {{56{v[7]}},  v[7:0]}  : {56'b0, v[7:0]};
+            3'd1: e = sg ? {{48{v[15]}}, v[15:0]} : {48'b0, v[15:0]};
+            3'd2: e = sg ? {{32{v[31]}}, v[31:0]} : {32'b0, v[31:0]};
+            default: e = v;
+            endcase
+            case (d)
+            3'd1: bcast_ext = {4{e[15:0]}};
+            3'd2: bcast_ext = {2{e[31:0]}};
+            default: bcast_ext = e;
+            endcase
+        end
+    endfunction
+    function [63:0] narrow_shift_pack;
+        input [63:0] beat;
+        input [2:0]  s;
+        input        ph;
+        reg [7:0]  b;
+        reg [15:0] h;
+        reg [31:0] w;
+        integer k;
+        begin
+            narrow_shift_pack = 64'b0;
+            case (s)
+            3'd0: for (k = 0; k < 4; k = k + 1) begin
+                b = beat[((ph ? 4 : 0) + k)*8 +: 8];
+                narrow_shift_pack[k*16 +: 16] = {8'b0, b};
+            end
+            3'd1: for (k = 0; k < 2; k = k + 1) begin
+                h = beat[((ph ? 2 : 0) + k)*16 +: 16];
+                narrow_shift_pack[k*32 +: 32] = {16'b0, h};
+            end
+            default: begin
+                w = beat[(ph ? 1 : 0)*32 +: 32];
+                narrow_shift_pack = {32'b0, w};
+            end
+            endcase
+        end
+    endfunction
+    function [3:0] wmdu_op;
+        input [6:0] o;
+        begin
+            case (o)
+            OP_MDU_WMULU, OP_MDU_WMACCU:   wmdu_op = 4'd12;
+            OP_MDU_WMUL,  OP_MDU_WMACC:    wmdu_op = 4'd13;
+            OP_MDU_WMULSU,OP_MDU_WMACCUS:  wmdu_op = 4'd14;
+            OP_MDU_WMACCSU:                  wmdu_op = 4'd15;
+            default:                           wmdu_op = 4'd0;
+            endcase
+        end
+    endfunction
+
     wire [63:0] scalar_b = bcast(sew_r, op_scalar);
     wire [63:0] alu_src1 = op_scalar_en ? scalar_b : op_b;
+    wire widen_sign_ext = (op_r == OP_ALU_WADD) || (op_r == OP_ALU_WSUB) ||
+                          (op_r == OP_ALU_WADDW) || (op_r == OP_ALU_WSUBW) ||
+                          (op_r == OP_ALU_VSEXT);
+    wire [63:0] scalar_widen_b = bcast_ext(sew_r, vd_eew_r, op_scalar,
+                                           widen_sign_ext);
 
+    // ---------------------------------------------------------------
+    // Mixed-width operand gearboxes (A3)
+    //
+    // WIDEN: vs2/vs1 beats with EEW below the destination EEW are converted
+    // by aq_rvv_beat_conv (2/4/8 destination beats per source beat).  The
+    // engine feeds a source beat when its group is empty and consumes one
+    // destination beat per destination beat; a mid-group vstart first
+    // discards the earlier phases.  NARROW: the lane computes one 2*SEW
+    // source beat per step and aq_rvv_beat_conv packs the two low-SEW halves
+    // into the destination beat.
+    // ---------------------------------------------------------------
+    wire conv_clr = flush || start_ok;
+    wire [2:0] ca_diff = (vd_eew_r > vs2_eew_r) ? (vd_eew_r - vs2_eew_r) : 3'd0;
+    wire [2:0] cb_diff = (vd_eew_r > vs1_eew_r) ? (vd_eew_r - vs1_eew_r) : 3'd0;
+    wire ca_use = is_widen_alu_r && (ca_diff != 3'd0);
+    wire cb_use = is_widen_alu_r && !scalar_en_r && !is_unary_r &&
+                  (cb_diff != 3'd0);
+    wire [1:0] ca_wf = ca_use ? (ca_diff[1:0] - 2'd1) : 2'd0;
+    wire [1:0] cb_wf = cb_use ? (cb_diff[1:0] - 2'd1) : 2'd0;
+    wire [3:0] ca_factor = 4'd1 << ca_diff;
+    wire [3:0] cb_factor = 4'd1 << cb_diff;
+    wire [3:0] ca_mask = ca_factor - 4'd1;
+    wire [3:0] cb_mask = cb_factor - 4'd1;
+    wire [2:0] ca_tgt = q0_bidx[2:0] & ca_mask[2:0];
+    wire [2:0] cb_tgt = q0_bidx[2:0] & cb_mask[2:0];
+    wire [3:0] ca_phase_inc = {1'b0, ca_phase} + 4'd1;
+    wire [3:0] cb_phase_inc = {1'b0, cb_phase} + 4'd1;
+    wire [2:0] ca_phase_next = (ca_phase_inc == ca_factor) ? 3'd0 :
+                               ca_phase_inc[2:0];
+    wire [2:0] cb_phase_next = (cb_phase_inc == cb_factor) ? 3'd0 :
+                               cb_phase_inc[2:0];
+
+    wire beat_ctx = (state == 1'b1) && (q_count != 2'd0) && q0_issued &&
+                    col_op_valid && !flush;
+    wire wctx = beat_ctx && is_widen_alu_r;
+
+    wire conv_a_src_valid, conv_a_src_ready, conv_a_dst_valid, conv_a_dst_ready;
+    wire [63:0] conv_a_dst_data;
+    wire [7:0]  conv_a_dst_mask;
+    wire conv_b_src_valid, conv_b_src_ready, conv_b_dst_valid, conv_b_dst_ready;
+    wire [63:0] conv_b_dst_data;
+    wire [7:0]  conv_b_dst_mask;
+    assign conv_a_src_valid = wctx && ca_use && (ca_cnt == 4'd0);
+    assign conv_b_src_valid = wctx && cb_use && (cb_cnt == 4'd0);
+    wire ca_feed = conv_a_src_valid && conv_a_src_ready;
+    wire cb_feed = conv_b_src_valid && conv_b_src_ready;
+    wire ca_discard = wctx && ca_use && conv_a_dst_valid &&
+                      (ca_cnt != 4'd0) && (ca_phase != ca_tgt);
+    wire cb_discard = wctx && cb_use && conv_b_dst_valid &&
+                      (cb_cnt != 4'd0) && (cb_phase != cb_tgt);
+    wire ca_ok = !ca_use || ((ca_cnt != 4'd0) && conv_a_dst_valid &&
+                             (ca_phase == ca_tgt));
+    wire cb_ok = !cb_use || ((cb_cnt != 4'd0) && conv_b_dst_valid &&
+                             (cb_phase == cb_tgt));
+    wire ca_dec = wctx && ca_use && (ca_discard || pop);
+    wire cb_dec = wctx && cb_use && (cb_discard || pop);
+    assign conv_a_dst_ready = ca_dec;
+    assign conv_b_dst_ready = cb_dec;
+
+    wire [2:0] conv_a_sew = ca_use ? vs2_eew_r : 3'd0;
+    wire [2:0] conv_b_sew = cb_use ? vs1_eew_r : 3'd0;
+    aq_rvv_beat_conv #(.FIFO_DEPTH(8)) conv_a (
+        .rvv_clk(rvv_clk), .cpurst_b(cpurst_b), .flush(conv_clr),
+        .mode(2'd0), .sew(conv_a_sew), .wfactor(ca_wf),
+        .sign_ext(widen_sign_ext),
+        .src_valid(conv_a_src_valid), .src_data(op_a), .src_mask(8'hFF),
+        .src_ready(conv_a_src_ready),
+        .dst_ready(conv_a_dst_ready), .dst_valid(conv_a_dst_valid),
+        .dst_data(conv_a_dst_data), .dst_mask(conv_a_dst_mask));
+    aq_rvv_beat_conv #(.FIFO_DEPTH(8)) conv_b (
+        .rvv_clk(rvv_clk), .cpurst_b(cpurst_b), .flush(conv_clr),
+        .mode(2'd0), .sew(conv_b_sew), .wfactor(cb_wf),
+        .sign_ext(widen_sign_ext),
+        .src_valid(conv_b_src_valid), .src_data(op_b), .src_mask(8'hFF),
+        .src_ready(conv_b_src_ready),
+        .dst_ready(conv_b_dst_ready), .dst_valid(conv_b_dst_valid),
+        .dst_data(conv_b_dst_data), .dst_mask(conv_b_dst_mask));
+
+    wire [3:0] narrow_half = 4'd4 >> sew_r;
+    wire [7:0] narrow_half_mask = (8'h01 << narrow_half) - 8'h01;
+    wire [7:0] narrow_hm_a = q0_active & narrow_half_mask;
+    wire [7:0] narrow_hm_b = (q0_active >> narrow_half) & narrow_half_mask;
+    wire [7:0] narrow_valid_a = active_bytes(vs2_eew_r, narrow_hm_a);
+    wire [7:0] narrow_valid_b = active_bytes(vs2_eew_r, narrow_hm_b);
+    wire [63:0] narrow_shift_src = op_scalar_en ? scalar_b : op_b;
+    wire [63:0] narrow_shift_a = narrow_shift_pack(narrow_shift_src, sew_r, 1'b0);
+    wire [63:0] narrow_shift_b = narrow_shift_pack(narrow_shift_src, sew_r, 1'b1);
+
+    wire conv_n_src_valid, conv_n_src_ready;
+    wire conv_n_dst_valid, conv_n_dst_ready;
+    wire [63:0] conv_n_dst_data;
+    wire [7:0]  conv_n_dst_mask;
+    wire [63:0] conv_n_src_data;
+    wire [7:0]  conv_n_src_mask;
+    assign conv_n_src_valid = (state == 1'b1) && !flush && is_narrow_r &&
+                              q0_issued && col_op_valid &&
+                              ((nf_state == NF_IDLE) || (nf_state == NF_STEPB));
+    assign conv_n_src_mask = (nf_state == NF_STEPB) ? narrow_hm_b : narrow_hm_a;
+    wire [2:0]  conv_n_sew = is_narrow_r ? sew_r : 3'd0;
+    aq_rvv_beat_conv #(.FIFO_DEPTH(4)) conv_n (
+        .rvv_clk(rvv_clk), .cpurst_b(cpurst_b), .flush(conv_clr),
+        .mode(2'd1), .sew(conv_n_sew), .wfactor(2'd0), .sign_ext(1'b0),
+        .src_valid(conv_n_src_valid), .src_data(conv_n_src_data),
+        .src_mask(conv_n_src_mask), .src_ready(conv_n_src_ready),
+        .dst_ready(conv_n_dst_ready), .dst_valid(conv_n_dst_valid),
+        .dst_data(conv_n_dst_data), .dst_mask(conv_n_dst_mask));
+
+    // ---------------------------------------------------------------
+    // Lane input mux: legacy same-width path plus A3 formatting
+    // ---------------------------------------------------------------
+    wire [2:0] lane_sew = is_narrow_r ? vs2_eew_r :
+                          (is_widen_alu_r || is_wmacc_r) ? vd_eew_r : sew_r;
+    wire [6:0] lane_op = is_wmacc_r ? OP_ALU_ADD : op_r;
+    wire [63:0] lane_src0 = is_narrow_r ?
+                              ((nf_state == NF_STEPB) ? narrow_b_r : op_a) :
+                            is_vsmul_r ? sm_low_r :
+                            is_wmacc_r ? op_c :
+                            is_widen_alu_r ? (ca_use ? conv_a_dst_data : op_a) :
+                            op_a;
+    wire [63:0] lane_src1 = is_narrow_r ?
+                              ((nf_state == NF_STEPB) ? narrow_shift_b :
+                                                          narrow_shift_a) :
+                            is_vsmul_r ? sm_high_r :
+                            is_wmacc_r ? exec_data :
+                            is_widen_alu_r ? (scalar_en_r ? scalar_widen_b :
+                                              (cb_use ? conv_b_dst_data : op_b)) :
+                            alu_src1;
+    wire [63:0] lane_src2 = op_c;
+    wire [7:0] lane_valid =
+        is_narrow_r ? ((nf_state == NF_STEPB) ? narrow_valid_b : narrow_valid_a) :
+        (is_widen_alu_r || is_wmacc_r) ? active_bytes(vd_eew_r, q0_active) :
+        active_bytes_v;
     wire [63:0] alu_result;
     wire [7:0]  alu_cmp_mask;
     wire [7:0]  alu_carry, alu_ovf, alu_sat_v;
     wire        alu_sat;
+    assign conv_n_src_data = alu_result;
+
     aq_rvv_alu #(.LANES(1)) alu(
-        .sew(sew_r), .op(op_r), .src0(op_a), .src1(alu_src1), .src2(op_c),
+        .sew(lane_sew), .op(lane_op), .src0(lane_src0), .src1(lane_src1),
+        .src2(lane_src2),
         .slide_src(64'b0), .mask(q0_active),
-        .src0_vld(active_bytes_v), .src1_vld(active_bytes_v),
-        .src2_vld(active_bytes_v), .byte_en(active_bytes_v),
-        // the fixed-point group is the first consumer of vxrm; the plain
-        // shifts still pass round_en = 0, so vsrl/vsra never round
+        .src0_vld(lane_valid), .src1_vld(lane_valid),
+        .src2_vld(lane_valid), .byte_en(lane_valid),
+        // vxrm is consumed by the fixed-point group; plain shifts keep
+        // round_en=0, while vsmul/vnclip round internally from vxrm.
         .vxrm(vxrm_r), .round_en(1'b0),
         .result(alu_result), .cmp_mask(alu_cmp_mask),
         .carry(alu_carry), .ovf(alu_ovf), .sat_v(alu_sat_v), .sat(alu_sat));
 
-    // Keep the collector's oldest operands and descriptor until MDU writeback.
-    // Request acceptance alone never advances the architectural beat.
-    wire exec_req = (state == 1'b1) && q_count != 0 && q0_issued &&
-                    col_op_valid && is_mdu_r && !mdu_pending && !flush;
+    // ---------------------------------------------------------------
+    // MDU request/response path
+    // ---------------------------------------------------------------
+    // Keep the collector's oldest operands and descriptor until MDU
+    // writeback.  Request acceptance alone never advances the beat.
+    wire exec_req = (state == 1'b1) && (q_count != 2'd0) && q0_issued &&
+                    col_op_valid && is_mdu_1r_r && !mdu_pending && !flush;
+    wire vsmul_head = (state == 1'b1) && (q_count != 2'd0) && q0_issued &&
+                      col_op_valid && is_vsmul_r && !flush;
+    wire sm_req_valid = vsmul_head &&
+                        ((sm_state == SM_IDLE) || (sm_state == SM_HIGH_REQ));
     wire exec_ready, exec_valid;
     wire [63:0] exec_data;
-    wire exec_resp_ready = (state == 1'b1) && mdu_pending && !flush;
+    wire sm_accept = sm_req_valid && exec_ready;
     wire [63:0] mdu_b = alu_src1;
-    assign mdu_req_valid = EXTERNAL_MDU ? exec_req : 1'b0;
-    assign mdu_req_op = op_r[3:0];
-    assign mdu_req_sew = sew_r;
-    assign mdu_req_a = op_a;
-    assign mdu_req_b = mdu_b;
-    assign mdu_req_c = op_c;
-    assign mdu_resp_ready = EXTERNAL_MDU ? exec_resp_ready : 1'b0;
+    wire [3:0] mdu_ip_op = is_vsmul_r ?
+                              ((sm_state == SM_HIGH_REQ) ? 4'd2 : 4'd0) :
+                           is_wmdu_r ? wmdu_op(op_r) : op_r[3:0];
+    wire [2:0] mdu_ip_sew = is_wmdu_r ? {q0_bidx[0], sew_r[1:0]} : sew_r;
+    wire [63:0] mdu_ip_a = op_a;
+    wire [63:0] mdu_ip_b = mdu_b;
+    wire [63:0] mdu_ip_c = op_c;
+    wire mdu_ip_valid = exec_req || sm_req_valid;
+    wire mdu_resp_ready_i = is_vsmul_r ?
+        (vsmul_head && ((sm_state == SM_LOW_WAIT) ||
+                        (sm_state == SM_HIGH_WAIT))) :
+        ((state == 1'b1) && mdu_pending && !flush);
+
+    assign mdu_req_valid = EXTERNAL_MDU ? mdu_ip_valid : 1'b0;
+    assign mdu_req_op    = mdu_ip_op;
+    assign mdu_req_sew   = mdu_ip_sew;
+    assign mdu_req_a     = mdu_ip_a;
+    assign mdu_req_b     = mdu_ip_b;
+    assign mdu_req_c     = mdu_ip_c;
+    assign mdu_resp_ready = EXTERNAL_MDU ? mdu_resp_ready_i : 1'b0;
     generate
         if (EXTERNAL_MDU) begin : g_shared_mdu
             assign exec_ready = mdu_req_ready;
             assign exec_valid = mdu_resp_valid;
-            assign exec_data = mdu_resp_data;
+            assign exec_data  = mdu_resp_data;
         end else begin : g_local_mdu
             // Standalone/local vector MDU path: the shared raw product
             // kernel sits beside int_mdu exactly as in aq_rvv_shared_mdu.
@@ -399,9 +717,9 @@ module aq_rvv_math_engine #(
             );
             aq_rvv_int_mdu mdu(
                 .rvv_clk(rvv_clk), .cpurst_b(cpurst_b), .flush(flush),
-                .req_valid(exec_req), .req_ready(exec_ready),
-                .req_op(op_r[3:0]), .req_sew(sew_r),
-                .req_a(op_a), .req_b(mdu_b), .req_c(op_c),
+                .req_valid(mdu_ip_valid), .req_ready(exec_ready),
+                .req_op(mdu_ip_op), .req_sew(mdu_ip_sew),
+                .req_a(mdu_ip_a), .req_b(mdu_ip_b), .req_c(mdu_ip_c),
                 .prod_req_valid(lp_req_valid),
                 .prod_req_ready(lp_req_ready),
                 .prod_req_mode(lp_req_mode),
@@ -412,7 +730,7 @@ module aq_rvv_math_engine #(
                 .prod_resp_valid(lp_resp_valid),
                 .prod_resp_ready(lp_resp_ready),
                 .prod_resp_prod(lp_resp_prod),
-                .resp_valid(exec_valid), .resp_ready(exec_resp_ready),
+                .resp_valid(exec_valid), .resp_ready(mdu_resp_ready_i),
                 .resp_data(exec_data));
         end
     endgenerate
@@ -439,8 +757,14 @@ module aq_rvv_math_engine #(
                 if (((sh+i) < 64) && act[i]) merge_mask[sh+i] = cm[i];
         end
     endfunction
-    wire [63:0] merged      = merge_beat(sew_r, q0_active,
-                                        is_mdu_r ? exec_data : alu_result, op_c);
+    // Result selection: legacy MDU and pure widening multiply read the
+    // MDU response directly; narrowing reads the beat converter's packed
+    // destination beat; everything else comes from the lane.
+    wire [63:0] res_data = is_wmul_r ? exec_data :
+                           is_narrow_r ? conv_n_dst_data :
+                           is_old_mdu_r ? exec_data : alu_result;
+    wire [2:0] merge_eew = is_a3_r ? vd_eew_r : sew_r;
+    wire [63:0] merged      = merge_beat(merge_eew, q0_active, res_data, op_c);
     wire [63:0] merged_mask = merge_mask(op_c, alu_cmp_mask, q0_mshift, q0_active);
     wire [63:0] write_data  = is_cmp_r ? merged_mask : merged;
 
@@ -472,8 +796,15 @@ module aq_rvv_math_engine #(
     // ---------------------------------------------------------------
     // queue pop/push and next state
     // ---------------------------------------------------------------
-    wire pop = (state == 1'b1) && (q_count != 2'd0) && q0_issued && col_op_valid &&
-               (!is_mdu_r || (mdu_pending && exec_valid));
+    wire base_pop_ok = (state == 1'b1) && (q_count != 2'd0) && q0_issued &&
+                       col_op_valid && !flush;
+    wire mdu_pop_ok = is_vsmul_r ? (sm_state == SM_DONE) :
+                      is_mdu_1r_r ? (mdu_pending && exec_valid) : 1'b1;
+    wire narrow_pop_ok = is_narrow_r ?
+                         ((nf_state == NF_WAIT) && conv_n_dst_valid) : 1'b1;
+    wire conv_pop_ok = (!is_widen_alu_r) || (ca_ok && cb_ok);
+    assign pop = base_pop_ok && mdu_pop_ok && narrow_pop_ok && conv_pop_ok;
+    assign conv_n_dst_ready = pop && is_narrow_r;
 
     // Unified tagged writeback record: the destination descriptor and beat
     // tag travel together with the result.  The collector receives the same
@@ -483,9 +814,13 @@ module aq_rvv_math_engine #(
     assign wb_desc  = q0_wdesc;
     assign wb_data  = write_data;
     wire [1:0] free_after_pop = q_count - pop;
+    // A3 beats serialize through one entry: the conversion stream, narrow
+    // prefetch and multi-response MDU controls all own one head beat at a
+    // time.  Legacy same-width ops keep the two-entry prefetch path.
     wire push_ok = (state == 1'b1) && bs_beat_vld && !all_issued && !done_r &&
-                   (free_after_pop < 2'd2) &&
-                   (!is_cmp_r || (free_after_pop == 2'd0));
+                   (is_a3_r ? ((q_count == 2'd0) && !pop) :
+                    ((free_after_pop < 2'd2) &&
+                     (!is_cmp_r || (free_after_pop == 2'd0))));
     wire push = push_ok;
     assign beat_ack = push;
 
@@ -522,7 +857,7 @@ module aq_rvv_math_engine #(
         end
         ncount = q_count - pop + push;
         // collector request acceptance in a no-pop cycle
-        if (!pop && col_req_valid && col_req_ready) begin
+        if (!pop && col_req_valid && col_req_ready && !col_req_is_pref) begin
             if (req_sel0) n0i = 1'b1;
             else if (req_sel1) n1i = 1'b1;
         end
@@ -535,6 +870,7 @@ module aq_rvv_math_engine #(
     // accumulator is cleared when the instruction starts and reported with
     // done, so a flushed instruction updates nothing.
     reg  sat_seen;
+    wire sat_commit = is_narrow_r ? (nsat_a_r | nsat_b_r) : alu_sat;
     assign vxsat_set = done_r && sat_seen;
     assign start_ready = (state == 1'b0) && bs_start_ready && res_issue_ok;
     assign busy = (state == 1'b1) || bs_busy;
@@ -548,12 +884,16 @@ module aq_rvv_math_engine #(
             q0_issued <= 1'b0; q1_issued <= 1'b0; all_issued <= 1'b0;
             done_r <= 1'b0; exc_r <= 1'b0; exc_code_r <= 2'd0;
             sat_seen <= 1'b0;
-            op_r <= 6'd0; sew_r <= 3'd0; is_cmp_r <= 1'b0; vxrm_r <= 2'd0;
+            op_r <= 7'd0; sew_r <= 3'd0; is_cmp_r <= 1'b0; vxrm_r <= 2'd0;
             vd_eew_r <= 3'd0; vd_emul_r <= 3'd0;
             vs2_eew_r <= 3'd0; vs2_emul_r <= 3'd0;
             vs1_eew_r <= 3'd0; vs1_emul_r <= 3'd0;
             scalar_en_r <= 1'b0; scalar_r <= 64'b0; mdu_pending <= 1'b0;
             tag_r <= {TAG_W{1'b0}};
+            npref_done <= 1'b0; pref_sent <= 1'b0; narrow_b_r <= 64'b0;
+            ca_cnt <= 4'd0; cb_cnt <= 4'd0; ca_phase <= 3'd0; cb_phase <= 3'd0;
+            nf_state <= NF_IDLE; nsat_a_r <= 1'b0; nsat_b_r <= 1'b0;
+            sm_state <= SM_IDLE; sm_low_r <= 64'b0; sm_high_r <= 64'b0;
         end else if (flush) begin
             state <= 1'b0; q_count <= 2'd0; q0 <= {QW{1'b0}}; q1 <= {QW{1'b0}};
             q0_issued <= 1'b0; q1_issued <= 1'b0; all_issued <= 1'b0;
@@ -561,6 +901,10 @@ module aq_rvv_math_engine #(
             sat_seen <= 1'b0;
             mdu_pending <= 1'b0;
             tag_r <= {TAG_W{1'b0}};
+            npref_done <= 1'b0; pref_sent <= 1'b0; narrow_b_r <= 64'b0;
+            ca_cnt <= 4'd0; cb_cnt <= 4'd0; ca_phase <= 3'd0; cb_phase <= 3'd0;
+            nf_state <= NF_IDLE; nsat_a_r <= 1'b0; nsat_b_r <= 1'b0;
+            sm_state <= SM_IDLE; sm_low_r <= 64'b0; sm_high_r <= 64'b0;
         end else begin
             exc_r <= 1'b0; exc_code_r <= 2'd0;
             done_r <= 1'b0;
@@ -583,6 +927,11 @@ module aq_rvv_math_engine #(
                         q0_issued <= 1'b0; q1_issued <= 1'b0;
                         all_issued <= 1'b0;
                         sat_seen <= 1'b0;
+                        npref_done <= 1'b0; pref_sent <= 1'b0; narrow_b_r <= 64'b0;
+                        ca_cnt <= 4'd0; cb_cnt <= 4'd0; ca_phase <= 3'd0;
+                        cb_phase <= 3'd0;
+                        nf_state <= NF_IDLE; nsat_a_r <= 1'b0; nsat_b_r <= 1'b0;
+                        sm_state <= SM_IDLE; sm_low_r <= 64'b0; sm_high_r <= 64'b0;
                     end else begin
                         exc_r <= 1'b1; exc_code_r <= 2'd3;
                     end
@@ -590,9 +939,67 @@ module aq_rvv_math_engine #(
             end else begin
                 if (start) begin exc_r <= 1'b1; exc_code_r <= 2'd2; end
                 if (bs_done) all_issued <= 1'b1;
-                if (pop && !flush && alu_sat) sat_seen <= 1'b1;
+                if (pop && !flush && sat_commit) sat_seen <= 1'b1;
                 q0 <= n0; q1 <= n1; q0_issued <= n0i; q1_issued <= n1i;
                 q_count <= ncount;
+
+                // widening operand gearbox state
+                if (is_widen_alu_r) begin
+                    if (ca_use) begin
+                        if (ca_feed) ca_cnt <= ca_factor;
+                        else if (ca_dec) ca_cnt <= ca_cnt - 4'd1;
+                        if (ca_dec) ca_phase <= ca_phase_next;
+                    end
+                    if (cb_use) begin
+                        if (cb_feed) cb_cnt <= cb_factor;
+                        else if (cb_dec) cb_cnt <= cb_cnt - 4'd1;
+                        if (cb_dec) cb_phase <= cb_phase_next;
+                    end
+                end
+
+                // narrow prefetch and two-step lane/gearbox sequence
+                if (is_narrow_r) begin
+                    if (pref_req_valid && col_req_ready) pref_sent <= 1'b1;
+                    if (pref_grab) begin
+                        pref_sent <= 1'b0;
+                        npref_done <= 1'b1;
+                        narrow_b_r <= op_a;
+                    end
+                    if (nf_state == NF_IDLE && conv_n_src_valid &&
+                        conv_n_src_ready) begin
+                        nf_state <= NF_STEPB;
+                        nsat_a_r <= alu_sat;
+                    end else if (nf_state == NF_STEPB && conv_n_src_valid &&
+                                 conv_n_src_ready) begin
+                        nf_state <= NF_WAIT;
+                        nsat_b_r <= alu_sat;
+                    end
+                    if (pop) begin
+                        nf_state <= NF_IDLE;
+                        npref_done <= 1'b0;
+                        pref_sent <= 1'b0;
+                    end
+                end
+
+                // vsmul uses two ordinary integer MDU requests (low/high
+                // product halves) before the lane rounds and saturates
+                if (is_vsmul_r) begin
+                    case (sm_state)
+                    SM_IDLE: if (sm_accept) sm_state <= SM_LOW_WAIT;
+                    SM_LOW_WAIT: if (exec_valid) begin
+                        sm_low_r <= exec_data;
+                        sm_state <= SM_HIGH_REQ;
+                    end
+                    SM_HIGH_REQ: if (sm_accept) sm_state <= SM_HIGH_WAIT;
+                    SM_HIGH_WAIT: if (exec_valid) begin
+                        sm_high_r <= exec_data;
+                        sm_state <= SM_DONE;
+                    end
+                    SM_DONE: if (pop) sm_state <= SM_IDLE;
+                    default: sm_state <= SM_IDLE;
+                    endcase
+                end
+
                 if (finish) begin
                     state <= 1'b0; done_r <= 1'b1;
                 end

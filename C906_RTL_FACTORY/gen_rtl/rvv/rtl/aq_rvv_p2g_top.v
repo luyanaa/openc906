@@ -101,7 +101,7 @@ module aq_rvv_p2g_top #(
     wire [63:0] vset_avl;
     wire [63:0] vset_vtype;
     wire        uop_supported;
-    wire [5:0]  uop_op;
+    wire [6:0]  uop_op;
     wire        uop_scalar_en;
     wire        is_opivi = (vec_form == 3'b011);
     // The .vi forms carry the immediate in the rs1 field, so there is no

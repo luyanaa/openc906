@@ -761,7 +761,8 @@ always @(*) begin
             (funct6 == 6'h0c || funct6 == 6'h0e || funct6 == 6'h0f ||
              funct6 == 6'h25 || funct6 == 6'h28 || funct6 == 6'h29 ||
              funct6 == 6'h2a || funct6 == 6'h2b || funct6 == 6'h2c ||
-             funct6 == 6'h2d || funct6 == 6'h2e || funct6 == 6'h2f))
+             funct6 == 6'h2d || funct6 == 6'h2e || funct6 == 6'h2f ||
+             funct6 == 6'h35))
             imm_zero_r = 1'b1;
 
         // vset* is checked separately because funct6 is not a valid key
@@ -1602,7 +1603,8 @@ always @(*) begin
                  funct6 == 6'h2c ||    // vnsrl.wi
                  funct6 == 6'h2d ||    // vnsra.wi
                  funct6 == 6'h2e ||    // vnclipu.wi
-                 funct6 == 6'h2f)      // vnclip.wi
+                 funct6 == 6'h2f ||    // vnclip.wi
+                 funct6 == 6'h35)      // vwsll.vi
             imm_kind_r = IMM_UNSIGNED5;
     end
 end

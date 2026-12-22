@@ -7833,3 +7833,130 @@ now wires the kernel client and retains its full all-ops/all-SEW suite;
   re-pins); smoke R2/R3 PASS both switches; lint PASS (0 errors, 229
   warnings, none above unchanged baseline).  Tree restored to
   `assign rvv_mem_via_lsu = 1'b1;`.
+
+## 2e11. Unified Math A3: integrated mixed-width stream, widen/narrow/vsmul/round/sat
+
+A3 turns the A1 mixed-EEW metadata and the A2 shared product kernel into an
+executed mixed-width stream.  The existing same-width instruction set is
+behavior-neutral: the A0 descriptor/writeback contract (`RVV_OP_W=15`), A1
+per-role metadata/beat contract and A2 product-kernel/client contract are
+unchanged, and the ON battery is bit-identical to 2e10.
+
+### Seven-bit uop and decode tables
+
+* `aq_rvv_cfig.h` keeps the legacy `RVV_ALU_*`/`RVV_MDU_*` numeric values
+  0..53 and their original declaration widths, and adds
+  `RVV_OP_CFG_W=7` with new 7-bit codes: widening add/sub 64..71,
+  vsmul/vwsll/vzext/vsext 72..75, narrowing shifts/clips 76..79 and
+  widening multiply/MAC 80..86.  RTL compares the 7-bit op against 7-bit
+  local aliases of the legacy macros so the generated-table padding stays
+  exercised without adding width warnings.
+* `rvv_int_isa.tbl` adds the A3 rows: rounding multiply `vsmul.vv/vx`;
+  `vwadd[u]/vwsub[u]` `.vv/.vx` and `.wv/.wx`; `vwsll.vv/.vx/.vi`;
+  `vzext/vsext.vf2/.vf4/.vf8`; `vwmul[u,su]` and
+  `vwmacc[u,su,us]` `.vv/.vx` forms; `vnsrl/vnsra/vnclip[u]`
+  `.wv/.wx/.wi` (52 new executable encodings, 160 total).
+* `gen_rvv_isa.py` widens the editor/encoding/table uop field to 7 bits
+  (`sel` is now `[7:0]` `{supported, uop_op}`), handles `.wv/.wx/.wi`
+  form suffixes and exact `.vfN` spellings, and adds a `vs1` guard whose
+  selector is read out of the assembled encoding (not copied by hand) so
+  the vzext/vsext selectors 2..7 can share OPMVV funct6 0x12.  The generated
+  table takes `vs1[4:0]` and emits selector-qualified rows; the golden
+  array is 22 bits (`form[21:19]`, `funct6[18:13]`, `vm`, 5-bit predicate
+  value, `uop_op[6:0]`).
+* `gen_rvv_sem.py` handles `.wv/.wx/.wi` (narrowing stays NARROW, widening
+  add/sub `.wv/.wx` becomes WIDEN_W with a 2*SEW vs2 and SEW vs1), corrects
+  the UNMODELED family-code default/port comment to 6, and strips the
+  `llvm-mc -disassemble` section directive before line alignment.  The
+  regenerated `rvv_int_isa.enc`, `rvv_vec_sem.enc`, `aq_rvv_isa_tbl.v` and
+  `aq_rvv_sem.v` are generated outputs.
+* `aq_rvv_decd.v` adds funct6 0x35 to both the unsigned5 `imm_zero_r` list
+  and the unsigned5 `imm_kind_r` list so `vwsll.vi`'s immediate is
+  zero-extended at SEW32 (the 2*SEW shift needs six bits).  Its existing
+  A3 metadata (widening dst/vs2, narrowing vs2, extension source, `f_dste`,
+  `f_acc`) was already in place.
+
+### Mixed-width stream (`aq_rvv_beat_conv.v`, `aq_rvv_math_engine.v`)
+
+* `aq_rvv_beat_conv` parameterizes `FIFO_DEPTH` (default 4, engine instances
+  use 8) and WIDEN takes `wfactor` (0=2x, 1=4x, 2=8x).  `widen_beat` now
+  accepts source/destination EEW and phase, so vf4/vf8 phases expand from a
+  single 64-bit source beat; the four-slot default and A1 backpressure
+  timing are unchanged.  NARROW still packs two 2*SEW source beats into the
+  low SEW halves.
+* The engine serializes A3 instructions through one beat queue entry (legacy
+  same-width ops keep the 2-entry prefetch).  For widening ALU ops it
+  instantiates two WIDEN converters (vs2 and vs1), feeds each source beat
+  only when its group FIFO is empty, consumes one destination beat per
+  beat, and discards earlier phases when `vstart` starts mid-group.  The
+  destination EEW (`vd_eew`) drives lane width, merge and writeback masks;
+  `vd_eew - vs2_eew`/`vd_eew - vs1_eew` select the converter ratio, which
+  covers plain `vwadd/vwsub`, `.w` forms (vs2 direct, vs1 widened),
+  `vzext/vsext` (factor up to 8) and `vwsll`.
+* Narrowing prefetches the second 2*SEW source beat with one extra
+  collector request (same register, beat 1) before the main A/B/C request;
+  the lane runs the vnsrl/vnsra/vnclip[u] semantics on each wide half-beat
+  (shared barrel shifter + existing rounding incrementer, signed/unsigned
+  clip and per-element saturation), and a third converter instance in
+  NARROW mode packs the two low-SEW halves into the destination beat.
+* `vsmul` issues two ordinary `aq_rvv_int_mdu` multiply requests (low
+  and signed-high halves) through a small state machine; the lane's
+  `VSMUL` op assembles the signed 2*SEW product per element, rounds by
+  `vxrm` and clips to signed SEW with `sat_v`.
+* Widening multiply/MAC uses the same shared 128-bit raw product kernel:
+  `aq_rvv_int_mdu` accepts four new 4-bit request codes 12..15 (u*u, s*s,
+  s*u, u*s), base SEW in `req_sew[1:0]` and destination phase in
+  `req_sew[2]`, returning the low or high 64-bit half of the packed raw
+  product.  Pure widening multiply writes that beat directly; widening MAC
+  adds it to the old 2*SEW vd in the lane.  `mdu_req_op[3:0]`,
+  `aq_rvv_dispatch` and `aq_rvv_p2g_top` external ports are unchanged;
+  `aq_rvv_shared_mdu` needs no change because the codes travel through the
+  existing four-bit vector op path.
+* Engine exception/interlock handling otherwise stays the same: A3 opcodes
+  are in range, `is_cmp` remains compare-mask only, `mac_needs_c` covers the
+  new widening MAC family, narrow saturation commits only active elements
+  (`vxsat_set` stays one sticky event with done).  The lane adds 7-bit op
+  aliases, widen add/sub/vwsll/extension pass-throughs, narrow shift/clip
+  and vsmul with qemu-measured semantics; `tb_aq_rvv_math_engine.v` checks
+  unmasked, vxrm variants, tail/mask/vstart commit, four-beat widening
+  multiply, widening MAC sign roles, all vf2/vf4/vf8 extensions, flush
+  recovery and a fresh instruction after flush.
+
+### Tests
+
+* `tb_aq_rvv_isa_tbl.v` updated for the 8-bit `sel`, 22-bit golden, vs1
+  selector sweep/gating and A3 op range; `tb_aq_rvv_sem.v` checks family 7
+  WIDEN_W and the reserved vlmul=100 rule.
+* `tb_aq_rvv_int_mdu.v` adds `do_wide` for ops 12..15 at e8/e16/e32, both
+  phases, directed extremes and random operands.
+* `tb_aq_rvv_lane.v` adds directed A3 WADD/VWSLL/VSMUL/VNSRA/VNCLIP[U]
+  checks including saturation masks.
+* `tb_aq_rvv_beat_conv.v` adds a second 8-slot instance with factor-4/8
+  directed cases and full-FIFO backpressure.
+* `tb_aq_rvv_math_engine.v` adds directed qemu-10-measured vectors for
+  vwadd/vwaddu/vwsub/vwsubu `.vv/.vx/.wv/.wx`, vwsll `.vv/.vx/.vi`,
+  vzext/vsext vf2/vf4/vf8, vsmul (e8 vxrm rnu/rod, scalar, e16, e64),
+  vwmulu/vwmul/vwmulsu and all vwmacc variants `.vv/.vx` (including a
+  16-element four-beat case), vnsrl/vnsra/vnclip[u] at e8/e16/e32 with
+  `.wv/.wx/.wi`, masked/tail/vstart/vxsat commit and vstart phase discard.
+* `tb_aq_rvv_uop_map.v`, `tb_aq_rvv_decd.v` (sweep vs1=6 legal selector),
+  `tb_aq_rvv_p2g_top.v`/`tb_aq_rvv_p2g_core_if.v` (trap guard moved from
+  now-supported `vwsll.vx` to legal unimplemented `vrgather.vx`; p2g top
+  adds end-to-end `vwsll.vi` at e8 and e32 with imm31) and the dispatch /
+  metadata benches preserve their PASS lines.
+
+### Final gates (2e11)
+
+* ON `vtb_sw1_140a11f1` (md5 140a11f1ce116268d031499dd77eafe5) vs 2e10 ON
+  `vtb_sw1_a90be2ed`: 188-row battery bit-identical (39 legacy IDENTICAL,
+  85 SAME-OK, 16 PIN-OK, 2 XFAIL-OK `m6axist`/`m6axivst`, 38 DCON-OK, 8
+  RAND-OK; 0 legacy moves, 0 pin failures, 0 DIFF).
+* OFF `vtb_sw0_4dc612b6` (md5 4dc612b69f9b5201cf6f4c4832378fa4) vs 2e10 OFF
+  `vtb_sw0_02cfc5e5`: 59-row gate bit-identical (0 moves/failures/DIFF).
+* pcqdly matrix 43/43 PASS.
+* `run_unit.sh`: 76 passed / 0 failed / 0 skipped (all five generator
+  `--check` gates PASS; new A3 vectors in the existing benches).
+* trap kinds 24/24 identical (12 ON + 12 OFF); ab-18 identical on both
+  switches (0 unexpected failures, 0 re-pins); smoke R2/R3 PASS both
+  switches; lint PASS (0 errors, 141 warnings, none above unchanged
+  baseline).  Tree restored to `assign rvv_mem_via_lsu = 1'b1;`.

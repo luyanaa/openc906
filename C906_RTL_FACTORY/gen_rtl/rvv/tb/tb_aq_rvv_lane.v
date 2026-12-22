@@ -2,7 +2,7 @@
 `include "aq_rvv_cfig.h"
 
 module tb_aq_rvv_lane;
-reg [2:0] sew; reg [5:0] op;
+reg [2:0] sew; reg [6:0] op;
 reg [63:0] a,b,c,slide; reg [7:0] mask;
 reg [7:0] s0v,s1v,s2v,ben; reg [1:0] vxrm; reg rnd;
 wire [63:0] r; wire [7:0] cm,cy,ov,sv; wire sat;
@@ -341,6 +341,40 @@ initial begin
   a=64'h8000_0000_8000_0000; b=64'h0000_0001_0000_0001;
   check("e32 vasub min-1 rnu",64'hc000_0000_c000_0000,8'h0);
   sew=0; vxrm=0; rnd=0;
+
+  //------------------------------------------------------------------
+  // A3 lane ops: widen add, vwsll, vsmul, narrow shift/clip
+  //------------------------------------------------------------------
+  ben=8'hff; s0v=8'hff; s1v=8'hff; s2v=8'hff; rnd=0;
+  sew=1; op=`RVV_ALU_WADD;
+  a=64'hffff00020001ff80; b=64'h0001ff80ffff0001; c=0; vxrm=0;
+  check("a3 lane wadd e16",64'h0000ff820000ff81,8'h0);
+  op=`RVV_ALU_VWSLL;
+  a=64'h000100ff007f0080; b=64'h00000008000f0003;
+  check("a3 lane vwsll e16",64'h0001ff0080000400,8'h0);
+  sew=0; op=`RVV_ALU_VSMUL;
+  a=64'h80fe01ff00000100; b=64'hc00000fff0103f40; c=0; vxrm=0;
+  check("a3 lane vsmul rnu",64'h81020000e0207e7f,8'h0);
+  if (sv[7:0] !== 8'h01 || sat !== 1'b1) begin
+    $display("FAIL a3 lane vsmul satv=%h sat=%b", sv, sat); errors=errors+1;
+  end
+  vxrm=3;
+  check("a3 lane vsmul rod",64'h810101ffe0207f7f,8'h0);
+  // narrow: one wide e16 source beat and the aligned shift word
+  sew=1; op=`RVV_ALU_VNSRA;
+  a=64'hff8000ffabcd1234; b=64'h0004000400040004; vxrm=0;
+  check("a3 lane vnsra wide",64'hfff8000ffabc0123,8'h0);
+  op=`RVV_ALU_VNCLIPU;
+  check("a3 lane vnclipu wide",64'h00ff001000ff00ff,8'h0);
+  if (sv[7:0] !== 8'h0b || sat !== 1'b1) begin
+    $display("FAIL a3 lane vnclipu satv=%h sat=%b", sv, sat); errors=errors+1;
+  end
+  op=`RVV_ALU_VNCLIP;
+  check("a3 lane vnclip wide",64'h00f800100080007f,8'h0);
+  if (sv[7:0] !== 8'h03 || sat !== 1'b1) begin
+    $display("FAIL a3 lane vnclip satv=%h sat=%b", sv, sat); errors=errors+1;
+  end
+  sew=0; vxrm=0;
 
   if (errors==0) $display("PASS: aq_rvv_lane R1 adder/flags/round/valid/byte-enable");
   else $display("FAIL: aq_rvv_lane %0d errors",errors);

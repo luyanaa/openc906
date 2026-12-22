@@ -5,7 +5,11 @@
 #   form      OPIVV | OPMVV | OPMVX | OPMVV+OPMVX
 #   uop       aq_rvv_cfig.h macro name (RVV_ALU_* or RVV_MDU_*)
 #   vm        any | 1        (1 = the instruction has no masked form)
-#   guard     none | vs2=0   (extra decode predicate the instruction requires)
+#   guard     none | vs2=0 | vs1
+#             vs2=0 : vmv.v.v needs vs2 == 0
+#             vs1   : the assembler spelling's selector field (the vzext/vsext
+#                     .vfN family) must match exactly; the selector value is
+#                     read out of the assembled encoding, not hand-copied
 #
 # The funct6 value is NOT written here.  gen_rvv_isa.py assembles each mnemonic
 # and takes the encoding from the assembler, so the encoding side of the mapping
@@ -88,6 +92,51 @@ vdivu.vv    OPMVV+OPMVX  RVV_MDU_DIVU     any  none
 vdiv.vv     OPMVV+OPMVX  RVV_MDU_DIV      any  none
 vremu.vv    OPMVV+OPMVX  RVV_MDU_REMU     any  none
 vrem.vv     OPMVV+OPMVX  RVV_MDU_REM      any  none
+
+# --- A3 mixed-width integer group --------------------------------------------
+# Widening add/sub (2*SEW = SEW +/- SEW).  The .vv/.vx rows are the plain
+# forms; the .wv/.wx rows take an already-2*SEW vs2 and widen only vs1.
+vwaddu.vv   OPMVV+OPMVX  RVV_ALU_WADDU   any  none
+vwadd.vv    OPMVV+OPMVX  RVV_ALU_WADD    any  none
+vwsubu.vv   OPMVV+OPMVX  RVV_ALU_WSUBU   any  none
+vwsub.vv    OPMVV+OPMVX  RVV_ALU_WSUB    any  none
+vwaddu.wv   OPMVV+OPMVX  RVV_ALU_WADDUW  any  none
+vwadd.wv    OPMVV+OPMVX  RVV_ALU_WADDW   any  none
+vwsubu.wv   OPMVV+OPMVX  RVV_ALU_WSUBUW  any  none
+vwsub.wv    OPMVV+OPMVX  RVV_ALU_WSUBW   any  none
+
+# Widening multiply / multiply-add.  vwmaccsu.vv is signed(vs1) *
+# unsigned(vs2); vwmaccus exists in scalar form only and its sign roles are
+# unsigned(scalar) * signed(vs2).  Both map onto the same widening product
+# MDU signs as their .vv/.vx cousins.
+vwmulu.vv   OPMVV+OPMVX  RVV_MDU_WMULU   any  none
+vwmulsu.vv  OPMVV+OPMVX  RVV_MDU_WMULSU  any  none
+vwmul.vv    OPMVV+OPMVX  RVV_MDU_WMUL    any  none
+vwmaccu.vv  OPMVV+OPMVX  RVV_MDU_WMACCU  any  none
+vwmacc.vv   OPMVV+OPMVX  RVV_MDU_WMACC   any  none
+vwmaccsu.vv OPMVV+OPMVX  RVV_MDU_WMACCSU any  none
+vwmaccus.vx OPMVX        RVV_MDU_WMACCUS any  none
+
+# Fixed-point fractional multiply and widening shift.
+vsmul.vv    OPIVV+OPIVX  RVV_ALU_VSMUL   any  none
+vwsll.vv    OPIVV+OPIVX+OPIVI RVV_ALU_VWSLL any none
+
+# Extension instructions use the OPMVV 0x12 selector field.  The selector is
+# the encoding, so guard=vs1 lets the generator record it from the
+# assembler and share (form,funct6) between the zero and sign variants.
+vzext.vf2   OPMVV        RVV_ALU_VZEXT   any  vs1
+vzext.vf4   OPMVV        RVV_ALU_VZEXT   any  vs1
+vzext.vf8   OPMVV        RVV_ALU_VZEXT   any  vs1
+vsext.vf2   OPMVV        RVV_ALU_VSEXT   any  vs1
+vsext.vf4   OPMVV        RVV_ALU_VSEXT   any  vs1
+vsext.vf8   OPMVV        RVV_ALU_VSEXT   any  vs1
+
+# Narrowing shifts and fixed-point clips: destination SEW, source 2*SEW, vs1
+# (or scalar/immediate) shift amount at SEW width.
+vnsrl.wv    OPIVV+OPIVX+OPIVI RVV_ALU_VNSRL   any none
+vnsra.wv    OPIVV+OPIVX+OPIVI RVV_ALU_VNSRA   any none
+vnclipu.wv  OPIVV+OPIVX+OPIVI RVV_ALU_VNCLIPU any none
+vnclip.wv   OPIVV+OPIVX+OPIVI RVV_ALU_VNCLIP  any none
 
 # --- deliberately absent -----------------------------------------------------
 # vwadd/vredsum/vrgather and the rest of the legal-but-unexecutable

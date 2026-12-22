@@ -1,15 +1,18 @@
 //======================================================================
 // aq_rvv_beat_conv.v -- P2d common widening/narrowing beat-rate converter
 //
-// Streams 64-bit beats between a source and destination with a 2:1 or 1:2
-// rate change.  The converter is deliberately arithmetic-free:
+// Streams 64-bit beats between a source and destination with a 2**d:1 or
+// 1:2**d rate change.  The converter is deliberately arithmetic-free:
 //
-//   WIDEN  : one 64-bit source beat of SEW-bit elements -> two 64-bit
-//            destination beats of 2*SEW-bit elements, zero/sign extended
-//            (vwadd/vwsub/vwmul/vzext/vsext source preparation).
+//   WIDEN  : one 64-bit source beat of SEW-bit elements -> 2**d destination
+//            beats of (SEW+d)-bit elements, zero/sign extended.  d=1 is the
+//            ordinary widening add/sub path (vwadd/vwsub/vwmul/vzext.vf2);
+//            d=2/3 cover vf4/vf8 source extensions.  The factor is selected
+//            by wfactor (0 -> d=1, 1 -> d=2, 2 -> d=3).
 //   NARROW : two 64-bit source beats of 2*SEW-bit elements -> one 64-bit
 //            destination beat of SEW-bit elements, taking the low SEW bits
-//            (vnsrl/vnsra/vncvt result packing; the lane does any shift).
+//            (vnsrl/vnsra/vnclip result packing; the lane does any shift,
+//            rounding and saturation before the beat arrives here).
 //   SAME   : one beat in, one beat out.
 //
 // Only SEW 8/16/32 are legal for WIDEN/NARROW (EEW would exceed ELEN=64
@@ -26,18 +29,26 @@
 // the cycle the previous destination beat is consumed.  src_ready counts
 // a simultaneous destination pop as free space.  Flush discards both the
 // queued destination beats and the partial NARROW beat.
+//
+// A3 (2e11): the FIFO depth is a parameter (engine instances use 8 so a
+// vf8 source beat can expand into all eight destination beats in one push)
+// and WIDEN takes an explicit factor (wfactor).  The default FIFO_DEPTH=4
+// and wfactor=0 preserve the P2d/A1 single-transaction timing.
 //======================================================================
 `ifndef RVV_VLEN
 `include "aq_rvv_cfig.h"
 `endif
 
-module aq_rvv_beat_conv(
+module aq_rvv_beat_conv #(
+    parameter FIFO_DEPTH = 4
+)(
     input               rvv_clk,
     input               cpurst_b,
     input               flush,
 
     input  [1:0]        mode,       // 0=widen, 1=narrow, 2=same
-    input  [2:0]        sew,        // base SEW for the conversion
+    input  [2:0]        sew,        // WIDEN: source EEW; NARROW/SAME: base SEW
+    input  [1:0]        wfactor,    // WIDEN factor: 0 -> 2x, 1 -> 4x, 2 -> 8x
     input               sign_ext,   // widening extension: 1=signed, 0=zero
 
     input               src_valid,
@@ -55,69 +66,101 @@ module aq_rvv_beat_conv(
     localparam [1:0] M_NARROW = 2'd1;
     localparam [1:0] M_SAME   = 2'd2;
 
-    localparam integer FIFO_DEPTH = 4;
-
     reg [63:0] f_data [0:FIFO_DEPTH-1];
     reg [7:0]  f_mask [0:FIFO_DEPTH-1];
-    reg [2:0]  f_cnt;
+    reg [3:0]  f_cnt;
 
     reg        n_have;          // first NARROW source beat held
     reg [63:0] hold_data;
     reg [7:0]  hold_mask;
     reg [2:0]  n_sew;
 
+    localparam integer IDX_W = (FIFO_DEPTH > 1) ? $clog2(FIFO_DEPTH) : 1;
     reg [63:0] next_data [0:FIFO_DEPTH-1];
     reg [7:0]  next_mask [0:FIFO_DEPTH-1];
-    reg [2:0]  next_cnt;
-    integer    qi;
+    reg [3:0]  next_cnt;
+    reg [IDX_W-1:0] wix;
+    integer    qi, k;
 
-    wire pop = dst_ready && (f_cnt != 3'd0);
-    wire [3:0] free_slots = FIFO_DEPTH[3:0] - {1'b0, f_cnt} +
-                            (pop ? 4'd1 : 4'd0);
+    // destination EEW for a WIDEN conversion: source EEW + 1 + wfactor
+    wire [2:0] dest_eew = sew + 3'd1 + {1'b0, wfactor};
+    wire [3:0] widen_cnt = 4'd2 << wfactor;
+
+    wire pop = dst_ready && (f_cnt != 4'd0);
+    wire [4:0] free_slots = FIFO_DEPTH - {1'b0, f_cnt} +
+                            (pop ? 5'd1 : 5'd0);
+
+    wire src_ok = n_have ? (free_slots >= 5'd1) :
+                  (mode == M_NARROW) ? 1'b1 :
+                  (mode == M_WIDEN)  ? (free_slots >= {1'b0, widen_cnt}) :
+                                       (free_slots >= 5'd1);
+    assign src_ready = src_ok;
+    wire do_accept = src_valid && src_ok;
+
+    wire is_narrow_second = do_accept && n_have;
+    wire is_narrow_first  = do_accept && !n_have && (mode == M_NARROW);
+    wire is_widen         = do_accept && !n_have && (mode == M_WIDEN);
+    wire is_same          = do_accept && !n_have && (mode != M_WIDEN) &&
+                            (mode != M_NARROW);
 
     //------------------------------------------------------------------
-    // Widen one source beat into phase 0 (low half) or phase 1 (high half)
+    // Widen one source beat into phase ph of the destination stream.
+    // Source EEW = s (0..2), destination EEW = D (1..3), so each source
+    // beat expands to 2**(D-s) destination beats.  de is the number of
+    // destination elements in one 64-bit beat.
     //------------------------------------------------------------------
     function [63:0] widen_beat;
         input [63:0] x;
         input [2:0]  s;
+        input [2:0]  D;
         input        sg;
-        input        ph;
-        integer i;
+        input [2:0]  ph;
+        integer i, j, de;
+        reg [63:0] sv;
         reg [7:0]  b;
         reg [15:0] h;
         reg [31:0] w;
         begin
             widen_beat = 64'b0;
-            case (s)
-            3'd0: for (i = 0; i < 4; i = i + 1) begin
-                b = x[(ph*4 + i)*8 +: 8];
-                widen_beat[i*16 +: 16] = sg ? {{8{b[7]}}, b} : {8'b0, b};
+            de = 1 << (3 - D);
+            for (i = 0; i < de; i = i + 1) begin
+                j = ph * de + i;
+                case (s)
+                3'd0: begin
+                    b = x[j*8 +: 8];
+                    sv = sg ? {{56{b[7]}}, b} : {56'b0, b};
+                end
+                3'd1: begin
+                    h = x[j*16 +: 16];
+                    sv = sg ? {{48{h[15]}}, h} : {48'b0, h};
+                end
+                default: begin
+                    w = x[j*32 +: 32];
+                    sv = sg ? {{32{w[31]}}, w} : {32'b0, w};
+                end
+                endcase
+                case (D)
+                3'd1: widen_beat[i*16 +: 16] = sv[15:0];
+                3'd2: widen_beat[i*32 +: 32] = sv[31:0];
+                default: widen_beat[i*64 +: 64] = sv;
+                endcase
             end
-            3'd1: for (i = 0; i < 2; i = i + 1) begin
-                h = x[(ph*2 + i)*16 +: 16];
-                widen_beat[i*32 +: 32] = sg ? {{16{h[15]}}, h} : {16'b0, h};
-            end
-            3'd2: begin
-                w = x[ph*32 +: 32];
-                widen_beat = sg ? {{32{w[31]}}, w} : {32'b0, w};
-            end
-            default: widen_beat = 64'b0;
-            endcase
         end
     endfunction
 
     function [7:0] widen_mask;
         input [7:0] m;
         input [2:0] s;
-        input       ph;
+        input [2:0] D;
+        input [2:0] ph;
+        integer i, j, de;
         begin
-            case (s)
-            3'd0: widen_mask = (m >> (ph*4)) & 8'h0F;
-            3'd1: widen_mask = (m >> (ph*2)) & 8'h03;
-            3'd2: widen_mask = (m >> ph) & 8'h01;
-            default: widen_mask = 8'h00;
-            endcase
+            widen_mask = 8'b0;
+            de = 1 << (3 - D);
+            for (i = 0; i < de; i = i + 1) begin
+                j = ph * de + i;
+                if (j < 8) widen_mask[i] = m[j];
+            end
         end
     endfunction
 
@@ -156,44 +199,18 @@ module aq_rvv_beat_conv(
         begin
             case (s)
             3'd0: narrow_mask = {mb[3:0], ma[3:0]};
-            3'd1: narrow_mask = {mb[1:0], ma[1:0]};
-            3'd2: narrow_mask = {mb[0], ma[0]};
+            3'd1: narrow_mask = {4'b0, mb[1:0], ma[1:0]};
+            3'd2: narrow_mask = {6'b0, mb[0], ma[0]};
             default: narrow_mask = 8'h00;
             endcase
         end
     endfunction
 
     //------------------------------------------------------------------
-    // Source acceptance and destination-beat pushes
+    // shift destination FIFO, then append this cycle's pushes
     //------------------------------------------------------------------
-    wire do_accept = src_valid &&
-        (n_have ? (free_slots >= 4'd1) :
-         (mode == M_NARROW) ? 1'b1 :
-         (mode == M_WIDEN)  ? (free_slots >= 4'd2) :
-                              (free_slots >= 4'd1));
-    assign src_ready = n_have ? (free_slots >= 4'd1) :
-                       (mode == M_NARROW) ? 1'b1 :
-                       (mode == M_WIDEN)  ? (free_slots >= 4'd2) :
-                                            (free_slots >= 4'd1);
-
-    wire is_narrow_second = do_accept && n_have;
-    wire is_narrow_first  = do_accept && !n_have && (mode == M_NARROW);
-    wire is_widen         = do_accept && !n_have && (mode == M_WIDEN);
-    wire is_same          = do_accept && !n_have && (mode != M_WIDEN) &&
-                            (mode != M_NARROW);
-    wire [1:0] push_cnt   = is_widen ? 2'd2 :
-                            (is_narrow_second || is_same) ? 2'd1 : 2'd0;
-
-    wire [63:0] push_d0 = is_widen ? widen_beat(src_data, sew, sign_ext, 1'b0) :
-                          is_narrow_second ? narrow_beat(hold_data, src_data, n_sew) :
-                                                     src_data;
-    wire [7:0]  push_m0 = is_widen ? widen_mask(src_mask, sew, 1'b0) :
-                          is_narrow_second ? narrow_mask(hold_mask, src_mask, n_sew) :
-                                                     src_mask;
-    wire [63:0] push_d1 = widen_beat(src_data, sew, sign_ext, 1'b1);
-    wire [7:0]  push_m1 = widen_mask(src_mask, sew, 1'b1);
-
     always @(*) begin
+        wix = {IDX_W{1'b0}};
         for (qi = 0; qi < FIFO_DEPTH; qi = qi + 1) begin
             next_data[qi] = f_data[qi];
             next_mask[qi] = f_mask[qi];
@@ -206,23 +223,35 @@ module aq_rvv_beat_conv(
             end
             next_data[FIFO_DEPTH-1] = 64'b0;
             next_mask[FIFO_DEPTH-1] = 8'b0;
-            next_cnt = next_cnt - 3'd1;
+            next_cnt = next_cnt - 4'd1;
         end
-        if (push_cnt != 2'd0) begin
-            next_data[next_cnt] = push_d0;
-            next_mask[next_cnt] = push_m0;
-            next_cnt = next_cnt + 3'd1;
-        end
-        if (push_cnt == 2'd2) begin
-            next_data[next_cnt] = push_d1;
-            next_mask[next_cnt] = push_m1;
-            next_cnt = next_cnt + 3'd1;
+        if (is_widen) begin
+            for (k = 0; k < 8; k = k + 1) begin
+                if (k < widen_cnt) begin
+                    wix = next_cnt[IDX_W-1:0] + k[IDX_W-1:0];
+                    next_data[wix] =
+                        widen_beat(src_data, sew, dest_eew, sign_ext, k[2:0]);
+                    next_mask[wix] =
+                        widen_mask(src_mask, sew, dest_eew, k[2:0]);
+                end
+            end
+            next_cnt = next_cnt + widen_cnt;
+        end else if (is_narrow_second) begin
+            wix = next_cnt[IDX_W-1:0];
+            next_data[wix] = narrow_beat(hold_data, src_data, n_sew);
+            next_mask[wix] = narrow_mask(hold_mask, src_mask, n_sew);
+            next_cnt = next_cnt + 4'd1;
+        end else if (is_same) begin
+            wix = next_cnt[IDX_W-1:0];
+            next_data[wix] = src_data;
+            next_mask[wix] = src_mask;
+            next_cnt = next_cnt + 4'd1;
         end
     end
 
     always @(posedge rvv_clk or negedge cpurst_b) begin
         if (!cpurst_b) begin
-            f_cnt     <= 3'd0;
+            f_cnt     <= 4'd0;
             for (qi = 0; qi < FIFO_DEPTH; qi = qi + 1) begin
                 f_data[qi] <= 64'b0;
                 f_mask[qi] <= 8'b0;
@@ -236,7 +265,7 @@ module aq_rvv_beat_conv(
             dst_mask  <= 8'b0;
         end
         else if (flush) begin
-            f_cnt     <= 3'd0;
+            f_cnt     <= 4'd0;
             for (qi = 0; qi < FIFO_DEPTH; qi = qi + 1) begin
                 f_data[qi] <= 64'b0;
                 f_mask[qi] <= 8'b0;
@@ -261,7 +290,7 @@ module aq_rvv_beat_conv(
             else if (is_narrow_second) begin
                 n_have <= 1'b0;
             end
-            dst_valid <= (next_cnt != 3'd0);
+            dst_valid <= (next_cnt != 4'd0);
             dst_data  <= next_data[0];
             dst_mask  <= next_mask[0];
         end

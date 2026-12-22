@@ -202,13 +202,44 @@ initial begin
    if(got!==64'h89AB_CDEF_0123_4567) begin
      $display("FAIL p2g vror.vi beat=%0d got=%h want=89ABCDEF01234567 (rotate by 32, not 0)",i,got);
      errors=errors+1; end end
+ // A3 end-to-end: vwsll.vi v4, v8, 1 at e8/m1.  The instruction reaches the
+ // engine through the 7-bit uop map/table; decoder imm_kind must treat the
+ // 0x35 immediate as unsigned5 and the engine widens the source/result to
+ // e16 (m2 destination).  v8 is still the 0x01 pattern from the start.
+ for(i=0;i<2;i=i+1) ext_write(5'd8,i[1:0],64'h0101_0101_0101_0101);
+ send(vsetvli(11'h000,5'd4,5'd0),64'h8000_0013,64'd4,1'b0,5'd0);
+ if(!inst_done||inst_exc) begin $display("FAIL vsetvli e8/vl4 done=%b exc=%b",inst_done,inst_exc); errors=errors+1; end
+ send({6'h35,1'b1,5'd8,5'd1,3'b011,5'd4,7'b1010111},64'h8000_0014,64'd0,1'b0,5'd0);
+ if(!inst_done||inst_exc) begin $display("FAIL p2g vwsll.vi done=%b exc=%b",inst_done,inst_exc); errors=errors+1; end
+ ext_read(5'd4,1'd0,got);
+ if(got!==64'h0002_0002_0002_0002) begin
+   $display("FAIL p2g vwsll.vi beat0 got=%h want=0002000200020002",got); errors=errors+1; end
+ // restore v8/v12 anchors before the remaining external-state/MDU tests
+ for(i=0;i<2;i=i+1) begin ext_write(5'd8,i[1:0],64'h0101_0101_0101_0101);
+   ext_write(5'd12,i[1:0],64'h0202_0202_0202_0202); end
+ // vwsll.vi at e32: the shift amount uses the low log2(2*SEW)=6 bits of the
+ // zero-extended 5-bit immediate.  With imm=31 the zero extension gives 31,
+ // while a sign-extended -1 would give 63 (source elements are 1).
+ for(i=0;i<2;i=i+1) ext_write(5'd8,i[1:0],64'h0000_0001_0000_0001);
+ send(vsetvli(11'h010,5'd2,5'd0),64'h8000_0015,64'd2,1'b0,5'd0); // e32,m1,vl2
+ if(!inst_done||inst_exc) begin $display("FAIL vsetvli e32 done=%b exc=%b",inst_done,inst_exc); errors=errors+1; end
+ send({6'h35,1'b1,5'd8,5'd31,3'b011,5'd4,7'b1010111},64'h8000_0016,64'd0,1'b0,5'd0);
+ if(!inst_done||inst_exc) begin $display("FAIL p2g vwsll.vi e32 done=%b exc=%b",inst_done,inst_exc); errors=errors+1; end
+ ext_read(5'd4,1'd0,got);
+ if(got!==64'h0000_0000_8000_0000) begin
+   $display("FAIL p2g vwsll.vi e32 beat0 got=%h want=0000000080000000",got); errors=errors+1; end
+ ext_read(5'd4,1'd1,got);
+ if(got!==64'h0000_0000_8000_0000) begin
+   $display("FAIL p2g vwsll.vi e32 beat1 got=%h want=0000000080000000",got); errors=errors+1; end
+ for(i=0;i<2;i=i+1) begin ext_write(5'd8,i[1:0],64'h0101_0101_0101_0101);
+   ext_write(5'd12,i[1:0],64'h0202_0202_0202_0202); end
  // an OPIVX form that is still unimplemented must trap, so the scalar path
  // cannot quietly widen what the engine claims to support.  This used to be
  // vmseq.vx, and then vsaddu.vx; both have uops now, so the guard moved to
  // vwsll.vx (funct6 0x35) -- the property under test is "a legal scalar form
  // with no uop traps", not the encoding.
- send({6'h35,1'b1,5'd12,5'd8,3'b100,5'd4,7'b1010111},64'h8000_000a,64'd5,1'b0,5'd0);
- if(!inst_exc || exc_cause!==4'd2 || exc_tval!=={32'b0,{6'h35,1'b1,5'd12,5'd8,3'b100,5'd4,7'b1010111}} || exc_pc!==64'h8000_000a) begin
+ send({6'h0c,1'b1,5'd12,5'd8,3'b100,5'd4,7'b1010111},64'h8000_000a,64'd5,1'b0,5'd0);
+ if(!inst_exc || exc_cause!==4'd2 || exc_tval!=={32'b0,{6'h0c,1'b1,5'd12,5'd8,3'b100,5'd4,7'b1010111}} || exc_pc!==64'h8000_000a) begin
    $display("FAIL p2g vwsll.vx exc=%b cause=%0d tval=%h pc=%h",inst_exc,exc_cause,exc_tval,exc_pc); errors=errors+1; end
  // external CP0 state: use vl=8 without a new vsetvli, so only beat 0 executes
  for(i=0;i<2;i=i+1) ext_write(5'd4,i[1:0],0);

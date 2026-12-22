@@ -109,8 +109,8 @@ The 64-bit baseline is being built under `rvv/rtl`:
   OPMVV funct6=0x12 space.  The decoder accepts only the ratified
   selectors, keeps vwsll subject to the 2*SEW/EMUL legality checks, and
   leaves all other selector/funct6 points reserved.  Execution mappings
-  for vandn/vbrev/clz/ctz/cpop/vwsll remain P2g work; vrol/vror already
-  have lane datapath support.
+  for vandn/vbrev/clz/ctz/cpop remain later work; vrol/vror already have
+  lane datapath support and vwsll (vv/vx/vi) executes in A3.
 * `aq_rvv_sh_stage.v`, `aq_rvv_shifter.v` -- P2b segmented barrel
   shifter.  A single 64-bit right barrel (six 1/2/4/8/16/32 stages) is
   shared by all element widths; each stage masks the in-element shifted
@@ -142,8 +142,11 @@ The 64-bit baseline is being built under `rvv/rtl`:
   and NARROW always accepts its first source beat into a partial
   register until the second arrives (the second may be accepted on the
   cycle a destination beat is consumed).  Flush discards both the queued
-  destination beats and the partial NARROW beat.  The block is
-  standalone; A3 wires it into the integrated mixed-width stream.
+  destination beats and the partial NARROW beat.  A3 wires the converter
+  into the integrated mixed-width stream: `FIFO_DEPTH` is a parameter
+  (engine instances use 8 so a vf8 source beat expands to all eight
+  destination beats in one push) and WIDEN takes a `wfactor` for factor
+  4/8; the default four-slot behaviour and timing are unchanged.
 ## P2u Unified Math RF (before FPU/P2g)
 
 The single-issue, in-order 64-bit Math Engine can share one physical RF
@@ -261,6 +264,34 @@ math engine's local MDU generate path instantiate the kernel beside
 significand consumers.  Behavior-neutral: the 188-row ON / 59-row OFF
 battery is bit-identical to 2e9.
 
+Mainline A3 (2e11) integrates the mixed-width stream and adds the
+widen/narrow/vsmul/round/saturate instruction group.  The ISA decode table
+widens the uop field to seven bits (`RVV_OP_CFG_W`; old numeric values
+0..53 unchanged, new ALU codes 64..79 and MDU codes 80..86), gains
+`.wv/.wx/.wi` suffix handling and a vs1 selector predicate for the
+vzext/vsext vf2/vf4/vf8 encodings (read from the assembler), and is
+regenerated into `aq_rvv_isa_tbl.v`; `aq_rvv_uop_map`/`aq_rvv_dispatch`
+propagate `uop_op[6:0]` while `aq_rvv_p2g_top` external ports (including
+`mdu_req_op[3:0]`) stay unchanged.  `gen_rvv_sem.py` keeps its operand-family
+oracle in step with `.wv/.wx/.wi` forms and adds the WIDEN_W family; the
+UNMODELED code default now matches the header (6).  `aq_rvv_math_engine`
+serializes A3 beats through one queue entry, formats narrow operands with
+two WIDEN gearboxes (`vwadd/vwsub` and `.w` forms, `vwsll`, `vzext/vsext`,
+discarding earlier phases when `vstart` begins mid-group), and for narrowing
+prefetches the second 2*SEW source beat, runs the lane on each wide half,
+then packs the low SEW halves through a NARROW converter.  `aq_rvv_int_mdu`
+adds widening raw-product request codes 12..15 (four sign combinations,
+base SEW in `req_sew[1:0]`, destination phase in `req_sew[2]`) on the same
+shared 128-bit product kernel, so widening multiply/MAC share the kernel
+while `mdu_req_op` remains 4 bits; `vsmul` uses two ordinary MDU requests
+for the low/high product halves and the lane rounds/saturates internally.
+`aq_rvv_lane` implements the widen/narrow/vsmul/round/sat semantics,
+`aq_rvv_beat_conv` adds the factor-4/8 and eight-slot modes, and
+`aq_rvv_decd` treats the `vwsll.vi` 0x35 immediate as unsigned5.  Existing
+instructions are unaffected; the ON/OFF battery stays bit-identical (see
+`r2b_beat_delivery.md` 2e11).  `aq_rvv_beat_seq` and A0/A1/A2 contracts are
+unchanged.
+
 ## P2g Integration
 
 P2g-1 implemented `aq_rvv_math_engine.v`, the first integrated integer
@@ -370,7 +401,10 @@ operand handoff:
   see "Generated decode table" below;
 * OPIVX/OPIVI (no scalar/immediate operand path), mask/multiply/
   reduction/FP/widen/narrow/clip and vmerge map to `supported=0`, which
-  the dispatch shell reports as an illegal-instruction packet;
+  the dispatch shell reports as an illegal-instruction packet (P2g-3c/A2/A3
+  later enabled the scalar/immediate ALU forms, multiply/divide and the
+  A3 mixed-width rows; see the Mainline A2/A3 notes and the generated
+  decode table);
 * `tb_aq_rvv_uop_map.v` drives real `aq_rvv_decd` encodings through the
   mapper, covering both supported and deliberately unsupported forms;
 * `aq_rvv_vset_handoff.v` translates vsetvli/vsetvl/vsetivli operands

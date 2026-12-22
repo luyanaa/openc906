@@ -1,11 +1,12 @@
 `timescale 1ns/1ps
+`include "aq_rvv_cfig.h"
 module tb_aq_rvv_uop_map;
 reg [31:0] inst;
 wire vec_vld, vec_illegal, vm;
 wire [2:0] form, sew, lmul;
 wire [4:0] vd, vs1, vs2;
 wire supported;
-wire [5:0] uop_op;
+wire [6:0] uop_op;
 wire [2:0] uop_sew, uop_vlmul;
 wire [7:0] uop_vl;
 wire [6:0] uop_vstart;
@@ -54,7 +55,7 @@ function [31:0] mk;
 endfunction
 
 task chk; input [255:0] nm; input [5:0] f6; input v; input [4:0] s2,s1,d;
-         input [2:0] fm; input esup; input [5:0] eop;
+         input [2:0] fm; input esup; input [6:0] eop;
     begin
         inst = mk(f6, v, s2, s1, d, fm); #1;
         if (supported !== esup || (esup && uop_op !== eop)) begin
@@ -142,9 +143,44 @@ initial begin
     chk("vasubu.vv",6'h0a,1,5'd2,5'd3,5'd1,3'b010,1,6'd52);
     chk("vasub.vv", 6'h0b,1,5'd2,5'd3,5'd1,3'b010,1,6'd53);
     chk("vaaddu.vx",6'h08,1,5'd2,5'd3,5'd1,3'b110,1,6'd50);
-    // vsmul is still unimplemented and must stay unsupported: a legal
-    // encoding the table deliberately has no uop for
-    chk("vsmul.vv", 6'h27,1,5'd2,5'd3,5'd1,3'b000,0,5'd0);
+    // A3 mixed-width group: widening add/sub, narrowing, vsmul, vwsll,
+    // extensions, widening multiply/MAC.  The uop codes are 7-bit.
+    chk("vsmul.vv", 6'h27,1,5'd2,5'd3,5'd1,3'b000,1,`RVV_ALU_VSMUL);
+    chk("vsmul.vx", 6'h27,1,5'd2,5'd3,5'd1,3'b100,1,`RVV_ALU_VSMUL);
+    chk("vwaddu.vv",6'h30,1,5'd2,5'd3,5'd1,3'b010,1,`RVV_ALU_WADDU);
+    chk("vwaddu.vx",6'h30,1,5'd2,5'd3,5'd1,3'b110,1,`RVV_ALU_WADDU);
+    chk("vwadd.vv", 6'h31,1,5'd2,5'd3,5'd1,3'b010,1,`RVV_ALU_WADD);
+    chk("vwsubu.vv",6'h32,1,5'd2,5'd3,5'd1,3'b010,1,`RVV_ALU_WSUBU);
+    chk("vwsub.vx", 6'h33,1,5'd2,5'd3,5'd1,3'b110,1,`RVV_ALU_WSUB);
+    chk("vwaddu.wv",6'h34,1,5'd2,5'd3,5'd1,3'b010,1,`RVV_ALU_WADDUW);
+    chk("vwadd.wx", 6'h35,1,5'd2,5'd3,5'd1,3'b110,1,`RVV_ALU_WADDW);
+    chk("vwsubu.wv",6'h36,1,5'd2,5'd3,5'd1,3'b010,1,`RVV_ALU_WSUBUW);
+    chk("vwsub.wx", 6'h37,1,5'd2,5'd3,5'd1,3'b110,1,`RVV_ALU_WSUBW);
+    chk("vwmulu.vv",6'h38,1,5'd2,5'd3,5'd1,3'b010,1,`RVV_MDU_WMULU);
+    chk("vwmulsu.vv",6'h3a,1,5'd2,5'd3,5'd1,3'b010,1,`RVV_MDU_WMULSU);
+    chk("vwmul.vv", 6'h3b,1,5'd2,5'd3,5'd1,3'b010,1,`RVV_MDU_WMUL);
+    chk("vwmaccu.vv",6'h3c,1,5'd2,5'd3,5'd1,3'b010,1,`RVV_MDU_WMACCU);
+    chk("vwmacc.vx",6'h3d,1,5'd2,5'd3,5'd1,3'b110,1,`RVV_MDU_WMACC);
+    chk("vwmaccus.vx",6'h3e,1,5'd2,5'd3,5'd1,3'b110,1,`RVV_MDU_WMACCUS);
+    chk("vwmaccus vv unallocated",6'h3e,1,5'd2,5'd3,5'd1,3'b010,0,7'd0);
+    chk("vwmaccsu.vv",6'h3f,1,5'd2,5'd3,5'd1,3'b010,1,`RVV_MDU_WMACCSU);
+    chk("vwsll.vv", 6'h35,1,5'd2,5'd3,5'd1,3'b000,1,`RVV_ALU_VWSLL);
+    chk("vwsll.vx", 6'h35,1,5'd2,5'd3,5'd1,3'b100,1,`RVV_ALU_VWSLL);
+    chk("vwsll.vi", 6'h35,1,5'd2,5'd3,5'd1,3'b011,1,`RVV_ALU_VWSLL);
+    // vzext/vsext selectors: vs1 2/4/6 zero, 3/5/7 sign
+    chk("vzext.vf8",6'h12,1,5'd2,5'd2,5'd1,3'b010,1,`RVV_ALU_VZEXT);
+    chk("vzext.vf4",6'h12,1,5'd2,5'd4,5'd1,3'b010,1,`RVV_ALU_VZEXT);
+    chk("vzext.vf2",6'h12,1,5'd2,5'd6,5'd1,3'b010,1,`RVV_ALU_VZEXT);
+    chk("vsext.vf8",6'h12,1,5'd2,5'd3,5'd1,3'b010,1,`RVV_ALU_VSEXT);
+    chk("vsext.vf4",6'h12,1,5'd2,5'd5,5'd1,3'b010,1,`RVV_ALU_VSEXT);
+    chk("vsext.vf2",6'h12,1,5'd2,5'd7,5'd1,3'b010,1,`RVV_ALU_VSEXT);
+    chk("vzext selector 0",6'h12,1,5'd2,5'd0,5'd1,3'b010,0,7'd0);
+    chk("vnsrl.wv", 6'h2c,1,5'd2,5'd3,5'd1,3'b000,1,`RVV_ALU_VNSRL);
+    chk("vnsrl.wx", 6'h2c,1,5'd2,5'd3,5'd1,3'b100,1,`RVV_ALU_VNSRL);
+    chk("vnsrl.wi", 6'h2c,1,5'd2,5'd3,5'd1,3'b011,1,`RVV_ALU_VNSRL);
+    chk("vnsra.wv", 6'h2d,1,5'd2,5'd3,5'd1,3'b000,1,`RVV_ALU_VNSRA);
+    chk("vnclipu.wi",6'h2e,1,5'd2,5'd3,5'd1,3'b011,1,`RVV_ALU_VNCLIPU);
+    chk("vnclip.wx", 6'h2f,1,5'd2,5'd3,5'd1,3'b100,1,`RVV_ALU_VNCLIP);
     chk("vfadd.vv", 6'h00,1,5'd2,5'd3,5'd1,3'b001,0,5'd0);
     if (errors==0) $display("PASS: aq_rvv_uop_map (P2g-3b)");
     else $display("FAIL: aq_rvv_uop_map %0d errors", errors);

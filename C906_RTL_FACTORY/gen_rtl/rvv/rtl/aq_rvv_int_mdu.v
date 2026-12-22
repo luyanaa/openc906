@@ -82,18 +82,25 @@ module aq_rvv_int_mdu(
     //------------------------------------------------------------------
     // op decode
     //------------------------------------------------------------------
-    wire op_div    = req_op[3];                                   // 8..11
+    wire op_wide   = req_op[3] &  req_op[2];                      // 12..15
+    wire op_div    = req_op[3] & ~req_op[2];                      // 8..11
     wire op_bc     = (req_op == 4'd6) || (req_op == 4'd7);        // product is b*c
     wire [63:0] mdu_a = op_bc ? req_b : req_a;
     wire [63:0] mdu_b = op_bc ? req_c : req_b;
 
-    wire op_sgn_a  = (req_op == 4'd2) || (req_op == 4'd3);
-    wire op_sgn_b  = (req_op == 4'd2);
+    wire op_sgn_a  = op_wide ? ((req_op == 4'd13) || (req_op == 4'd14)) :
+                               ((req_op == 4'd2) || (req_op == 4'd3));
+    wire op_sgn_b  = op_wide ? ((req_op == 4'd13) || (req_op == 4'd15)) :
+                               (req_op == 4'd2);
     wire op_div_sg = (req_op == 4'd9) || (req_op == 4'd11);
 
     // SEW -> aq_rvv_mul64 mode: e8 4x8, e16 2x16, e32/e64 1x32 tiles,
-    // e64 the two-cycle 64x64 assembly.
-    wire [2:0] mdu_mode = (req_sew == 3'd3) ? 3'd0 :
+    // e64 the two-cycle 64x64 assembly.  Widening uses the packed modes
+    // only (base SEW <= 32); req_sew[2] is the destination beat phase.
+    wire [2:0] mdu_mode = op_wide ?
+                          ((req_sew[1:0] == 2'd2) ? 3'd2 :
+                           (req_sew[1:0] == 2'd1) ? 3'd3 : 3'd4) :
+                          (req_sew == 3'd3) ? 3'd0 :
                           (req_sew == 3'd2) ? 3'd2 :
                           (req_sew == 3'd1) ? 3'd3 : 3'd4;
 
@@ -113,6 +120,7 @@ module aq_rvv_int_mdu(
     //------------------------------------------------------------------
     reg         busy_r;
     reg  [3:0]  op_r;
+    reg         op_wide_r;
     reg  [2:0]  sew_r;
     reg  [63:0] addend_r;
 
@@ -133,7 +141,7 @@ module aq_rvv_int_mdu(
     // Capture the raw result on the edge it is presented; the engine's
     // own resp_valid/resp_data register holds it until the consumer takes
     // it.  Only a multiply request can produce a kernel response.
-    assign prod_resp_ready   = busy_r & ~op_r[3];
+    assign prod_resp_ready   = busy_r & (op_wide_r | ~op_r[3]);
 
     // Field extraction: element k's product is the 2*SEW-bit field
     // prod[2*SEW*k +: 2*SEW]; the SEW-bit halves are the low/high result.
@@ -190,6 +198,10 @@ module aq_rvv_int_mdu(
 
     wire [63:0] mul_result = op_addsub ? add_sum :
                              (op_high  ? prod_high : prod_low);
+    // Widening packed result: destination beat phase selects the low/high
+    // 64-bit half of the raw 128-bit product.
+    wire [63:0] wide_result = sew_r[2] ? prod_resp_prod[127:64]
+                                       : prod_resp_prod[63:0];
 
     //------------------------------------------------------------------
     // divider
@@ -223,6 +235,7 @@ module aq_rvv_int_mdu(
         if (!cpurst_b) begin
             busy_r     <= 1'b0;
             op_r       <= 4'd0;
+            op_wide_r  <= 1'b0;
             sew_r      <= 3'd0;
             addend_r   <= 64'b0;
             resp_valid <= 1'b0;
@@ -230,18 +243,20 @@ module aq_rvv_int_mdu(
         end
         else if (flush) begin
             busy_r     <= 1'b0;
+            op_wide_r  <= 1'b0;
             resp_valid <= 1'b0;
         end
         else begin
             if (accept) begin
-                busy_r   <= 1'b1;
-                op_r     <= req_op;
-                sew_r    <= req_sew;
+                busy_r    <= 1'b1;
+                op_r      <= req_op;
+                op_wide_r <= op_wide;
+                sew_r     <= req_sew;
                 addend_r <= op_bc ? req_a : req_c;
             end
 
             if (prod_resp_valid) begin
-                resp_data  <= mul_result;
+                resp_data  <= op_wide_r ? wide_result : mul_result;
                 resp_valid <= 1'b1;
                 busy_r     <= 1'b0;
             end

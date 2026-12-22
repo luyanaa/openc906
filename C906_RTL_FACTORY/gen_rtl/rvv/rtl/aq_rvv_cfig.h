@@ -93,9 +93,12 @@
 
 /* Fixed-point saturating add/sub (RVV 1.0 vsaddu/vsadd/vssubu/vssub).  They sit
  * above the MDU block because the ALU discipline had only five bits to spare;
- * the opcode is six bits wide everywhere now, as it is in the ISA table, so the
- * numbering no longer has to dodge the multiplier.  Each of the four clamps with
- * the adder's own element carry or overflow and raises vxsat. */
+ * the ISA table/engine opcode is seven bits wide now (RVV_OP_CFG_W), so the
+ * numbering no longer has to dodge the multiplier.  These legacy macro
+ * declarations keep their original 5/6-bit widths; the generator pads them to
+ * seven bits in the decode table and the RTL widens them at the compare.  Each
+ * of the four clamps with the adder's own element carry or overflow and raises
+ * vxsat. */
 `define RVV_ALU_SADDU  6'd44
 `define RVV_ALU_SADD   6'd45
 `define RVV_ALU_SSUBU  6'd46
@@ -115,10 +118,50 @@
  *                the sign of the exact result comes from the same test the
  *                compares use.  Rounding is the guard bit alone.
  *
- * vsmul, vnclip and vnclipu are deliberately not here yet: vsmul needs the
- * product halves from the shared MDU, and the clip pair narrows, which is the
- * P2 gearbox rather than a lane operation.
+ * A3 adds the mixed-width operations.  The uop field is seven bits wide now
+ * (RVV_OP_CFG_W): codes 0..53 keep their existing numeric values and the new
+ * group starts at 64 so the old decode table rows remain byte-for-byte
+ * compatible.  vsmul is a single-width result formed from the shared MDU
+ * product halves; vnclip/vnclipu narrow in the same stream as vnsrl/vnsra.
+ * The widening group is below the MDU block because the decode table names
+ * one uop per instruction, not one per operand form.
  */
+`define RVV_OP_CFG_W  7
+
+/* Widening add/subtract, 2*SEW = SEW +/- SEW (.vv/.vx). */
+`define RVV_ALU_WADDU   7'd64
+`define RVV_ALU_WADD    7'd65
+`define RVV_ALU_WSUBU   7'd66
+`define RVV_ALU_WSUB    7'd67
+
+/* Widening add/subtract, 2*SEW = 2*SEW +/- SEW (.wv/.wx). */
+`define RVV_ALU_WADDUW  7'd68
+`define RVV_ALU_WADDW   7'd69
+`define RVV_ALU_WSUBUW  7'd70
+`define RVV_ALU_WSUBW   7'd71
+
+/* Fractional multiply, widening shift and extension. */
+`define RVV_ALU_VSMUL   7'd72
+`define RVV_ALU_VWSLL   7'd73
+`define RVV_ALU_VZEXT   7'd74
+`define RVV_ALU_VSEXT   7'd75
+
+/* Narrowing shifts and fixed-point clips. */
+`define RVV_ALU_VNSRL   7'd76
+`define RVV_ALU_VNSRA   7'd77
+`define RVV_ALU_VNCLIPU 7'd78
+`define RVV_ALU_VNCLIP  7'd79
+
+/* Widening integer multiply / multiply-add.  The low four bits on the MDU
+ * request side select one of the raw widening product sign combinations. */
+`define RVV_MDU_WMULU   7'd80
+`define RVV_MDU_WMUL    7'd81
+`define RVV_MDU_WMULSU  7'd82
+`define RVV_MDU_WMACCU  7'd83
+`define RVV_MDU_WMACC   7'd84
+`define RVV_MDU_WMACCUS 7'd85
+`define RVV_MDU_WMACCSU 7'd86
+
 `define RVV_ALU_SSRL   6'd48
 `define RVV_ALU_SSRA   6'd49
 `define RVV_ALU_VAADDU 6'd50
