@@ -1032,6 +1032,23 @@ vstart resume, `m6snonid`, `m6sa0`/`m6sd0`/`m6sro` PTE A/D/W checks,
 interrupt).  The memory-operand model deliberately remains a
 decode-legality oracle only.
 
+A3 full-core arithmetic differential (Step 2e12) adds 24 FPSEQ rows to
+`programs/mk_fpseq.py` covering widening add/sub `.vv/.vx/.wv/.wx`,
+vwsll `.vv/.vx/.vi`, vzext/vsext vf2/vf4/vf8, narrowing shifts/clips
+`.wv/.wx/.wi`, fractional LMUL, the max legal EMUL=8 groups and LMUL=8
+same-width boundary, legal differing-EEW overlap, vsmul/vxrm/vxsat, all
+widening multiply/MAC sign roles, interleaved scalar MUL/FP/RVV multiply,
+vector context save/restore, and arithmetic IRQ/flush cases.
+`qemu/run_a3_qemu.py` links each generated instruction stream at 0x1000 for
+`qemu-riscv64` user mode (same data 0x2400/signature 0x3000), checks the
+committed QEMU pins in `qemu/a3_ref_pins.txt`, and optionally runs a full-core
+`vtb` with `+RVV_R2B_SMOKE` and compares the complete 16-byte signature.
+The IRQ row uses the new TB hook `+RVV_IRQ_ARITH`, which injects MEIP while
+`aq_rvv_math_engine` is busy; the flush row traps a younger illegal
+instruction right after an in-flight vsmul.  For those two rows the first
+12 signature bytes are QEMU-differential arithmetic hashes and word 3 is the
+architectural trap-status expectation (0x80000b00 / 0x00020000).
+
 ### The mask compares, and the execution work list
 
 Six mask compares had no implementation: vmseq, vmsne, vmsle, vmsleu, vmsgt and

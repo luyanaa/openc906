@@ -448,6 +448,21 @@ initial begin
     release `VCORE.biu_cp0_me_int;
   end
 end
+// A3 (2e12) arithmetic interrupt hook (+RVV_IRQ_ARITH).  Programs arm the
+// one-shot injection by writing a non-zero MSCRATCH, then the hook waits for
+// an instruction in flight in the math engine (not a vector memory walk) and
+// forces one machine external interrupt pending until the trap retires.
+initial begin
+  if ($test$plusargs("RVV_IRQ_ARITH")) begin
+    wait (rst_b === 1'b0);
+    wait (rst_b === 1'b1);
+    wait (`VCORE.x_aq_cp0_top.x_aq_cp0_regs.x_aq_cp0_trap_csr.mscratch != 64'd0);
+    wait (`VCORE.x_aq_rvv_p2g_core_if.top.disp.eng.busy === 1'b1);
+    force `VCORE.biu_cp0_me_int = 1'b1;
+    wait (`VCORE.rtu_hpcp_int_vld === 1'b1);
+    release `VCORE.biu_cp0_me_int;
+  end
+end
 always @(posedge clk) begin
   if ($test$plusargs("RVV_DBG8") &&
       (`VDC.vlsu_create_wdata_en || `VDC.ag_dc_create_vld))

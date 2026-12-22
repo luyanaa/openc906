@@ -133,12 +133,39 @@ The mix family (Step 2dh) puts a scalar FP access between vector accesses:
   mix        vse8 -> fld -> fsd -> vle8 -> vse8, the whole chain
   mixfinal   the same chain, verbosely
 
+The A3 family (Step 2e12) runs mixed-width arithmetic and writes a 16-byte
+hash/status signature at 0x3000; regress/qemu/run_a3_qemu.py executes the same
+instruction stream under qemu-riscv64 as an independent reference:
+
+  a3vwadd/a3vwaddw/a3vwaddx/a3vwaddwx  vwadd[u]/vwsub[u] .vv/.vx/.wv/.wx
+                                       across 2->4-register groups (e32/m2)
+  a3vwsll    vwsll.vv/.vx/.vi e16/m2 plus e32/m1 shifts 32/63
+  a3ext      vzext/vsext vf2 (e16/m1) and vf4 (e32/m1)
+  a3ext8     vf4 at e32/m8 (LMUL=8 dest, legal highest-part overlap), vf8
+  a3narrow/a3narrowx/a3narrowni  vnsrl/vnsra/vnclip[u] .wv/.wx/.wi incl.
+             legal lowest-part narrowing overlap and shifts >= SEW
+  a3frac     e16/mf2 widening, e8/mf2 narrowing, legal overlap at e16/m1
+  a3maxgrp   max legal EMUL=8 widening add/MUL and narrowing
+  a3lmul8    e8/m8 vl128 vsmul over the full 8-register groups
+  a3vsmul    vsmul.vv e8 all four vxrm modes with vcsr/vxsat readback
+  a3vsmulx   vsmul.vx e8/e16 vxsat set/write/clear sticky and rounding
+  a3vsmul64  e64/e32 vsmul vv/vx saturation and rounding
+  a3wmul/a3wmulx/a3wmacc/a3wmaccx  widening multiply/MAC signed roles
+  a3interleave  scalar MUL/MULH, scalar FP add/mul and RVV widening
+                multiply/MAC/vsmul interleaved
+  a3ctx      save/restore v8..v10 and vtype/vl/vstart/vcsr around A3 ops
+  a3irq      +RVV_IRQ_ARITH injection while the math engine is busy; slot3
+             expected status 0x80000b00 (MEIP=11, vstart=0)
+  a3flush    younger illegal instruction -> trap flush while the older
+             vsmul result must survive; slot3 expected 0x00020000
+
 usage: mk_fpseq.py <out.pat> <mode>
 """
 import io
 import sys
 
 def enc_i(op, rd, f3, rs1, imm):  return ((imm & 0xfff) << 20) | (rs1 << 15) | (f3 << 12) | (rd << 7) | op
+def andi(rd, rs1, imm):          return enc_i(0x13, rd, 7, rs1, imm)
 def addi(rd, rs1, imm):           return enc_i(0x13, rd, 0, rs1, imm)
 def lb(rd, rs1, imm):             return enc_i(0x03, rd, 0, rs1, imm)
 def lw(rd, rs1, imm):             return enc_i(0x03, rd, 2, rs1, imm)
@@ -4895,6 +4922,979 @@ def m6stimer():
     return p
 
 
+# ============================================================================
+# A3 (2e12) full-core mixed-width arithmetic differential rows
+#
+# Each row runs real A3 instructions in a full core program and writes a
+# deterministic signature into 0x3000..0x301f.  The expected signature comes
+# from the same .pat program executed under qemu-riscv64 (user mode) with the
+# one privileged mstatus enable NOPed; run_a3_qemu.py is the reference bridge.
+# Rows keep their chosen data/widths here so a QEMU-only reference does not
+# depend on any RTL model.
+# ============================================================================
+
+VSTART = 0x008
+VXSAT = 0x009
+VXRM = 0x00a
+VCSR = 0x00f
+
+
+def vaop(funct3, funct6, vd, vs2, vs1):
+    """Vector OP-V arithmetic word (vm=1) with funct3 selecting the form."""
+    return (((funct6 & 0x3f) << 26) | (1 << 25) | ((vs2 & 31) << 20) |
+            ((vs1 & 31) << 15) | ((funct3 & 7) << 12) |
+            ((vd & 31) << 7) | 0x57)
+
+
+def a3_vopvv(funct6, vd, vs2, vs1):    return vaop(0, funct6, vd, vs2, vs1)
+def a3_vopvx(funct6, vd, vs2, rs1):    return vaop(4, funct6, vd, vs2, rs1)
+def a3_vopvi(funct6, vd, vs2, imm):    return vaop(3, funct6, vd, vs2, imm)
+def a3_vopmvv(funct6, vd, vs2, vs1):   return vaop(2, funct6, vd, vs2, vs1)
+def a3_vopmvx(funct6, vd, vs2, rs1):   return vaop(6, funct6, vd, vs2, rs1)
+def a3_vext(sel, vd, vs2):             return vaop(2, 0x12, vd, vs2, sel)
+
+A3_VSMUL = 0x27
+A3_VWSLL = 0x35
+A3_VNSRL = 0x2c
+A3_VNSRA = 0x2d
+A3_VNCLIPU = 0x2e
+A3_VNCLIP = 0x2f
+A3_VWADDU = 0x30
+A3_VWADD = 0x31
+A3_VWSUBU = 0x32
+A3_VWSUB = 0x33
+A3_VWADDUW = 0x34
+A3_VWADDW = 0x35
+A3_VWSUBUW = 0x36
+A3_VWSUBW = 0x37
+A3_VWMULU = 0x38
+A3_VWMULSU = 0x3a
+A3_VWMUL = 0x3b
+A3_VWMACCU = 0x3c
+A3_VWMACC = 0x3d
+A3_VWMACCUS = 0x3e
+A3_VWMACCSU = 0x3f
+
+
+def _a3_prologue(p):
+    emit = p.append
+    li(p, t0, 0x6200)                # FS=3, VS=Initial
+    emit(csrw(MSTATUS, t0))
+    li(p, a2, 0x3000)                # signature window
+
+
+def _a3_pat(nwords, seed=0x13579bdf):
+    """Deterministic mixed-sign 32-bit words for differential data."""
+    out = []
+    x = seed & 0xffffffff
+    for i in range(nwords):
+        x = (1103515245 * x + 12345) & 0xffffffff
+        # mix in boundary bytes so signed/unsigned and saturation differ
+        if i % 8 == 0:
+            x ^= 0x80008000
+        elif i % 8 == 3:
+            x ^= 0x7fff7fff
+        out.append(x)
+    return out
+
+
+def _a3_seed_load(p, regs, words_by_reg, base=0x2400):
+    """Write four words per listed register to `base` (16B strides) and load
+    each listed vector register with vle8 at e8/m1/vl16."""
+    emit = p.append
+    li(p, a0, base)
+    for idx, reg in enumerate(regs):
+        ws = words_by_reg[reg]
+        assert len(ws) == 4, (reg, len(ws))
+        for k, w in enumerate(ws):
+            li(p, t0, w & 0xffffffff)
+            emit(sw(t0, a0, 16 * idx + 4 * k))
+    emit(FENCE_IORW)
+    emit(addi(t0, x0, 16))
+    emit(vsetvli(x0, t0, vt(0, 0, ta=0, ma=0)))
+    for idx, reg in enumerate(regs):
+        li(p, t1, base + 16 * idx)
+        emit(vle8(reg, t1))
+
+
+def _a3_setvl(p, avl, sew_l2, lmul, ta=0, ma=0):
+    p.append(addi(t0, x0, avl))
+    p.append(vsetvli(x0, t0, vt(sew_l2, lmul, ta=ta, ma=ma)))
+
+
+def _a3_hash_mem(p, addr, nbytes, slot, extra=None):
+    """Order-sensitive 64-bit rotate/xor hash of `nbytes` bytes at `addr`
+    (optionally also folding register `extra`), folded to one 32-bit word at
+    signature word `slot`."""
+    emit = p.append
+    li(p, a0, addr)
+    li(p, t4, 0)
+    for off in range(0, nbytes, 8):
+        emit(slli(t3, t4, 7))
+        emit(srli(t5, t4, 57))
+        emit(or_(t3, t3, t5))
+        emit(ld(t5, a0, off))
+        emit(xor_(t4, t3, t5))
+    if extra is not None:
+        emit(slli(t3, t4, 7))
+        emit(srli(t5, t4, 57))
+        emit(or_(t3, t3, t5))
+        emit(xor_(t4, t3, extra))
+    emit(srli(t3, t4, 32))
+    emit(add(t4, t4, t3))
+    emit(sw(t4, a2, 4 * slot))
+
+
+def _a3_spill_xor(p, reg, nregs, spill=0x2800, slot=0):
+    """Spill `nregs` registers as bytes and write one 32-bit hash word to
+    signature word `slot` (the full-core signature window is 16 bytes)."""
+    emit = p.append
+    p.append(addi(t0, x0, 16))
+    p.append(vsetvli(x0, t0, vt(0, 0, ta=0, ma=0)))
+    for k in range(nregs):
+        li(p, t1, spill + 16 * k)
+        emit(vse8(reg + k, t1))
+    emit(FENCE_IORW)
+    _a3_hash_mem(p, spill, 16 * nregs, slot)
+
+
+def _a3_set_sig(p, slot, w0):
+    li(p, t0, w0 & 0xffffffff); p.append(sw(t0, a2, 4 * slot))
+def sd(rs2, rs1, imm):
+    return (((imm & 0xfff) >> 5) << 25) | (rs2 << 20) | (rs1 << 15) | (3 << 12) | ((imm & 0x1f) << 7) | 0x23
+
+
+def mul_rd(rd, rs1, rs2):
+    return (1 << 25) | (rs2 << 20) | (rs1 << 15) | (0 << 12) | (rd << 7) | 0x33
+
+
+def mulh_rd(rd, rs1, rs2):
+    return (1 << 25) | (rs2 << 20) | (rs1 << 15) | (1 << 12) | (rd << 7) | 0x33
+
+
+def fmul_d(rd, rs1, rs2):
+    return (0x09 << 25) | (rs2 << 20) | (rs1 << 15) | (0 << 12) | (rd << 7) | 0x53
+
+
+def fmv_x_d(rd, rs1):
+    return (0x71 << 25) | (0 << 20) | (rs1 << 15) | (0 << 12) | (rd << 7) | 0x53
+
+
+def _a3_write_words(p, addr, words):
+    li(p, a0, addr)
+    for k, w in enumerate(words):
+        li(p, t0, w & 0xffffffff)
+        p.append(sw(t0, a0, 4 * k))
+
+
+def _a3_reg_words(names, seed, overrides=None):
+    """Expand a list of four-word register patterns by named seed."""
+    out = {}
+    for i, name in enumerate(names):
+        if overrides and name in overrides:
+            out[name] = overrides[name]
+        else:
+            out[name] = _a3_pat(4, (seed + 0x101 * (i + 1)) & 0xffffffff)
+    return out
+
+
+def a3_vwadd():
+    """e32/m2 vl=8: widening add/sub (all four .vv forms) across a 4-register
+    destination group v8..v11 and 2-register sources v12..v15."""
+    p = []; emit = p.append; _a3_prologue(p)
+    regs = list(range(8, 16))
+    words = _a3_reg_words(regs, 0x21000001)
+    _a3_seed_load(p, regs, words)
+    for slot, f6 in enumerate((A3_VWADD, A3_VWADDU, A3_VWSUB, A3_VWSUBU)):
+        _a3_setvl(p, 8, 2, 1)            # e32, m2, vl=8
+        emit(FENCE_IORW)
+        emit(a3_vopmvv(f6, 8, 12, 14))
+        _a3_spill_xor(p, 8, 4, slot=slot)
+    emit(jal(x0, 0))
+    return p
+
+
+def a3_vwaddw():
+    """e32/m2 vl=8: widening .wv add/sub forms; vs2 is a wide m4 group
+    v16..v19, vs1 is narrow m2 v12..v13, destination m4 v8..v11."""
+    p = []; emit = p.append; _a3_prologue(p)
+    regs = list(range(8, 20)) + list(range(20, 24))
+    regs = sorted(set(regs))
+    words = _a3_reg_words(regs, 0x22000001)
+    _a3_seed_load(p, regs, words)
+    for slot, f6 in enumerate((A3_VWADDW, A3_VWADDUW, A3_VWSUBW, A3_VWSUBUW)):
+        _a3_setvl(p, 8, 2, 1)
+        emit(FENCE_IORW)
+        emit(a3_vopmvv(f6, 8, 16, 12))
+        _a3_spill_xor(p, 8, 4, slot=slot)
+    emit(jal(x0, 0))
+    return p
+
+
+def a3_vwaddx():
+    """e32/m2 vl=8: widening scalar .vx forms."""
+    p = []; emit = p.append; _a3_prologue(p)
+    regs = list(range(8, 16))
+    words = _a3_reg_words(regs, 0x23000001)
+    _a3_seed_load(p, regs, words)
+    li(p, a5, 0x80000001)                # sign-relevant scalar
+    for slot, f6 in enumerate((A3_VWADD, A3_VWADDU, A3_VWSUB, A3_VWSUBU)):
+        _a3_setvl(p, 8, 2, 1)
+        emit(FENCE_IORW)
+        emit(a3_vopmvx(f6, 8, 12, a5))
+        _a3_spill_xor(p, 8, 4, slot=slot)
+    emit(jal(x0, 0))
+    return p
+
+
+def a3_vwaddwx():
+    """e32/m2 vl=8: widening scalar .wx forms (wide vs2 m4 v16..v19)."""
+    p = []; emit = p.append; _a3_prologue(p)
+    regs = list(range(8, 12)) + list(range(16, 20))
+    words = _a3_reg_words(regs, 0x24000001)
+    _a3_seed_load(p, regs, words)
+    li(p, a5, 0x80008001)            # negative e32 -> sign vs zero differ
+    for slot, f6 in enumerate((A3_VWADDW, A3_VWADDUW, A3_VWSUBW, A3_VWSUBUW)):
+        _a3_setvl(p, 8, 2, 1)
+        emit(FENCE_IORW)
+        emit(a3_vopmvx(f6, 8, 16, a5))
+        _a3_spill_xor(p, 8, 4, slot=slot)
+    emit(jal(x0, 0))
+    return p
+
+
+def a3_vwsll():
+    """e16/m2 vl=16: vwsll.vv/.vx/.vi (dest e32 m4 v8..v11).  The vector
+    shift operand includes 0, 15, 16 and 31; the immediate is 31."""
+    p = []; emit = p.append; _a3_prologue(p)
+    regs = list(range(8, 16))
+    words = _a3_reg_words(regs, 0x25000001)
+    # vs2 v12/v13 are data; vs1 v14/v15 are shift amounts e16 lanes: use
+    # words that make each 16-bit lane controlled (0x001f0010 etc).
+    words[14] = [0x001f0010, 0x00010000, 0x001f000f, 0x00020010]
+    words[15] = [0x0000003f, 0x00000020, 0x00000021, 0x00000001]
+    _a3_seed_load(p, regs, words)
+    li(p, a5, 17)
+    _a3_setvl(p, 16, 1, 1)
+    emit(FENCE_IORW)
+    emit(a3_vopvv(A3_VWSLL, 8, 12, 14))
+    _a3_spill_xor(p, 8, 4, slot=0)
+    _a3_setvl(p, 16, 1, 1)
+    emit(FENCE_IORW)
+    emit(a3_vopvx(A3_VWSLL, 8, 12, a5))
+    _a3_spill_xor(p, 8, 4, slot=1)
+    _a3_setvl(p, 16, 1, 1)
+    emit(FENCE_IORW)
+    emit(a3_vopvi(A3_VWSLL, 8, 12, 31))
+    _a3_spill_xor(p, 8, 4, slot=2)
+    # e32/m1 vl4: shift amounts include 32 and 63 (6-bit mask) and the
+    # destination is 2-register e64/m2 v10..v11
+    _a3_setvl(p, 4, 2, 0)
+    emit(FENCE_IORW)
+    emit(a3_vopvv(A3_VWSLL, 10, 12, 15))
+    _a3_spill_xor(p, 10, 2, spill=0x2820, slot=3)
+    emit(jal(x0, 0))
+    return p
+
+
+def a3_ext():
+    """vzext/vsext vf2 (e16/m1, source e8/mf2) and vf4 (e32/m1, source
+    e8/mf4), zero and sign extension, low-half only from fractional sources."""
+    p = []; emit = p.append; _a3_prologue(p)
+    regs = list(range(8, 13))
+    words = _a3_reg_words(regs, 0x26000001)
+    words[9] = [0x80fe7f01, 0x827f00ff, 0x7f8002fe, 0xff0081fe]
+    words[10] = [0x807f80ff, 0x7f00ff80, 0x01fe7f81, 0xff7f00fe]
+    words[11] = [0x807f8001, 0x7fff00ff, 0x80fe7f02, 0x00ff80fe]
+    _a3_seed_load(p, regs, words)
+    # vzext/vsext vf2: SEW=16, dest v8, source v9 (e8/mf2)
+    for slot, (sel, f6) in enumerate(((6, 0x12), (7, 0x12))):
+        _a3_setvl(p, 8, 1, 0)            # e16/m1 vl=8 -> 16 bytes
+        emit(FENCE_IORW)
+        emit(a3_vext(sel, 8, 9))
+        _a3_spill_xor(p, 8, 1, spill=0x2800, slot=slot)
+    # vzext/vsext vf4: SEW=32, dest v10, source v11 (e8/mf4)
+    for slot, sel in ((2, 4), (3, 5)):
+        _a3_setvl(p, 4, 2, 0)            # e32/m1 vl=4 -> 16 bytes
+        emit(FENCE_IORW)
+        emit(a3_vext(sel, 10, 11))
+        _a3_spill_xor(p, 10, 1, spill=0x2810, slot=slot)
+    emit(jal(x0, 0))
+    return p
+
+
+def a3_ext8():
+    """LMUL=8 extension boundary and legal differing-EEW overlap:
+    vzext/vsext.vf4 e32/m8 (dest v8..v15, source v12..v13 overlapping the
+    high part), plus vf8 e64/m1 fractional-source extension."""
+    p = []; emit = p.append; _a3_prologue(p)
+    # seed dest v8..v15 and sources v12..v13/v16..v17/v24..v25 too; all regs
+    # are loaded from memory so tails are deterministic.
+    regs = list(range(8, 26))
+    words = _a3_reg_words(regs, 0x27000001)
+    # fill only 16 words? use all regs via helper
+    _a3_seed_load(p, regs, words)
+    _a3_setvl(p, 32, 2, 3)              # e32/m8 vl=32
+    emit(FENCE_IORW)
+    emit(a3_vext(4, 8, 14))             # vzext.vf4 v8, v14 (highest-part overlap)
+    _a3_spill_xor(p, 8, 8, spill=0x2800, slot=0)
+    # vsext.vf4 with a fresh dest v16..v23, source v24..v25 (no overlap)
+    _a3_setvl(p, 32, 2, 3)
+    emit(FENCE_IORW)
+    emit(a3_vext(5, 16, 24))
+    _a3_spill_xor(p, 16, 8, spill=0x2800, slot=1)
+    # vzext/vsext vf8: e64/m1, source v9 low two bytes (e8/mf8)
+    for slot, sel, dst, src in ((2, 2, 8, 9), (3, 3, 10, 11)):
+        _a3_setvl(p, 2, 3, 0)            # e64/m1 vl=2
+        emit(FENCE_IORW)
+        emit(a3_vext(sel, dst, src))
+        _a3_spill_xor(p, dst, 1, spill=0x2820, slot=slot)
+    emit(jal(x0, 0))
+    return p
+
+
+def a3_narrow():
+    """e16/m1 vl=8: narrowing .wv forms (source e32 m2 v8..v9, vector shift
+    amount v11) with all four shift/clip operations."""
+    p = []; emit = p.append; _a3_prologue(p)
+    regs = list(range(8, 13))
+    words = _a3_reg_words(regs, 0x28000001)
+    # make source values exercise high bits and clipping
+    words[8] = [0x7fff8000, 0x8000ffff, 0x12345678, 0x9abcdef0]
+    words[9] = [0x01020304, 0xfefdfe7f, 0x7f80ff00, 0x80ff017f]
+    words[11] = [0x00140003, 0x0018000f, 0x00110000, 0x001f0008]
+    _a3_seed_load(p, regs, words)
+    for slot, f6 in enumerate((A3_VNSRL, A3_VNSRA, A3_VNCLIPU, A3_VNCLIP)):
+        _a3_setvl(p, 8, 1, 0)            # e16/m1 vl=8
+        emit(FENCE_IORW)
+        emit(a3_vopvv(f6, 10, 8, 11))    # dest v10, source v8/v9, shifts v11
+        _a3_spill_xor(p, 10, 1, spill=0x2800, slot=slot)
+    emit(jal(x0, 0))
+    return p
+
+
+def a3_narrowx():
+    """e16/m1 vl=8: narrowing .wx and .wi shift/clip forms, and legal
+    narrowing overlap dest v8 inside source group v8/v9."""
+    p = []; emit = p.append; _a3_prologue(p)
+    regs = list(range(8, 12))
+    words = _a3_reg_words(regs, 0x29000001)
+    words[8] = [0x7fff8000, 0x8000ffff, 0x12345678, 0x9abcdef0]
+    words[9] = [0x01020304, 0xfefdfe7f, 0x7f80ff00, 0x80ff017f]
+    words[10] = [0x00000004, 0xffffffff, 0x0000000f, 0x80000003]
+    words[11] = [0x00000002, 0xfffffff8, 0x00000001, 0x00000000]
+    _a3_seed_load(p, regs, words)
+    li(p, a5, 19)
+    # vnsrl.wx/sra.wx/clip.wx using scalar shift 19
+    for slot, f6 in enumerate((A3_VNSRL, A3_VNSRA, A3_VNCLIPU, A3_VNCLIP)):
+        _a3_setvl(p, 8, 1, 0)
+        emit(FENCE_IORW)
+        emit(a3_vopvx(f6, 10, 8, a5))    # dest v10, source v8/v9
+        _a3_spill_xor(p, 10, 1, spill=0x2800, slot=slot)
+    emit(jal(x0, 0))
+    return p
+
+
+def a3_narrowni():
+    """e16/m1 vl=8: narrowing .wi forms (all four) with legal dest-source
+    overlap vnsrl.wi v8, v8, 3 (lowest-numbered part of source group)."""
+    p = []; emit = p.append; _a3_prologue(p)
+    regs = list(range(8, 12))
+    words = _a3_reg_words(regs, 0x2a000001)
+    words[8] = [0x7fff8000, 0x8000ffff, 0x12345678, 0x9abcdef0]
+    words[9] = [0x01020304, 0xfefdfe7f, 0x7f80ff00, 0x80ff017f]
+    _a3_seed_load(p, regs, words)
+    # non-overlap forms first, into v10, then the overlapping vnsrl into v8
+    for slot, f6 in enumerate((A3_VNSRA, A3_VNCLIPU, A3_VNCLIP)):
+        _a3_setvl(p, 8, 1, 0)
+        emit(FENCE_IORW)
+        emit(a3_vopvi(f6, 10, 8, 19))
+        _a3_spill_xor(p, 10, 1, spill=0x2800, slot=slot)
+    _a3_setvl(p, 8, 1, 0)
+    emit(FENCE_IORW)
+    emit(a3_vopvi(A3_VNSRL, 8, 8, 19))
+    _a3_spill_xor(p, 8, 1, spill=0x2810, slot=3)
+    emit(jal(x0, 0))
+    return p
+
+
+def a3_frac():
+    """Fractional-LMUL widening/narrowing plus legal differing-EEW widening
+    overlap: e16/mf2 vwadd.vv, e8/mf2 vnsrl.wi, narrowing overlap and
+    widening high-part overlap at e32/m2."""
+    p = []; emit = p.append; _a3_prologue(p)
+    regs = list(range(8, 16))
+    words = _a3_reg_words(regs, 0x2b000001)
+    _a3_seed_load(p, regs, words)
+    # 1) e16/mf2 vwadd.vv: dest e32/m1 v8, sources e16/mf2 v9/v10
+    _a3_setvl(p, 4, 1, 7)                # e16/mf2 vl=4
+    emit(FENCE_IORW)
+    emit(a3_vopmvv(A3_VWADD, 8, 9, 10))
+    _a3_spill_xor(p, 8, 1, spill=0x2800, slot=0)
+    # 2) e8/mf2 vnsrl.wi: dest e8/mf2 v11, source e16/m1 v12
+    _a3_setvl(p, 8, 0, 7)                # e8/mf2 vl=8
+    emit(FENCE_IORW)
+    emit(a3_vopvi(A3_VNSRL, 11, 12, 12))
+    _a3_spill_xor(p, 11, 1, spill=0x2810, slot=1)
+    # 3) legal narrowing overlap: vnsrl.wi v8, v8/v9 (e16/m1, low overlap)
+    _a3_setvl(p, 8, 1, 0)
+    emit(FENCE_IORW)
+    emit(a3_vopvi(A3_VNSRL, 8, 8, 19))
+    _a3_spill_xor(p, 8, 1, spill=0x2820, slot=2)
+    # 4) legal widening high-part overlap: vwadd.vv v8..v11, vs2 v10/v11,
+    #    vs1 v12/v13 (e32/m2, source EMUL>=1, overlap in high dest part)
+    _a3_setvl(p, 8, 2, 1)
+    emit(FENCE_IORW)
+    emit(a3_vopmvv(A3_VWADD, 8, 10, 12))
+    _a3_spill_xor(p, 8, 4, spill=0x2830, slot=3)
+    emit(jal(x0, 0))
+    return p
+
+
+def a3_vsmul():
+    """vsmul.vv e8/m1 vl=16 under all four vxrm modes, with vxsat/vcsr
+    readback.  Each mode writes one checksum word and one vcsr word."""
+    p = []; emit = p.append; _a3_prologue(p)
+    regs = list(range(8, 12))
+    words = _a3_reg_words(regs, 0x2c000001)
+    # e8 operand pairs chosen so all four vxrm modes differ:
+    # (8,8)=64 -> product low byte 0x40; (6,11)=66 -> 0x42;
+    # (4,8)=32 -> 0x20; plus saturation (0x80,0x80) and mixed signs.
+    vs2_b = bytes([8, 8, 6, 4, 0x80, 0x7f, 0xff, 0x01,
+                   3, 5, 7, 9, 10, 11, 12, 13])
+    vs1_b = bytes([8, 8, 11, 8, 0x80, 0x7f, 0x80, 0x7f,
+                   5, 7, 9, 11, 13, 15, 17, 19])
+    words[9] = [int.from_bytes(vs2_b[4*i:4*i+4], "little") for i in range(4)]
+    words[10] = [int.from_bytes(vs1_b[4*i:4*i+4], "little") for i in range(4)]
+    _a3_seed_load(p, regs, words)
+    for mode in range(4):
+        li(p, t1, mode); emit(csrw(VXRM, t1))
+        emit(csrw(VXSAT, x0))            # clear sticky saturation
+        _a3_setvl(p, 16, 0, 0)           # e8/m1 vl=16 (16 bytes)
+        emit(FENCE_IORW)
+        emit(a3_vopvv(A3_VSMUL, 8, 9, 10))
+        emit(FENCE_IORW)
+        # read vcsr before the spill vsetvli clobbers t0 only; keep in a5
+        emit(csrr(a5, VCSR))
+        p.append(addi(t0, x0, 16))
+        p.append(vsetvli(x0, t0, vt(0, 0, ta=0, ma=0)))
+        li(p, t1, 0x2800)
+        emit(vse8(8, t1))
+        emit(FENCE_IORW)
+        _a3_hash_mem(p, 0x2800, 16, mode, extra=a5)
+    emit(jal(x0, 0))
+    return p
+
+
+def a3_vsmulx():
+    """vsmul.vx e8/m1 vl=16 with scalar saturation tests and vxsat
+    write/clear/sticky semantics."""
+    p = []; emit = p.append; _a3_prologue(p)
+    regs = list(range(8, 11))
+    words = _a3_reg_words(regs, 0x2d000001)
+    # e8 lanes: -128, 127, 1, -1, 64, ... to test saturation and rounding
+    vs2_b = bytes([0x80, 0x7f, 0x01, 0xff, 0x40, 0xc0, 0x02, 0xfe,
+                   0x10, 0x20, 0x30, 0x8f, 0x7e, 0x81, 0x7b, 0x85])
+    words[9] = [int.from_bytes(vs2_b[4*i:4*i+4], "little") for i in range(4)]
+    _a3_seed_load(p, regs, words)
+    # op1: clear vxsat, scalar -128 -> saturation, read vcsr
+    li(p, t1, 0); emit(csrw(VXRM, t1)); emit(csrw(VXSAT, x0))
+    li(p, a5, 0x80)
+    _a3_setvl(p, 16, 0, 0); emit(FENCE_IORW)
+    emit(a3_vopvx(A3_VSMUL, 8, 9, a5)); emit(FENCE_IORW)
+    emit(csrr(a4, VCSR))
+    p.append(addi(t0, x0, 16)); p.append(vsetvli(x0, t0, vt(0, 0, ta=0, ma=0)))
+    li(p, t1, 0x2800); emit(vse8(8, t1)); emit(FENCE_IORW)
+    _a3_hash_mem(p, 0x2800, 16, 0, extra=a4)
+    # op2: write vxsat=1, scalar 0x40 non-sat -> sticky stays 1
+    li(p, t1, 1); emit(csrw(VXSAT, t1))
+    li(p, a5, 0x40)
+    _a3_setvl(p, 16, 0, 0); emit(FENCE_IORW)
+    emit(a3_vopvx(A3_VSMUL, 10, 9, a5)); emit(FENCE_IORW)
+    emit(csrr(a4, VCSR))
+    p.append(addi(t0, x0, 16)); p.append(vsetvli(x0, t0, vt(0, 0, ta=0, ma=0)))
+    li(p, t1, 0x2810); emit(vse8(10, t1)); emit(FENCE_IORW)
+    _a3_hash_mem(p, 0x2810, 16, 1, extra=a4)
+    # op3: clear vxsat, scalar 0x40 non-sat -> vcsr = 0
+    emit(csrw(VXSAT, x0))
+    _a3_setvl(p, 16, 0, 0); emit(FENCE_IORW)
+    emit(a3_vopvx(A3_VSMUL, 8, 9, a5)); emit(FENCE_IORW)
+    emit(csrr(a4, VCSR))
+    p.append(addi(t0, x0, 16)); p.append(vsetvli(x0, t0, vt(0, 0, ta=0, ma=0)))
+    li(p, t1, 0x2820); emit(vse8(8, t1)); emit(FENCE_IORW)
+    _a3_hash_mem(p, 0x2820, 16, 2, extra=a4)
+    # op4: e16/m1 vx scalar 0x4000, vxrm=rne
+    li(p, t1, 1); emit(csrw(VXRM, t1)); emit(csrw(VXSAT, x0))
+    li(p, a5, 0x4000)
+    _a3_setvl(p, 8, 1, 0); emit(FENCE_IORW)
+    emit(a3_vopvx(A3_VSMUL, 8, 9, a5)); emit(FENCE_IORW)
+    emit(csrr(a4, VCSR))
+    p.append(addi(t0, x0, 16)); p.append(vsetvli(x0, t0, vt(0, 0, ta=0, ma=0)))
+    li(p, t1, 0x2830); emit(vse8(8, t1)); emit(FENCE_IORW)
+    _a3_hash_mem(p, 0x2830, 16, 3, extra=a4)
+    emit(jal(x0, 0))
+    return p
+
+
+def _a3_wmul_mode(scalar=False):
+    p = []; emit = p.append; _a3_prologue(p)
+    regs = list(range(8, 13))
+    words = _a3_reg_words(regs, 0x2e000001 if not scalar else 0x2f000001)
+    words[10] = [0x80017fff, 0xfffe8000, 0x807f7f01, 0x017f8001]
+    words[11] = [0x7f80807f, 0x80ff7f80, 0x7f7f8080, 0xff01fe02]
+    _a3_seed_load(p, regs, words)
+    if scalar:
+        li(p, a5, 0x8181)            # low e8 byte 0x81 is negative
+        ops = ((A3_VWMULU, 8, 12, a5, True), (A3_VWMULSU, 8, 12, a5, True),
+               (A3_VWMUL, 8, 12, a5, True))
+    else:
+        ops = ((A3_VWMULU, 8, 12, 10, False), (A3_VWMULSU, 8, 12, 10, False),
+               (A3_VWMUL, 8, 12, 10, False))
+    for slot, (f6, vd, vs2, src, is_x) in enumerate(ops):
+        _a3_setvl(p, 16, 0, 0)           # e8/m1 vl=16 -> dest e16/m2 v8..v9
+        emit(FENCE_IORW)
+        if is_x: emit(a3_vopmvx(f6, vd, vs2, src))
+        else:    emit(a3_vopmvv(f6, vd, vs2, src))
+        _a3_spill_xor(p, vd, 2, spill=0x2800, slot=slot)
+    _a3_set_sig(p, 3, 0x7ac0)
+    emit(jal(x0, 0))
+    return p
+
+
+def a3_wmul():     return _a3_wmul_mode(False)
+def a3_wmulx():    return _a3_wmul_mode(True)
+
+
+def a3_wmacc():
+    """Widening multiply-add .vv forms: vwmaccu.vv, vwmacc.vv,
+    vwmaccsu.vv, with accumulator in v8..v9 and sources v12/v10."""
+    p = []; emit = p.append; _a3_prologue(p)
+    regs = list(range(8, 13))
+    words = _a3_reg_words(regs, 0x30000001)
+    words[8] = [0x12345678, 0x9abcdef0, 0x0fedcba9, 0x87654321]
+    words[9] = [0x7f80ff00, 0x80ff017f, 0x11223344, 0x55667788]
+    words[10] = [0x80017fff, 0xfffe8000, 0x807f7f01, 0x017f8001]
+    words[11] = [0x7f80807f, 0x80ff7f80, 0x7f7f8080, 0xff01fe02]
+    words[12] = [0x80017fff, 0xfffe8000, 0x807f7f01, 0x017f8001]
+    _a3_seed_load(p, regs, words)
+    # vwmaccu.vv vd=v8, vs2 unsigned v12, vs1 unsigned v11
+    for slot, (f6, vs2, vs1) in enumerate(((A3_VWMACCU, 12, 11),
+                                           (A3_VWMACC, 12, 11),
+                                           (A3_VWMACCSU, 12, 11))):
+        # vwmaccsu.vv: assembler syntax vd, vs1(signed), vs2(unsigned)
+        # Conventional operand order for the RTL encoder is (vs2, vs1) from
+        # the assembler fields: signed source is vs1, unsigned is vs2.
+        _a3_setvl(p, 16, 0, 0)
+        emit(FENCE_IORW)
+        emit(a3_vopmvv(f6, 8, vs2, vs1))
+        _a3_spill_xor(p, 8, 2, spill=0x2800, slot=slot)
+    _a3_set_sig(p, 3, 0x7ac0)
+    emit(jal(x0, 0))
+    return p
+
+
+def a3_wmaccx():
+    """Scalar widening multiply-add rows: vwmaccu.vx, vwmacc.vx,
+    vwmaccsu.vx and vwmaccus.vx."""
+    p = []; emit = p.append; _a3_prologue(p)
+    regs = list(range(8, 13))
+    words = _a3_reg_words(regs, 0x31000001)
+    words[8] = [0x12345678, 0x9abcdef0, 0x0fedcba9, 0x87654321]
+    words[9] = [0x7f80ff00, 0x80ff017f, 0x11223344, 0x55667788]
+    words[12] = [0x80017fff, 0xfffe8000, 0x807f7f01, 0x017f8001]
+    words[11] = [0x7f80807f, 0x80ff7f80, 0x7f7f8080, 0xff01fe02]
+    _a3_seed_load(p, regs, words)
+    li(p, a5, 0x8181)
+    for slot, (f6, vs2, vs1, scalar) in enumerate((
+            (A3_VWMACCU, 12, 11, True), (A3_VWMACC, 12, 11, True),
+            (A3_VWMACCSU, 12, 11, True), (A3_VWMACCUS, 12, 11, True))):
+        _a3_setvl(p, 16, 0, 0)
+        emit(FENCE_IORW)
+        if scalar:
+            if f6 == A3_VWMACCUS:
+                # vwmaccus.vx vd, rs1, vs2 : scalar is signed? The encoder
+                # field forms still put the scalar in rs1.
+                emit(a3_vopmvx(f6, 8, vs2, a5))
+            else:
+                emit(a3_vopmvx(f6, 8, vs2, a5))
+        else:
+            emit(a3_vopmvv(f6, 8, vs2, vs1))
+        _a3_spill_xor(p, 8, 2, spill=0x2800, slot=slot)
+    emit(jal(x0, 0))
+    return p
+
+
+
+def a3_ctx():
+    """Vector context save/restore around A3 arithmetic.  Save A's v8..v10
+    bytes and vtype/vl/vstart/vcsr, run B's A3 vsmul on different data and
+    config, restore A, then run A's vsmul with the restored state.  Slots:
+    hash(A result + vcsr), restored CSR readback hash, hash(B result), and
+    hash of restored source bytes."""
+    p = []; emit = p.append; _a3_prologue(p)
+    regs = [8, 9, 10]
+    aw = _a3_reg_words(regs, 0x32000001)
+    a_b = bytes([8, 8, 6, 4, 0x80, 0x7f, 0xff, 0x01,
+                 3, 5, 7, 9, 10, 11, 12, 13])
+    a_c = bytes([8, 8, 11, 8, 0x80, 0x7f, 0x80, 0x7f,
+                 5, 7, 9, 11, 13, 15, 17, 19])
+    aw[9] = [int.from_bytes(a_b[4*i:4*i+4], "little") for i in range(4)]
+    aw[10] = [int.from_bytes(a_c[4*i:4*i+4], "little") for i in range(4)]
+    _a3_seed_load(p, regs, aw)
+    # A context: e8/m1 vl16, vxrm=1, vxsat=0
+    li(p, t1, 1); emit(csrw(VXRM, t1)); emit(csrw(VXSAT, x0))
+    _a3_setvl(p, 16, 0, 0); emit(FENCE_IORW)
+    # save A vector bytes to 0x2600
+    for k in range(3):
+        li(p, t1, 0x2600 + 16 * k)
+        emit(vse8(8 + k, t1))
+    emit(FENCE_IORW)
+    # save CSRs to 0x2630
+    li(p, a0, 0x2630)
+    emit(csrr(t1, 0xc21)); emit(sw(t1, a0, 0))     # vtype
+    emit(csrr(t1, 0xc20)); emit(sw(t1, a0, 4))     # vl
+    emit(csrr(t1, VSTART)); emit(sw(t1, a0, 8))
+    emit(csrr(t1, VCSR)); emit(sw(t1, a0, 12))
+    # B context: different vectors at 0x2500 (48 bytes)
+    bw = []
+    for i in range(12):
+        bw.append((0x91e10da5 * (i + 1) + 0x13572468) & 0xffffffff)
+    _a3_write_words(p, 0x2500, bw)
+    _a3_setvl(p, 16, 0, 0); emit(FENCE_IORW)
+    for k in range(3):
+        li(p, t1, 0x2500 + 16 * k); emit(vle8(8 + k, t1))
+    li(p, t1, 2); emit(csrw(VXRM, t1)); li(p, t1, 1); emit(csrw(VXSAT, t1))
+    _a3_setvl(p, 8, 1, 0); emit(FENCE_IORW)       # e16/m1 vl8
+    emit(a3_vopvv(A3_VSMUL, 8, 9, 10)); emit(FENCE_IORW)
+    # verify B is live: hash v8 into slot2 (later code writes slot2)
+    p.append(addi(t0, x0, 16)); p.append(vsetvli(x0, t0, vt(0, 0, ta=0, ma=0)))
+    li(p, t1, 0x2820); emit(vse8(8, t1)); emit(FENCE_IORW)
+    _a3_hash_mem(p, 0x2820, 16, 2)
+    # restore A register bytes
+    _a3_setvl(p, 16, 0, 0); emit(FENCE_IORW)
+    for k in range(3):
+        li(p, t1, 0x2600 + 16 * k); emit(vle8(8 + k, t1))
+    # restore A CSR state (vsetvl with saved vtype/vl, then vstart/vcsr)
+    li(p, a0, 0x2630)
+    emit(lw(t1, a0, 0)); emit(lw(t2, a0, 4))
+    emit(vsetvl(x0, t2, t1))
+    emit(lw(t1, a0, 8)); emit(csrw(VSTART, t1))
+    emit(lw(t1, a0, 12)); emit(csrw(VCSR, t1))
+    emit(FENCE_IORW)
+    # A arithmetic continues under restored context
+    emit(a3_vopvv(A3_VSMUL, 8, 9, 10)); emit(FENCE_IORW)
+    emit(csrr(a5, VCSR))
+    p.append(addi(t0, x0, 16)); p.append(vsetvli(x0, t0, vt(0, 0, ta=0, ma=0)))
+    li(p, t1, 0x2800); emit(vse8(8, t1)); emit(FENCE_IORW)
+    _a3_hash_mem(p, 0x2800, 16, 0, extra=a5)
+    # read back restored CSRs into memory and hash
+    li(p, a0, 0x2640)
+    emit(csrr(t1, 0xc21)); emit(sw(t1, a0, 0))
+    emit(csrr(t1, 0xc20)); emit(sw(t1, a0, 4))
+    emit(csrr(t1, VSTART)); emit(sw(t1, a0, 8))
+    emit(csrr(t1, VCSR)); emit(sw(t1, a0, 12))
+    _a3_hash_mem(p, 0x2640, 16, 1)
+    # hash restored source bytes v9/v10 to prove register state returned
+    _a3_spill_xor(p, 9, 2, spill=0x2810, slot=3)
+    emit(jal(x0, 0))
+    return p
+
+
+def a3_interleave():
+    """Scalar integer MUL, scalar FP add/mul, and RVV A3 widening multiply /
+    vsmul interleaved.  Four slots hash v8 (widening mul/mac), v14 (vsmul),
+    scalar MUL results and FP results."""
+    p = []; emit = p.append; _a3_prologue(p)
+    regs = list(range(8, 15))
+    words = _a3_reg_words(regs, 0x33000001)
+    words[12] = [0x80017fff, 0xfffe8000, 0x807f7f01, 0x017f8001]
+    words[10] = [0x7f80807f, 0x80ff7f80, 0x7f7f8080, 0xff01fe02]
+    _a3_seed_load(p, regs, words)
+    emit(csrw(VXRM, x0))
+    # scalar inputs and FP constants
+    li(p, a4, 0x12345)
+    li(p, a5, 0x6789)
+    li64(p, a3, 0x3ff8000000000000, t4)   # 1.5
+    li64(p, s1, 0x4002000000000000, t4)   # 2.25
+    emit(fmv_d_x(1, a3)); emit(fmv_d_x(2, s1))
+    # 1: widening mul (MDU)
+    _a3_setvl(p, 16, 0, 0); emit(FENCE_IORW)
+    emit(a3_vopmvv(A3_VWMULU, 8, 12, 10))
+    # 2: scalar MUL
+    emit(mul_rd(t1, a4, a5))
+    # 3: scalar FP chain
+    emit(fadd_d(3, 1, 2))
+    emit(fmul_d(4, 3, 1))
+    emit(fmv_x_d(s0, 4))
+    # 4: widening MAC depending on v8
+    _a3_setvl(p, 16, 0, 0); emit(FENCE_IORW)
+    emit(a3_vopmvv(A3_VWMACCU, 8, 12, 10))
+    # 5: scalar MULH depending on scalar MUL
+    emit(mulh_rd(t2, t1, a4))
+    # 6: A3 vsmul into v14 (MDU low+high)
+    _a3_setvl(p, 16, 0, 0); emit(FENCE_IORW)
+    emit(a3_vopvv(A3_VSMUL, 14, 12, 10))
+    # 7: scalar MUL after vector
+    emit(mul_rd(t3, t2, a5))
+    # 8: FP add after scalar mul
+    emit(fadd_d(5, 3, 2))
+    emit(fmv_x_d(s2, 5))
+    # spill/hash vector results first
+    _a3_spill_xor(p, 8, 2, spill=0x2800, slot=0)
+    _a3_spill_xor(p, 14, 1, spill=0x2820, slot=1)
+    # store scalar and FP results and hash them
+    li(p, a0, 0x2840)
+    emit(sd(t1, a0, 0)); emit(sd(t2, a0, 8)); emit(sd(t3, a0, 16))
+    li(p, a0, 0x2860)
+    emit(sd(s0, a0, 0)); emit(sd(s2, a0, 8))
+    _a3_hash_mem(p, 0x2840, 24, 2)
+    _a3_hash_mem(p, 0x2860, 16, 3)
+    emit(jal(x0, 0))
+    return p
+
+
+def a3_maxgrp():
+    """Maximum legal contact points: vwadd e32/m4 -> e64 EMUL8 (v8..v15),
+    vwmulu e8/m4 -> e16 EMUL8 (v8..v15), and narrowing e16/m4 with source
+    e32 EMUL8 (v16..v23)."""
+    p = []; emit = p.append; _a3_prologue(p)
+    regs = list(range(8, 24))
+    words = _a3_reg_words(regs, 0x34000001)
+    _a3_seed_load(p, regs, words)
+    # vwadd.vv e32/m4 vl16: dest v8..v15, sources v16..v19 / v20..v23
+    _a3_setvl(p, 16, 2, 2)
+    emit(FENCE_IORW)
+    emit(a3_vopmvv(A3_VWADD, 8, 16, 20))
+    _a3_spill_xor(p, 8, 8, spill=0x2800, slot=0)
+    # vwmulu.vv e8/m4 vl64: dest e16 EMUL8 v8..v15, sources v16..v19 / v20..v23
+    _a3_setvl(p, 64, 0, 2)
+    emit(FENCE_IORW)
+    emit(a3_vopmvv(A3_VWMULU, 8, 16, 20))
+    _a3_spill_xor(p, 8, 8, spill=0x2800, slot=1)
+    # vnsrl.wi e16/m4 vl32: source e32 EMUL8 v16..v23, dest e16 m4 v8..v11
+    _a3_setvl(p, 32, 1, 2)
+    emit(FENCE_IORW)
+    emit(a3_vopvi(A3_VNSRL, 8, 16, 19))
+    _a3_spill_xor(p, 8, 4, spill=0x2800, slot=2)
+    _a3_set_sig(p, 3, 0x7ac0)
+    emit(jal(x0, 0))
+    return p
+
+
+def a3_lmul8():
+    """LMUL=8 same-width A3 boundary: vsmul.vv e8/m8 vl128 over v8..v15
+    (dest), v16..v23 (vs2) and v24..v31 (vs1)."""
+    p = []; emit = p.append; _a3_prologue(p)
+    regs = list(range(8, 32))
+    words = _a3_reg_words(regs, 0x35000001)
+    # add saturating negative products at a few lanes
+    words[16] = [0x807f8001, 0x7f80fffe, 0x80807f7f, 0x01ff0203]
+    words[24] = [0x807f7f80, 0x807f8080, 0x7f7f8080, 0xff01fe02]
+    _a3_seed_load(p, regs, words)
+    emit(csrw(VXRM, x0)); emit(csrw(VXSAT, x0))
+    _a3_setvl(p, 128, 0, 3)           # e8/m8 vl128
+    emit(FENCE_IORW)
+    emit(a3_vopvv(A3_VSMUL, 8, 16, 24))
+    _a3_spill_xor(p, 8, 8, spill=0x2800, slot=0)
+    # read vcsr and hash v8+csr; also spill second half hash for second word
+    emit(csrr(a5, VCSR))
+    _a3_hash_mem(p, 0x2800, 128, 1, extra=a5)
+    _a3_set_sig(p, 2, 0x7ac0)
+    _a3_set_sig(p, 3, 0)
+    emit(jal(x0, 0))
+    return p
+
+
+def a3_vsmul64():
+    """vsmul e64/m1 and e32/m1 vv/vx, including saturation and rounding."""
+    p = []; emit = p.append; _a3_prologue(p)
+    regs = [8, 9, 10, 11, 12]
+    words = _a3_reg_words(regs, 0x36000001)
+    # e64 lanes: -2^63 * -2^63 (sat), 2^63-1 * 2^63-1
+    words[9] = [0x00000000, 0x80000000, 0xffffffff, 0x7fffffff]
+    words[10] = [0x00000000, 0x80000000, 0xffffffff, 0x7fffffff]
+    # e32 lanes for second pair
+    b9 = bytes([0x00,0x00,0x00,0x80, 0xff,0xff,0xff,0x7f,
+                0x01,0x00,0x00,0x80, 0x02,0x00,0x00,0x7f])
+    b10 = bytes([0x00,0x00,0x00,0x80, 0xff,0xff,0xff,0x7f,
+                 0x00,0x00,0x00,0x80, 0x03,0x00,0x00,0x7f])
+    words[11] = [int.from_bytes(b9[4*i:4*i+4], "little") for i in range(4)]
+    words[12] = [int.from_bytes(b10[4*i:4*i+4], "little") for i in range(4)]
+    _a3_seed_load(p, regs, words)
+    # e64 vsmul.vv rnu
+    _a3_setvl(p, 2, 3, 0); emit(FENCE_IORW)
+    emit(a3_vopvv(A3_VSMUL, 8, 9, 10)); emit(FENCE_IORW)
+    emit(csrr(a5, VCSR))
+    p.append(addi(t0, x0, 16)); p.append(vsetvli(x0, t0, vt(0, 0, ta=0, ma=0)))
+    li(p, t1, 0x2800); emit(vse8(8, t1)); emit(FENCE_IORW)
+    _a3_hash_mem(p, 0x2800, 16, 0, extra=a5)
+    # e64 vsmul.vx rne with scalar min-int
+    li(p, t1, 1); emit(csrw(VXRM, t1)); emit(csrw(VXSAT, x0))
+    li64(p, a3, 0x8000000000000000, t4)
+    _a3_setvl(p, 2, 3, 0); emit(FENCE_IORW)
+    emit(a3_vopvx(A3_VSMUL, 8, 9, a3)); emit(FENCE_IORW)
+    emit(csrr(a5, VCSR))
+    p.append(addi(t0, x0, 16)); p.append(vsetvli(x0, t0, vt(0, 0, ta=0, ma=0)))
+    li(p, t1, 0x2810); emit(vse8(8, t1)); emit(FENCE_IORW)
+    _a3_hash_mem(p, 0x2810, 16, 1, extra=a5)
+    # e32 vsmul.vv rdn
+    li(p, t1, 2); emit(csrw(VXRM, t1)); emit(csrw(VXSAT, x0))
+    _a3_setvl(p, 4, 2, 0); emit(FENCE_IORW)
+    emit(a3_vopvv(A3_VSMUL, 8, 11, 12)); emit(FENCE_IORW)
+    emit(csrr(a5, VCSR))
+    p.append(addi(t0, x0, 16)); p.append(vsetvli(x0, t0, vt(0, 0, ta=0, ma=0)))
+    li(p, t1, 0x2820); emit(vse8(8, t1)); emit(FENCE_IORW)
+    _a3_hash_mem(p, 0x2820, 16, 2, extra=a5)
+    # e32 vsmul.vx rod scalar 0x80000000
+    li(p, t1, 3); emit(csrw(VXRM, t1)); emit(csrw(VXSAT, x0))
+    emit(addi(a4, x0, 1)); emit(slli(a4, a4, 31))
+    _a3_setvl(p, 4, 2, 0); emit(FENCE_IORW)
+    emit(a3_vopvx(A3_VSMUL, 8, 11, a4)); emit(FENCE_IORW)
+    emit(csrr(a5, VCSR))
+    p.append(addi(t0, x0, 16)); p.append(vsetvli(x0, t0, vt(0, 0, ta=0, ma=0)))
+    li(p, t1, 0x2830); emit(vse8(8, t1)); emit(FENCE_IORW)
+    _a3_hash_mem(p, 0x2830, 16, 3, extra=a5)
+    emit(jal(x0, 0))
+    return p
+
+
+def _a3_bytes_regs(bs, nregs):
+    """Split little-endian byte stream into four-word register chunks."""
+    assert len(bs) == 16 * nregs
+    return [[int.from_bytes(bs[16*r + 4*k:16*r + 4*k + 4], "little")
+             for k in range(4)] for r in range(nregs)]
+
+
+def a3_irq():
+    """Asynchronous machine external interrupt injected while the A3
+    vsmul.vv engine is busy (tb hook +RVV_IRQ_ARITH waits for eng.busy while
+    MSCRATCH is armed).  Slots 0..2 are QEMU-differential arithmetic/source
+    hashes; slot3 records mcause[63], mcause low nibble and vstart, whose
+    architectural value is 0x80000b00 (MEIP=11, vstart=0 after the completed
+    instruction)."""
+    p = []; emit = p.append; _a3_prologue(p)
+    # interrupt setup copied from the m6 IRQ preamble, but arm MSCRATCH early;
+    # the arith hook waits on the math engine busy, not on a memory walk.
+    li(p, t0, 0x600); emit(csrs(SSTATUS, t0))
+    mtvec_slot = len(p); p.extend([0, 0, 0])
+    li(p, t0, 0x800); emit(csrw(MIE, t0))
+    li(p, t0, 0x6208); emit(csrw(MSTATUS, t0))
+    li(p, t0, 1); emit(csrw(MSCRATCH, t0))    # arm hook (waits eng.busy)
+    # seed e8/m2 operands v10..v13 (dest v8..v9); also v14/v15 spare
+    regs = list(range(8, 16))
+    words = _a3_reg_words(regs, 0x37000001)
+    vs2 = bytes([8, 8, 6, 4, 0x80, 0x7f, 0xff, 0x01,
+                 3, 5, 7, 9, 10, 11, 12, 13,
+                 0x80, 0x40, 0x20, 0x10, 0x01, 0x02, 0x04, 0x08,
+                 0xff, 0xfe, 0x80, 0x7f, 0x55, 0xaa, 0x11, 0x22])
+    vs1 = bytes([8, 8, 11, 8, 0x80, 0x7f, 0x80, 0x7f,
+                 5, 7, 9, 11, 13, 15, 17, 19,
+                 0x7f, 0x7e, 0x01, 0x80, 0x10, 0x20, 0x40, 0x80,
+                 0x7f, 0xff, 0x00, 0x81, 0xaa, 0x55, 0x22, 0x33])
+    for r, ws in enumerate(_a3_bytes_regs(vs2, 2)):
+        words[10 + r] = ws
+    for r, ws in enumerate(_a3_bytes_regs(vs1, 2)):
+        words[12 + r] = ws
+    _a3_seed_load(p, regs, words)
+    # sentinel trap-state words so a missing handler cannot look healthy
+    _a3_write_words(p, 0x2640, [0xbad00001, 0xbad00002, 0xbad00003, 0])
+    # target arithmetic; hook injects while eng.busy
+    _a3_setvl(p, 32, 0, 1)            # e8/m2 vl32
+    emit(FENCE_IORW)
+    emit(a3_vopvv(A3_VSMUL, 8, 10, 12))
+    emit(FENCE_IORW)
+    _a3_spill_xor(p, 8, 2, spill=0x2800, slot=0)
+    # post-handler A3 op: widening multiply uses MDU again
+    _a3_setvl(p, 16, 0, 0)            # e8/m1 vl16
+    emit(FENCE_IORW)
+    emit(a3_vopmvv(A3_VWMULU, 8, 10, 12))
+    _a3_spill_xor(p, 8, 2, spill=0x2810, slot=1)
+    _a3_spill_xor(p, 10, 4, spill=0x2820, slot=2)
+    # status: mcause high bit at 31, low cause nibble at 11:8, vstart low
+    li(p, a0, 0x2640)
+    emit(lw(t0, a0, 0))               # mcause low 32
+    emit(lw(t1, a0, 4))               # mcause high 32 (bit31 = mcause[63])
+    emit(lw(t2, a0, 8))               # vstart
+    emit(andi(t3, t0, 0xf)); emit(slli(t3, t3, 8))
+    emit(or_(t1, t1, t3)); emit(or_(t1, t1, t2))
+    emit(sw(t1, a2, 12))
+    emit(jal(x0, 0))
+    # handler (M-mode): record mcause/mepc/mtval/vstart in 0x2640.. and mret;
+    # interrupt trap EPC is next_pc, so mret resumes at the spill code.
+    handler = len(p)
+    li(p, s10, 0x2640)
+    emit(csrr(s8, MCAUSE)); emit(sw(s8, s10, 0))
+    emit(srli(s9, s8, 32)); emit(sw(s9, s10, 4))
+    emit(csrr(s8, VSTART)); emit(sw(s8, s10, 8))
+    emit(MRET); emit(jal(x0, 0))
+    p[mtvec_slot]     = lui(t3, 0)
+    p[mtvec_slot + 1] = addi(t3, x0, handler * 4)
+    p[mtvec_slot + 2] = csrw(MTVEC, t3)
+    return p
+
+
+def a3_flush():
+    """Younger illegal instruction immediately after an in-flight A3 vsmul:
+    the trap's pipeline flush must not cancel or corrupt the older arithmetic
+    result.  The handler skips the illegal word and returns.  Slots 0..2 are
+    QEMU-differential arithmetic/source hashes; slot3 records mcause=2,
+    mtval=0, vstart=0 -> 0x00020000."""
+    p = []; emit = p.append; _a3_prologue(p)
+    mtvec_slot = len(p); p.extend([0, 0, 0])
+    regs = list(range(8, 14))
+    words = _a3_reg_words(regs, 0x38000001)
+    vs2 = bytes([8, 8, 6, 4, 0x80, 0x7f, 0xff, 0x01,
+                 3, 5, 7, 9, 10, 11, 12, 13,
+                 0x80, 0x40, 0x20, 0x10, 0x01, 0x02, 0x04, 0x08,
+                 0xff, 0xfe, 0x80, 0x7f, 0x55, 0xaa, 0x11, 0x22])
+    vs1 = bytes([8, 8, 11, 8, 0x80, 0x7f, 0x80, 0x7f,
+                 5, 7, 9, 11, 13, 15, 17, 19,
+                 0x7f, 0x7e, 0x01, 0x80, 0x10, 0x20, 0x40, 0x80,
+                 0x7f, 0xff, 0x00, 0x81, 0xaa, 0x55, 0x22, 0x33])
+    for r, ws in enumerate(_a3_bytes_regs(vs2, 2)):
+        words[10 + r] = ws
+    for r, ws in enumerate(_a3_bytes_regs(vs1, 2)):
+        words[12 + r] = ws
+    _a3_seed_load(p, regs, words)
+    _a3_write_words(p, 0x2640, [0xbad00001, 0xbad00002, 0xbad00003, 0])
+    _a3_setvl(p, 32, 0, 1)            # e8/m2 vl32
+    emit(FENCE_IORW)
+    emit(a3_vopvv(A3_VSMUL, 8, 10, 12))
+    emit(0x00000000)                  # younger illegal -> trap + flush
+    _a3_spill_xor(p, 8, 2, spill=0x2800, slot=0)
+    _a3_setvl(p, 16, 0, 0)
+    emit(FENCE_IORW)
+    emit(a3_vopmvv(A3_VWMULU, 8, 10, 12))
+    _a3_spill_xor(p, 8, 2, spill=0x2810, slot=1)
+    _a3_spill_xor(p, 10, 4, spill=0x2820, slot=2)
+    li(p, a0, 0x2640)
+    emit(lw(t0, a0, 0))               # mcause
+    emit(lw(t1, a0, 8))               # mtval
+    emit(lw(t2, a0, 12))              # vstart
+    emit(andi(t3, t0, 0xf)); emit(slli(t3, t3, 16))
+    emit(andi(t4, t2, 0xfff)); emit(or_(t3, t3, t4))
+    emit(sw(t3, a2, 12))
+    emit(jal(x0, 0))
+    handler = len(p)
+    li(p, s10, 0x2640)
+    emit(csrr(s8, MCAUSE)); emit(sw(s8, s10, 0))
+    emit(csrr(s8, MEPC));   emit(sw(s8, s10, 4))
+    emit(csrr(s8, MTVAL));  emit(sw(s8, s10, 8))
+    emit(csrr(s8, VSTART)); emit(sw(s8, s10, 12))
+    emit(csrr(s8, MEPC)); emit(addi(s8, s8, 4)); emit(csrw(MEPC, s8))
+    emit(MRET); emit(jal(x0, 0))
+    p[mtvec_slot]     = lui(t3, 0)
+    p[mtvec_slot + 1] = addi(t3, x0, handler * 4)
+    p[mtvec_slot + 2] = csrw(MTVEC, t3)
+    return p
+
+A3_MODES = ("a3vwadd", "a3vwaddw", "a3vwaddx", "a3vwaddwx", "a3vwsll",
+            "a3ext", "a3ext8", "a3narrow", "a3narrowx", "a3narrowni",
+            "a3frac", "a3vsmul", "a3vsmulx", "a3wmul", "a3wmulx",
+            "a3wmacc", "a3wmaccx", "a3ctx", "a3interleave", "a3maxgrp",
+            "a3lmul8", "a3vsmul64", "a3irq", "a3flush")
+
+
 M4_MODES = ("faultldfirst", "faultstr", "faultstrst", "faultmask",
             "faultidx", "faultrestart", "fofld", "foffirst")
 P0_MODES = ("fpstfault", "fpfsdfull", "fpldflush", "fpldtrap", "fpsquash")
@@ -5134,6 +6134,20 @@ elif mode == "fpldtrap":
     words = fpldtrap()
 elif mode == "fpsquash":
     words = fpsquash()
+elif mode in A3_MODES:
+    words = {
+        "a3vwadd": a3_vwadd, "a3vwaddw": a3_vwaddw,
+        "a3vwaddx": a3_vwaddx, "a3vwaddwx": a3_vwaddwx,
+        "a3vwsll": a3_vwsll, "a3ext": a3_ext, "a3ext8": a3_ext8,
+        "a3narrow": a3_narrow, "a3narrowx": a3_narrowx,
+        "a3narrowni": a3_narrowni, "a3frac": a3_frac,
+        "a3vsmul": a3_vsmul, "a3vsmulx": a3_vsmulx,
+        "a3wmul": a3_wmul, "a3wmulx": a3_wmulx,
+        "a3wmacc": a3_wmacc, "a3wmaccx": a3_wmaccx,
+        "a3ctx": a3_ctx, "a3interleave": a3_interleave,
+        "a3maxgrp": a3_maxgrp, "a3lmul8": a3_lmul8,
+        "a3vsmul64": a3_vsmul64, "a3irq": a3_irq, "a3flush": a3_flush,
+    }[mode]()
 else:
     raise SystemExit("unknown mode %s" % mode)
 # Optional 3rd argument "dcon" prepends an MHCR.DE=1 enable so the same

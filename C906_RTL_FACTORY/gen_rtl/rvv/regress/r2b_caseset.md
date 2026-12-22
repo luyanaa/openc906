@@ -412,3 +412,27 @@ acceptance is the pinned 18-case/kinds/smoke set above.
   Remaining follow-up work for store-error signoff is listed in
   `r2b_beat_delivery.md` 2e7 (BRESP feedback, STB ownership, precise
   PC/cause/vstart, committed-vs-uncommitted store semantics).
+
+### A3 full-core arithmetic differential rows (2e12)
+
+`programs/mk_fpseq.py` carries 24 A3 rows whose 16-byte `0x3000` signatures
+are differential against `qemu-riscv64` (pins in `qemu/a3_ref_pins.txt`;
+driver `qemu/run_a3_qemu.py`, also called by `run_all.sh` in QEMU-pins mode):
+
+| group | rows | coverage |
+|---|---|---|
+| widening add/sub | `a3vwadd a3vwaddw a3vwaddx a3vwaddwx` | `vwadd[u]/vwsub[u]` `.vv/.vx/.wv/.wx` at e32/m2, dest m4 groups |
+| widening shift/ext | `a3vwsll a3ext a3ext8` | `vwsll.vv/.vx/.vi` incl. e32 6-bit shifts; `vzext/vsext.vf2/.vf4/.vf8`; e32/m8 LMUL=8 dest + highest-part overlap |
+| narrowing | `a3narrow a3narrowx a3narrowni a3frac` | `vnsrl/vnsra/vnclip[u]` `.wv/.wx/.wi`, shifts >= SEW, lowest-part overlap, fractional e16/mf2 + e8/mf2 |
+| boundaries | `a3maxgrp a3lmul8` | e32/m4->EMUL8 widening add, e8/m4->EMUL8 widening MUL, e16/m4 narrowing from EMUL8; e8/m8 vl128 vsmul |
+| vsmul/round/sat | `a3vsmul a3vsmulx a3vsmul64` | all four vxrm modes, vcsr/vxsat readback, vxsat sticky set/write/clear, e64/e32 saturation |
+| widening multiply/MAC | `a3wmul a3wmulx a3wmacc a3wmaccx` | `vwmulu/vwmulsu/vwmul` and `vwmacc[u,su,us]` `.vv/.vx`, signed/unsigned roles and scalar negative operands |
+| interleave/context | `a3interleave a3ctx` | scalar MUL/MULH + scalar FP add/mul interleaved with RVV widening multiply/MAC/vsmul; save/restore v8..v10 + vtype/vl/vstart/vcsr around A3 ops |
+| IRQ/flush | `a3irq a3flush` | `+RVV_IRQ_ARITH` forces MEIP while `aq_rvv_math_engine` is busy (`0x80000b00` status); younger illegal trap after in-flight vsmul must not cancel older result (`0x00020000` status) |
+
+The QEMU reference runs the exact generated instruction words at 0x1000 (same
+data/signature addresses) after NOPing the mstatus enable; the two privileged
+rows additionally NOP privileged CSR ops/MRET/park and (for `a3flush`) the
+faulting zero word while checking only words 0..2, with word 3 checked against
+the architectural trap expectation.  All 24 ON full-core signatures match
+QEMU; the existing 188-row ON battery stays bit-identical to 2e10.

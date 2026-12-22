@@ -16,6 +16,7 @@ rc=$?
 # 0 when no riscv64 clang / ld.lld / qemu-system-riscv64 is available.
 "$DIR/qemu/run_qemu_sem.sh" || rc=$?
 "$DIR/qemu/run_spike_sem.sh" || rc=$?
+"$DIR/qemu/run_a3_qemu.py" || rc=$?
 
 if [ "${WITH_VECTORS:-0}" = "1" ]; then
   echo

@@ -1686,9 +1686,16 @@ parameter wired into the engine for widen/narrow, serialized A3 beat path,
 narrow second-source prefetch + two-step lane/NARROW packing, vsmul via two
 MDU halves + lane rounding/sat, widening multiply/MAC on the shared raw
 product kernel via MDU codes 12..15, vwsll.vi unsigned5 immediate;
-behavior-neutral battery identical to 2e10), A4 scalar FP MUL/FMA, A5
-vector FP / Zfh, A6 unified math RF.  Before the generators (P3): the LSU and the
-math engine hold their own instruction PC/length/epoch and
+behavior-neutral battery identical to 2e10), **A3 full-core differential
+validation done 2e12** (24 FPSEQ rows spanning all A3 forms, register-group/
+fractional/LMUL=8 boundaries, legal overlap, vxrm/vxsat, interleaved scalar
+MUL/FP/RVV multiply, context restore and arithmetic IRQ/flush; independent
+qemu-riscv64 signatures pinned in `qemu/a3_ref_pins.txt`, driven by
+`qemu/run_a3_qemu.py`; new `+RVV_IRQ_ARITH` hook waits on math-engine busy;
+24/24 RTL-OK on ON `vtb_sw1_e2e26804`, old 188-row battery bit-identical to
+2e10), A4 scalar FP MUL/FMA, A5 vector FP / Zfh, A6 unified math RF.  Before
+the generators (P3): the LSU and the math engine hold their own instruction
+PC/length/epoch and
 completion/exception valids -- the 2dn/2do PC fix is a fixed-pipeline repair,
 not an interface, and no more global-PC-counter compensation.
 

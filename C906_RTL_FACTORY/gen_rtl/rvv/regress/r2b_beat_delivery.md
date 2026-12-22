@@ -7960,3 +7960,96 @@ unchanged, and the ON battery is bit-identical to 2e10.
   switches (0 unexpected failures, 0 re-pins); smoke R2/R3 PASS both
   switches; lint PASS (0 errors, 141 warnings, none above unchanged
   baseline).  Tree restored to `assign rvv_mem_via_lsu = 1'b1;`.
+
+## 2e12. A3 full-core differential validation: 24 FPSEQ rows against QEMU
+
+This step closes the A3 review gap that unit benches cannot: the A3 mixed-
+width instructions now execute in full-core programs and their signatures are
+compared against an independent implementation (`qemu-riscv64`).  No RTL
+model or generated decode/table artifact changed in this step.
+
+### Programs and independent reference
+
+* `programs/mk_fpseq.py` adds the 24-row A3 suite (`A3_MODES`), each writing a
+  16-byte signature at `0x3000`:
+  * `a3vwadd a3vwaddw a3vwaddx a3vwaddwx`: `vwadd[u]/vwsub[u]`
+    `.vv/.vx/.wv/.wx` at e32/m2, destination m4 groups v8..v11, 2-beat
+    sources; scalar e32 value negative for signed/unsigned distinction.
+  * `a3vwsll`: `.vv/.vx/.vi` at e16/m2 (vector shift lanes include 0, 15,
+    16, 31) plus e32/m1 `.vv` with shifts 32 and 63 and 2-register e64/m2
+    destination, exercising the unsigned5 immediate and 6-bit shift mask.
+  * `a3ext a3ext8`: `vzext/vsext.vf2` at e16/m1, vf4 at e32/m1, and vf8 at
+    e64/m1 from e8/mf2,mf4,mf8 fractional sources; `a3ext8` adds vzext/vsext
+    vf4 at e32/m8 (LMUL=8 destination v8..v15, source v14..v15 for the zext
+    high-part overlap, and v16..v23 / v24..v25 for the separate vsext form).
+  * `a3narrow a3narrowx a3narrowni`: `vnsrl/vnsra/vnclipu/vnclip` `.wv`
+    (vector shift lanes include >= SEW), `.wx` (scalar shift 19) and `.wi`
+    (imm 19); `a3narrowni` also runs legal `vnsrl.wi v8,v8,19` overlapping
+    the lowest-numbered part of source group v8/v9.
+  * `a3frac`: e16/mf2 `vwadd.vv` (dest e32/m1), e8/mf2 `vnsrl.wi` (source
+    e16/m1), legal narrowing overlap and legal widening high-part overlap
+    `vwadd.vv v8, v10/v11, v12/v13` at e32/m2.
+  * `a3maxgrp a3lmul8`: max legal EMUL=8 groups (`vwadd` e32/m4 -> v8..v15,
+    `vwmulu` e8/m4 -> v8..v15, `vnsrl` e16/m4 from source v16..v23) and e8/m8
+    vl128 `vsmul.vv` over v8..v31.
+  * `a3vsmul a3vsmulx a3vsmul64`: `vsmul.vv` e8 under all four vxrm modes
+    with vcsr (vxrm/vxsat) folded into each slot hash; `vsmul.vx` e8/e16
+    saturation, vxsat clear, sticky write=1 keeping 1 on a non-saturating
+    op, and vxrm rne; e64/e32 vv/vx saturation and rounding.
+  * `a3wmul a3wmulx a3wmacc a3wmaccx`: all `vwmul[u,su]` and `vwmacc[u,su,us]`
+    `.vv/.vx` forms, signed roles, negative e8 scalar (0x81) so signed vs
+    unsigned operands differ, chained MACs and 2-register destinations.
+  * `a3interleave`: scalar `mul/mulh` (RISC-V M), scalar FP `fadd.d/fmul.d`
+    with `fmv.d.x`/`fmv.x.d` bit moves, and RVV `vwmulu`/`vwmaccu`/`vsmul`
+    interleaved with data dependencies; hashes cover vector results,
+    scalar results and FP results.
+  * `a3ctx`: save v8..v10 bytes + vtype/vl/vstart/vcsr, run a different B
+    context (reloaded vectors, e16/m1, vxrm=2, vxsat=1, vsmul), restore A
+    via vle8 + `vsetvl` with saved vtype/vl + vstart/vcsr, continue A's
+    vsmul, then hash the A result+csr, restored CSR readback, B result and
+    restored source bytes.
+  * `a3irq`: `+RVV_IRQ_ARITH` hook (see below) forces machine external
+    interrupt while `vsmul` e8/m2 vl32 is in the engine; handler records
+    mcause/vstart and mret resumes at the spill code.  Slots 0..2 hash the
+    result, post-handler `vwmulu`, and source regs; slot3 = mcause[63] at
+    bit31 | cause low nibble<<8 | vstart = `0x80000b00`.
+  * `a3flush`: illegal word `0x00000000` immediately after in-flight
+    `vsmul` e8/m2 vl32; trap handler records cause/mepc/mtval/vstart, skips
+    the word and returns.  The older vsmul and post-trap `vwmulu`/source
+    hashes in slots 0..2 must equal the QEMU uninterrupted arithmetic;
+    slot3 = cause<<16 | vstart = `0x00020000`.
+* `qemu/run_a3_qemu.py` builds each generated `.pat` into a user-mode ELF at
+  `0x1000` with data at `0x2400` and signature at `0x3000`; it NOPs the
+  `csrw mstatus,t0` enable (qemu user ignores VS/FS), runs
+  `qemu-riscv64 -cpu rv64,v=true,zvbb=true,vlen=128,elen=64,vext_spec=v1.0`,
+  and writes the 16-byte signature out via a `write(1,0x3000,16)` syscall.
+  Privileged `a3irq`/`a3flush` rows NOP privileged CSR instructions/mret and
+  park loops (plus the faulting word for `a3flush`); words 0..2 must match
+  QEMU and word3 is checked against the architectural status constants.
+  `qemu/a3_ref_pins.txt` pins all 24 expected signatures; `run_all.sh` runs
+  the QEMU-pin check, and `run_a3_qemu.py --bin <vtb>` additionally executes
+  the full-core simulator and compares all 16 bytes.  The runner copies
+  `smart_run/tests/cases/ISA/ISA_VECTOR/RVV_R2/data.pat` (the rows self-seed
+  memory but the TB still loads data.pat) and passes `+RVV_IRQ_ARITH` for
+  `a3irq`.
+* `smart_run/logical/tb/tb.v` adds one default-off hook, `+RVV_IRQ_ARITH`:
+  after reset and a non-zero MSCRATCH arm it waits for
+  `VCORE.x_aq_rvv_p2g_core_if.top.disp.eng.busy`, forces
+  `biu_cp0_me_int` until `rtu_hpcp_int_vld`, then releases.  Existing hooks
+  (`+RVV_IRQ_MID`, debug traces) are unchanged.
+
+### Final gates (2e12)
+
+* New A3 differential gate ON `vtb_sw1_e2e26804` (full md5
+  `e2e268047c730e6894cbb737308dc368`): all 24 A3 modes `RTL-OK` against
+  fresh QEMU reference and the committed `a3_ref_pins.txt` (including
+  `a3irq` with `+RVV_IRQ_ARITH` and `a3flush` full-core signatures).
+* Existing 188-row ON battery with the new binary vs 2e10 ON
+  `vtb_sw1_a90be2ed`: bit-identical (39 IDENTICAL, 85 SAME-OK, 16 PIN-OK,
+  2 XFAIL-OK `m6axist`/`m6axivst`, 38 DCON-OK, 8 RAND-OK; 0 legacy moves,
+  0 pin failures).
+* `run_unit.sh`: 76 passed / 0 failed / 0 skipped; all five generator
+  `--check` gates and every preserved PASS line unchanged.
+* Existing 59-row OFF battery with rebuilt OFF `vtb_sw0_03d1b67b` (full md5
+  `03d1b67ba9a08397e20afab8284e62d0`) vs 2e10 OFF `vtb_sw0_02cfc5e5`:
+  bit-identical 59/59, 0 legacy moves, 0 pin failures.
