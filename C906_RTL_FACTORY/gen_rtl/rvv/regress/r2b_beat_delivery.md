@@ -8053,3 +8053,142 @@ model or generated decode/table artifact changed in this step.
 * Existing 59-row OFF battery with rebuilt OFF `vtb_sw0_03d1b67b` (full md5
   `03d1b67ba9a08397e20afab8284e62d0`) vs 2e10 OFF `vtb_sw0_02cfc5e5`:
   bit-identical 59/59, 0 legacy moves, 0 pin failures.
+
+## 2e14. Full-core PPA baseline: flat/hierarchical Gowin synthesis and timing proxy
+
+Doc/script step: no RTL, generated artifacts or benches changed.  Adds
+`run_core_ppa.sh` and `core_ppa_report.py`, and records the full-core
+synthesis-only baseline pair `b1bf6fa` (2e6, after the M6 review, before
+Unified Math A0-A3) -> `3f0edef` (2e11; `gen_rtl` RTL unchanged in 2e12/2e13).
+Both revisions sit after B4 (`b9f9508`); the non-RVV RTL edits between the
+pair are only the A0/A3 decoder output tie-offs in `aq_idu_id_decd.v` and
+the two RVV filelist additions.
+
+### Flow
+
+* Export `C906_RTL_FACTORY/gen_rtl` + `filelists` read-only into an output
+  tree; strip simulation-only `$fatal` tripwires (affects
+  `aq_rvv_vpu_rtu_arb.v`, `aq_fp_lsu_adapter.v`, `aq_fp_ld_wb_arb.v`) and
+  lower the runtime-bound `widen_beat`/`widen_mask` loops in
+  `aq_rvv_beat_conv` to fixed 8-iteration guarded loops.  The work tree is
+  never edited.
+* Read `.h`/`.vh` headers first, source files, then blackbox the
+  `aq_f_spsram_*` wrappers with `read_verilog -lib`: 17 SRAM macro instances
+  (1x1024x16, 4x1024x64, 1x128x8, 4x2048x32, 1x256x59, 4x64x58, 1x64x88,
+  1x64x98) = 583,552 bits, reported separately instead of mapping the 1-bit
+  `fpga_ram` arrays into LUTRAM.
+* `synth_gowin -noalu` (Gowin LUT1..LUT4; `-noalu` gives every logic cell a
+  LUT timing arc; no wide-mux cells in this plain-LUT mapping).  The plain
+  ABC LUT4 script is `+strash; &get -n; &fraig -x; &put; scorr; dc2; dretime;
+  strash; dch -f; if -K 4`; default ABC9 was too slow on the full core
+  (`>20 min` in `&mfs`, killed).
+* Two flows, kept separate because they measure different things:
+  **flat** (`synth_gowin -noalu` with its normal early flatten) for the
+  primary full-core totals + JSON; **hier** (`-noflatten`, then
+  `flatten; opt_clean; stat`) for per-module attribution.  Module-isolated
+  mapping cannot propagate parent-tied constants (e.g. the A3 gearbox
+  `mode`/`wfactor` tie-offs), so its absolute totals are higher; they are not
+  mixed with the flat totals.
+
+Evidence logs (git-ignored / `/tmp/opencode/ppa/revs/<rev>/`):
+`synth_flat.log` b1bf6fa 1096.36 s, hash `079e23fc9d`, 200 MB JSON; 3f0edef
+1375.80 s, hash `8c6901e7dc`, 222 MB JSON; both exit 0.  No-flatten
+`synth_json3.log` b1bf6fa 336.94 s (`c5ccc80305`), 3f0edef 455.77 s
+(`dbd3fe21ad`).
+
+### Flat full-core results (primary)
+
+| metric | b1bf6fa | 3f0edef | delta |
+|---|---:|---:|---:|
+| LUT sites (LUT1/LUT2/LUT3/LUT4) | 152,835 (64/27,275/46,626/78,870) | 168,749 (68/29,454/52,229/86,998) | +15,914 (+10.4%) |
+| DFF registers | 33,652 | 35,535 | +1,883 (+5.6%) |
+| MULT9X9 / MULT18X18 | 10 / 0 | 10 / 9 | 0 / +9 |
+| RAM16SDP4 | 144 | 144 | 0 |
+| SRAM blackboxes | 17 macros / 583,552 bits | 17 / 583,552 | 0 |
+| total leaf mapped cells | 190,028 | 207,838 | +17,810 (+9.4%) |
+
+Register breakdown: DFF 4,154 -> 4,156; DFFC 1,632 -> 2,933; DFFCE 16,665 ->
+17,171; DFFE 9,976 -> 10,045; DFFP 16 -> 18; DFFPE 306 -> 306; DFFR 49 ->
+51; DFFRE 799 -> 800; DFFS 5 -> 5; DFFSE 50 -> 50.  The +9 MULT18X18 are
+`synth_gowin`'s default DSP inference on small dynamic-index multiply
+expressions in the collector (`op_slot` / `sch_slot`), not new arithmetic
+units (`-nodsp` would map them to LUTs).
+
+The no-flatten flow totals are much higher (b1bf6fa 190,411 LUT / 34,615
+DFF -> 3f0edef 223,337 / 36,622; +32,926 / +17.3% LUT; +2,007 / +5.8% DFF;
+pre-flatten recursive 196,640/36,257 -> 231,348/38,428, with
+flatten+opt_clean dropping 6,229/1,642 and 8,011/1,806 unused cells).  Flat is
+19.7% (b1) / 24.4% (3f) smaller in LUT sites because flatten-before-map
+propagates parent constants across hierarchy; the flat delta (+15,914 LUT)
+is the area claim, roughly half the no-flatten delta.
+
+### Hierarchical attribution (no-flatten, recursive incl. submodules)
+
+| module definition | b1bf6fa LUT / DFF | 3f0edef LUT / DFF | delta LUT / DFF |
+|---|---:|---:|---:|
+| aq_rvv_p2g_core_if | 12,613 / 1,472 | 46,611 / 3,503 | +33,998 / +2,031 |
+| aq_rvv_dispatch | 10,904 / 1,142 | 44,748 / 3,173 | +33,844 / +2,031 |
+| aq_rvv_math_engine | 10,790 / 832 | 44,633 / 2,844 | +33,843 / +2,012 |
+| aq_rvv_op_collector | 2,929 / 586 | 5,769 / 628 | +2,840 / +42 |
+| aq_rvv_lane | 4,442 / 0 | 5,488 / 0 | +1,046 / 0 |
+| aq_rvv_beat_conv depth-4 (1 inst) | 0 / 0 | 6,451 / 357 | +6,451 / +357 |
+| aq_rvv_beat_conv depth-8 (per inst; 2 in engine) | 0 / 0 | 10,906 / 645 | +10,906 / +645 |
+| aq_rvv_int_mdu | 15,570 / 975 | 4,746 / 583 | -10,824 / -392 |
+| aq_rvv_prod_kernel (1 inst) | 0 / 0 | 11,295 / 532 | +11,295 / +532 |
+| aq_rvv_shared_mdu | 15,780 / 977 | 16,251 / 1,117 | +471 / +140 |
+| aq_rvv_decd | 1,004 / 0 | 1,085 / 0 | +81 / 0 |
+| aq_rvv_isa_tbl / aq_rvv_uop_map | 123 / 0, 130 / 0 | 195 / 0, 203 / 0 | +72/+73 / 0 |
+| aq_rvv_lsu_seq | 1,807 / 1,026 | 1,812 / 1,026 | +5 / 0 |
+
+Rows are nested (`p2g_core_if` contains dispatch -> engine -> lane /
+collector / gearboxes) and must not be summed.  The A3 converter definitions
+(1 depth-4 + 2 depth-8) total 28,263 LUT / 1,647 DFF standalone; the flat
+delta is smaller because flattening lets parent `mode=0` etc. collapse the
+unused WIDEN/NARROW/SAME paths.  The A2 product-kernel split is visible as
+`int_mdu` -10,824 LUT while `prod_kernel` adds 11,295 LUT (+9 DSP for the
+collector index expressions above).
+
+### Timing proxy (cells_sim.v, pre-placement, loops cut)
+
+The proxy walks the flat JSON with Gowin `cells_sim.v` max arc delays:
+LUT4 I0/I1/I2/I3 = 1486/1583/1184/902 ps, LUT3 1486/1184/902, LUT2
+1184/902, LUT1 902; DFF CLK->Q 660 ps, setup 576 ps (CE/CLR/SET 63);
+RAM16SDP4 RAD->DO 405 ps, CLK->DO 565 ps, write setup 62 ps; MULT/SRAM
+blackboxes have no timing model.  Combinational SCCs are detected and cut;
+only the longest acyclic path is timed:
+
+| revision | worst arrival | proxy Fmax | path LUTs | launch -> endpoint | cyclic SCCs |
+|---|---:|---:|---:|---|---|
+| b1bf6fa | 150,957 ps | 6.62 MHz | 111 | `rvv_lsu_seq.pend_vstart_DFFCE_Q_1` -> `idu_id_dp.ex1_int_inst_data_DFFE_Q_144` | 1 (21 LUTs) |
+| 3f0edef | 150,527 ps | 6.64 MHz | 108 | `rvv_lsu_seq.pend_vstart_DFFCE_Q_1` -> `idu_id_dp.ex1_int_inst_data_DFFE_Q_72` | 1 (23 LUTs) |
+
+The route launches in `rvv_lsu_seq`, crosses `lsu_ag` / `iu_bju` / RTU-IDU
+forwarding into IDU EX1 data; results are essentially unchanged across
+A0-A3 (-430 ps, -3 LUTs).  These absolute 6.6 MHz proxy numbers are a
+synthesis-only LUT-chain artifact (no placement, routing, clock tree or
+macro timing) and are not a device Fmax claim.
+
+Two loop findings: (1) The no-flatten 3f JSON had a 7,451-LUT cyclic SCC
+from the collector/engine `wb_tag`/`op_tag` identity across the module
+boundary; flattening before optimization removes it (flat JSON has only the
+LSU loop below).  (2) Both revisions have a pre-existing 21/23-LUT
+combinational loop in the LSU vector-split address path: `ag_addr[2:0]`
+feeds `aq_lsu_vsplit.base_off`, `start_off` depends on `base_off`, and
+`ag_pipe_addr_offset` (`aq_lsu_ag.v:1245`) selects `vsplit_start_off` into
+`ag_addr` (`aq_lsu_ag.v:1484`, instance at :1735).  The timing proxy cuts
+the cyclic SCC; that path is untimed and this loop needs a separate RTL
+review/fix (both revisions are otherwise timing-clean in the flat flow).
+
+### Gates (2e14)
+
+* No RTL or generated artifacts changed; `git diff --check` clean;
+  `run_unit.sh`: 76 passed / 0 failed / 0 skipped with all five generator
+  `--check` gates PASS.
+* Script syntax/generation checked: `bash -n run_core_ppa.sh`,
+  `python3 -m py_compile core_ppa_report.py`; generated `.ys` commands and
+  sanitized tree outputs match the measured `/tmp/opencode/ppa` scripts
+  byte-for-byte; `core_ppa_report.py` reproduces the flat/timing/hier
+  numbers from both revisions' logs/JSON above.
+* Dynamic metrics (memory stall, FP load/store latency, vector beat II) and
+  P&R/macro timing remain unmeasured; B5 future FP cut-over is not covered
+  and no B5 net-area claim is made.

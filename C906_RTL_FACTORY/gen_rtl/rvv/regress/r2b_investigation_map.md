@@ -1693,7 +1693,12 @@ MUL/FP/RVV multiply, context restore and arithmetic IRQ/flush; independent
 qemu-riscv64 signatures pinned in `qemu/a3_ref_pins.txt`, driven by
 `qemu/run_a3_qemu.py`; new `+RVV_IRQ_ARITH` hook waits on math-engine busy;
 24/24 RTL-OK on ON `vtb_sw1_e2e26804`, old 188-row battery bit-identical to
-2e10), A4 scalar FP MUL/FMA, A5 vector FP / Zfh, A6 unified math RF.  Before
+2e10), **full-core PPA baseline done 2e14** (flat Gowin synthesis baseline
+pair `b1bf6fa` -> `3f0edef`: 152,835 -> 168,749 LUT sites (+15,914/+10.4%),
+33,652 -> 35,535 DFF (+1,883/+5.6%), +9 MULT18X18, same 17 SRAM macros /
+583,552 bits; timing proxy 150,957 -> 150,527 ps with a 111 -> 108-LUT
+acyclic path, pre-existing LSU vsplit loop cut; `run_core_ppa.sh` +
+`core_ppa_report.py`), A4 scalar FP MUL/FMA, A5 vector FP / Zfh, A6 unified math RF.  Before
 the generators (P3): the LSU and the math engine hold their own instruction
 PC/length/epoch and
 completion/exception valids -- the 2dn/2do PC fix is a fixed-pipeline repair,
@@ -1710,7 +1715,7 @@ page fault and flush-during-`FLD` residuals are closed and pinned by
 `mk_fpseq.py`'s fpstfault/fpfsdfull/fpldflush/fpldtrap/fpsquash rows);
 **P1** the memory and
 arithmetic descriptors, the mixed-EEW gearbox, the raw product kernel, the
-full-core PPA baseline; **P2** scalar FP arithmetic cut-over, RVV FP / Zfh;
+full-core PPA baseline (**done 2e14**); **P2** scalar FP arithmetic cut-over, RVV FP / Zfh;
 **P3** the RF/BPU/cache/pipeline generators; **P4** the P extension and RVA22
 closure (the `csrr 0xfff` non-illegal among them).
 
@@ -1722,8 +1727,21 @@ path, Fmax, memory stall, FP load/store latency, vector beat II; watch the
 two FP queues' 628 bits vs data-MUX amplification, the old VTB's surviving
 combinational logic, the FP WB arbitration's place in the VIDU critical
 path, the default-ON pruning of the old simulation memory path, and the R2b
-path's hit latency against the old scalar access.  No synthesis data yet:
-no net-area claim for the migration.
+path's hit latency against the old scalar access.  2e14 measured the
+post-B4/pre-A4 pair `b1bf6fa` -> `3f0edef` with flat (primary) and
+hierarchical (attribution) Gowin synthesis: flat full-core LUT sites
+152,835 -> 168,749 (+10.4%), DFF registers 33,652 -> 35,535 (+5.6%), and
++9 MULT18X18 (collector index expressions); the no-flatten totals are
+190,411 -> 223,337 LUT / 34,615 -> 36,622 DFF (+17.3% / +5.8%) and the
+recursive module table (p2g_core_if +33,998 LUT, beat_conv depth-4/8
+standalone +6,451/10,906 each, int_mdu -10,824, prod_kernel +11,295,
+shared_mdu +471) explains where the growth sits without being additive.
+The cells_sim.v-based timing proxy is 150,957 -> 150,527 ps on a 111 ->
+108-LUT acyclic path (pre-placement, no P&R or Fmax claim; both revisions
+have a pre-existing 21/23-LUT LSU vsplit address loop that is cut).  Dynamic
+metrics (memory stall, FP load/store latency, vector beat II), P&R/macro
+timing, standalone B0-B3/`b9f9508` measurements and B5 FP cut-over are still
+unmeasured, so no B5 net-area claim.
 
 M0 starts with a design sketch (descriptor fields, latch point, the
 sequencer/AG/merge read points, the 2dx mux deletion point, the M1 rows as

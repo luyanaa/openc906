@@ -2273,3 +2273,107 @@ including `vsetvli`/`vsetivli` completions without the register-`vsetvl`
 datapath strobe. The CSR bench gates its clock and drives the two strobes
 independently; both core smoke programs also require VS=Dirty immediately
 after that CP0 completion, before any vector load or arithmetic retires.
+
+## Full-core PPA baseline (2e14)
+
+`run_core_ppa.sh` (with `core_ppa_report.py`) measures full-core
+Gowin-FPGA synthesis-only area, registers and a pre-placement timing proxy
+for any git revision, without touching the working tree.  The baseline pair
+is `b1bf6fa` (2e6, after the M6 review and before Unified Math A0-A3) and
+`3f0edef` (2e11, the post-A3 RTL; `gen_rtl` is unchanged in 2e12/2e13).  The
+delta is therefore the A0-A3 unified-math cost, both revisions sitting
+after B4 (`b9f9508`):
+
+| flat full-core metric | `b1bf6fa` | `3f0edef` | delta |
+|---|---:|---:|---:|
+| LUT sites (LUT1..LUT4) | 152,835 | 168,749 | +15,914 (+10.4%) |
+| LUT1 / LUT2 / LUT3 / LUT4 | 64 / 27,275 / 46,626 / 78,870 | 68 / 29,454 / 52,229 / 86,998 | +4 / +2,179 / +5,603 / +8,128 |
+| DFF registers | 33,652 | 35,535 | +1,883 (+5.6%) |
+| MULT9X9 / MULT18X18 | 10 / 0 | 10 / 9 | 0 / +9 |
+| RAM16SDP4 (LUTRAM) | 144 | 144 | 0 |
+| SRAM blackboxes (macros / bits) | 17 / 583,552 | 17 / 583,552 | 0 |
+| total leaf mapped cells | 190,028 | 207,838 | +17,810 (+9.4%) |
+
+The largest register additions are DFFC +1,301, DFFCE +506 and DFFE +69
+(DFF +2, DFFP +2, DFFR +2, DFFRE +1; DFFPE/DFFS/DFFSE unchanged).  The nine
+additional MULT18X18 primitives come from `synth_gowin`'s default DSP
+inference on small dynamic-index multiplies in the collector (`op_slot` /
+`sch_slot` expressions), not from new arithmetic datapaths.
+
+Two synthesis flows are reported separately because they answer different
+questions:
+
+* **Flat flow (primary totals and timing):** `synth_gowin -noalu` with its
+  normal early flatten, plain custom ABC LUT4 mapping, and `-noalu` so all
+  logic has LUT timing arcs.  Flattening lets parent constants propagate
+  across module boundaries before mapping (for example the A3 gearbox
+  `mode`/`wfactor` tie-offs), so this is the realistic full-core area.
+* **Hierarchical flow (`-noflatten`, attribution only):** maps each module
+  definition with its ports boundary intact, then flattens and `opt_clean`s
+  for the no-flatten totals (190,411 -> 223,337 LUT sites, +32,926/+17.3%;
+  34,615 -> 36,622 DFF, +2,007/+5.8%).  It overstates absolute area because
+  parent-tied constants are not propagated into module definitions; it is
+  kept only for the per-module attribution below and must not be summed.
+
+Per-module recursive counts from the hierarchical flow (one module
+definition including submodules below it; rows are nested, not additive):
+
+| module definition (incl. submodules) | `b1bf6fa` LUT / DFF | `3f0edef` LUT / DFF | delta LUT / DFF |
+|---|---:|---:|---:|
+| `aq_rvv_p2g_core_if` | 12,613 / 1,472 | 46,611 / 3,503 | +33,998 / +2,031 |
+| `aq_rvv_dispatch` | 10,904 / 1,142 | 44,748 / 3,173 | +33,844 / +2,031 |
+| `aq_rvv_math_engine` | 10,790 / 832 | 44,633 / 2,844 | +33,843 / +2,012 |
+| `aq_rvv_op_collector` | 2,929 / 586 | 5,769 / 628 | +2,840 / +42 |
+| `aq_rvv_lane` | 4,442 / 0 | 5,488 / 0 | +1,046 / 0 |
+| `aq_rvv_beat_conv` depth-4 (1 inst) | 0 / 0 | 6,451 / 357 | +6,451 / +357 |
+| `aq_rvv_beat_conv` depth-8 (per inst; 2 in engine) | 0 / 0 | 10,906 / 645 | +10,906 / +645 |
+| `aq_rvv_int_mdu` | 15,570 / 975 | 4,746 / 583 | -10,824 / -392 |
+| `aq_rvv_prod_kernel` (1 inst) | 0 / 0 | 11,295 / 532 | +11,295 / +532 |
+| `aq_rvv_shared_mdu` | 15,780 / 977 | 16,251 / 1,117 | +471 / +140 |
+| `aq_rvv_decd` | 1,004 / 0 | 1,085 / 0 | +81 / 0 |
+| `aq_rvv_isa_tbl` / `aq_rvv_uop_map` | 123 / 0, 130 / 0 | 195 / 0, 203 / 0 | +72 / 0, +73 / 0 |
+| `aq_rvv_lsu_seq` | 1,807 / 1,026 | 1,812 / 1,026 | +5 / 0 |
+
+The A3 converters account for 6,451 + 2 x 10,906 = 28,263 LUT / 1,647 DFF
+in the module-isolated attribution; the flat-flow delta is only +15,914 LUT
+because flattening lets parent constants (such as the gearbox
+mode/wfactor tie-offs) propagate before mapping.  The A2 product-kernel split moves the multiplier from
+`aq_rvv_int_mdu` to `aq_rvv_prod_kernel` (`aq_rvv_shared_mdu` net +471 LUT,
++140 DFF).  These hierarchical figures explain where the growth is, while
+the flat table above is the area claim.
+
+### Timing proxy (pre-placement, no P&R claim)
+
+The timing proxy walks the flat JSON with Gowin `cells_sim.v` maximum arc
+delays (LUT4 1486/1583/1184/902 ps, DFF CLK->Q 660 ps, setup 576 ps,
+RAM16SDP4 405/565 ps); MULT9X9/MULT18X18 and the SRAM blackboxes have no
+timing model.  Combinational SCCs are detected and cut; the reported path is
+the longest acyclic one.
+
+| revision | worst arrival | proxy Fmax | path LUTs | endpoints |
+|---|---:|---:|---:|---|
+| `b1bf6fa` | 150,957 ps | 6.62 MHz | 111 | `rvv_lsu_seq.pend_vstart_DFFCE_Q_1` -> `idu_id_dp.ex1_int_inst_data_DFFE_Q_144` |
+| `3f0edef` | 150,527 ps | 6.64 MHz | 108 | `rvv_lsu_seq.pend_vstart_DFFCE_Q_1` -> `idu_id_dp.ex1_int_inst_data_DFFE_Q_72` |
+
+The critical route is the scalar vector-walk/AG path through
+`rvv_lsu_seq -> lsu_ag -> iu_bju -> rtu_rbus -> idu_id_dp`; it is essentially
+unchanged across the A0-A3 delta (-430 ps, -3 LUTs) and is dominated by the
+synthesis-only LUT chain, not any device Fmax.  Both flat netlists contain
+one pre-existing combinational loop in the LSU vector-split address path
+(21 LUTs in `b1bf6fa`, 23 in `3f0edef`: `ag_addr[2:0] -> vsplit base_off ->
+start_off -> ag_pipe_addr_offset -> ag_addr`); the timing proxy cuts that
+SCC, so that loop's path is untimed and needs separate RTL review.  The
+no-flatten 3f netlist also had an extra 7,451-cell apparent loop from the
+collector/engine tag identity across a module boundary; the flat flow
+resolves it by flattening before optimization.
+
+Dynamic metrics -- memory stall, FP load/store latency, vector beat II --
+and place-and-route/clock/macro timing remain unmeasured; B5 (future FP
+cut-over) is not part of this baseline and no net-area claim is made for it.
+
+Reproduce (writes git-ignored logs/JSON under `regress/out/core_ppa/<rev>/`;
+roughly 22 min flat + 8 min hierarchical per revision):
+
+```sh
+C906_RTL_FACTORY/gen_rtl/rvv/regress/run_core_ppa.sh b1bf6fa 3f0edef
+```
