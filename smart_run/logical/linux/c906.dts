@@ -1,0 +1,89 @@
+/dts-v1/;
+
+/ {
+    #address-cells = <2>;
+    #size-cells = <2>;
+    compatible = "thead,c906";
+    model = "OpenC906 Scalar Linux Bringup";
+
+    reserved-memory {
+        #address-cells = <2>;
+        #size-cells = <2>;
+        ranges;
+
+        mmode_resv1@80000000 {
+            reg = <0x00000000 0x80000000 0x00000000 0x00040000>;
+            no-map;
+        };
+
+        mmode_resv0@80040000 {
+            reg = <0x00000000 0x80040000 0x00000000 0x00010000>;
+            no-map;
+        };
+    };
+
+    chosen {
+        bootargs = "console=ttyS0,115200n8 earlycon=sbi rdinit=/init initramfs_async=0";
+        stdout-path = "/soc/serial@90015000";
+    };
+
+    cpus {
+        #address-cells = <1>;
+        #size-cells = <0>;
+        timebase-frequency = <50000000>;
+
+        cpu@0 {
+            device_type = "cpu";
+            reg = <0>;
+            compatible = "riscv";
+            riscv,isa = "rv64imafdc";
+            mmu-type = "riscv,sv39";
+            status = "okay";
+
+            cpu0_intc: interrupt-controller {
+                #interrupt-cells = <1>;
+                interrupt-controller;
+                compatible = "riscv,cpu-intc";
+            };
+        };
+    };
+
+    memory@80000000 {
+        device_type = "memory";
+        reg = <0x00000000 0x80000000 0x00000000 0x01000000>;
+    };
+
+    soc {
+        #address-cells = <2>;
+        #size-cells = <2>;
+        compatible = "simple-bus";
+        ranges;
+
+        clint@4004000000 {
+            compatible = "thead,c900-clint";
+            reg = <0x00000040 0x04000000 0x00000000 0x00010000>;
+            interrupts-extended = <&cpu0_intc 3>, <&cpu0_intc 7>;
+        };
+
+        plic0: interrupt-controller@4000000000 {
+            compatible = "sifive,plic-1.0.0";
+            reg = <0x00000040 0x00000000 0x00000000 0x04000000>;
+            interrupt-controller;
+            #interrupt-cells = <1>;
+            #address-cells = <0>;
+            riscv,ndev = <255>;
+            interrupts-extended = <&cpu0_intc 0xffffffff>, <&cpu0_intc 9>;
+        };
+
+        serial@90015000 {
+            compatible = "ns16550a";
+            reg = <0x00000000 0x90015000 0x00000000 0x100>;
+            reg-shift = <2>;
+            reg-io-width = <4>;
+            clock-frequency = <1843200>;
+            current-speed = <115200>;
+            interrupt-parent = <&plic0>;
+            interrupts = <16>;
+        };
+    };
+};

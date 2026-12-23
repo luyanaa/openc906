@@ -239,7 +239,10 @@ assign    hwdata_s3[127:0]     =    biu_pad_hwdata[127:0];
 
 
 assign    hsel_s1 = (biu_pad_htrans[1]==1'b1) && (biu_pad_haddr >= `S1_BASE_START) && (biu_pad_haddr <= `S1_BASE_END) && !arb_block;
-assign    hsel_s2 = (biu_pad_htrans[1]==1'b1) && (biu_pad_haddr >= `S2_BASE_START) && (biu_pad_haddr <= `S2_BASE_END) && !arb_block;
+assign    hsel_s2 = (biu_pad_htrans[1]==1'b1) &&
+                    (((biu_pad_haddr >= `S2_BASE_START) && (biu_pad_haddr <= `S2_BASE_END)) ||
+                     ((biu_pad_haddr >= 40'h90000000) && (biu_pad_haddr <= 40'h900fffff))) &&
+                    !arb_block;
 assign    hsel_s3 = (biu_pad_htrans[1]==1'b1) && (!(hsel_s1 || hsel_s2)) && !arb_block;
 
 assign    pre_busy_s1 = hsel_s1 || busy_s1 && !hready_s1;

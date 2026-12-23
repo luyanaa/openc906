@@ -1,0 +1,9 @@
+#!/bin/sh
+export PATH=/bin
+echo
+echo "C906_LINUX_INIT_OK"
+uname -a
+echo "C906_LINUX_READY"
+PS1='C906> '
+export PS1
+exec /bin/sh -i

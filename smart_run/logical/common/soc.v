@@ -37,7 +37,9 @@ limitations under the License.
 
 
 
-module soc(
+module soc #(
+  parameter [39:0] RVBA = 40'h0
+)(
   b_pad_gpio_porta,
   i_pad_clk,
   i_pad_jtg_tclk,
@@ -262,7 +264,7 @@ wire    [39 :0]  xx_intc_vld;
 
 
 
-cpu_sub_system_axi  x_cpu_sub_system_axi (
+cpu_sub_system_axi #(.RVBA(RVBA)) x_cpu_sub_system_axi (
   .biu_pad_araddr        (biu_pad_araddr       ),
   .biu_pad_arburst       (biu_pad_arburst      ),
   .biu_pad_arcache       (biu_pad_arcache      ),

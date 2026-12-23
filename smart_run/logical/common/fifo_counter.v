@@ -34,6 +34,7 @@ limitations under the License.
 module fifo_counter(
   counter_done,
   counter_en,
+  counter_hold,
   counter_load,
   cpu_clk,
   cpu_rst_b
@@ -41,6 +42,7 @@ module fifo_counter(
 
 
 input           counter_en;   
+input           counter_hold;
 input   [31:0]  counter_load; 
 input           cpu_clk;      
 input           cpu_rst_b;    
@@ -53,6 +55,7 @@ reg             counter_en_ff;
 
 wire            counter_done; 
 wire            counter_en;   
+wire            counter_hold;
 wire    [31:0]  counter_load; 
 wire            cpu_clk;      
 wire            cpu_rst_b;    
@@ -85,8 +88,8 @@ begin
     counter[31:0] <= counter_load[31:0];
   end
   else if (counter_done)
-    counter[31:0] <= 32'hc8;
-  else 
+    counter[31:0] <= counter_hold ? 32'b0 : 32'hc8;
+  else
     counter[31:0] <= counter[31:0] -1'b1;
  end
 

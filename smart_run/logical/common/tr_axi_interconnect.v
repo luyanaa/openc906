@@ -14,7 +14,9 @@ limitations under the License.
 */
 
 
-module tr_axi_interconnect(
+module tr_axi_interconnect #(
+  parameter [39:0] RVBA = 40'h0
+)(
   axim_clk_en,
   biu_pad_araddr,
   biu_pad_arburst,
@@ -989,7 +991,7 @@ assign pad_plic_int_vld          = {{240 - 40{1'b0}}, xx_intc_int[39:0]};
 assign pad_plic_int_cfg          = 'b0;
 //assign pad_cpu_apb_base[39:0]  = 40'h8000001fb2;
 assign pad_cpu_apb_base[39:0]  = 40'h4000000000;
-assign pad_cpu_rvba[39:0]      = 40'h0;
+assign pad_cpu_rvba[39:0]      = RVBA;
 
 
 

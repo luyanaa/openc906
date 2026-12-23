@@ -202,8 +202,10 @@ end
 
 
 
-assign araddr_hit = (biu_pad_araddr[39:0] >=SRAM_START) && (biu_pad_araddr[39:0] <=SRAM_END) 
-                 &&  biu_pad_arcache[2];
+assign araddr_hit = ((((biu_pad_araddr[39:0] >=SRAM_START) && (biu_pad_araddr[39:0] <=SRAM_END)) ||
+                      ((biu_pad_araddr[39:0] >= 40'h80000000) && (biu_pad_araddr[39:0] <= 40'h80ffffff)))
+                  &&  biu_pad_arcache[2]) ||
+                     ((biu_pad_araddr[39:0] >= 40'h90000000) && (biu_pad_araddr[39:0] <= 40'h900fffff));
 
 assign create_vld = create_en && araddr_hit;
 assign counter_en[ENTRY_NUM-1:0] = {ENTRY_NUM{create_vld}} & create_ptr[ENTRY_NUM-1:0]; 
@@ -212,6 +214,7 @@ assign counter_en[ENTRY_NUM-1:0] = {ENTRY_NUM{create_vld}} & create_ptr[ENTRY_NU
 fifo_counter  x_counter_entry0 (
   .counter_done    (counter_done[0]),
   .counter_en      (counter_en[0]  ),
+  .counter_hold    (entry_vld[0]   ),
   .counter_load    (counter_num0   ),
   .cpu_clk         (cpu_clk        ),
   .cpu_rst_b       (cpu_rst_b      )
@@ -226,6 +229,7 @@ fifo_counter  x_counter_entry0 (
 fifo_counter  x_counter_entry1 (
   .counter_done    (counter_done[1]),
   .counter_en      (counter_en[1]  ),
+  .counter_hold    (entry_vld[1]   ),
   .counter_load    (counter_num1   ),
   .cpu_clk         (cpu_clk        ),
   .cpu_rst_b       (cpu_rst_b      )
@@ -240,6 +244,7 @@ fifo_counter  x_counter_entry1 (
 fifo_counter  x_counter_entry2 (
   .counter_done    (counter_done[2]),
   .counter_en      (counter_en[2]  ),
+  .counter_hold    (entry_vld[2]   ),
   .counter_load    (counter_num2   ),
   .cpu_clk         (cpu_clk        ),
   .cpu_rst_b       (cpu_rst_b      )
@@ -254,6 +259,7 @@ fifo_counter  x_counter_entry2 (
 fifo_counter  x_counter_entry3 (
   .counter_done    (counter_done[3]),
   .counter_en      (counter_en[3]  ),
+  .counter_hold    (entry_vld[3]   ),
   .counter_load    (counter_num3   ),
   .cpu_clk         (cpu_clk        ),
   .cpu_rst_b       (cpu_rst_b      )
@@ -268,6 +274,7 @@ fifo_counter  x_counter_entry3 (
 fifo_counter  x_counter_entry4 (
   .counter_done    (counter_done[4]),
   .counter_en      (counter_en[4]  ),
+  .counter_hold    (entry_vld[4]   ),
   .counter_load    (counter_num4   ),
   .cpu_clk         (cpu_clk        ),
   .cpu_rst_b       (cpu_rst_b      )
@@ -282,6 +289,7 @@ fifo_counter  x_counter_entry4 (
 fifo_counter  x_counter_entry5 (
   .counter_done    (counter_done[5]),
   .counter_en      (counter_en[5]  ),
+  .counter_hold    (entry_vld[5]   ),
   .counter_load    (counter_num5   ),
   .cpu_clk         (cpu_clk        ),
   .cpu_rst_b       (cpu_rst_b      )
@@ -296,6 +304,7 @@ fifo_counter  x_counter_entry5 (
 fifo_counter  x_counter_entry6 (
   .counter_done    (counter_done[6]),
   .counter_en      (counter_en[6]  ),
+  .counter_hold    (entry_vld[6]   ),
   .counter_load    (counter_num6   ),
   .cpu_clk         (cpu_clk        ),
   .cpu_rst_b       (cpu_rst_b      )
@@ -310,6 +319,7 @@ fifo_counter  x_counter_entry6 (
 fifo_counter  x_counter_entry7 (
   .counter_done    (counter_done[7]),
   .counter_en      (counter_en[7]  ),
+  .counter_hold    (entry_vld[7]   ),
   .counter_load    (counter_num7   ),
   .cpu_clk         (cpu_clk        ),
   .cpu_rst_b       (cpu_rst_b      )

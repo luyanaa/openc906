@@ -375,15 +375,21 @@ begin
 end
 
 
-assign psel_s1 = apb_xx_psel && (apb_xx_paddr>=`PS1_BASE_START) && (apb_xx_paddr<=`PS1_BASE_END);
-assign psel_s2 = apb_xx_psel && (apb_xx_paddr>=`PS2_BASE_START) && (apb_xx_paddr<=`PS2_BASE_END);
-assign psel_s3 = apb_xx_psel && (apb_xx_paddr>=`PS3_BASE_START) && (apb_xx_paddr<=`PS3_BASE_END);
-assign psel_s4 = apb_xx_psel && (apb_xx_paddr>=`PS4_BASE_START) && (apb_xx_paddr<=`PS4_BASE_END);
-assign psel_s5 = apb_xx_psel && (apb_xx_paddr>=`PS5_BASE_START) && (apb_xx_paddr<=`PS5_BASE_END);
-assign psel_s6 = apb_xx_psel && (apb_xx_paddr>=`PS6_BASE_START) && (apb_xx_paddr<=`PS6_BASE_END);
-assign psel_s7 = apb_xx_psel && (apb_xx_paddr>=`PS7_BASE_START) && (apb_xx_paddr<=`PS7_BASE_END);
-assign psel_s8 = apb_xx_psel && (apb_xx_paddr>=`PS8_BASE_START) && (apb_xx_paddr<=`PS8_BASE_END);
-assign psel_s9 = apb_xx_psel && (apb_xx_paddr>=`PS9_BASE_START) && (apb_xx_paddr<=`PS9_BASE_END);
+// 0x90000000-0x900fffff is the uncached strong-order alias of the low APB
+// window (C906 sysmap PMA marks 0x1xxxxxxx cacheable).  Normalize the top 12
+// address bits back to 0x001 for slave decode; low register bits are shared.
+wire [39:0] apb_xx_paddr_norm =
+    (apb_xx_paddr[39:28] == 12'h009) ? {12'h001, apb_xx_paddr[27:0]}
+                                     : apb_xx_paddr;
+assign psel_s1 = apb_xx_psel && (apb_xx_paddr_norm>=`PS1_BASE_START) && (apb_xx_paddr_norm<=`PS1_BASE_END);
+assign psel_s2 = apb_xx_psel && (apb_xx_paddr_norm>=`PS2_BASE_START) && (apb_xx_paddr_norm<=`PS2_BASE_END);
+assign psel_s3 = apb_xx_psel && (apb_xx_paddr_norm>=`PS3_BASE_START) && (apb_xx_paddr_norm<=`PS3_BASE_END);
+assign psel_s4 = apb_xx_psel && (apb_xx_paddr_norm>=`PS4_BASE_START) && (apb_xx_paddr_norm<=`PS4_BASE_END);
+assign psel_s5 = apb_xx_psel && (apb_xx_paddr_norm>=`PS5_BASE_START) && (apb_xx_paddr_norm<=`PS5_BASE_END);
+assign psel_s6 = apb_xx_psel && (apb_xx_paddr_norm>=`PS6_BASE_START) && (apb_xx_paddr_norm<=`PS6_BASE_END);
+assign psel_s7 = apb_xx_psel && (apb_xx_paddr_norm>=`PS7_BASE_START) && (apb_xx_paddr_norm<=`PS7_BASE_END);
+assign psel_s8 = apb_xx_psel && (apb_xx_paddr_norm>=`PS8_BASE_START) && (apb_xx_paddr_norm<=`PS8_BASE_END);
+assign psel_s9 = apb_xx_psel && (apb_xx_paddr_norm>=`PS9_BASE_START) && (apb_xx_paddr_norm<=`PS9_BASE_END);
 
 
 

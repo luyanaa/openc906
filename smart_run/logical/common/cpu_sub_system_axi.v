@@ -23,7 +23,9 @@ limitations under the License.
 
 
 
-module cpu_sub_system_axi(
+module cpu_sub_system_axi #(
+  parameter [39:0] RVBA = 40'h0
+)(
   biu_pad_araddr,
   biu_pad_arburst,
   biu_pad_arcache,
@@ -192,7 +194,7 @@ wire    [39 :0]  xx_intc_int;
 wire    [39 :0]  xx_intc_vld;            
 
 
-tr_axi_interconnect  x_c906_wrapper (
+tr_axi_interconnect #(.RVBA(RVBA)) x_c906_wrapper (
   .axim_clk_en             (clk_en                 ),
   .biu_pad_araddr          (biu_pad_araddr         ),
   .biu_pad_arburst         (biu_pad_arburst        ),

@@ -369,10 +369,17 @@ wire             wvalid_s3;
 
 
 
-  assign awsel0 = (awaddr>=SRAM_START) && (awaddr<=SRAM_END);
+  // Bring-up aliases: 0x80000000..0x80ffffff maps the 16 MiB SRAM bank
+  // (cacheable PMA) and 0x90000000..0x900fffff maps the low APB window
+  // (uncached strong-order PMA on C906) for UART/MMIO.  Both lie inside the
+  // ERR2 window, so exclude them from s3 to keep the slave select one-hot.
+  wire aw_alias_ram = (awaddr>=40'h80000000) && (awaddr<=40'h80ffffff);
+  wire aw_alias_apb = (awaddr>=40'h90000000) && (awaddr<=40'h900fffff);
+  assign awsel0 = ((awaddr>=SRAM_START) && (awaddr<=SRAM_END)) || aw_alias_ram;
   assign awsel1 = (awaddr>=ERR1_START) && (awaddr<=ERR1_END);
-  assign awsel2 = (awaddr>=APB_START)  && (awaddr<=APB_END);
-  assign awsel3 = (awaddr>=ERR2_START) && (awaddr<=ERR2_END);
+  assign awsel2 = ((awaddr>=APB_START)  && (awaddr<=APB_END)) || aw_alias_apb;
+  assign awsel3 = (awaddr>=ERR2_START) && (awaddr<=ERR2_END) &&
+                  !aw_alias_ram && !aw_alias_apb;
 
 
 
@@ -494,10 +501,13 @@ end
     awaddr_store[39:0] = 40'h0;
   end
 
-  assign wsel0 = (awaddr_store>=SRAM_START) && (awaddr_store<=SRAM_END);
+  wire w_alias_ram = (awaddr_store>=40'h80000000) && (awaddr_store<=40'h80ffffff);
+  wire w_alias_apb = (awaddr_store>=40'h90000000) && (awaddr_store<=40'h900fffff);
+  assign wsel0 = ((awaddr_store>=SRAM_START) && (awaddr_store<=SRAM_END)) || w_alias_ram;
   assign wsel1 = (awaddr_store>=ERR1_START) && (awaddr_store<=ERR1_END);
-  assign wsel2 = (awaddr_store>=APB_START)  && (awaddr_store<=APB_END);
-  assign wsel3 = (awaddr_store>=ERR2_START) && (awaddr_store<=ERR2_END);
+  assign wsel2 = ((awaddr_store>=APB_START)  && (awaddr_store<=APB_END)) || w_alias_apb;
+  assign wsel3 = (awaddr_store>=ERR2_START) && (awaddr_store<=ERR2_END) &&
+                  !w_alias_ram && !w_alias_apb;
 
 
 
@@ -594,10 +604,13 @@ end
 
 
 
-  assign arsel0 = (araddr>=SRAM_START) && (araddr<=SRAM_END);
+  wire ar_alias_ram = (araddr>=40'h80000000) && (araddr<=40'h80ffffff);
+  wire ar_alias_apb = (araddr>=40'h90000000) && (araddr<=40'h900fffff);
+  assign arsel0 = ((araddr>=SRAM_START) && (araddr<=SRAM_END)) || ar_alias_ram;
   assign arsel1 = (araddr>=ERR1_START) && (araddr<=ERR1_END);
-  assign arsel2 = (araddr>=APB_START)  && (araddr<=APB_END);
-  assign arsel3 = (araddr>=ERR2_START) && (araddr<=ERR2_END);
+  assign arsel2 = ((araddr>=APB_START)  && (araddr<=APB_END)) || ar_alias_apb;
+  assign arsel3 = (araddr>=ERR2_START) && (araddr<=ERR2_END) &&
+                  !ar_alias_ram && !ar_alias_apb;
 
 
 
