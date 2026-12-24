@@ -30,6 +30,13 @@ module aq_vpu_fwd_wb_rbus(
   rtu_yy_xx_async_flush,
   vfalu_vpu_ex3_fpr_result,
   vfcvt_vpu_ex3_fpr_result,
+  ufma_busy,
+  ufma_rbus_fflags,
+  ufma_rbus_fflags_vld,
+  ufma_rbus_fpr_wb_data,
+  ufma_rbus_fpr_wb_index,
+  ufma_rbus_fpr_wb_req,
+  rbus_ufma_fpr_wb_grnt,
   vfdsu_rbus_fflags,
   vfdsu_rbus_fflags_vld,
   vfdsu_rbus_fpr_wb_data,
@@ -112,6 +119,13 @@ input           rtu_vpu_gpr_wb_grnt;
 input           rtu_yy_xx_async_flush;         
 input   [63:0]  vfalu_vpu_ex3_fpr_result;      
 input   [63:0]  vfcvt_vpu_ex3_fpr_result;      
+input           ufma_busy;                     
+input   [4 :0]  ufma_rbus_fflags;              
+input           ufma_rbus_fflags_vld;          
+input   [63:0]  ufma_rbus_fpr_wb_data;         
+input   [4 :0]  ufma_rbus_fpr_wb_index;        
+input           ufma_rbus_fpr_wb_req;          
+output          rbus_ufma_fpr_wb_grnt;         
 input   [4 :0]  vfdsu_rbus_fflags;             
 input           vfdsu_rbus_fflags_vld;         
 input   [63:0]  vfdsu_rbus_fpr_wb_data;        
@@ -204,7 +218,7 @@ wire    [2 :0]  ex3_fpr_wb_sel;
 wire            forever_cpuclk;                
 wire            fpr_wb_clk;                    
 wire            fpr_wb_clk_en;                 
-wire    [5 :0]  fpr_wb_sel;                    
+wire    [6 :0]  fpr_wb_sel;                    
 wire    [4 :0]  h_bank_wb_index;               
 wire            h_bank_wb_vld;                 
 wire            ifu_vpu_warm_up;               
@@ -370,6 +384,7 @@ assign viq1_rbus_ex5_fflags[5:0]= {6{1'b0}};
 assign vpu_rtu_fflag_vld = viq0_rbus_ex3_fflags_vld || viq1_rbus_ex3_fflags_vld ||
                            viq0_rbus_ex4_fflags_vld || viq1_rbus_ex4_fflags_vld ||
                            viq0_rbus_ex5_fflags_vld || vfdsu_rbus_fflags_vld    ||
+                           ufma_rbus_fflags_vld     ||
                            viq1_rbus_ex5_fflags_vld;
 
 assign vpu_rtu_fflag[5:0]= viq0_rbus_ex3_fflags[5:0] & {6{viq0_rbus_ex3_fflags_vld}} 
@@ -378,7 +393,8 @@ assign vpu_rtu_fflag[5:0]= viq0_rbus_ex3_fflags[5:0] & {6{viq0_rbus_ex3_fflags_v
                          | viq1_rbus_ex4_fflags[5:0] & {6{viq1_rbus_ex4_fflags_vld}}
                          | viq0_rbus_ex5_fflags[5:0] & {6{viq0_rbus_ex5_fflags_vld}}
                          | viq1_rbus_ex5_fflags[5:0] & {6{viq1_rbus_ex5_fflags_vld}}
-                       |{1'b0,vfdsu_rbus_fflags[4:0]}& {6{   vfdsu_rbus_fflags_vld}};
+                       |{1'b0,vfdsu_rbus_fflags[4:0]}& {6{   vfdsu_rbus_fflags_vld}}
+                       |{1'b0,ufma_rbus_fflags[4:0]} & {6{   ufma_rbus_fflags_vld}};
 //=========================================================================
 //      VIQ0 FPR  EX3 EX4 EX5  VIQ1 FPR EX3  FDSU FLSU SELECT
 //=========================================================================
@@ -386,10 +402,11 @@ assign viq1_rbus_ex3_fpr_wb_data[FLEN-1:0] = {FLEN{1'b0}};
 assign viq1_rbus_ex3_fpr_wb_index[4:0]     = {5{1'b0}};
 assign viq1_rbus_ex3_fpr_wb_req            = 1'b0;
 assign viq1_rbus_ex3_fpu_wb_sel[2:0]       = {3{1'b0}};
-assign rbus_vfdsu_fpr_wb_grnt = !fpr_wb_sel[5];
-assign rbus_viq0_ex5_fpr_wb_grnt = !(|fpr_wb_sel[5:4]);
-assign rbus_viq0_ex4_fpr_wb_grnt = !(|fpr_wb_sel[5:3]);
-assign rbus_viq0_ex3_fpr_wb_grnt = !(|fpr_wb_sel[5:2]);
+assign rbus_vfdsu_fpr_wb_grnt = !fpr_wb_sel[6];
+assign rbus_ufma_fpr_wb_grnt  = !(|fpr_wb_sel[6:5]);
+assign rbus_viq0_ex5_fpr_wb_grnt = !(|fpr_wb_sel[6:4]);
+assign rbus_viq0_ex4_fpr_wb_grnt = !(|fpr_wb_sel[6:3]);
+assign rbus_viq0_ex3_fpr_wb_grnt = !(|fpr_wb_sel[6:2]);
 
 assign ex3_fpr_wb_sel[2:0] = viq0_rbus_ex3_fpr_wb_req ? viq0_rbus_ex3_fpu_wb_sel[2:0] : viq1_rbus_ex3_fpu_wb_sel[2:0];
 
@@ -411,61 +428,65 @@ endcase
 // &CombEnd; @426
 end
 
-assign fpr_wb_sel[5:0] = {vlsu_rbus_fpr_wb_req, 
-                         vfdsu_rbus_fpr_wb_req, 
-                      viq0_rbus_ex5_fpr_wb_req, 
+assign fpr_wb_sel[6:0] = {vlsu_rbus_fpr_wb_req,
+                         vfdsu_rbus_fpr_wb_req,
+                         ufma_rbus_fpr_wb_req,
+                      viq0_rbus_ex5_fpr_wb_req,
                       viq0_rbus_ex4_fpr_wb_req,
                       viq0_rbus_ex3_fpr_wb_req,
                       viq1_rbus_ex3_fpr_wb_req};
 // &CombBeg; @434
 always @( vlsu_rbus_fpr_wb_data[63:0]
-       or fpr_wb_sel[5:2]
+       or fpr_wb_sel[6:2]
        or vfdsu_rbus_fpr_wb_data[63:0]
        or viq0_rbus_ex4_fpr_wb_data[63:0]
        or viq0_rbus_ex5_fpr_wb_data[63:0]
        or viq_ex3_fpr_wb_data[63:0])
 begin
-casez(fpr_wb_sel[5:2])
-  4'b1???: fpr_data[FLEN-1:0] =     vlsu_rbus_fpr_wb_data[FLEN-1:0];
-  4'b01??: fpr_data[FLEN-1:0] =    vfdsu_rbus_fpr_wb_data[FLEN-1:0];
-  4'b001?: fpr_data[FLEN-1:0] = viq0_rbus_ex5_fpr_wb_data[FLEN-1:0];
-  4'b0001: fpr_data[FLEN-1:0] = viq0_rbus_ex4_fpr_wb_data[FLEN-1:0];
-  default: fpr_data[FLEN-1:0] =       viq_ex3_fpr_wb_data[FLEN-1:0];
+casez(fpr_wb_sel[6:2])
+  5'b1????: fpr_data[FLEN-1:0] =     vlsu_rbus_fpr_wb_data[FLEN-1:0];
+  5'b01???: fpr_data[FLEN-1:0] =    vfdsu_rbus_fpr_wb_data[FLEN-1:0];
+  5'b001??: fpr_data[FLEN-1:0] =    ufma_rbus_fpr_wb_data[FLEN-1:0];
+  5'b0001?: fpr_data[FLEN-1:0] = viq0_rbus_ex5_fpr_wb_data[FLEN-1:0];
+  5'b00001: fpr_data[FLEN-1:0] = viq0_rbus_ex4_fpr_wb_data[FLEN-1:0];
+  default:  fpr_data[FLEN-1:0] =       viq_ex3_fpr_wb_data[FLEN-1:0];
 endcase
 // &CombEnd; @442
 end
 
 // &CombBeg; @444
 always @( viq0_rbus_ex5_fpr_wb_index[4:0]
-       or fpr_wb_sel[5:0]
+       or fpr_wb_sel[6:0]
        or viq0_rbus_ex3_fpr_wb_index[4:0]
        or viq1_rbus_ex3_fpr_wb_index[4:0]
        or vlsu_rbus_fpr_wb_index[4:0]
        or viq0_rbus_ex4_fpr_wb_index[4:0]
-       or vfdsu_rbus_fpr_wb_index[4:0])
+       or vfdsu_rbus_fpr_wb_index[4:0]
+       or ufma_rbus_fpr_wb_index[4:0])
 begin
-casez(fpr_wb_sel[5:0])
-  6'b1?????: fpr_index[4:0] =     vlsu_rbus_fpr_wb_index[4:0];
-  6'b01????: fpr_index[4:0] =    vfdsu_rbus_fpr_wb_index[4:0];
-  6'b001???: fpr_index[4:0] = viq0_rbus_ex5_fpr_wb_index[4:0];
-  6'b0001??: fpr_index[4:0] = viq0_rbus_ex4_fpr_wb_index[4:0];
-  6'b00001?: fpr_index[4:0] = viq0_rbus_ex3_fpr_wb_index[4:0];
-  6'b000001: fpr_index[4:0] = viq1_rbus_ex3_fpr_wb_index[4:0];
-    default: fpr_index[4:0] = {5{1'bx}};
+casez(fpr_wb_sel[6:0])
+  7'b1??????: fpr_index[4:0] =     vlsu_rbus_fpr_wb_index[4:0];
+  7'b01?????: fpr_index[4:0] =    vfdsu_rbus_fpr_wb_index[4:0];
+  7'b001????: fpr_index[4:0] =    ufma_rbus_fpr_wb_index[4:0];
+  7'b0001???: fpr_index[4:0] = viq0_rbus_ex5_fpr_wb_index[4:0];
+  7'b00001??: fpr_index[4:0] = viq0_rbus_ex4_fpr_wb_index[4:0];
+  7'b000001?: fpr_index[4:0] = viq0_rbus_ex3_fpr_wb_index[4:0];
+  7'b0000001: fpr_index[4:0] = viq1_rbus_ex3_fpr_wb_index[4:0];
+    default:  fpr_index[4:0] = {5{1'bx}};
 endcase
 // &CombEnd; @454
 end
 
-assign vpu_vidu_fp_fwd_vld             = |fpr_wb_sel[5:0];
+assign vpu_vidu_fp_fwd_vld             = |fpr_wb_sel[6:0];
 assign vpu_vidu_fp_fwd_data[FLEN-1:0]  = fpr_data[FLEN-1:0];
 assign vpu_vidu_fp_fwd_reg[4:0]        = fpr_index[4:0];
 
-assign vpu_vidu_wbt_fp_wb1_vld      = fpr_wb_sel[5];
+assign vpu_vidu_wbt_fp_wb1_vld      = fpr_wb_sel[6];
 assign vpu_vidu_wbt_fp_wb1_reg[4:0] = vlsu_rbus_fpr_wb_index[4:0];
 //=========================================================================
 //      VREG LOW BANK FLOPDOWN
 //=========================================================================
-assign fpr_wb_clk_en = |fpr_wb_sel[5:0] || fpr_wb_vld || ifu_vpu_warm_up;
+assign fpr_wb_clk_en = |fpr_wb_sel[6:0] || fpr_wb_vld || ifu_vpu_warm_up;
 // &Instance("gated_clk_cell", "x_vpu_rbus_fpr_wb_gated_clk"); @466
 gated_clk_cell  x_vpu_rbus_fpr_wb_gated_clk (
   .clk_in             (forever_cpuclk    ),
@@ -495,14 +516,17 @@ begin
     fpr_wbt_wb0_vld <= 1'b0;
   end
   else begin
-    fpr_wb_vld      <= |fpr_wb_sel[5:0];
-    fpr_wbt_wb0_vld <= |fpr_wb_sel[4:0] && !fpr_wb_sel[5];
+    fpr_wb_vld      <= |fpr_wb_sel[6:0];
+    // wb0 covers every non-VLSU slot, ufma included: the writeback
+    // retires through the registered wb0 one cycle after its grant
+    // and the WBT bookkeeping matches the viq/FDSU writebacks.
+    fpr_wbt_wb0_vld <= |fpr_wb_sel[5:0] && !fpr_wb_sel[6];
   end
 end
 
 always @(posedge fpr_wb_clk)
 begin
-  if(|fpr_wb_sel[5:0] || ifu_vpu_warm_up) begin
+  if(|fpr_wb_sel[6:0] || ifu_vpu_warm_up) begin
     fpr_wb_index[4:0]       <= fpr_index[4:0];
     fpr_wb_data[FLEN-1:0]   <= fpr_data[FLEN-1:0];
   end
@@ -524,7 +548,7 @@ assign vpu_vidu_wbt_fp_wb0_reg[4:0]   = fpr_wb_index[4:0];
 assign vpu_group_0_xx_ex5_stall = viq0_xx_ex5_stall || viq1_xx_ex5_stall;
 assign vpu_group_0_xx_ex5_sel   = viq0_xx_ex5_vld;
 
-assign vpu_rtu_no_op            = viq0_xx_no_op && viq1_xx_no_op && !vdivu_vpu_busy && !vfdsu_vpu_busy;
+assign vpu_rtu_no_op            = viq0_xx_no_op && viq1_xx_no_op && !vdivu_vpu_busy && !vfdsu_vpu_busy && !ufma_busy;
 
 assign vpu_vidu_vex1_fp_stall   =  viq0_xx_ex1_stall || viq1_xx_ex1_stall || vlsu_xx_ex1_fp_stall;
 

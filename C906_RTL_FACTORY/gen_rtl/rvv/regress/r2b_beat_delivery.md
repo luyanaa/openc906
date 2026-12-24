@@ -8192,3 +8192,87 @@ review/fix (both revisions are otherwise timing-clean in the flat flow).
 * Dynamic metrics (memory stall, FP load/store latency, vector beat II) and
   P&R/macro timing remain unmeasured; B5 future FP cut-over is not covered
   and no B5 net-area claim is made.
+
+## 2e15. Unified Math A4: scalar FP MUL/FMA cutover behind the equivalence switch
+
+### Scope
+
+Scalar single/double-precision `fmul`/`fmadd`/`fmsub`/`fnmadd`/`fnmsub`
+move from the legacy vfmau pipe to the unified kernel: the VIQ intercepts
+intercepted ops in EX1, a new `aq_rvv_scalar_fma` wrapper drives the shared
+FMA kernel as client 1 of `aq_rvv_shared_mdu`, and results write back
+through a new seventh rbus slot.  Half/bf16 stay on the legacy vfmau pipe;
+FADD/FCVT/FSPU/FDIV are untouched.  The cutover sits behind a plain
+constant wire `rvv_scalar_fp_ufma` in `aq_core.v` (mirroring
+`rvv_mem_via_lsu`); the committed default is OFF and `programs/swu.py
+on|off` flips it for experiment builds, exactly like `programs/sw.py`.
+
+### Parts
+
+* `aq_rvv_shared_mdu` client-1 acceptance handshake: the fp request is
+  accepted only when the integer MDU would actually accept it (internal
+  busy mirror, no valid/ready combinational loop); per-request
+  `c0_req_flushable` records the accept-time client select so int-MDU
+  flushes (`kern_flush`) cannot kill an fp request and vice versa.
+* `aq_rvv_fp_fma_top` exactness closure: direction-aware far-path one-ulp
+  correction with tie-break, exact-cancellation opposite-sign zero rule
+  (+0 except round-down -0), sNaN invalid-op generation by rule (x86 host
+  oracle suppresses NV on qNaN input; IEEE does not), after-rounding
+  tininess matching the legacy pipe.  New rm-sweep battery
+  `tb/gen_fma_rm.c` -> `tb/fma_rm_vectors.vh` (600 vectors per format,
+  RNE/RTZ/RDN/RUP host-fenv oracle).
+* `aq_rvv_scalar_fma` wrapper: input boxing/unboxing, RISC-V sign
+  manipulation (product flip = neg, addend flip = neg^sub, arithmetic path
+  only), legacy NaN propagation layered in the wrapper (priority
+  snan0>snan1>snan2>qnan0>qnan1>qnan2, original payload sign-preserved
+  quiet-bit-forced; canonical positive qNaN for invalid-op/misboxed;
+  FP32 results boxed `{32'hffffffff, res32}`), kill-before-accept cancel,
+  kill-drain, wb backpressure hold.  `tb_aq_rvv_scalar_fma` 25 checks.
+* VIQ interception (`aq_vpu_viq_dp.v`): decode `ex1_ufma_hit` (func[5]
+  single / func[6] double, low func bits fused-mul family, SIMD/half
+  excluded), drop terms so the op never launches on vfmau
+  (`gp_sel[0]` broadcast masked), capture exactly once when `ex1_stall`
+  releases; the op stalls in EX1 while the ufma unit is busy.
+* `aq_vpu_fwd_wb_rbus.v` widened to seven slots
+  (vlsu[6] > vfdsu[5] > ufma[4] > ex5[3] > ex4[2] > ex3v0[1] > ex3v1[0]),
+  fflags OR-extended, `vpu_rtu_no_op` includes `!ufma_busy`.
+* Kill contract: the wrapper drains across normal flush and is killed only
+  by `rtu_yy_xx_async_flush` (scalar FP retires at dispatch).
+
+### Testbench loader fix (independent, prerequisite discovery)
+
+The smart_run program loader in `smart_run/logical/tb/tb.v` wiped and
+filled only `32'h100` rows of the system RAM - 1024 instructions / 4KB.
+Any longer program executes zeros past `0x2000` and wedges the core in a
+length-dependent way (pure-NOP streams reproduce it exactly at the 4KB
+boundary; every apparent "scalar FP64 data-dependent wedge" during A4
+harness bring-up was this artifact).  Cap raised to `32'h1000` rows
+(16384 instructions / 64KB); the data region starts at row `0x4000` so the
+regions cannot collide.  Behavior-neutral for all existing programs.
+
+### Evidence
+
+* `run_unit.sh`: 77 passed / 0 failed (includes the new scalar_fma TB).
+* `run_core_lint.sh`: PASS, no warnings above baseline (fp_fma_top /
+  fp_pack_grad width warnings fixed with properly-sized signed locals
+  rather than baseline inflation).
+* `qemu/run_a4_qemu.py`: seven modes (a4muls/a4muld/a4fmas/a4fmad/a4rms
+  plus the a4chains/a4chaind FP-register dependency-chain modes), each
+  ~50 rows of operand-table-driven scalar FP with per-row result and
+  fflags hashing, qemu reference pins in `qemu/a4_ref_pins.txt`.
+  OFF build `vtb_sw1_baf9dcba`: all 7 modes RTL-OK bit-exact against qemu.
+* `run_a3_qemu.py` on the same OFF binary: 24/24 RTL-OK.
+* ON/OFF equivalence (`qemu/cmp_a4_onoff.py`): all 7 modes bit-identical
+  between OFF build `vtb_sw1_baf9dcba` and ON build `vtb_sw1_e5e01524`;
+  the ON build is additionally bit-exact against qemu on all 7 modes
+  directly.  Both binaries carry the loader fix, so the comparison is the
+  switch alone.
+* `ab.sh` 18-case RVV_R2B battery: bit-identical ON vs OFF and matching
+  the a4int pre-integration baseline.
+
+### Single-outstanding throughput note
+
+The unified scalar FMA is single-outstanding where the legacy vfmau
+pipelined independent scalar FMUL/FMA; the throughput regression on dense
+independent scalar FP streams is accepted for this milestone (half/bf16
+stay on the legacy pipe; no area claim in A4).

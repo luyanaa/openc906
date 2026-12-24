@@ -24,6 +24,8 @@ module aq_vpu_viq_dp(
   ifu_vpu_warm_up,
   pad_yy_icg_scan_en,
   rbus_viqx_ex3_fpr_wb_grnt,
+  rvv_scalar_fp_ufma,
+  ufma_busy,
   rbus_viqx_ex3_gpr_wb_grnt,
   rbus_viqx_ex4_fpr_wb_grnt,
   rbus_viqx_ex5_fpr_wb_grnt,
@@ -88,6 +90,7 @@ module aq_vpu_viq_dp(
   viqx_rbus_ex5_fpr_wb_data,
   viqx_rbus_ex5_fpr_wb_index,
   viqx_rbus_ex5_fpr_wb_req,
+  viqx_xx_ex1_ufma_capture,
   viqx_xx_ex1_eu_sel,
   viqx_xx_ex1_func,
   viqx_xx_ex1_gp_sel,
@@ -151,6 +154,8 @@ input   [63:0]  vfcvt_vpu_ex2_gpr_result;
 input   [4 :0]  vfcvt_vpu_ex3_fflags;             
 input           vfdsu_vpu_busy;                   
 input           vfdsu_vpu_ex1_denormal_stall;     
+input           rvv_scalar_fp_ufma;              
+input           ufma_busy;                       
 input           vfdsu_vpu_state_idle;             
 input           vfmau_vpu_ex2_result_ready_in_ex3; 
 input   [4 :0]  vfmau_vpu_ex3_fflags;             
@@ -201,6 +206,7 @@ output          viqx_rbus_ex5_fflags_vld;
 output  [63:0]  viqx_rbus_ex5_fpr_wb_data;        
 output  [4 :0]  viqx_rbus_ex5_fpr_wb_index;       
 output          viqx_rbus_ex5_fpr_wb_req;         
+output          viqx_xx_ex1_ufma_capture;         
 output  [9 :0]  viqx_xx_ex1_eu_sel;               
 output  [19:0]  viqx_xx_ex1_func;                 
 output  [3 :0]  viqx_xx_ex1_gp_sel;               
@@ -662,8 +668,8 @@ assign ex1_vlsu_stall = ex1_inst_lsu && vlsu_vex1_split_stall;
 assign ex1_no_pipe_down  = 1'b0;
 
 assign ex1_vint_sync_stall = 1'b0;
-assign ex1_stall = ex1_inst_vld && (!ex1_gp_sel[3] && (ex2_stall || ex2_vint_sync_stall || ex1_no_pipe_down) 
-                                  || ex1_denorm_stall || ex1_div_stall || ex1_vlsu_stall);
+assign ex1_stall = ex1_inst_vld && (!ex1_gp_sel[3] && !ex1_ufma_hit && (ex2_stall || ex2_vint_sync_stall || ex1_no_pipe_down) 
+                                  || ex1_denorm_stall || ex1_div_stall || ex1_vlsu_stall || ex1_ufma_stall);
 
 always @(posedge ex1_ctrl_clk or negedge cpurst_b)
 begin
@@ -766,7 +772,7 @@ assign ex1_opvf_h[47:0] = {48{1'b0}};
 //==========================================================
 //         EX1 pipe to EX2
 //==========================================================
-assign ex2_ctrl_clk_en  =   ex1_inst_vld && !ex1_gp_sel[3] || ex2_inst_vld;
+assign ex2_ctrl_clk_en  =   ex1_inst_vld && !ex1_gp_sel[3] && !ex1_ufma_hit || ex2_inst_vld;
 
 // &Instance("gated_clk_cell", "x_vpu_ex2_ctrl_gated_clk"); @661
 gated_clk_cell  x_vpu_ex2_ctrl_gated_clk (
@@ -799,11 +805,11 @@ begin
     ex2_inst_vld <= 1'b0;
   end
   else if(!ex2_stall) begin
-    ex2_inst_vld <= ex1_inst_vld && !ex1_gp_sel[3] && !ex1_denorm_stall && !ex1_no_pipe_down && !ex2_vint_sync_stall;
+    ex2_inst_vld <= ex1_inst_vld && !ex1_gp_sel[3] && !ex1_ufma_hit && !ex1_denorm_stall && !ex1_no_pipe_down && !ex2_vint_sync_stall;
   end
 end
 
-assign ex2_inst_clk_en  = ex1_inst_vld && !ex1_gp_sel[3] 
+assign ex2_inst_clk_en  = ex1_inst_vld && !ex1_gp_sel[3] && !ex1_ufma_hit
                        || viqs_xx_ex1_vint_sel
                        || ifu_vpu_warm_up;
 
@@ -828,7 +834,7 @@ gated_clk_cell  x_vpu_ex2_inst_gated_clk (
 
 always @(posedge ex2_inst_clk)
 begin
-  if(ex1_inst_vld && !ex1_gp_sel[3] && !ex2_stall && !ex2_vint_sync_stall || ifu_vpu_warm_up) begin
+  if(ex1_inst_vld && !ex1_gp_sel[3] && !ex1_ufma_hit && !ex2_stall && !ex2_vint_sync_stall || ifu_vpu_warm_up) begin
     ex2_eu_sel[`EU_WIDTH-1:0]        <= ex1_eu_sel[`EU_WIDTH-1:0];
     ex2_gp_sel[GP_WIDTH-1:0]         <= ex1_gp_sel[GP_WIDTH-1:0];
     ex2_func[`FUNC_WIDTH-1:0]        <= ex1_func[`FUNC_WIDTH-1:0];
@@ -1195,6 +1201,21 @@ aq_vpu_srcv_type  x_aq_vpu_srcv2_type (
 //          .local_en    (ex1_denormal_clk_en ), @1213
 //          .clk_out     (ex1_denormal_clk    ));     @1214
 assign ex1_vfmau_sel = ex1_inst_vld  && ex1_gp_sel[0] && ex1_eu_sel[0];
+
+//----------------------------------------------------------
+// A4 scalar FP interception: scalar single/double FMUL/FMA
+// leave the VIQ pipeline at EX1 and execute in the shared
+// aq_rvv_scalar_fma unit.  Half-precision and any SIMD
+// encoding keep the legacy vfmau pipe.  When the ufma unit
+// is busy the intercepted op stalls in EX1 so nothing
+// enters the legacy pipe either; capture fires exactly
+// once, on the edge where ex1_stall releases.
+//----------------------------------------------------------
+wire ex1_ufma_op = ex1_vfmau_sel
+                && (ex1_func[5] || ex1_func[6])     // scalar single/double
+                && !ex1_func[19];                   // not SIMD
+wire ex1_ufma_hit = ex1_ufma_op && rvv_scalar_fp_ufma;
+wire ex1_ufma_stall = ex1_ufma_hit && ufma_busy;
 assign ex1_vfdsu_sel = ex1_inst_vld  && ex1_gp_sel[3] && ex1_eu_sel[0] && vfdsu_vpu_state_idle;
 assign ex1_inst_sqrt = ex1_vfdsu_sel && ex1_func[1];
 
@@ -1406,7 +1427,13 @@ assign viqx_rbus_ex5_fpr_wb_index[4:0] = ex5_vreg[6:2];
 //==========================================================
 //                 EX1 information broadcast
 //==========================================================
-assign viqx_xx_ex1_gp_sel[GP_WIDTH-1:0]        = ex1_group_sel[GP_WIDTH-1:0];
+// An intercepted scalar FP op is invisible to the group-0 units:
+// masking bit 0 suppresses the legacy vfmau EX1 launch, whose data
+// pipe would otherwise capture a dead op and poison the next legacy
+// half-precision operation.
+assign viqx_xx_ex1_gp_sel[GP_WIDTH-1:0]        = ex1_group_sel[GP_WIDTH-1:0]
+                                               & ~{3'b000, ex1_ufma_hit};
+assign viqx_xx_ex1_ufma_capture                = ex1_ufma_hit && !ex1_stall;
 assign viqx_xx_ex1_eu_sel[`EU_WIDTH-1:0]       = ex1_eu_sel[`EU_WIDTH-1:0];
 assign viqx_xx_ex1_func[`FUNC_WIDTH-1:0]       = ex1_func[`FUNC_WIDTH-1:0];
 assign viqx_xx_ex1_rm[2:0]                     = ex1_rm[2:0];

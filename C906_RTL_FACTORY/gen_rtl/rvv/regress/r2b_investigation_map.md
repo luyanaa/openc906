@@ -1698,7 +1698,13 @@ pair `b1bf6fa` -> `3f0edef`: 152,835 -> 168,749 LUT sites (+15,914/+10.4%),
 33,652 -> 35,535 DFF (+1,883/+5.6%), +9 MULT18X18, same 17 SRAM macros /
 583,552 bits; timing proxy 150,957 -> 150,527 ps with a 111 -> 108-LUT
 acyclic path, pre-existing LSU vsplit loop cut; `run_core_ppa.sh` +
-`core_ppa_report.py`), A4 scalar FP MUL/FMA, A5 vector FP / Zfh, A6 unified math RF.  Before
+`core_ppa_report.py`), **A4 scalar FP MUL/FMA cutover done 2e15**
+(unified-kernel scalar single/double fmul/fmadd/fmsub/fnmadd/fnmsub
+behind `rvv_scalar_fp_ufma` in `aq_core.v`, committed default OFF,
+`programs/swu.py` experiment switch; 7-mode qemu differential bit-exact
+on both OFF `vtb_sw1_baf9dcba` and ON `vtb_sw1_e5e01524`, ON/OFF
+bit-identical incl. dependency chains; smart_run loader 4KB cap fixed),
+A5 vector FP / Zfh, A6 unified math RF.  Before
 the generators (P3): the LSU and the math engine hold their own instruction
 PC/length/epoch and
 completion/exception valids -- the 2dn/2do PC fix is a fixed-pipeline repair,
@@ -1715,7 +1721,7 @@ page fault and flush-during-`FLD` residuals are closed and pinned by
 `mk_fpseq.py`'s fpstfault/fpfsdfull/fpldflush/fpldtrap/fpsquash rows);
 **P1** the memory and
 arithmetic descriptors, the mixed-EEW gearbox, the raw product kernel, the
-full-core PPA baseline (**done 2e14**); **P2** scalar FP arithmetic cut-over, RVV FP / Zfh;
+full-core PPA baseline (**done 2e14**); **P2** RVV FP / Zfh (scalar FP cut-over done 2e15);
 **P3** the RF/BPU/cache/pipeline generators; **P4** the P extension and RVA22
 closure (the `csrr 0xfff` non-illegal among them).
 

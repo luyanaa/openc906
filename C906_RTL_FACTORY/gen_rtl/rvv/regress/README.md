@@ -292,6 +292,24 @@ instructions are unaffected; the ON/OFF battery stays bit-identical (see
 `r2b_beat_delivery.md` 2e11).  `aq_rvv_beat_seq` and A0/A1/A2 contracts are
 unchanged.
 
+## Unified Math A4 (2e15): scalar FP MUL/FMA cutover
+
+Scalar single/double `fmul`/`fmadd`/`fmsub`/`fnmadd`/`fnmsub` can execute
+on the unified FMA kernel: the VIQ intercepts them in EX1, a new
+`aq_rvv_scalar_fma` wrapper (client 1 of `aq_rvv_shared_mdu`) boxes
+operands, applies the RISC-V sign manipulation, layers the legacy NaN
+propagation, and writes results back through a seventh rbus slot.
+Half/bf16 stay on the legacy vfmau pipe; FADD/FCVT/FSPU/FDIV are
+untouched.  The cutover is behind `rvv_scalar_fp_ufma` in `aq_core.v`
+(committed default OFF; `programs/swu.py on|off` flips it for experiment
+builds).  The seven-mode qemu differential (`qemu/run_a4_qemu.py`:
+mul/fma single+double, an rm sweep, and FP-register dependency chains) is
+bit-exact on both the OFF and ON builds and the ON/OFF pair is
+bit-identical.  Also fixes the smart_run loader cap (1024 -> 16384
+instructions) in `smart_run/logical/tb/tb.v`; longer programs previously
+executed zeros past the 4KB boundary.  Details in
+`r2b_beat_delivery.md` 2e15.
+
 ## P2g Integration
 
 P2g-1 implemented `aq_rvv_math_engine.v`, the first integrated integer

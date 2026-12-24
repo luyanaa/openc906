@@ -40,7 +40,8 @@ module aq_rvv_fp_pack_grad #(
         .inc(n_inc), .rounded(n_rnd), .carry(), .inexact(n_nx), .rod_set());
     wire n_carry = n_inc && (&sig);
     wire [P-1:0] n_sig = n_carry ? {1'b1, {(P-1){1'b0}}} : n_rnd[P-1:0];
-    wire signed [EXP_W+4:0] n_expf = Eres + BIAS + n_carry;
+    localparam signed [EXP_W+4:0] BIAS_E = (EXP_W+5)'(BIAS);
+    wire signed [EXP_W+4:0] n_expf = Eres + BIAS_E + {{(EXP_W+4){1'b0}}, n_carry};
     wire n_ovf = (n_expf > EMAX);
     wire n_to_inf = (rm == 3'b000) || (rm == 3'b100) ||
                     (rm == 3'b011 && !sign) || (rm == 3'b010 && sign);
@@ -51,7 +52,8 @@ module aq_rvv_fp_pack_grad #(
     wire n_nx_o = n_nx | n_ovf;
 
     // subnormal path
-    wire signed [EXP_W+4:0] sub_shift = EMIN - Eres;
+    localparam signed [EXP_W+4:0] EMIN_E = (EXP_W+5)'(EMIN);
+    wire signed [EXP_W+4:0] sub_shift = EMIN_E - Eres;
     wire [P+2:0] full = {sig, guard, round_bit, sticky};
     wire [P+2:0] shifted = (sub_shift >= (P+3)) ? {(P+3){1'b0}} :
                            (full >> sub_shift);

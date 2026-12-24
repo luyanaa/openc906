@@ -18,6 +18,15 @@ module aq_vpu_top(
   cp0_vpu_icg_en,
   cp0_vpu_xx_bf16,
   cp0_vpu_xx_dqnan,
+  fp_req_ready,
+  fp_req_valid,
+  fp_req_mode,
+  fp_req_a,
+  fp_req_b,
+  fp_resp_valid,
+  fp_resp_ready,
+  fp_resp_prod,
+  rvv_scalar_fp_ufma,
   cp0_vpu_xx_rm,
   cp0_yy_clk_en,
   cpurst_b,
@@ -102,7 +111,16 @@ module aq_vpu_top(
 // &Ports; @25
 input           cp0_vpu_icg_en;                   
 input           cp0_vpu_xx_bf16;                  
-input           cp0_vpu_xx_dqnan;                 
+input           cp0_vpu_xx_dqnan;
+input           fp_req_ready;
+output          fp_req_valid;
+output  [2 :0]  fp_req_mode;
+output  [63:0]  fp_req_a;
+output  [63:0]  fp_req_b;
+input           fp_resp_valid;
+output          fp_resp_ready;
+input   [127:0] fp_resp_prod;
+input           rvv_scalar_fp_ufma;                 
 input   [2 :0]  cp0_vpu_xx_rm;                    
 input           cp0_yy_clk_en;                    
 input           cpurst_b;                         
@@ -222,7 +240,15 @@ wire            rbus_viq0_ex3_gpr_wb_grnt;
 wire            rbus_viq0_ex4_fpr_wb_grnt;        
 wire            rbus_viq0_ex5_fpr_wb_grnt;        
 wire            rtu_vpu_gpr_wb_grnt;              
-wire            rtu_yy_xx_async_flush;            
+wire            rtu_yy_xx_async_flush;
+wire            ufma_busy;
+wire            ufma_capture;
+wire    [4 :0]  ufma_rbus_fflags;
+wire            ufma_rbus_fflags_vld;
+wire    [63:0]  ufma_rbus_fpr_wb_data;
+wire    [4 :0]  ufma_rbus_fpr_wb_index;
+wire            ufma_rbus_fpr_wb_req;
+wire            rbus_ufma_fpr_wb_grnt;            
 wire            rtu_yy_xx_flush;                  
 wire            vfalu_vpu_ex1_denormal_stall;     
 wire    [63:0]  vfalu_vpu_ex2_gpr_result;         
@@ -741,6 +767,7 @@ aq_vpu_fwd_wb_rbus  x_aq_vpu_fwd_wb_rbus (
   .forever_cpuclk                 (forever_cpuclk                ),
   .ifu_vpu_warm_up                (ifu_vpu_warm_up               ),
   .pad_yy_icg_scan_en             (pad_yy_icg_scan_en            ),
+  .rbus_ufma_fpr_wb_grnt          (rbus_ufma_fpr_wb_grnt         ),
   .rbus_vfdsu_fpr_wb_grnt         (rbus_vfdsu_fpr_wb_grnt        ),
   .rbus_viq0_ex3_fpr_wb_grnt      (rbus_viq0_ex3_fpr_wb_grnt     ),
   .rbus_viq0_ex3_gpr_wb_grnt      (rbus_viq0_ex3_gpr_wb_grnt     ),
@@ -750,6 +777,12 @@ aq_vpu_fwd_wb_rbus  x_aq_vpu_fwd_wb_rbus (
   .rtu_yy_xx_async_flush          (rtu_yy_xx_async_flush         ),
   .vfalu_vpu_ex3_fpr_result       (vfalu_vpu_ex3_fpr_result      ),
   .vfcvt_vpu_ex3_fpr_result       (vfcvt_vpu_ex3_fpr_result      ),
+  .ufma_busy                      (ufma_busy                     ),
+  .ufma_rbus_fflags               (ufma_rbus_fflags              ),
+  .ufma_rbus_fflags_vld           (ufma_rbus_fflags_vld          ),
+  .ufma_rbus_fpr_wb_data          (ufma_rbus_fpr_wb_data         ),
+  .ufma_rbus_fpr_wb_index         (ufma_rbus_fpr_wb_index        ),
+  .ufma_rbus_fpr_wb_req           (ufma_rbus_fpr_wb_req          ),
   .vfdsu_rbus_fflags              (vfdsu_rbus_fflags             ),
   .vfdsu_rbus_fflags_vld          (vfdsu_rbus_fflags_vld         ),
   .vfdsu_rbus_fpr_wb_data         (vfdsu_rbus_fpr_wb_data        ),
@@ -819,6 +852,45 @@ aq_vpu_fwd_wb_rbus  x_aq_vpu_fwd_wb_rbus (
   .vpu_vlsu_fp_wb_data            (vpu_vlsu_fp_wb_data           ),
   .vpu_vlsu_fp_wb_reg             (vpu_vlsu_fp_wb_reg            ),
   .vpu_vlsu_fp_wb_vld             (vpu_vlsu_fp_wb_vld            )
+);
+
+
+//==========================================================
+// A4 scalar FP MUL/FMA unit (Unified Math shared kernel client 1)
+//
+// Captures intercepted scalar single/double FMUL/FMA ops at the
+// viq0 EX1 broadcast edge; the legacy vfmau is suppressed for those
+// ops inside the VIQ.  Operands/func/rm come from the same EX1
+// broadcast wires that feed the group units; the FP destination
+// index rides the FDSU vreg channel (vreg[6:2]).
+//==========================================================
+aq_rvv_scalar_fma x_aq_rvv_scalar_fma (
+  .clk                       (forever_cpuclk                ),
+  .cpurst_b                  (cpurst_b                      ),
+  .kill                      (rtu_yy_xx_async_flush         ),
+  .capture                   (ufma_capture                  ),
+  .func                      (viq0_xx_ex1_func              ),
+  .rm                        (viq0_xx_ex1_rm                ),
+  .dst                       (viq0_xx_ex1_vreg[6:2]         ),
+  .srcv0                     (viq0_xx_ex1_srcv0             ),
+  .srcv1                     (viq0_xx_ex1_srcv1             ),
+  .srcv2                     (viq0_xx_ex1_srcv2             ),
+  .dqnan                     (cp0_vpu_xx_dqnan              ),
+  .busy                      (ufma_busy                     ),
+  .fp_req_valid              (fp_req_valid                  ),
+  .fp_req_ready              (fp_req_ready                  ),
+  .fp_req_mode               (fp_req_mode                   ),
+  .fp_req_a                  (fp_req_a                      ),
+  .fp_req_b                  (fp_req_b                      ),
+  .fp_resp_valid             (fp_resp_valid                 ),
+  .fp_resp_ready             (fp_resp_ready                 ),
+  .fp_resp_prod              (fp_resp_prod                  ),
+  .ufma_rbus_fpr_wb_req      (ufma_rbus_fpr_wb_req          ),
+  .ufma_rbus_fpr_wb_grnt     (rbus_ufma_fpr_wb_grnt         ),
+  .ufma_rbus_fpr_wb_index    (ufma_rbus_fpr_wb_index        ),
+  .ufma_rbus_fpr_wb_data     (ufma_rbus_fpr_wb_data         ),
+  .ufma_rbus_fflags          (ufma_rbus_fflags              ),
+  .ufma_rbus_fflags_vld      (ufma_rbus_fflags_vld          )
 );
 
 
@@ -902,6 +974,9 @@ aq_vpu_viq_dp  x_aq_vpu_viq0_dp (
   .viqx_rbus_ex5_fpr_wb_data         (viq0_rbus_ex5_fpr_wb_data        ),
   .viqx_rbus_ex5_fpr_wb_index        (viq0_rbus_ex5_fpr_wb_index       ),
   .viqx_rbus_ex5_fpr_wb_req          (viq0_rbus_ex5_fpr_wb_req         ),
+  .rvv_scalar_fp_ufma                 (rvv_scalar_fp_ufma               ),
+  .ufma_busy                          (ufma_busy                       ),
+  .viqx_xx_ex1_ufma_capture           (ufma_capture                    ),
   .viqx_xx_ex1_eu_sel                (viq0_xx_ex1_eu_sel               ),
   .viqx_xx_ex1_func                  (viq0_xx_ex1_func                 ),
   .viqx_xx_ex1_gp_sel                (viq0_xx_ex1_gp_sel               ),

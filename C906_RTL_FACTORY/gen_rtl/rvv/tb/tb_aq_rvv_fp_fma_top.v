@@ -13,6 +13,8 @@ wire [4:0] f64;
 integer errors;
 integer vi;
 `include "fma_vectors.vh"
+`include "fma_rm_vectors.vh"
+integer xi;
 reg [63:0] dummy;
 // unpack only to feed the raw product input
 wire s32a,s32b,s64a,s64b;
@@ -89,6 +91,97 @@ initial begin
    #1;
    if (r64 !== vr64[vi] || f64 !== vf64[vi]) begin
      $display("FAIL64 rand vi=%0d a=%h b=%h c=%h got=%h/%b exp=%h/%b",vi,a64,b64,c64,r64,f64,vr64[vi],vf64[vi]);
+     errors = errors + 1;
+   end
+ end
+ // ---- A4 Lane U directed vectors: zero-sign and far-path rounding ----
+ // exact cancellation: +0 in RNE/RTZ/RUP/RMM, -0 in RDN
+ a32=32'h3F800000;b32=32'h3F800000;c32=32'hBF800000;fma=1;
+ rm=0; ck32("cancel rne +0",32'h00000000,0);
+ rm=1; ck32("cancel rtz +0",32'h00000000,0);
+ rm=2; ck32("cancel rdn -0",32'h80000000,0);
+ rm=3; ck32("cancel rup +0",32'h00000000,0);
+ rm=4; ck32("cancel rmm +0",32'h00000000,0);
+ a64=64'h3FF0000000000000;b64=64'h3FF0000000000000;c64=64'hBFF0000000000000;
+ rm=0; ck64("64 cancel rne +0",64'h0,0);
+ rm=2; ck64("64 cancel rdn -0",64'h8000000000000000,0);
+ // zero product + opposite-sign zero addend: same cancellation rule
+ a32=32'h00000000;b32=32'h3F800000;c32=32'h80000000;fma=1;
+ rm=0; ck32("0prod+(-0) rne +0",32'h00000000,0);
+ rm=2; ck32("0prod+(-0) rdn -0",32'h80000000,0);
+ // same-sign zeros keep the sign
+ c32=32'h00000000; a32=32'h00000000;
+ rm=0; ck32("0prod+(+0) +0",32'h00000000,0);
+ a32=32'h80000000;b32=32'h3F800000;c32=32'h80000000;
+ rm=0; ck32("-0prod+(-0) -0",32'h80000000,0);
+ // fmul of zeros: sign = product sign regardless of rm
+ a32=32'h80000000;b32=32'h3F800000;c32=32'h0;fma=0;
+ rm=0; ck32("-0*1 mul",32'h80000000,0);
+ rm=2; ck32("-0*1 mul rdn",32'h80000000,0);
+ fma=1;
+ // far-path: huge c, tiny product.  2^60 + tiny:
+ // product = 1*2^-80 (tiny positive/negative)
+ a32=32'h19800000;b32=32'h3F800000;c32=32'h5D000000; // 2^-35ish * 1 + 2^60
+ rm=0; ck32("farpos rne",32'h5D000000,5'b00001);
+ rm=1; ck32("farpos rtz",32'h5D000000,5'b00001);
+ rm=2; ck32("farpos rdn",32'h5D000000,5'b00001);
+ rm=3; ck32("farpos rup",32'h5D000001,5'b00001);
+ rm=4; ck32("farpos rmm",32'h5D000000,5'b00001);
+ a32=32'h99800000; // negative tiny product
+ rm=0; ck32("farneg rne",32'h5D000000,5'b00001);
+ rm=1; ck32("farneg rtz",32'h5CFFFFFF,5'b00001);
+ rm=2; ck32("farneg rdn",32'h5CFFFFFF,5'b00001);
+ rm=3; ck32("farneg rup",32'h5D000000,5'b00001);
+ // negative dominant c, tiny positive product
+ a32=32'h19800000;c32=32'hDD000000;
+ rm=1; ck32("farnegD rtz",32'hDCFFFFFF,5'b00001);
+ rm=2; ck32("farposD? rdn",32'hDD000000,5'b00001);
+ rm=3; ck32("farposD rup",32'hDCFFFFFF,5'b00001);
+ // negative dominant c, tiny negative product
+ a32=32'h99800000;
+ rm=2; ck32("farnegt rdn",32'hDD000001,5'b00001);
+ rm=3; ck32("farnegt rup",32'hDD000000,5'b00001);
+ rm=1; ck32("farnegt rtz",32'hDD000000,5'b00001);
+ // far-path with dominant product, tiny c: 1*1 + 2^-80
+ a32=32'h3F800000;b32=32'h3F800000;c32=32'h19800000;
+ rm=0; ck32("pfarpos rne",32'h3F800000,5'b00001);
+ rm=3; ck32("pfarpos rup",32'h3F800001,5'b00001);
+ rm=1; ck32("pfarpos rtz",32'h3F800000,5'b00001);
+ rm=2; ck32("pfarpos rdn",32'h3F800000,5'b00001);
+ c32=32'h99800000;
+ rm=1; ck32("pfarneg rtz",32'h3F7FFFFF,5'b00001);
+ rm=2; ck32("pfarneg rdn",32'h3F7FFFFF,5'b00001);
+ rm=3; ck32("pfarneg rup",32'h3F800000,5'b00001);
+ rm=0; ck32("pfarneg rne",32'h3F800000,5'b00001);
+ // exact tie + tiny c breaks the tie in c's direction (nearest modes):
+ // product = 1 + 2^-24 exactly at tie (1.0000001 in binary halfway):
+ // construct: a*b = 1+2^-24 tie -> a=1+2^-12, b=1+2^-12 gives
+ // 1+2^-11+2^-24; use a=1.0+2^-23, b=1.0 -> exact, not tie.  Instead
+ // direct product tie: a = 2^0(1+2^-24 impossible in fp32 inputs)...
+ // use c far below: a*b exact-tie is engineered via mul of subnormal-free
+ // values: skip multiplicative construction, use fp64 variant below.
+ // FP64 versions of the far sweep
+ a64=64'h3C00000000000000;b64=64'h3FF0000000000000;c64=64'h42F0000000000000; // 2^-63*1 + 2^60.. (2^-63 tiny vs 2^60)
+ rm=0; ck64("64 farpos rne",64'h42F0000000000000,5'b00001);
+ rm=3; ck64("64 farpos rup",64'h42F0000000000001,5'b00001);
+ rm=1; ck64("64 farpos rtz",64'h42F0000000000000,5'b00001);
+ a64=64'hBC00000000000000;
+ rm=1; ck64("64 farneg rtz",64'h42EFFFFFFFFFFFFF,5'b00001);
+ rm=2; ck64("64 farneg rdn",64'h42EFFFFFFFFFFFFF,5'b00001);
+ rm=3; ck64("64 farneg rup",64'h42F0000000000000,5'b00001);
+
+ // rounding-mode sweep random vectors (RNE/RTZ/RDN/RUP x fp32/fp64)
+ for (xi = 0; xi < 600; xi = xi + 1) begin
+   a32 = xa32[xi]; b32 = xb32[xi]; c32 = xc32[xi]; rm = xm32[xi]; fma = xf32op[xi];
+   #1;
+   if (r32 !== xr32[xi] || f32 !== xfl32[xi]) begin
+     $display("FAIL32rm xi=%0d rm=%0d fma=%b a=%h b=%h c=%h got=%h/%b exp=%h/%b",xi,rm,fma,a32,b32,c32,r32,f32,xr32[xi],xfl32[xi]);
+     errors = errors + 1;
+   end
+   a64 = xa64[xi]; b64 = xb64[xi]; c64 = xc64[xi]; fma = xf64op[xi];
+   #1;
+   if (r64 !== xr64[xi] || f64 !== xfl64[xi]) begin
+     $display("FAIL64rm xi=%0d rm=%0d fma=%b a=%h b=%h c=%h got=%h/%b exp=%h/%b",xi,rm,fma,a64,b64,c64,r64,f64,xr64[xi],xfl64[xi]);
      errors = errors + 1;
    end
  end

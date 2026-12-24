@@ -162,6 +162,7 @@ instruction stream under qemu-riscv64 as an independent reference:
 usage: mk_fpseq.py <out.pat> <mode>
 """
 import io
+import os
 import sys
 
 def enc_i(op, rd, f3, rs1, imm):  return ((imm & 0xfff) << 20) | (rs1 << 15) | (f3 << 12) | (rd << 7) | op
@@ -5888,11 +5889,421 @@ def a3_flush():
     p[mtvec_slot + 2] = csrw(MTVEC, t3)
     return p
 
+# ---------------------------------------------------------------------------
+# A4 scalar FP differential modes (fmul.s/d, fmadd-family, static-rm sweep).
+# Signatures (16 bytes at 0x3000):
+#   word0/1 = first result (word0 only + 0 for single; little-endian pair for
+#             double), word2 = rotate/xor result hash, word3 = rotate/xor
+#             fflags hash (fflags read-and-cleared with csrrw x0 after each).
+# Results are stored via fsw/fsd (single uses 32-bit fsw so the NaN-box upper
+# bits are not part of the architectural value) and read back with lwu.
+# ---------------------------------------------------------------------------
+def lwu(rd, rs1, imm):             return enc_i(0x03, rd, 6, rs1, imm)
+def csrrw(rd, csr, rs1):           return enc_i(0x73, rd, 1, rs1, csr)
+def csrrs(rd, csr, rs1):           return enc_i(0x73, rd, 2, rs1, csr)
+def csrrc(rd, csr, rs1):           return enc_i(0x73, rd, 3, rs1, csr)
+
+FFLAGS = 0x001
+
+A4_F32 = (
+    ("p0",      0x00000000, "num"),
+    ("n0",      0x80000000, "num"),
+    ("one",     0x3f800000, "num"),
+    ("none",    0xbf800000, "num"),
+    ("two",     0x40000000, "num"),
+    ("half",    0x3f000000, "num"),
+    ("three",   0x40400000, "num"),
+    ("nthree",  0xc0400000, "num"),
+    ("onehalf", 0x3fc00000, "num"),
+    ("p01",     0x3dcccccd, "num"),
+    ("p333",    0x3eaaaaab, "num"),
+    ("submin",  0x00000001, "num"),
+    ("submax",  0x007fffff, "num"),
+    ("minnorm", 0x00800000, "num"),
+    ("maxnorm", 0x7f7fffff, "num"),
+    ("nmaxnorm", 0xff7fffff, "num"),
+    ("inf",     0x7f800000, "num"),
+    ("ninf",    0xff800000, "num"),
+    ("qnan",    0x7fc00000, "qnan"),
+    ("qnan1",   0x7fc00123, "qnan"),
+    ("snan",    0x7f800001, "snan"),
+    ("snan1",   0x7f800123, "snan"),
+    ("pi",      0x40490fdb, "num"),
+    ("big",     0x4b800000, "num"),
+    ("small",   0x33800000, "num"),
+)
+
+A4_F64 = (
+    ("p0",      0x0000000000000000, "num"),
+    ("n0",      0x8000000000000000, "num"),
+    ("one",     0x3ff0000000000000, "num"),
+    ("none",    0xbff0000000000000, "num"),
+    ("two",     0x4000000000000000, "num"),
+    ("half",    0x3fe0000000000000, "num"),
+    ("three",   0x4008000000000000, "num"),
+    ("nthree",  0xc008000000000000, "num"),
+    ("onehalf", 0x3ff8000000000000, "num"),
+    ("p01",     0x3fb999999999999a, "num"),
+    ("p333",    0x3fd5555555555555, "num"),
+    ("submin",  0x0000000000000001, "num"),
+    ("submax",  0x000fffffffffffff, "num"),
+    ("minnorm", 0x0010000000000000, "num"),
+    ("maxnorm", 0x7fefffffffffffff, "num"),
+    ("nmaxnorm", 0xffefffffffffffff, "num"),
+    ("inf",     0x7ff0000000000000, "num"),
+    ("ninf",    0xfff0000000000000, "num"),
+    ("qnan",    0x7ff8000000000000, "qnan"),
+    ("qnan1",   0x7ff8000000000123, "qnan"),
+    ("snan",    0x7ff0000000000001, "snan"),
+    ("snan1",   0x7ff0000000000123, "snan"),
+    ("pi",      0x400921fb54442d18, "num"),
+    ("big",     0x4170000000000000, "num"),
+    ("small",   0x3ca0000000000000, "num"),
+)
+
+
+def a4_fmul_insn(fmt, rm, rd, rs1, rs2):
+    f7 = 0x09 if fmt else 0x08
+    return (f7 << 25) | (rs2 << 20) | (rs1 << 15) | (rm << 12) | (rd << 7) | 0x53
+
+
+def a4_fma_insn(name, fmt, rm, rd, rs1, rs2, rs3):
+    op = {"fmadd": 0x43, "fmsub": 0x47,
+          "fnmsub": 0x4b, "fnmadd": 0x4f}[name]
+    return ((rs3 << 27) | (fmt << 25) | (rs2 << 20) | (rs1 << 15) |
+            (rm << 12) | (rd << 7) | op)
+
+
+def _a4_table(entries):
+    return {n: (b, k) for n, b, k in entries}, [n for n, _, _ in entries]
+
+
+def _a4_rows(entries, is_fma, nops, seed):
+    """Deterministic rows of (a, b, c-or-None).  At most one NaN input per
+    row; two explicit sNaN rows, the rest qNaN or numeric."""
+    tab, names = _a4_table(entries)
+    rand_pool = [n for n, _, k in entries if k in ("num", "qnan")]
+    safe_pool = [n for n, _, k in entries if k == "num"]
+    state = [seed & 0xffffffff]
+
+    def rnd(m):
+        state[0] = (1103515245 * state[0] + 12345) & 0xffffffff
+        return (state[0] >> 8) % m
+
+    if is_fma:
+        curated = [
+            ("onehalf", "two", "nthree"),      # exact cancellation -> 0
+            ("three", "p01", "one"),           # inexact normal
+            ("maxnorm", "two", "none"),        # overflow -> inf
+            ("minnorm", "one", "maxnorm"),     # far-apart tiny + huge
+            ("p0", "inf", "one"),              # 0*inf -> NV
+            ("qnan", "one", "two"),            # qNaN in a
+            ("one", "two", "qnan"),            # qNaN in c
+            ("minnorm", "half", "p0"),         # underflow product + 0
+        ]
+        snans = [
+            ("snan", "one", "two"),
+            ("one", "snan1", "two"),
+        ]
+    else:
+        curated = [
+            ("onehalf", "two", None),          # exact
+            ("three", "p01", None),            # inexact normal
+            ("maxnorm", "two", None),          # overflow
+            ("minnorm", "half", None),         # exact subnormal
+            ("submin", "half", None),          # underflow to zero
+            ("p0", "inf", None),               # 0*inf -> NV
+            ("qnan", "one", None),             # qNaN propagation
+            ("minnorm", "maxnorm", None),      # tiny * huge
+        ]
+        snans = [
+            ("snan", "one", None),
+            ("two", "snan1", None),
+        ]
+    rows = list(curated)
+    snan_at = {11: 0, 33: 1}
+    while len(rows) < nops:
+        i = len(rows)
+        if i in snan_at:
+            rows.append(snans[snan_at[i]])
+            continue
+        a = rand_pool[rnd(len(rand_pool))]
+        b = rand_pool[rnd(len(rand_pool))]
+        c = rand_pool[rnd(len(rand_pool))] if is_fma else None
+        picks = [a, b] + ([c] if is_fma else [])
+        nan_pos = [k for k, n in enumerate(picks) if tab[n][1] != "num"]
+        for k in nan_pos[1:]:
+            picks[k] = safe_pool[rnd(len(safe_pool))]
+        rows.append(tuple(picks))
+    return rows
+
+
+def _a4_write_table(p, base, entries, is_double):
+    emit = p.append
+    li(p, a0, base)
+    for i, (_, bits, _) in enumerate(entries):
+        if is_double:
+            li64(p, t1, bits, t4)
+            emit(sd(t1, a0, 8 * i))
+        else:
+            li(p, t1, bits & 0xffffffff)
+            emit(sw(t1, a0, 4 * i))
+
+
+def _a4_fold(p, hreg, vreg):
+    emit = p.append
+    emit(slli(t5, hreg, 5))
+    emit(srli(t4, hreg, 27))
+    emit(or_(t5, t5, t4))
+    emit(xor_(hreg, t5, vreg))
+
+
+def _a4_body(p, is_double, rows, op_kind, op_names, rm_seq):
+    """Emit the full per-row stream plus the 16-byte signature tail.
+    rm_seq is either a single rm int or a callable(i) -> rm."""
+    emit = p.append
+    for i, row in enumerate(rows):
+        a_idx, b_idx = row[0], row[1]
+        c_idx = row[2] if op_kind == "fma" else None
+        rm = rm_seq if isinstance(rm_seq, int) else rm_seq(i)
+        op_name = op_names[i % len(op_names)] if op_names else None
+        # --- load + execute + store + fflags (emitted inline to interleave
+        # hashing with each op) ---
+        if is_double:
+            bo = 0x80
+            emit(fld(0, a0, bo + 8 * a_idx))
+            emit(fld(1, a0, bo + 8 * b_idx))
+            if op_kind == "fma":
+                emit(fld(2, a0, bo + 8 * c_idx))
+        else:
+            emit(flw(0, a0, 4 * a_idx))
+            emit(flw(1, a0, 4 * b_idx))
+            if op_kind == "fma":
+                emit(flw(2, a0, 4 * c_idx))
+        if op_kind == "mul":
+            emit(a4_fmul_insn(1 if is_double else 0, rm, 3, 0, 1))
+        else:
+            emit(a4_fma_insn(op_name, 1 if is_double else 0, rm, 3, 0, 1, 2))
+        if is_double:
+            emit(fsd(3, a1, 0))
+            emit(lwu(t1, a1, 0))
+            emit(lwu(t2, a1, 4))
+        else:
+            emit(fsw(3, a1, 0))
+            emit(lwu(t1, a1, 0))
+        if i == 0:
+            emit(sw(t1, a2, 0))
+            if is_double:
+                emit(sw(t2, a2, 4))
+        _a4_fold(p, s0, t1)
+        if is_double:
+            _a4_fold(p, s0, t2)
+        emit(csrrw(t3, FFLAGS, x0))    # read fflags, clear
+        _a4_fold(p, s1, t3)
+        if os.environ.get("A4_ROWMARK"):
+            li(p, t4, i + 1)
+            emit(sw(t4, a2, 8))
+    if not os.environ.get("A4_ROWMARK"):
+        emit(sw(s0, a2, 8))
+    emit(sw(s1, a2, 12))
+    emit(jal(x0, 0))
+
+
+def _a4_init(p):
+    emit = p.append
+    li(p, a1, 0x2600)                  # result scratch
+    emit(addi(s0, x0, 0))              # result hash
+    emit(addi(s1, x0, 0))              # fflags hash
+    emit(sw(x0, a2, 4))                # single first-result high word = 0
+
+
+def _name_idx(entries, name):
+    for i, (n, _, _) in enumerate(entries):
+        if n == name:
+            return i
+    raise KeyError(name)
+
+
+def _a4_rms_op(p, is_double, op_kind, op_name, rm, row, first):
+    """One op of the rm sweep, same framing as _a4_body's loop."""
+    emit = p.append
+    a_idx, b_idx, c_idx = row
+    if is_double:
+        bo = 0x80
+        emit(fld(0, a0, bo + 8 * a_idx))
+        emit(fld(1, a0, bo + 8 * b_idx))
+        if op_kind == "fma":
+            emit(fld(2, a0, bo + 8 * c_idx))
+    else:
+        emit(flw(0, a0, 4 * a_idx))
+        emit(flw(1, a0, 4 * b_idx))
+        if op_kind == "fma":
+            emit(flw(2, a0, 4 * c_idx))
+    if op_kind == "mul":
+        emit(a4_fmul_insn(1 if is_double else 0, rm, 3, 0, 1))
+    else:
+        emit(a4_fma_insn(op_name, 1 if is_double else 0, rm, 3, 0, 1, 2))
+    if is_double:
+        emit(fsd(3, a1, 0))
+        emit(lwu(t1, a1, 0))
+        emit(lwu(t2, a1, 4))
+    else:
+        emit(fsw(3, a1, 0))
+        emit(lwu(t1, a1, 0))
+    if first:
+        emit(sw(t1, a2, 0))
+        if is_double:
+            emit(sw(t2, a2, 4))
+    _a4_fold(p, s0, t1)
+    if is_double:
+        _a4_fold(p, s0, t2)
+    emit(csrrw(t3, FFLAGS, x0))
+    _a4_fold(p, s1, t3)
+
+
+def a4_scalar_fp(mode):
+    """Top-level A4 program generator for the five modes."""
+    p = []
+    emit = p.append
+    _a3_prologue(p)                    # FS/VS enable + a2 = 0x3000
+    # The R2B smoke testbench requires a VS-dirtying vsetvli retirement;
+    # the scalar FP rows themselves never touch the vector unit.
+    li(p, t0, 16)
+    emit(vsetvli(x0, t0, vt(0, 0)))
+    li(p, a0, 0x2400)
+
+    if mode in ("a4muls", "a4muld"):
+        is_double = mode == "a4muld"
+        entries = A4_F64 if is_double else A4_F32
+        _a4_write_table(p, 0x2480 if is_double else 0x2400,
+                        entries, is_double)
+        emit(FENCE_IORW)
+        li(p, a0, 0x2400)
+        rows = _a4_rows(entries, False, int(os.environ.get("A4_NROWS", "48")),
+                        0x4a400001 if not is_double else 0x4a400002)
+        fr = os.environ.get("A4_FORCE_ROW")
+        if fr:
+            rows = [tuple(fr.split(","))] * len(rows)
+        rows_i = [(_name_idx(entries, r[0]), _name_idx(entries, r[1]), None)
+                  for r in rows]
+        _a4_init(p)
+        _a4_body(p, is_double, rows_i, "mul", None, 0)
+    elif mode in ("a4fmas", "a4fmad"):
+        is_double = mode == "a4fmad"
+        entries = A4_F64 if is_double else A4_F32
+        _a4_write_table(p, 0x2480 if is_double else 0x2400,
+                        entries, is_double)
+        emit(FENCE_IORW)
+        li(p, a0, 0x2400)
+        rows = _a4_rows(entries, True, 48,
+                        0x4a400003 if not is_double else 0x4a400004)
+        rows_i = [(_name_idx(entries, r[0]), _name_idx(entries, r[1]),
+                   _name_idx(entries, r[2])) for r in rows]
+        opnames = ["fmadd", "fmsub", "fnmadd", "fnmsub"]
+        _a4_init(p)
+        _a4_body(p, is_double, rows_i, "fma", opnames, 0)
+    elif mode == "a4rms":
+        _a4_write_table(p, 0x2400, A4_F32, False)
+        _a4_write_table(p, 0x2480, A4_F64, True)
+        emit(FENCE_IORW)
+        li(p, a0, 0x2400)
+        cases = [
+            (False, "mul", "fmul",  "three",   "p01",  None),
+            (False, "mul", "fmul",  "maxnorm", "onehalf", None),
+            (False, "mul", "fmul",  "minnorm", "half", None),
+            (True,  "mul", "fmul",  "three",   "p01",  None),
+            (True,  "mul", "fmul",  "maxnorm", "onehalf", None),
+            (True,  "mul", "fmul",  "onehalf", "two",  None),
+            (False, "fma", "fmadd", "onehalf", "two",  "nthree"),
+            (True,  "fma", "fmadd", "onehalf", "two",  "nthree"),
+            (False, "fma", "fmadd", "minnorm", "one",  "maxnorm"),
+            (True,  "fma", "fmadd", "minnorm", "one",  "maxnorm"),
+        ]
+        rms = (0, 1, 2, 3, 4)          # RNE RTZ RDN RUP RMM
+        _a4_init(p)
+        first = True
+        for case in cases:
+            is_double, op_kind, op_name, an, bn, cn = case
+            entries = A4_F64 if is_double else A4_F32
+            row = (_name_idx(entries, an), _name_idx(entries, bn),
+                   _name_idx(entries, cn) if cn else None)
+            for rm in rms:
+                _a4_rms_op(p, is_double, op_kind, op_name, rm, row, first)
+                first = False
+        emit(sw(s0, a2, 8))
+        emit(sw(s1, a2, 12))
+        emit(jal(x0, 0))
+    elif mode in ("a4chains", "a4chaind"):
+        is_double = mode == "a4chaind"
+        entries = A4_F64 if is_double else A4_F32
+        _a4_write_table(p, 0x2480 if is_double else 0x2400,
+                        entries, is_double)
+        emit(FENCE_IORW)
+        li(p, a0, 0x2400)
+        _a4_init(p)
+        # serial chain: f3 starts at 1.5 (entry "onehalf"), then each op
+        # consumes f3 as its first operand and rewrites it.  Operand b
+        # cycles through safe numeric table entries.  fp ops cycle through
+        # mul / fmadd / fnmsub so sign flips exercise all paths.
+        safe = [n for n, _, k in entries if k == "num" and n not in
+                ("p0", "n0", "inf", "ninf")]
+        ia = _name_idx(entries, "onehalf")
+        if is_double:
+            emit(fld(3, a0, 0x80 + 8 * ia))
+        else:
+            emit(flw(3, a0, 4 * ia))
+        ops = (("mul", None), ("fma", "fmadd"), ("fma", "fnmsub"),
+               ("mul", None), ("fma", "fmsub"), ("fma", "fnmadd"))
+        for i in range(42):
+            bn = safe[i % len(safe)]
+            cn = safe[(i + 7) % len(safe)]
+            bi = _name_idx(entries, bn)
+            ci = _name_idx(entries, cn)
+            kind, opname = ops[i % len(ops)]
+            rm = (0, 1, 0, 2, 0, 3)[i % 6]      # mostly rne + others
+            if is_double:
+                emit(fld(1, a0, 0x80 + 8 * bi))
+                if kind == "fma":
+                    emit(fld(2, a0, 0x80 + 8 * ci))
+            else:
+                emit(flw(1, a0, 4 * bi))
+                if kind == "fma":
+                    emit(flw(2, a0, 4 * ci))
+            if kind == "mul":
+                emit(a4_fmul_insn(1 if is_double else 0, rm, 3, 3, 1))
+            else:
+                emit(a4_fma_insn(opname, 1 if is_double else 0, rm, 3, 3, 1, 2))
+            if is_double:
+                emit(fsd(3, a1, 0))
+                emit(lwu(t1, a1, 0))
+                emit(lwu(t2, a1, 4))
+            else:
+                emit(fsw(3, a1, 0))
+                emit(lwu(t1, a1, 0))
+            if i == 0:
+                emit(sw(t1, a2, 0))
+                if is_double:
+                    emit(sw(t2, a2, 4))
+            _a4_fold(p, s0, t1)
+            if is_double:
+                _a4_fold(p, s0, t2)
+            emit(csrrw(t3, FFLAGS, x0))
+            _a4_fold(p, s1, t3)
+        emit(sw(s0, a2, 8))
+        emit(sw(s1, a2, 12))
+        emit(jal(x0, 0))
+    else:
+        raise SystemExit("unknown A4 mode %s" % mode)
+    return p
+
+
 A3_MODES = ("a3vwadd", "a3vwaddw", "a3vwaddx", "a3vwaddwx", "a3vwsll",
             "a3ext", "a3ext8", "a3narrow", "a3narrowx", "a3narrowni",
             "a3frac", "a3vsmul", "a3vsmulx", "a3wmul", "a3wmulx",
             "a3wmacc", "a3wmaccx", "a3ctx", "a3interleave", "a3maxgrp",
             "a3lmul8", "a3vsmul64", "a3irq", "a3flush")
+
+A4_MODES = ("a4muls", "a4muld", "a4fmas", "a4fmad", "a4rms", "a4chains", "a4chaind")
 
 
 M4_MODES = ("faultldfirst", "faultstr", "faultstrst", "faultmask",
@@ -6148,6 +6559,8 @@ elif mode in A3_MODES:
         "a3maxgrp": a3_maxgrp, "a3lmul8": a3_lmul8,
         "a3vsmul64": a3_vsmul64, "a3irq": a3_irq, "a3flush": a3_flush,
     }[mode]()
+elif mode in A4_MODES:
+    words = a4_scalar_fp(mode)
 else:
     raise SystemExit("unknown mode %s" % mode)
 # Optional 3rd argument "dcon" prepends an MHCR.DE=1 enable so the same

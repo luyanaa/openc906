@@ -35,7 +35,8 @@ module aq_rvv_fma_wide #(
     output                 zero,
     output [CW-1:0]        exp_adj,
     output                 sign,
-    output                 sticky_ext
+    output                 sticky_ext,
+    output                 cancel
 );
     wire [W-1:0] prod_ext = {{(W-2*P){1'b0}}, prod};
     wire [W-1:0] addend_ext = {{(W-(P+1)){1'b0}}, addend};
@@ -80,4 +81,8 @@ module aq_rvv_fma_wide #(
     assign zero      = n_zero && !add_stk;
     assign exp_adj   = n_exp;
     assign sticky_ext= add_stk;
+    // Exact cancellation: aligned product and addend annihilated in a
+    // sign-differing add.  The caller turns the zero sign into +0 / -0
+    // under roundTowardNegative instead of the magnitude-winner sign.
+    assign cancel    = use_addend && diff && n_zero && !add_stk;
 endmodule

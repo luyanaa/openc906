@@ -9,6 +9,8 @@
 module aq_rvv_fp_special(
     input  [2:0] a_cls, b_cls, c_cls,
     input        a_sign, b_sign, c_sign,
+    input        a_snan, b_snan, c_snan,
+    input  [2:0] rm,
     input        use_addend,
     output reg [2:0] res_cls,
     output reg       res_sign,
@@ -20,6 +22,12 @@ module aq_rvv_fp_special(
     wire prod_zero = (a_cls == C_ZERO) || (b_cls == C_ZERO);
     wire prod_sign = a_sign ^ b_sign;
 
+    // Signaling NaN inputs raise NV independently of any other invalid
+    // operation (0*inf, inf-inf), matching the legacy scalar unit and
+    // IEEE 754-2008 section 7.2; a c signaling NaN counts only for fused
+    // operations that actually use the addend.
+    wire snan_in = a_snan | b_snan | (use_addend & c_snan);
+
     always @(*) begin
         res_cls = C_NORM;
         res_sign = prod_sign;
@@ -28,6 +36,11 @@ module aq_rvv_fp_special(
         if (a_cls == C_NAN || b_cls == C_NAN ||
             (use_addend && c_cls == C_NAN)) begin
             res_cls = C_NAN; res_sign = 1'b0;
+            invalid = snan_in |
+                      ((a_cls == C_INF && b_cls == C_ZERO) |
+                       (a_cls == C_ZERO && b_cls == C_INF)) |
+                      (prod_inf & use_addend & (c_cls == C_INF) &
+                       (prod_sign != c_sign));
         end
         else if ((a_cls == C_INF && b_cls == C_ZERO) ||
                  (a_cls == C_ZERO && b_cls == C_INF)) begin
@@ -49,7 +62,14 @@ module aq_rvv_fp_special(
                 res_cls = c_cls; res_sign = c_sign;
             end
             else begin
-                res_cls = C_ZERO; res_sign = prod_sign;
+                // product zero and addend zero (or no addend): the
+                // zero-product sign is the product sign, but summing
+                // opposite-sign zeros follows the exact-cancellation
+                // rule +0 / -0 only under roundTowardNegative.
+                res_cls = C_ZERO;
+                res_sign = (use_addend && c_cls == C_ZERO &&
+                            c_sign != prod_sign) ? (rm == 3'b010)
+                                                 : prod_sign;
             end
         end
         else if (use_addend && c_cls == C_ZERO) begin

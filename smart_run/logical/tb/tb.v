@@ -107,7 +107,7 @@ integer i;
   begin
     $display("\t********* Init Program *********");
     $display("\t********* Wipe memory to 0 *********");
-    for(i=0; i < 32'h100; i=i+1)
+    for(i=0; i < 32'h1000; i=i+1)
     begin
       `RTL_MEM.ram0.mem[i][7:0] = 8'h0;
       `RTL_MEM.ram1.mem[i][7:0] = 8'h0;
@@ -133,7 +133,7 @@ integer i;
   
     $display("\t********* Load program to memory *********");
     i=0;
-    for(j=0;i<32'h100;i=j/4)
+    for(j=0;i<32'h1000;i=j/4)
     begin
       `RTL_MEM.ram0.mem[i][7:0] = mem_inst_temp[j][31:24];
       `RTL_MEM.ram1.mem[i][7:0] = mem_inst_temp[j][23:16];

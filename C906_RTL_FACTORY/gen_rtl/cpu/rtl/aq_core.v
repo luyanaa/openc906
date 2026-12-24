@@ -1811,6 +1811,15 @@ aq_iu_top  x_aq_iu_top (
 aq_vpu_top  x_aq_vpu_top (
   .cp0_vpu_icg_en                   (cp0_vpu_icg_en                  ),
   .cp0_vpu_xx_bf16                  (cp0_vpu_xx_bf16                 ),
+  .fp_req_ready                  (ufma_fp_req_ready             ),
+  .fp_req_valid                   (ufma_fp_req_valid              ),
+  .fp_req_mode                    (ufma_fp_req_mode               ),
+  .fp_req_a                       (ufma_fp_req_a                  ),
+  .fp_req_b                       (ufma_fp_req_b                  ),
+  .fp_resp_valid                  (ufma_fp_resp_valid             ),
+  .fp_resp_ready                  (ufma_fp_resp_ready             ),
+  .fp_resp_prod                   (ufma_fp_resp_prod              ),
+  .rvv_scalar_fp_ufma             (rvv_scalar_fp_ufma             ),
   .cp0_vpu_xx_dqnan                 (cp0_vpu_xx_dqnan                ),
   .cp0_vpu_xx_rm                    (cp0_vpu_xx_rm                   ),
   .cp0_yy_clk_en                    (cp0_yy_clk_en                   ),
@@ -2710,7 +2719,11 @@ aq_rvv_shared_mdu x_aq_rvv_shared_mdu (
     .vec_op(vec_mdu_op), .vec_sew(vec_mdu_sew),
     .vec_a(vec_mdu_a), .vec_b(vec_mdu_b), .vec_c(vec_mdu_c),
     .vec_resp_valid(vec_mdu_resp_valid), .vec_resp_ready(vec_mdu_resp_ready),
-    .vec_resp_data(vec_mdu_resp_data)
+    .vec_resp_data(vec_mdu_resp_data),
+    // A4 scalar FP client (aq_rvv_scalar_fma inside x_aq_vpu_top)
+    .fp_req_valid(ufma_fp_req_valid), .fp_req_ready(ufma_fp_req_ready),
+    .fp_req_mode(ufma_fp_req_mode), .fp_req_a(ufma_fp_req_a), .fp_req_b(ufma_fp_req_b),
+    .fp_resp_valid(ufma_fp_resp_valid), .fp_resp_ready(ufma_fp_resp_ready), .fp_resp_prod(ufma_fp_resp_prod)
 );
 // One VRF port owner at a time; IDU holds EX1 until this accept condition.
 // The sequencer's captured-but-not-yet-walking access is in flight too: its
@@ -2844,6 +2857,24 @@ aq_rvv_mem_unit x_aq_rvv_mem_unit (
 // issue gate, the RF port, the store-data port) and they have to agree.
 wire                 rvv_mem_via_lsu;
 assign rvv_mem_via_lsu = 1'b1;
+
+// A4 scalar FP cutover switch: 1 routes scalar single/double
+// FMUL/FMA through the shared-kernel aq_rvv_scalar_fma unit,
+// 0 keeps everything on the legacy vfmau pipe.  Regression
+// patches rewrite this literal for the ON/OFF equivalence runs.
+wire                 rvv_scalar_fp_ufma;
+assign rvv_scalar_fp_ufma = 1'b0;
+
+// kernel client-1 handshake between the shared product kernel
+// (aq_rvv_shared_mdu) and the scalar FP unit inside the VPU
+wire         ufma_fp_req_valid;
+wire         ufma_fp_req_ready;
+wire [2:0]   ufma_fp_req_mode;
+wire [63:0]  ufma_fp_req_a;
+wire [63:0]  ufma_fp_req_b;
+wire         ufma_fp_resp_valid;
+wire         ufma_fp_resp_ready;
+wire [127:0] ufma_fp_resp_prod;
 
 // The 0.7.1 VPU still owns the vector-access handshake nets, and it reports
 // vlsu_buf_stall whenever its own VLSU buffer has something outstanding.  With

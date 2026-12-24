@@ -15,6 +15,9 @@
 //    vector client recovers afterwards
 //  - vector acceptance blocked while flush is asserted
 //  - independent per-client backpressure and response stability
+//  - scalar c0 multiply drains across a flush; vector multiply is killed
+//  - c1 raw FP client: mode 1/5 products, flushable=0 drain across flush,
+//    blocked scalar multiply while c1 owns the kernel, c0/c1 contention
 //  - randomized two-client contention soak
 //------------------------------------------------------------------------------
 module tb_aq_rvv_shared_mdu;
@@ -34,10 +37,16 @@ reg  [63:0]  vec_a, vec_b, vec_c;
 wire         vec_ready;
 wire         vec_resp_valid;
 wire [63:0]  vec_resp_data;
+reg          fp_req_valid, fp_resp_ready;
+reg  [2:0]   fp_req_mode;
+reg  [63:0]  fp_req_a, fp_req_b;
+wire         fp_req_ready, fp_resp_valid;
+wire [127:0] fp_resp_prod;
 
 integer errors;
 integer n, guard;
 reg [63:0] exp64, exp_s, exp_v;
+reg [127:0] exp_fp;
 reg        mon_en, soak_run;
 reg        ready_s0;
 reg [63:0] sq [0:1023];
@@ -55,7 +64,11 @@ aq_rvv_shared_mdu dut(
     .vec_op(vec_op), .vec_sew(vec_sew),
     .vec_a(vec_a), .vec_b(vec_b), .vec_c(vec_c),
     .vec_resp_valid(vec_resp_valid), .vec_resp_ready(vec_resp_ready),
-    .vec_resp_data(vec_resp_data)
+    .vec_resp_data(vec_resp_data),
+    .fp_req_valid(fp_req_valid), .fp_req_ready(fp_req_ready),
+    .fp_req_mode(fp_req_mode), .fp_req_a(fp_req_a), .fp_req_b(fp_req_b),
+    .fp_resp_valid(fp_resp_valid), .fp_resp_ready(fp_resp_ready),
+    .fp_resp_prod(fp_resp_prod)
 );
 
 task fail;
@@ -286,6 +299,79 @@ task take_vec;
 endtask
 
 //----------------------------------------------------------------------
+// c1 raw FP product helpers
+//----------------------------------------------------------------------
+task calc_fp;
+    input [2:0]  md;
+    input [63:0] av, bv;
+    reg [127:0]  ea, eb, tp;
+    begin
+        exp_fp = 128'b0;
+        if (md == 3'd1) begin
+            ea = {64'b0, av};
+            eb = {64'b0, bv};
+            exp_fp = ea * eb;
+        end
+        else begin // mode 5: two independent FP32 significand products
+            ea = {64'b0, av[31:0]};
+            eb = {64'b0, bv[31:0]};
+            tp = ea * eb;
+            exp_fp[63:0] = tp[63:0];
+            ea = {64'b0, av[63:32]};
+            eb = {64'b0, bv[63:32]};
+            tp = ea * eb;
+            exp_fp[127:64] = tp[63:0];
+        end
+    end
+endtask
+
+task drive_fp;
+    input [2:0]  md;
+    input [63:0] av, bv;
+    begin
+        @(negedge clk);
+        fp_req_valid = 1'b1; fp_req_mode = md;
+        fp_req_a = av; fp_req_b = bv;
+        guard = 0;
+        @(posedge clk);
+        while (!fp_req_ready && guard < 30) begin
+            @(posedge clk); guard = guard + 1;
+        end
+        if (!fp_req_ready) $fatal(1, "fp client never ready");
+        @(negedge clk);
+        fp_req_valid = 1'b0;
+    end
+endtask
+
+task take_fp;
+    input [127:0] ev;
+    input integer hold_cycles;
+    reg [127:0] d0;
+    integer i;
+    begin
+        guard = 0;
+        while (!fp_resp_valid && guard < 80) begin
+            @(posedge clk); #1; guard = guard + 1;
+        end
+        if (!fp_resp_valid) $fatal(1, "no fp response");
+        d0 = fp_resp_prod;
+        for (i = 0; i < hold_cycles; i = i + 1) begin
+            @(posedge clk); #1;
+            if (!fp_resp_valid) fail("fp response dropped");
+            else if (fp_resp_prod !== d0) fail("fp response changed");
+        end
+        @(negedge clk); fp_resp_ready = 1'b1;
+        @(posedge clk); #1;
+        if (fp_resp_valid) fail("fp response not released");
+        @(negedge clk); fp_resp_ready = 1'b0;
+        if (d0 !== ev) begin
+            $display("FAIL fp data got=%h exp=%h", d0, ev);
+            errors = errors + 1;
+        end
+    end
+endtask
+
+//----------------------------------------------------------------------
 // soak
 //----------------------------------------------------------------------
 task soak_one;
@@ -340,6 +426,8 @@ initial begin
     scalar_a = 0; scalar_b = 0; scalar_c = 0;
     vec_valid = 0; vec_resp_ready = 0; vec_op = 0; vec_sew = 0;
     vec_a = 0; vec_b = 0; vec_c = 0;
+    fp_req_valid = 0; fp_req_mode = 0; fp_req_a = 0; fp_req_b = 0;
+    fp_resp_ready = 0; exp_fp = 0;
     mon_en = 0; soak_run = 0;
     sw = 0; sr = 0; vw = 0; vr = 0; errors = 0;
     repeat (3) @(posedge clk);
@@ -499,7 +587,178 @@ initial begin
     take_vec(exp_v, 0);
 
     //--------------------------------------------------------------
-    // 9. two-client contention soak with random backpressure
+    // 9. flush during an in-flight scalar c0 multiply: drains
+    //--------------------------------------------------------------
+    build_expected(4'd0, 3'd3, 64'h0123456789ABCDEF, 64'hFEDCBA9876543211, 64'b0);
+    exp_s = exp64;
+    drive_scalar(4'd0, 3'd3, 64'h0123456789ABCDEF, 64'hFEDCBA9876543211, 64'b0);
+    flush = 1'b1;
+    take_scalar(exp_s, 2);          // response drains across flush
+    flush = 1'b0;
+
+    //--------------------------------------------------------------
+    // 10. flush kills an in-flight vector c0 multiply
+    //--------------------------------------------------------------
+    drive_vec(4'd0, 3'd3, 64'hDEADBEEFCAFEBABE, 64'h0123456789ABCDEF, 64'b0);
+    flush = 1'b1;
+    repeat (8) begin
+        @(posedge clk); #1;
+        if (vec_resp_valid)    fail("flushed vector multiply produced a response");
+        if (scalar_resp_valid) fail("vector work produced a scalar response");
+    end
+    @(negedge clk); flush = 1'b0;
+    @(posedge clk); #1;
+    if (!vec_ready) fail("vector not ready after flush killed its multiply");
+    build_expected(4'd0, 3'd2, 64'h0000000012345678, 64'h000000009ABCDEF0, 64'b0);
+    drive_scalar(4'd0, 3'd2, 64'h0000000012345678, 64'h000000009ABCDEF0, 64'b0);
+    take_scalar(exp64, 0);
+
+    //--------------------------------------------------------------
+    // 11. scalar multiply waits while kernel is busy with c1 FP work
+    //--------------------------------------------------------------
+    build_expected(4'd0, 3'd3, 64'h1111222233334444, 64'h5555666677778888, 64'b0);
+    exp_s = exp64;
+    calc_fp(3'd1, 64'h0000000000001234, 64'h0000000000005678);
+    @(negedge clk);
+    fp_req_valid = 1'b1; fp_req_mode = 3'd1;
+    fp_req_a = 64'h0000000000001234; fp_req_b = 64'h0000000000005678;
+    fp_resp_ready = 1'b0;
+    @(posedge clk);
+    if (!fp_req_ready) $fatal(1, "c1 not ready for busy test");
+    @(negedge clk); fp_req_valid = 1'b0;
+    // present scalar multiply while c1 owns the kernel
+    scalar_valid = 1'b1; scalar_op = 4'd0; scalar_sew = 3'd3;
+    scalar_a = 64'h1111222233334444; scalar_b = 64'h5555666677778888;
+    scalar_c = 64'b0;
+    guard = 0;
+    while (!fp_resp_valid && guard < 30) begin
+        @(posedge clk); #1; guard = guard + 1;
+    end
+    if (!fp_resp_valid) $fatal(1, "c1 produced no response");
+    if (fp_resp_prod !== exp_fp) begin
+        $display("FAIL c1 busy-test product got=%h exp=%h", fp_resp_prod, exp_fp);
+        errors = errors + 1;
+    end
+    // hold the c1 response: kernel remains busy, scalar must not be accepted
+    repeat (3) begin
+        @(posedge clk);
+        if (scalar_ready) fail("scalar multiply accepted while kernel busy with c1");
+        #1;
+    end
+    // release c1; scalar should then be accepted and correct
+    @(negedge clk); fp_resp_ready = 1'b1;
+    @(posedge clk);
+    if (!scalar_ready) begin
+        @(posedge clk);
+        if (!scalar_ready)
+            $fatal(1, "scalar multiply never accepted after c1 freed");
+    end
+    @(negedge clk);
+    fp_resp_ready = 1'b0;
+    scalar_valid = 1'b0;
+    take_scalar(exp_s, 0);
+
+    //--------------------------------------------------------------
+    // 12. c1 FP raw patterns (mode 1 and 5) and flush across c1
+    //--------------------------------------------------------------
+    calc_fp(3'd1, 64'h0123456789ABCDEF, 64'h0F0F0F0F0F0F0F0F);
+    drive_fp(3'd1, 64'h0123456789ABCDEF, 64'h0F0F0F0F0F0F0F0F);
+    take_fp(exp_fp, 1);
+
+    calc_fp(3'd5, 64'h00FFFFFF80123456, 64'h0000000100ABCDEF);
+    drive_fp(3'd5, 64'h00FFFFFF80123456, 64'h0000000100ABCDEF);
+    take_fp(exp_fp, 2);
+
+    // c1 is captured with flushable=0: response drains across flush
+    calc_fp(3'd5, 64'h7F80000180000001, 64'h7FFFFFFF00000002);
+    drive_fp(3'd5, 64'h7F80000180000001, 64'h7FFFFFFF00000002);
+    flush = 1'b1;
+    guard = 0;
+    while (!fp_resp_valid && guard < 40) begin
+        @(posedge clk); #1; guard = guard + 1;
+    end
+    if (!fp_resp_valid) $fatal(1, "c1 response lost across flush");
+    if (fp_resp_prod !== exp_fp) begin
+        $display("FAIL c1 flushed product got=%h exp=%h", fp_resp_prod, exp_fp);
+        errors = errors + 1;
+    end
+    repeat (2) begin
+        @(posedge clk); #1;
+        if (!fp_resp_valid) fail("c1 response dropped during flush");
+        if (fp_resp_prod !== exp_fp) fail("c1 response changed during flush");
+    end
+    @(negedge clk); fp_resp_ready = 1'b1;
+    @(posedge clk); #1;
+    if (fp_resp_valid) fail("c1 response not released during flush");
+    @(negedge clk); fp_resp_ready = 1'b0; flush = 1'b0;
+
+    //--------------------------------------------------------------
+    // 13. scalar multiply is not accepted while flush is asserted
+    //--------------------------------------------------------------
+    build_expected(4'd0, 3'd3, 64'h123456789ABCDEF0, 64'h0FEDCBA987654321, 64'b0);
+    exp_s = exp64;
+    @(negedge clk);
+    flush = 1'b1;
+    scalar_valid = 1'b1; scalar_op = 4'd0; scalar_sew = 3'd3;
+    scalar_a = 64'h123456789ABCDEF0; scalar_b = 64'h0FEDCBA987654321;
+    scalar_c = 64'b0;
+    repeat (5) begin
+        @(posedge clk);
+        if (scalar_ready) fail("scalar multiply accepted during flush");
+        #1;
+    end
+    @(negedge clk); flush = 1'b0;
+    @(posedge clk);
+    guard = 0;
+    while (!scalar_ready && guard < 10) begin
+        @(posedge clk); guard = guard + 1;
+    end
+    if (!scalar_ready) $fatal(1, "scalar multiply never accepted after flush");
+    @(negedge clk); scalar_valid = 1'b0;
+    take_scalar(exp_s, 0);
+
+    //--------------------------------------------------------------
+    // 14. c0 (int mul) and c1 (raw FP) contention: c0 first, c1 after
+    //--------------------------------------------------------------
+    build_expected(4'd0, 3'd3, 64'h0F0F0F0F12345678, 64'h8000000087654321, 64'b0);
+    exp_s = exp64;
+    calc_fp(3'd1, 64'h00000000CAFEBABE, 64'h0000000000000011);
+    @(negedge clk);
+    scalar_valid = 1'b1; scalar_op = 4'd0; scalar_sew = 3'd3;
+    scalar_a = 64'h0F0F0F0F12345678; scalar_b = 64'h8000000087654321;
+    scalar_c = 64'b0;
+    fp_req_valid = 1'b1; fp_req_mode = 3'd1;
+    fp_req_a = 64'h00000000CAFEBABE; fp_req_b = 64'h0000000000000011;
+    fp_resp_ready = 1'b0; scalar_resp_ready = 1'b0;
+    @(posedge clk);
+    if (!scalar_ready) fail("contention: c0 not accepted first");
+    if (fp_req_ready)  fail("contention: c1 accepted before c0");
+    @(negedge clk); scalar_valid = 1'b0;
+    // c1 waits until the kernel has finished the c0 transaction
+    guard = 0;
+    @(posedge clk);
+    while (!fp_req_ready && guard < 30) begin
+        @(posedge clk); guard = guard + 1;
+    end
+    if (!fp_req_ready) $fatal(1, "contention: c1 never accepted after c0");
+    @(negedge clk); fp_req_valid = 1'b0;
+    take_scalar(exp_s, 0);
+    guard = 0;
+    while (!fp_resp_valid && guard < 60) begin
+        @(posedge clk); #1; guard = guard + 1;
+    end
+    if (!fp_resp_valid) $fatal(1, "contention: no c1 response");
+    if (fp_resp_prod !== exp_fp) begin
+        $display("FAIL contention c1 product got=%h exp=%h", fp_resp_prod, exp_fp);
+        errors = errors + 1;
+    end
+    @(negedge clk); fp_resp_ready = 1'b1;
+    @(posedge clk); #1;
+    if (fp_resp_valid) fail("contention: c1 response not released");
+    @(negedge clk); fp_resp_ready = 1'b0;
+
+    //--------------------------------------------------------------
+    // 15. two-client contention soak with random backpressure
     //--------------------------------------------------------------
     mon_en  = 1'b1;
     soak_run = 1'b1;
