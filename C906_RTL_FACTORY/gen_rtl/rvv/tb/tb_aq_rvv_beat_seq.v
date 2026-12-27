@@ -15,12 +15,14 @@ reg [6:0] vstart;
 reg [2:0] vsew, vlmul;
 reg [2:0] vd_eew, vd_emul, vs2_eew, vs2_emul, vs1_eew, vs1_emul;
 reg vm;
+reg mask_mode;
 reg [4:0] vd, vs2, vs1;
 reg [63:0] v0_rdata;
 
 wire [1:0] v0_rbank;
 wire start_ready, busy, done, beat_vld, last_beat;
 wire [7:0] beat_idx, elem_base, body_mask, v0_mask, active_mask;
+wire [63:0] body_mask64, active_mask64;
 wire [4:0] vd_reg, vs2_reg, vs1_reg;
 wire [1:0] vd_bank, vs2_bank, vs1_bank;
 wire [1:0] vd_beat, vs2_beat, vs1_beat;
@@ -38,10 +40,12 @@ aq_rvv_beat_seq dut (
     .vd_eew(vd_eew), .vd_emul(vd_emul),
     .vs2_eew(vs2_eew), .vs2_emul(vs2_emul),
     .vs1_eew(vs1_eew), .vs1_emul(vs1_emul),
+    .mask_mode(mask_mode),
     .v0_rdata(v0_rdata), .v0_rbank(v0_rbank),
     .start_ready(start_ready), .busy(busy), .done(done),
     .beat_vld(beat_vld), .beat_idx(beat_idx), .elem_base(elem_base),
     .body_mask(body_mask), .v0_mask(v0_mask), .active_mask(active_mask),
+    .body_mask64(body_mask64), .active_mask64(active_mask64),
     .vd_reg(vd_reg), .vs2_reg(vs2_reg), .vs1_reg(vs1_reg),
     .vd_bank(vd_bank), .vs2_bank(vs2_bank), .vs1_bank(vs1_bank),
     .vd_beat(vd_beat), .vs2_beat(vs2_beat), .vs1_beat(vs1_beat),
@@ -85,6 +89,19 @@ task do_ack;
     end
 endtask
 
+task chk_m64;
+    input [255:0] nm;
+    input [63:0] ebody, eact;
+    begin
+        #1;
+        if (body_mask64 !== ebody || active_mask64 !== eact) begin
+            $display("FAIL %0s: body64=%h act64=%h exp body64=%h act64=%h",
+                     nm, body_mask64, active_mask64, ebody, eact);
+            errors = errors + 1;
+        end
+    end
+endtask
+
 task chk_beat;
     input [255:0] nm;
     input [7:0]  eb, eelem, ebody, ev0, eactive;
@@ -120,7 +137,7 @@ initial begin
     clk = 0;
     cpurst_b = 0;
     flush = 0; start = 0; beat_ack = 0;
-    vl = 0; vstart = 0; vsew = 0; vlmul = 0; vm = 1;
+    vl = 0; vstart = 0; vsew = 0; vlmul = 0; vm = 1; mask_mode = 0;
     vd_eew = 0; vd_emul = 0; vs2_eew = 0; vs2_emul = 0;
     vs1_eew = 0; vs1_emul = 0;
     vd = 0; vs2 = 0; vs1 = 0;
@@ -365,6 +382,91 @@ initial begin
              5'd4, 2'd0, 6'd0, 1'b1);
     do_ack();
     if (!done || busy) begin $display("FAIL mixed frac dst done"); errors=errors+1; end
+
+    //--------------------------------------------------------------
+    // Mask-logical mode: whole VLEN mask register, 2 64-bit beats, bits
+    // [vstart, vl) independent of SEW/LMUL, no v0 mask.
+    //--------------------------------------------------------------
+    // vl=80 crosses the 64-bit beat boundary; e32/m2 metadata is ignored.
+    vl = 8'd80; vstart = 7'd0; vm = 1; mask_mode = 1;
+    vsew = 3'd2; vlmul = 3'd1;
+    vd = 5'd4; vs2 = 5'd8; vs1 = 5'd12;
+    vd_eew = 3'd2;  vd_emul = 3'd0;
+    vs2_eew = 3'd3; vs2_emul = 3'd1;
+    vs1_eew = 3'd0; vs1_emul = 3'd7;
+    launch();
+    chk_beat("masklog b0", 8'd0, 8'd0, 8'h00, 8'h00, 8'h00,
+             5'd4, 5'd8, 5'd12, 2'd0, 2'd0, 2'd0,
+             5'd4, 2'd0, 6'd0, 1'b0);
+    chk_m64("masklog b0", 64'hFFFF_FFFF_FFFF_FFFF, 64'hFFFF_FFFF_FFFF_FFFF);
+    do_ack();
+    chk_beat("masklog b1", 8'd1, 8'd64, 8'h00, 8'h00, 8'h00,
+             5'd4, 5'd8, 5'd12, 2'd1, 2'd1, 2'd1,
+             5'd4, 2'd1, 6'd0, 1'b1);
+    chk_m64("masklog b1", 64'h0000_0000_0000_FFFF, 64'h0000_0000_0000_FFFF);
+    do_ack();
+    if (!done || busy) begin $display("FAIL masklog vl80 done"); errors=errors+1; end
+
+    // vstart=70, vl=100 starts at beat 1 with bits 6..35 of that beat active.
+    vl = 8'd100; vstart = 7'd70; vm = 1; mask_mode = 1;
+    launch();
+    chk_beat("masklog vstart70", 8'd1, 8'd64, 8'h00, 8'h00, 8'h00,
+             5'd4, 5'd8, 5'd12, 2'd1, 2'd1, 2'd1,
+             5'd4, 2'd1, 6'd0, 1'b1);
+    chk_m64("masklog vstart70", 64'h0000_000F_FFFF_FFC0, 64'h0000_000F_FFFF_FFC0);
+    do_ack();
+    if (!done || busy) begin $display("FAIL masklog vstart70 done"); errors=errors+1; end
+
+    // vl=64 is a single beat; vl=128 spans both beats.
+    vl = 8'd64; vstart = 7'd0; vm = 1; mask_mode = 1;
+    launch();
+    chk_beat("masklog vl64", 8'd0, 8'd0, 8'h00, 8'h00, 8'h00,
+             5'd4, 5'd8, 5'd12, 2'd0, 2'd0, 2'd0,
+             5'd4, 2'd0, 6'd0, 1'b1);
+    chk_m64("masklog vl64", 64'hFFFF_FFFF_FFFF_FFFF, 64'hFFFF_FFFF_FFFF_FFFF);
+    do_ack();
+    if (!done || busy) begin $display("FAIL masklog vl64 done"); errors=errors+1; end
+
+    vl = 8'd128; vstart = 7'd0; vm = 1; mask_mode = 1;
+    launch();
+    chk_beat("masklog vl128 b0", 8'd0, 8'd0, 8'h00, 8'h00, 8'h00,
+             5'd4, 5'd8, 5'd12, 2'd0, 2'd0, 2'd0,
+             5'd4, 2'd0, 6'd0, 1'b0);
+    chk_m64("masklog vl128 b0", 64'hFFFF_FFFF_FFFF_FFFF, 64'hFFFF_FFFF_FFFF_FFFF);
+    do_ack();
+    chk_beat("masklog vl128 b1", 8'd1, 8'd64, 8'h00, 8'h00, 8'h00,
+             5'd4, 5'd8, 5'd12, 2'd1, 2'd1, 2'd1,
+             5'd4, 2'd1, 6'd0, 1'b1);
+    chk_m64("masklog vl128 b1", 64'hFFFF_FFFF_FFFF_FFFF, 64'hFFFF_FFFF_FFFF_FFFF);
+    do_ack();
+    if (!done || busy) begin $display("FAIL masklog vl128 done"); errors=errors+1; end
+
+    // vl=0 and vstart>=vl are defined no-ops with a single done pulse.
+    vl = 8'd0; vstart = 7'd0; vm = 1; mask_mode = 1;
+    launch();
+    if (busy || !done) begin $display("FAIL masklog vl0 done"); errors=errors+1; end
+    @(posedge clk); #1;
+
+    vl = 8'd64; vstart = 7'd64; vm = 1; mask_mode = 1;
+    launch();
+    if (busy || !done) begin $display("FAIL masklog vstart=vl done"); errors=errors+1; end
+    @(posedge clk); #1;
+
+    vl = 8'd70; vstart = 7'd70; vm = 1; mask_mode = 1;
+    launch();
+    if (busy || !done) begin $display("FAIL masklog vstart>=vl done"); errors=errors+1; end
+    @(posedge clk); #1;
+
+    // vm=0 suppresses the active mask but not the body mask.
+    vl = 8'd4; vstart = 7'd0; vm = 0; mask_mode = 1;
+    launch();
+    chk_beat("masklog vm0", 8'd0, 8'd0, 8'h00, 8'h00, 8'h00,
+             5'd4, 5'd8, 5'd12, 2'd0, 2'd0, 2'd0,
+             5'd4, 2'd0, 6'd0, 1'b1);
+    chk_m64("masklog vm0", 64'h0000_0000_0000_000F, 64'h0);
+    do_ack();
+    if (!done || busy) begin $display("FAIL masklog vm0 done"); errors=errors+1; end
+    mask_mode = 0;
 
     if (errors == 0) $display("PASS: aq_rvv_beat_seq");
     else             $display("FAIL: %0d checks failed", errors);

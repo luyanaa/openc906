@@ -345,13 +345,35 @@ semantics; c0/c1 are unchanged.  `run_a5_qemu.py` covers 10 modes (mul/fma
 e16/e32/e64, wide, rm sweep, mask/tail, vd chains) pinned in
 `qemu/a5_ref_pins.txt`.  Details in `r2b_a5_vector_fp.md`.
 
-Scope gaps after A5: vector reductions, gather/slide/compress, mask
-logical, scalar/vector move/merge, and vector FP add/sub/compare/convert/
-div/sqrt remain unimplemented; no RVV 1.0/RVA23 compatibility claim is
-made.  A5's flat PPA spot check (recorded in commit 401811d) measured
+Scope gaps after A5: vector reductions, gather/slide/compress, vector FP
+move/merge (`vfmv.v.f`/`vfmerge.vfm`), and vector FP add/sub/compare/
+convert/div/sqrt remain unimplemented; no RVV 1.0/RVA23 compatibility claim
+is made.  A5's flat PPA spot check (recorded in commit 401811d) measured
 LUT 168,948 -> 186,755 (+10.5%), DFF 35,542 -> 35,787, and timing proxy
 148,929 -> 396,492 ps with no new mapped combinational loop beyond the
 pre-existing LSU SCC.
+
+## Unified Math A3 extension (2e19): mask logical and integer move/merge
+
+Integer mask-logical instructions (`vmandn`, `vmand`, `vmor`, `vmxor`,
+`vmorn`, `vmnand`, `vmnor`, `vmxnor`, `.mm`, OPMVV vm=1) execute on raw mask
+bit positions over the full VLEN mask width (two 64-bit beats at VLEN=128),
+independent of SEW/LMUL, with bits below `vstart` and at/above `vl`
+undisturbed.  A reserved `vsew`/`vlmul` without `vill` therefore remains
+legal for mask logical, matching the mask-only vtype rule; `vill` still
+traps.  Integer `vmerge.vvm/.vxm/.vim` (vm=0, v0 mask, old-vd merge and
+undisturbed tail) and `vmv.v.v/.v.x/.v.i` (vm=1, vs2=0, scalar/immediate
+broadcast and undisturbed tail) execute per SEW/LMUL; writes to v0 also
+update the v0 mask shadow.  The generator adds `vm` column/role-aware rows
+with explicit `vs2=0` guards and is regenerated with
+`RVV_LLVM_MC=llvm-mc-19`; the engine adds mask-mode beat sequencing and lane
+truth tables.  New full-core differential modes `a3masklog`, `a3merge`,
+`a3move` are pinned in `qemu/a3_ref_pins.txt` and checked against
+qemu-riscv64.  `run_a3_qemu.py` passes 27/27 QEMU+RTL modes on both the ON
+and OFF full-core builds; A4 7/7 and A5 10/10 stay exact, the A5 OFF build
+matches the pre-2e19 OFF trap signatures, `ab.sh` 18-case and R2/R3/R2b
+smoke results are unchanged, and core lint passes with no baseline change.
+Float `.vf` move/merge remains the deferred gap above.
 
 ## P2g Integration
 
@@ -463,9 +485,9 @@ operand handoff:
 * OPIVX/OPIVI (no scalar/immediate operand path), mask/multiply/
   reduction/FP/widen/narrow/clip and vmerge map to `supported=0`, which
   the dispatch shell reports as an illegal-instruction packet (P2g-3c/A2/A3
-  later enabled the scalar/immediate ALU forms, multiply/divide and the
-  A3 mixed-width rows; see the Mainline A2/A3 notes and the generated
-  decode table);
+  later enabled the scalar/immediate ALU forms, multiply/divide, the A3
+  mixed-width rows and 2e19 mask-logical/move/merge; see the Mainline
+  A2/A3 and 2e19 notes and the generated decode table);
 * `tb_aq_rvv_uop_map.v` drives real `aq_rvv_decd` encodings through the
   mapper, covering both supported and deliberately unsupported forms;
 * `aq_rvv_vset_handoff.v` translates vsetvli/vsetvl/vsetivli operands

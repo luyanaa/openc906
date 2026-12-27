@@ -180,6 +180,18 @@
 `define RVV_FPU_WMSAC   7'd102
 `define RVV_FPU_WNMSAC  7'd103
 
+// Integer mask-logical group (vmand/vmnand/vmandn/vmxor/vmor/vmnor/vmorn/
+// vmxnor .mm).  These operate bitwise on full 64-bit beats independently of
+// SEW/LMUL, so they are separate lane ops rather than element-wise ALU codes.
+`define RVV_ALU_VMAND   7'd104
+`define RVV_ALU_VMNAND  7'd105
+`define RVV_ALU_VMANDN  7'd106
+`define RVV_ALU_VMXOR   7'd107
+`define RVV_ALU_VMOR    7'd108
+`define RVV_ALU_VMNOR   7'd109
+`define RVV_ALU_VMORN   7'd110
+`define RVV_ALU_VMXNOR  7'd111
+
 `define RVV_ALU_SSRL   6'd48
 `define RVV_ALU_SSRA   6'd49
 `define RVV_ALU_VAADDU 6'd50

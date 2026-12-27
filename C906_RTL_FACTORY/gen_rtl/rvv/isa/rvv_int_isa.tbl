@@ -4,9 +4,10 @@
 #   mnemonic  assembler spelling, used only to ask the assembler for the encoding
 #   form      OPIVV | OPMVV | OPMVX | OPMVV+OPMVX
 #   uop       aq_rvv_cfig.h macro name (RVV_ALU_* or RVV_MDU_*)
-#   vm        any | 1        (1 = the instruction has no masked form)
+#   vm        any | 1 | 0    (1 = unmasked only; 0 = masked-form encoding,
+#                             e.g. vmerge; any = accepts both)
 #   guard     none | vs2=0 | vs1
-#             vs2=0 : vmv.v.v needs vs2 == 0
+#             vs2=0 : vmv.v.v/vx/vi needs vs2 == 0
 #             vs1   : the assembler spelling's selector field (the vzext/vsext
 #                     .vfN family) must match exactly; the selector value is
 #                     read out of the assembled encoding, not hand-copied
@@ -75,7 +76,32 @@ vasubu.vv   OPMVV+OPMVX        RVV_ALU_VASUBU  any   none
 vasub.vv    OPMVV+OPMVX        RVV_ALU_VASUB   any   none
 vror.vv     OPIVV+OPIVX+OPIVI  RVV_ALU_ROR    any   none
 vrol.vv     OPIVV+OPIVX        RVV_ALU_ROL    any   none
+
+# Whole-register / scalar vector moves.  vm=1 and vs2=0 select the move
+# encoding of funct6 0x17; the whole mnemonic spelling names the operand
+# form so the guard row is not rewritten by mnemonic_for_form.
 vmv.v.v     OPIVV   RVV_ALU_MV     1     vs2=0
+vmv.v.x     OPIVX   RVV_ALU_MV     1     vs2=0
+vmv.v.i     OPIVI   RVV_ALU_MV     1     vs2=0
+
+# Integer merge (funct6 0x17 with vm=0).  vmerge writes vs1 where the v0 mask
+# bit is set and vs2 otherwise for every body element; the whole mnemonic
+# carries the operand-form suffix (vvm/vxm/vim), so these rows keep it.
+vmerge.vvm  OPIVV   RVV_ALU_MERGE  0     none
+vmerge.vxm  OPIVX   RVV_ALU_MERGE  0     none
+vmerge.vim  OPIVI   RVV_ALU_MERGE  0     none
+
+# --- mask logical (OPMVV funct6 0x18..0x1f, vm=1) ----------------------------
+# Bitwise operations on whole mask registers, independent of SEW/LMUL.  The
+# .mm spelling is the whole mnemonic; it is not a .vv form and is preserved.
+vmand.mm    OPMVV   RVV_ALU_VMAND   1     none
+vmnand.mm   OPMVV   RVV_ALU_VMNAND  1     none
+vmandn.mm   OPMVV   RVV_ALU_VMANDN  1     none
+vmxor.mm    OPMVV   RVV_ALU_VMXOR   1     none
+vmor.mm     OPMVV   RVV_ALU_VMOR    1     none
+vmnor.mm    OPMVV   RVV_ALU_VMNOR   1     none
+vmorn.mm    OPMVV   RVV_ALU_VMORN   1     none
+vmxnor.mm   OPMVV   RVV_ALU_VMXNOR  1     none
 
 # --- OPMVV / OPMVX multiply --------------------------------------------------
 vmul.vv     OPMVV+OPMVX  RVV_MDU_MUL      any  none

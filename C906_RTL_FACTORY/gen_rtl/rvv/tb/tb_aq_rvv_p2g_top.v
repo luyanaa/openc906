@@ -265,6 +265,128 @@ initial begin
  ext_read(5'd4,1'd1,got);
  if(got!==64'h0) begin $display("FAIL ext-state beat1 got=%h",got); errors=errors+1; end
  use_cp0_state=0;
+ //------------------------------------------------------------------
+ // Integer mask-logical (.mm), merge and move end-to-end through
+ // decode -> uop map -> dispatch -> engine.
+ //------------------------------------------------------------------
+ // Mask-logical with a real vsetvli: e8/m8 (VLMAX=128), AVL=64 so
+ // vstart=0 and vl=64, i.e. only beat 0 changes.
+ for(i=0;i<2;i=i+1) begin
+  ext_write(5'd8, i[1:0], i ? 64'h0F0F_0F0F_0F0F_0F0F : 64'hF0F0_F0F0_0F0F_0F0F);
+  ext_write(5'd12,i[1:0], i ? 64'h00FF_00FF_00FF_00FF : 64'hFF00_FF00_00FF_00FF);
+  ext_write(5'd4, i[1:0], i ? 64'h1111_1111_1111_1111 : 64'hAAAA_AAAA_AAAA_AAAA);
+ end
+ send(vsetvli(11'h003,5'd8,5'd0),64'h8000_0020,64'd64,1'b0,5'd0);
+ if(!inst_done||inst_exc) begin $display("FAIL vsetvli e8/m8 done=%b exc=%b",inst_done,inst_exc); errors=errors+1; end
+ // vmand.mm v4, v8, v12 (OPMVV funct6 0x19 vm=1)
+ send({6'h19,1'b1,5'd8,5'd12,3'b010,5'd4,7'b1010111},64'h8000_0021,64'd0,1'b0,5'd0);
+ if(!inst_done||inst_exc) begin $display("FAIL p2g vmand.mm done=%b exc=%b",inst_done,inst_exc); errors=errors+1; end
+ ext_read(5'd4,1'd0,got);
+ if(got!==64'hF000_F000_000F_000F) begin $display("FAIL p2g vmand.mm beat0 got=%h",got); errors=errors+1; end
+ ext_read(5'd4,1'd1,got);
+ if(got!==64'h1111_1111_1111_1111) begin $display("FAIL p2g vmand.mm beat1 got=%h",got); errors=errors+1; end
+ // Remaining mask-logical ops at vl=80, vstart=6 via external CP0 state.
+ use_cp0_state=1; cp0_vill=0; cp0_vsew=3'd0; cp0_vlmul=3'd3;
+ cp0_vstart=7'd6; cp0_vl=8'd80;
+ for(i=0;i<2;i=i+1) begin
+  ext_write(5'd8, i[1:0], i ? 64'h0F0F_0F0F_0F0F_0F0F : 64'hF0F0_F0F0_0F0F_0F0F);
+  ext_write(5'd12,i[1:0], i ? 64'h00FF_00FF_00FF_00FF : 64'hFF00_FF00_00FF_00FF);
+  ext_write(5'd4, i[1:0], i ? 64'h1111_1111_1111_1111 : 64'hAAAA_AAAA_AAAA_AAAA);
+ end
+ send({6'h18,1'b1,5'd8,5'd12,3'b010,5'd4,7'b1010111},64'h8000_0022,64'd0,1'b0,5'd0); // vmandn
+ if(!inst_done||inst_exc) begin $display("FAIL p2g vmandn.mm done=%b exc=%b",inst_done,inst_exc); errors=errors+1; end
+ ext_read(5'd4,1'd0,got); if(got!==64'h00F0_00F0_0F00_0F2A) begin $display("FAIL p2g vmandn.mm b0 got=%h",got); errors=errors+1; end
+ ext_read(5'd4,1'd1,got); if(got!==64'h1111_1111_1111_0F00) begin $display("FAIL p2g vmandn.mm b1 got=%h",got); errors=errors+1; end
+ for(i=0;i<2;i=i+1) ext_write(5'd4, i[1:0], i ? 64'h1111_1111_1111_1111 : 64'hAAAA_AAAA_AAAA_AAAA);
+ send({6'h19,1'b1,5'd8,5'd12,3'b010,5'd4,7'b1010111},64'h8000_0023,64'd0,1'b0,5'd0); // vmand
+ if(!inst_done||inst_exc) begin $display("FAIL p2g vmand.mm vl80 done=%b exc=%b",inst_done,inst_exc); errors=errors+1; end
+ ext_read(5'd4,1'd0,got); if(got!==64'hF000_F000_000F_002A) begin $display("FAIL p2g vmand.mm vl80 b0 got=%h",got); errors=errors+1; end
+ ext_read(5'd4,1'd1,got); if(got!==64'h1111_1111_1111_000F) begin $display("FAIL p2g vmand.mm vl80 b1 got=%h",got); errors=errors+1; end
+ for(i=0;i<2;i=i+1) ext_write(5'd4, i[1:0], i ? 64'h1111_1111_1111_1111 : 64'hAAAA_AAAA_AAAA_AAAA);
+ send({6'h1a,1'b1,5'd8,5'd12,3'b010,5'd4,7'b1010111},64'h8000_0024,64'd0,1'b0,5'd0); // vmor
+ if(!inst_done||inst_exc) begin $display("FAIL p2g vmor.mm done=%b exc=%b",inst_done,inst_exc); errors=errors+1; end
+ ext_read(5'd4,1'd0,got); if(got!==64'hFFF0_FFF0_0FFF_0FEA) begin $display("FAIL p2g vmor.mm b0 got=%h",got); errors=errors+1; end
+ ext_read(5'd4,1'd1,got); if(got!==64'h1111_1111_1111_0FFF) begin $display("FAIL p2g vmor.mm b1 got=%h",got); errors=errors+1; end
+ for(i=0;i<2;i=i+1) ext_write(5'd4, i[1:0], i ? 64'h1111_1111_1111_1111 : 64'hAAAA_AAAA_AAAA_AAAA);
+ send({6'h1b,1'b1,5'd8,5'd12,3'b010,5'd4,7'b1010111},64'h8000_0025,64'd0,1'b0,5'd0); // vmxor
+ if(!inst_done||inst_exc) begin $display("FAIL p2g vmxor.mm done=%b exc=%b",inst_done,inst_exc); errors=errors+1; end
+ ext_read(5'd4,1'd0,got); if(got!==64'h0FF0_0FF0_0FF0_0FEA) begin $display("FAIL p2g vmxor.mm b0 got=%h",got); errors=errors+1; end
+ ext_read(5'd4,1'd1,got); if(got!==64'h1111_1111_1111_0FF0) begin $display("FAIL p2g vmxor.mm b1 got=%h",got); errors=errors+1; end
+ for(i=0;i<2;i=i+1) ext_write(5'd4, i[1:0], i ? 64'h1111_1111_1111_1111 : 64'hAAAA_AAAA_AAAA_AAAA);
+ send({6'h1c,1'b1,5'd8,5'd12,3'b010,5'd4,7'b1010111},64'h8000_0026,64'd0,1'b0,5'd0); // vmorn
+ if(!inst_done||inst_exc) begin $display("FAIL p2g vmorn.mm done=%b exc=%b",inst_done,inst_exc); errors=errors+1; end
+ ext_read(5'd4,1'd0,got); if(got!==64'hF0FF_F0FF_FF0F_FF2A) begin $display("FAIL p2g vmorn.mm b0 got=%h",got); errors=errors+1; end
+ ext_read(5'd4,1'd1,got); if(got!==64'h1111_1111_1111_FF0F) begin $display("FAIL p2g vmorn.mm b1 got=%h",got); errors=errors+1; end
+ for(i=0;i<2;i=i+1) ext_write(5'd4, i[1:0], i ? 64'h1111_1111_1111_1111 : 64'hAAAA_AAAA_AAAA_AAAA);
+ send({6'h1d,1'b1,5'd8,5'd12,3'b010,5'd4,7'b1010111},64'h8000_0027,64'd0,1'b0,5'd0); // vmnand
+ if(!inst_done||inst_exc) begin $display("FAIL p2g vmnand.mm done=%b exc=%b",inst_done,inst_exc); errors=errors+1; end
+ ext_read(5'd4,1'd0,got); if(got!==64'h0FFF_0FFF_FFF0_FFEA) begin $display("FAIL p2g vmnand.mm b0 got=%h",got); errors=errors+1; end
+ ext_read(5'd4,1'd1,got); if(got!==64'h1111_1111_1111_FFF0) begin $display("FAIL p2g vmnand.mm b1 got=%h",got); errors=errors+1; end
+ for(i=0;i<2;i=i+1) ext_write(5'd4, i[1:0], i ? 64'h1111_1111_1111_1111 : 64'hAAAA_AAAA_AAAA_AAAA);
+ send({6'h1e,1'b1,5'd8,5'd12,3'b010,5'd4,7'b1010111},64'h8000_0028,64'd0,1'b0,5'd0); // vmnor
+ if(!inst_done||inst_exc) begin $display("FAIL p2g vmnor.mm done=%b exc=%b",inst_done,inst_exc); errors=errors+1; end
+ ext_read(5'd4,1'd0,got); if(got!==64'h000F_000F_F000_F02A) begin $display("FAIL p2g vmnor.mm b0 got=%h",got); errors=errors+1; end
+ ext_read(5'd4,1'd1,got); if(got!==64'h1111_1111_1111_F000) begin $display("FAIL p2g vmnor.mm b1 got=%h",got); errors=errors+1; end
+ for(i=0;i<2;i=i+1) ext_write(5'd4, i[1:0], i ? 64'h1111_1111_1111_1111 : 64'hAAAA_AAAA_AAAA_AAAA);
+ send({6'h1f,1'b1,5'd8,5'd12,3'b010,5'd4,7'b1010111},64'h8000_0029,64'd0,1'b0,5'd0); // vmxnor
+ if(!inst_done||inst_exc) begin $display("FAIL p2g vmxnor.mm done=%b exc=%b",inst_done,inst_exc); errors=errors+1; end
+ ext_read(5'd4,1'd0,got); if(got!==64'hF00F_F00F_F00F_F02A) begin $display("FAIL p2g vmxnor.mm b0 got=%h",got); errors=errors+1; end
+ ext_read(5'd4,1'd1,got); if(got!==64'h1111_1111_1111_F00F) begin $display("FAIL p2g vmxnor.mm b1 got=%h",got); errors=errors+1; end
+ // Merge (funct6 0x17 vm=0, OPIVV/OPIVX/OPIVI) at e8/m1 vl=10 vstart=2.
+ cp0_vsew=3'd0; cp0_vlmul=3'd0; cp0_vstart=7'd2; cp0_vl=8'd10;
+ @(negedge clk); ext_v0_we=1; ext_v0_beat=2'd0; ext_v0_data=64'h0000_0000_0000_03A5;
+ @(posedge clk); #1; ext_v0_we=0;
+ for(i=0;i<2;i=i+1) begin
+  ext_write(5'd8, i[1:0], i ? 64'h1122_3344_5566_7788 : 64'h0123_4567_89AB_CDEF);
+  ext_write(5'd12,i[1:0], i ? 64'h99AA_BBCC_DDEE_FF00 : 64'hFEDC_BA98_7654_3210);
+  ext_write(5'd4, i[1:0], i ? 64'hBBBB_BBBB_BBBB_BBBB : 64'hAAAA_AAAA_AAAA_AAAA);
+ end
+ // vmerge.vvm v4, v8, v12, v0
+ send({6'h17,1'b0,5'd8,5'd12,3'b000,5'd4,7'b1010111},64'h8000_0030,64'd0,1'b0,5'd0);
+ if(!inst_done||inst_exc) begin $display("FAIL p2g vmerge.vvm done=%b exc=%b",inst_done,inst_exc); errors=errors+1; end
+ ext_read(5'd4,1'd0,got); if(got!==64'hFE23_BA67_8954_AAAA) begin $display("FAIL p2g vmerge.vvm b0 got=%h",got); errors=errors+1; end
+ ext_read(5'd4,1'd1,got); if(got!==64'hBBBB_BBBB_BBBB_FF00) begin $display("FAIL p2g vmerge.vvm b1 got=%h",got); errors=errors+1; end
+ for(i=0;i<2;i=i+1) ext_write(5'd4, i[1:0], i ? 64'hBBBB_BBBB_BBBB_BBBB : 64'hAAAA_AAAA_AAAA_AAAA);
+ // vmerge.vxm v4, v8, x8, v0
+ send({6'h17,1'b0,5'd8,5'd8,3'b100,5'd4,7'b1010111},64'h8000_0031,64'h0000_0000_0000_005A,1'b0,5'd0);
+ if(!inst_done||inst_exc) begin $display("FAIL p2g vmerge.vxm done=%b exc=%b",inst_done,inst_exc); errors=errors+1; end
+ ext_read(5'd4,1'd0,got); if(got!==64'h5A23_5A67_895A_AAAA) begin $display("FAIL p2g vmerge.vxm b0 got=%h",got); errors=errors+1; end
+ ext_read(5'd4,1'd1,got); if(got!==64'hBBBB_BBBB_BBBB_5A5A) begin $display("FAIL p2g vmerge.vxm b1 got=%h",got); errors=errors+1; end
+ for(i=0;i<2;i=i+1) ext_write(5'd4, i[1:0], i ? 64'hBBBB_BBBB_BBBB_BBBB : 64'hAAAA_AAAA_AAAA_AAAA);
+ // vmerge.vim v4, v8, -16, v0 (signed 5-bit imm = 10000)
+ send({6'h17,1'b0,5'd8,5'd16,3'b011,5'd4,7'b1010111},64'h8000_0032,64'd0,1'b0,5'd0);
+ if(!inst_done||inst_exc) begin $display("FAIL p2g vmerge.vim done=%b exc=%b",inst_done,inst_exc); errors=errors+1; end
+ ext_read(5'd4,1'd0,got); if(got!==64'hF023_F067_89F0_AAAA) begin $display("FAIL p2g vmerge.vim b0 got=%h",got); errors=errors+1; end
+ ext_read(5'd4,1'd1,got); if(got!==64'hBBBB_BBBB_BBBB_F0F0) begin $display("FAIL p2g vmerge.vim b1 got=%h",got); errors=errors+1; end
+ // Move (funct6 0x17 vm=1, vs2=0, source in vs1/rs1/imm) at e8/m1 vl=10 vstart=2.
+ for(i=0;i<2;i=i+1) begin
+  ext_write(5'd8, i[1:0], 0); // vs2 must be zero for move
+  ext_write(5'd12,i[1:0], i ? 64'h99AA_BBCC_DDEE_FF00 : 64'hFEDC_BA98_7654_3210);
+  ext_write(5'd4, i[1:0], i ? 64'hBBBB_BBBB_BBBB_BBBB : 64'hAAAA_AAAA_AAAA_AAAA);
+ end
+ // vmv.v.v v4, v12
+ send({6'h17,1'b1,5'd0,5'd12,3'b000,5'd4,7'b1010111},64'h8000_0033,64'd0,1'b0,5'd0);
+ if(!inst_done||inst_exc) begin $display("FAIL p2g vmv.v.v done=%b exc=%b",inst_done,inst_exc); errors=errors+1; end
+ ext_read(5'd4,1'd0,got); if(got!==64'hFEDC_BA98_7654_AAAA) begin $display("FAIL p2g vmv.v.v b0 got=%h",got); errors=errors+1; end
+ ext_read(5'd4,1'd1,got); if(got!==64'hBBBB_BBBB_BBBB_FF00) begin $display("FAIL p2g vmv.v.v b1 got=%h",got); errors=errors+1; end
+ for(i=0;i<2;i=i+1) ext_write(5'd4, i[1:0], i ? 64'hBBBB_BBBB_BBBB_BBBB : 64'hAAAA_AAAA_AAAA_AAAA);
+ // vmv.v.x v4, x8 (scalar 0x3C)
+ send({6'h17,1'b1,5'd0,5'd8,3'b100,5'd4,7'b1010111},64'h8000_0034,64'h0000_0000_0000_003C,1'b0,5'd0);
+ if(!inst_done||inst_exc) begin $display("FAIL p2g vmv.v.x done=%b exc=%b",inst_done,inst_exc); errors=errors+1; end
+ ext_read(5'd4,1'd0,got); if(got!==64'h3C3C_3C3C_3C3C_AAAA) begin $display("FAIL p2g vmv.v.x b0 got=%h",got); errors=errors+1; end
+ ext_read(5'd4,1'd1,got); if(got!==64'hBBBB_BBBB_BBBB_3C3C) begin $display("FAIL p2g vmv.v.x b1 got=%h",got); errors=errors+1; end
+ for(i=0;i<2;i=i+1) ext_write(5'd4, i[1:0], i ? 64'hBBBB_BBBB_BBBB_BBBB : 64'hAAAA_AAAA_AAAA_AAAA);
+ // vmv.v.i v4, 15
+ send({6'h17,1'b1,5'd0,5'd15,3'b011,5'd4,7'b1010111},64'h8000_0035,64'd0,1'b0,5'd0);
+ if(!inst_done||inst_exc) begin $display("FAIL p2g vmv.v.i done=%b exc=%b",inst_done,inst_exc); errors=errors+1; end
+ ext_read(5'd4,1'd0,got); if(got!==64'h0F0F_0F0F_0F0F_AAAA) begin $display("FAIL p2g vmv.v.i b0 got=%h",got); errors=errors+1; end
+ ext_read(5'd4,1'd1,got); if(got!==64'hBBBB_BBBB_BBBB_0F0F) begin $display("FAIL p2g vmv.v.i b1 got=%h",got); errors=errors+1; end
+ // Mask-logical vm=0 and move vs2!=0 are illegal encodings and must trap.
+ send({6'h19,1'b0,5'd8,5'd12,3'b010,5'd4,7'b1010111},64'h8000_0036,64'd0,1'b0,5'd0);
+ if(!inst_exc||exc_cause!==4'd2) begin $display("FAIL p2g vmand vm=0 exc=%b cause=%0d",inst_exc,exc_cause); errors=errors+1; end
+ send({6'h17,1'b1,5'd8,5'd12,3'b000,5'd4,7'b1010111},64'h8000_0037,64'd0,1'b0,5'd0);
+ if(!inst_exc||exc_cause!==4'd2) begin $display("FAIL p2g vmv vs2!=0 exc=%b cause=%0d",inst_exc,exc_cause); errors=errors+1; end
+ use_cp0_state=0;
  for(ms=0;ms<4;ms=ms+1) for(mo=0;mo<12;mo=mo+1) begin
   run_mdu(mo,ms,0,0,0);
   run_mdu(mo,ms,1,0,0);

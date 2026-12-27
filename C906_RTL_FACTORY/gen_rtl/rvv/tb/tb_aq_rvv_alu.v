@@ -10,7 +10,7 @@
 module tb_aq_rvv_alu;
 
 reg  [2:0]  sew;
-reg  [4:0]  op;
+reg  [6:0]  op;
 reg  [63:0] a64, b64, c64, s64;
 reg  [7:0]  m64;
 reg  [7:0]  sv064,sv164,sv264,be64;
@@ -230,6 +230,41 @@ initial begin
     op = `RVV_ALU_MV;
     chk("mv", 64'h1122334455667788, 8'h0);
 
+    // wider-element merge (mask selects src1 vs src2 per element)
+    sew = 3'd1; op = `RVV_ALU_MERGE; m64 = 8'h05;
+    b64 = 64'h1111_2222_3333_4444; c64 = 64'hAAAA_BBBB_CCCC_DDDD;
+    chk("e16 merge", 64'hAAAA_2222_CCCC_4444, 8'h0);
+    sew = 3'd2; m64 = 8'h02;
+    b64 = 64'h33333333_44444444; c64 = 64'hBBBBBBBB_AAAAAAAA;
+    chk("e32 merge", 64'h33333333_AAAAAAAA, 8'h0);
+    sew = 3'd3; m64 = 8'h01;
+    b64 = 64'h12345678_9ABCDEF0; c64 = 64'h0FEDCBA9_87654321;
+    chk("e64 merge m1", 64'h12345678_9ABCDEF0, 8'h0);
+    m64 = 8'h00;
+    chk("e64 merge m0", 64'h0FEDCBA9_87654321, 8'h0);
+
+    // mask logical: full 64-bit truth tables independent of SEW
+    a64 = 64'hF0F0F0F0_0F0F0F0F; b64 = 64'hFF00FF00_00FF00FF; m64 = 8'h0;
+    sew = 3'd2;
+    op = `RVV_ALU_VMAND;  chk("vmand",  64'hF000F000_000F000F, 8'h0);
+    op = `RVV_ALU_VMNAND; chk("vmnand", 64'h0FFF0FFF_FFF0FFF0, 8'h0);
+    op = `RVV_ALU_VMANDN; chk("vmandn", 64'h00F000F0_0F000F00, 8'h0);
+    op = `RVV_ALU_VMXOR;  chk("vmxor",  64'h0FF00FF0_0FF00FF0, 8'h0);
+    op = `RVV_ALU_VMOR;   chk("vmor",   64'hFFF0FFF0_0FFF0FFF, 8'h0);
+    op = `RVV_ALU_VMNOR;  chk("vmnor",  64'h000F000F_F000F000, 8'h0);
+    op = `RVV_ALU_VMORN;  chk("vmorn",  64'hF0FFF0FF_FF0FFF0F, 8'h0);
+    op = `RVV_ALU_VMXNOR; chk("vmxnor", 64'hF00FF00F_F00FF00F, 8'h0);
+    sew = 3'd3; op = `RVV_ALU_VMAND;
+    chk("e64 vmand", 64'hF000F000_000F000F, 8'h0);
+
+    // move with masked-off bytes preserves src2
+    sew = 3'd0; op = `RVV_ALU_MV; be64 = 8'h0f;
+    b64 = 64'h11223344_55667788; c64 = 64'h99AABBCC_DDEEFF00;
+    chk("mv bytes", 64'h99AABBCC_55667788, 8'h0);
+    be64 = 8'hff; sv164 = 8'h0f;
+    chk("mv src1 valid", 64'h99AABBCC_55667788, 8'h0);
+    sv164 = 8'hff;
+
     //--------------------------------------------------------------
     // LANES=2: independent lanes
     //--------------------------------------------------------------
@@ -254,6 +289,13 @@ initial begin
     c128 = {64'hAAAAAAAAAAAAAAAA, 64'hBBBBBBBBBBBBBBBB};
     m128 = 16'hFF00;
     chk2("2-lane merge", {64'h1111111111111111, 64'hBBBBBBBBBBBBBBBB}, 16'h0);
+
+    sew = 3'd2; op = `RVV_ALU_VMOR;
+    a128 = {64'hF0F0F0F0_0F0F0F0F, 64'hFF00FF00_00FF00FF};
+    b128 = {64'hFF00FF00_00FF00FF, 64'hF0F0F0F0_0F0F0F0F};
+    c128 = 0; m128 = 0;
+    chk2("2-lane masklog vmor",
+         128'hFFF0FFF0_0FFF0FFF_FFF0FFF0_0FFF0FFF, 16'h0);
 
     if (errors == 0) $display("PASS: aq_rvv_alu (1 lane + 2 lane replication)");
     else             $display("FAIL: %0d checks failed", errors);

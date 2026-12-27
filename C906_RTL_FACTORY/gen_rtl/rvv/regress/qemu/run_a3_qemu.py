@@ -43,6 +43,7 @@ A3_MODES = (
     "a3frac", "a3vsmul", "a3vsmulx", "a3wmul", "a3wmulx",
     "a3wmacc", "a3wmaccx", "a3ctx", "a3interleave", "a3maxgrp",
     "a3lmul8", "a3vsmul64", "a3irq", "a3flush",
+    "a3masklog", "a3merge", "a3move",
 )
 ARCH_SLOT3 = {"a3irq": 0x80000b00, "a3flush": 0x00020000}
 PRIV_MODES = set(ARCH_SLOT3)

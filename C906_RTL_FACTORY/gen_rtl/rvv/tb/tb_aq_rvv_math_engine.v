@@ -787,6 +787,149 @@ task chk_beat_at;
   end
 endtask
 
+//------------------------------------------------------------------
+// Integer mask-logical, merge, and move engine checks
+//------------------------------------------------------------------
+task int_set_regs;
+  input [63:0] d0, d1, a0, a1, b0, b1;
+  begin
+    ext_write(5'd8,  2'd0, d0); ext_write(5'd8,  2'd1, d1);
+    ext_write(5'd12, 2'd0, a0); ext_write(5'd12, 2'd1, a1);
+    ext_write(5'd4,  2'd0, b0); ext_write(5'd4,  2'd1, b1);
+  end
+endtask
+
+task int_load_v0;
+  input [63:0] b0, b1;
+  begin
+    @(negedge clk); ext_v0_we=1; ext_v0_beat=2'd0; ext_v0_data=b0;
+    @(posedge clk); #1; ext_v0_we=0;
+    @(negedge clk); ext_v0_we=1; ext_v0_beat=2'd1; ext_v0_data=b1;
+    @(posedge clk); #1; ext_v0_we=0;
+  end
+endtask
+
+task int_masklog;
+  input [255:0] nm;
+  input [6:0] o;
+  input [2:0] sw;
+  input [7:0] l;
+  input [6:0] vs;
+  input [63:0] e0, e1;
+  begin
+    int_set_regs(64'hAAAA_AAAA_AAAA_AAAA, 64'h1111_1111_1111_1111,
+                 64'hF0F0_F0F0_0F0F_0F0F, 64'h0F0F_0F0F_0F0F_0F0F,
+                 64'hFF00_FF00_00FF_00FF, 64'h00FF_00FF_00FF_00FF);
+    a3_launch(o, sw, 3'd0,
+               sw, sw, sw, 3'd0, 3'd0, 3'd0,
+               l, vs, 1'b1, 5'd8, 5'd12, 5'd4,
+               2'd0, 1'b0, 64'd0);
+    a3_wait();
+    chk_result2(nm, 1'b0, e0, e1);
+  end
+endtask
+
+task int_masklog_noop;
+  input [255:0] nm;
+  input [7:0] l;
+  input [6:0] vs;
+  begin
+    int_set_regs(64'hAAAA_AAAA_AAAA_AAAA, 64'h1111_1111_1111_1111,
+                 64'hF0F0_F0F0_0F0F_0F0F, 64'h0F0F_0F0F_0F0F_0F0F,
+                 64'hFF00_FF00_00FF_00FF, 64'h00FF_00FF_00FF_00FF);
+    a3_launch(`RVV_ALU_VMAND, 3'd0, 3'd0,
+              3'd0, 3'd0, 3'd0, 3'd0, 3'd0, 3'd0,
+              l, vs, 1'b1, 5'd8, 5'd12, 5'd4,
+              2'd0, 1'b0, 64'd0);
+    a3_wait();
+    chk_beat_at(nm, 5'd8, 2'd0, 64'hAAAA_AAAA_AAAA_AAAA);
+    chk_beat_at(nm, 5'd8, 2'd1, 64'h1111_1111_1111_1111);
+    wait_idle();
+  end
+endtask
+
+// Mask-logical result into vd=0 must update both the RF mask word and the
+// dedicated v0 shadow beat by beat (bit tails preserved from the old v0/RF).
+task int_masklog_vd0;
+  begin
+    int_set_regs(64'hAAAA_AAAA_AAAA_AAAA, 64'h1111_1111_1111_1111,
+                 64'hF0F0_F0F0_0F0F_0F0F, 64'h0F0F_0F0F_0F0F_0F0F,
+                 64'hFF00_FF00_00FF_00FF, 64'h00FF_00FF_00FF_00FF);
+    ext_write(5'd0, 2'd0, 64'h9999_9999_9999_9999);
+    ext_write(5'd0, 2'd1, 64'hBBBB_BBBB_BBBB_BBBB);
+    int_load_v0(64'hDEAD_BEEF_DEAD_BEEF, 64'hCAFE_BABE_CAFE_BABE);
+    a3_launch(`RVV_ALU_VMAND, 3'd0, 3'd0,
+              3'd0, 3'd0, 3'd0, 3'd0, 3'd0, 3'd0,
+              8'd80, 7'd0, 1'b1, 5'd0, 5'd12, 5'd4,
+              2'd0, 1'b0, 64'd0);
+    a3_wait();
+    chk_beat_at("masklog vd0 rf b0", 5'd0, 2'd0, 64'hF000_F000_000F_000F);
+    chk_beat_at("masklog vd0 rf b1", 5'd0, 2'd1, 64'hBBBB_BBBB_BBBB_000F);
+    if (dut.v0sh.v0[0] !== 64'hF000_F000_000F_000F) begin
+      $display("FAIL masklog vd0 shadow b0 got=%h exp=F000F000000F000F",
+               dut.v0sh.v0[0]);
+      errors=errors+1;
+    end
+    if (dut.v0sh.v0[1] !== 64'hBBBB_BBBB_BBBB_000F) begin
+      $display("FAIL masklog vd0 shadow b1 got=%h exp=BBBBBBBBBBBB000F",
+               dut.v0sh.v0[1]);
+      errors=errors+1;
+    end
+    wait_idle();
+  end
+endtask
+
+task int_merge_e8;
+  input [255:0] nm; input sen; input [63:0] sc;
+  input [63:0] e0, e1;
+  begin
+    int_set_regs(64'hAAAA_AAAA_AAAA_AAAA, 64'hBBBB_BBBB_BBBB_BBBB,
+                 64'h0123_4567_89AB_CDEF, 64'h1122_3344_5566_7788,
+                 64'hFEDC_BA98_7654_3210, 64'h99AA_BBCC_DDEE_FF00);
+    int_load_v0(64'h0000_0000_0000_03A5, 64'b0);
+    a3_launch(`RVV_ALU_MERGE, 3'd0, 3'd0,
+              3'd0, 3'd0, 3'd0, 3'd0, 3'd0, 3'd0,
+              8'd10, 7'd2, 1'b0, 5'd8, 5'd12, 5'd4,
+              2'd0, sen, sc);
+    a3_wait();
+    chk_result2(nm, 1'b0, e0, e1);
+  end
+endtask
+
+task int_merge_e32;
+  input [255:0] nm; input sen; input [63:0] sc;
+  input [63:0] e0, e1;
+  begin
+    int_set_regs(64'hAAAA_AAAA_AAAA_AAAA, 64'hBBBB_BBBB_BBBB_BBBB,
+                 64'h0123_4567_89AB_CDEF, 64'h1122_3344_5566_7788,
+                 64'hFEDC_BA98_7654_3210, 64'h99AA_BBCC_DDEE_FF00);
+    int_load_v0(64'h0000_0000_0000_0002, 64'b0);
+    a3_launch(`RVV_ALU_MERGE, 3'd2, 3'd0,
+              3'd2, 3'd2, 3'd2, 3'd0, 3'd0, 3'd0,
+              8'd3, 7'd1, 1'b0, 5'd8, 5'd12, 5'd4,
+              2'd0, sen, sc);
+    a3_wait();
+    chk_result2(nm, 1'b0, e0, e1);
+  end
+endtask
+
+task int_move_e8;
+  input [255:0] nm; input sen; input [63:0] sc;
+  input [63:0] e0, e1;
+  begin
+    int_set_regs(64'hAAAA_AAAA_AAAA_AAAA, 64'hBBBB_BBBB_BBBB_BBBB,
+                 64'h0123_4567_89AB_CDEF, 64'h1122_3344_5566_7788,
+                 64'hFEDC_BA98_7654_3210, 64'h99AA_BBCC_DDEE_FF00);
+    int_load_v0(64'b0, 64'b0);
+    a3_launch(`RVV_ALU_MV, 3'd0, 3'd0,
+              3'd0, 3'd0, 3'd0, 3'd0, 3'd0, 3'd0,
+              8'd10, 7'd2, 1'b1, 5'd8, 5'd12, 5'd4,
+              2'd0, sen, sc);
+    a3_wait();
+    chk_result2(nm, 1'b0, e0, e1);
+  end
+endtask
+
 initial begin
   clk=0; cpurst_b=0; flush=0; start=0; op=0; sew=0; vl=0; vstart=0; vlmul=0; vm=1; vxrm=0;
   vd=0; vs2=0; vs1=0; scalar_en=1'b0; scalar=64'b0;
@@ -922,6 +1065,58 @@ initial begin
   end
   // a flushed instruction never reports done, so drain on busy only
   while (busy) @(posedge clk);
+
+  //------------------------------------------------------------------
+  // Integer mask-logical, merge, and move (qemu-verified semantics)
+  //------------------------------------------------------------------
+  $display("INT: mask-logical .mm all ops, vl80 vstart6");
+  int_masklog("vmand vl80 vs6",  `RVV_ALU_VMAND, 3'd0, 8'd80, 7'd6,
+             64'hf000_f000_000f_002a, 64'h1111_1111_1111_000f);
+  int_masklog("vmnand vl80 vs6", `RVV_ALU_VMNAND, 3'd0, 8'd80, 7'd6,
+             64'h0fff_0fff_fff0_ffea, 64'h1111_1111_1111_fff0);
+  int_masklog("vmandn vl80 vs6", `RVV_ALU_VMANDN, 3'd0, 8'd80, 7'd6,
+             64'h00f0_00f0_0f00_0f2a, 64'h1111_1111_1111_0f00);
+  int_masklog("vmxor vl80 vs6",  `RVV_ALU_VMXOR, 3'd0, 8'd80, 7'd6,
+             64'h0ff0_0ff0_0ff0_0fea, 64'h1111_1111_1111_0ff0);
+  int_masklog("vmor vl80 vs6",   `RVV_ALU_VMOR, 3'd0, 8'd80, 7'd6,
+             64'hfff0_fff0_0fff_0fea, 64'h1111_1111_1111_0fff);
+  int_masklog("vmnor vl80 vs6",  `RVV_ALU_VMNOR, 3'd0, 8'd80, 7'd6,
+             64'h000f_000f_f000_f02a, 64'h1111_1111_1111_f000);
+  int_masklog("vmorn vl80 vs6",  `RVV_ALU_VMORN, 3'd0, 8'd80, 7'd6,
+             64'hf0ff_f0ff_ff0f_ff2a, 64'h1111_1111_1111_ff0f);
+  int_masklog("vmxnor vl80 vs6", `RVV_ALU_VMXNOR, 3'd0, 8'd80, 7'd6,
+             64'hf00f_f00f_f00f_f02a, 64'h1111_1111_1111_f00f);
+  $display("INT: mask-logical ignores SEW/LMUL (e64), vl64, no-op cases");
+  int_masklog("vmxnor e64 vl80 vs6", `RVV_ALU_VMXNOR, 3'd3, 8'd80, 7'd6,
+             64'hf00f_f00f_f00f_f02a, 64'h1111_1111_1111_f00f);
+  int_masklog("vmand vl64 vs0", `RVV_ALU_VMAND, 3'd0, 8'd64, 7'd0,
+             64'hf000_f000_000f_000f, 64'h1111_1111_1111_1111);
+  int_masklog("vmand vl100 vs70", `RVV_ALU_VMAND, 3'd0, 8'd100, 7'd70,
+             64'hAAAA_AAAA_AAAA_AAAA, 64'h1111_111f_000f_0011);
+  int_masklog_noop("masklog vl0 no-op", 8'd0, 7'd0);
+  int_masklog_noop("masklog vstart==vl no-op", 8'd8, 7'd8);
+  $display("INT: mask-logical vd=0 updates v0 shadow");
+  int_masklog_vd0();
+
+  $display("INT: merge/move e8 vl10 vstart2");
+  int_merge_e8("vmerge.vvm e8", 1'b0, 64'd0,
+               64'hFE23_BA67_8954_AAAA, 64'hBBBB_BBBB_BBBB_FF00);
+  int_merge_e8("vmerge.vxm e8", 1'b1, 64'h0000_0000_0000_005A,
+               64'h5A23_5A67_895A_AAAA, 64'hBBBB_BBBB_BBBB_5A5A);
+  int_merge_e8("vmerge.vim e8", 1'b1, 64'hFFFF_FFFF_FFFF_FFF0,
+               64'hF023_F067_89F0_AAAA, 64'hBBBB_BBBB_BBBB_F0F0);
+  int_merge_e32("vmerge.vvm e32", 1'b0, 64'd0,
+                64'hFEDC_BA98_AAAA_AAAA, 64'hBBBB_BBBB_5566_7788);
+  int_merge_e32("vmerge.vxm e32", 1'b1, 64'h0000_0000_CAFE_BABE,
+                64'hCAFE_BABE_AAAA_AAAA, 64'hBBBB_BBBB_5566_7788);
+  int_merge_e32("vmerge.vim e32", 1'b1, 64'hFFFF_FFFF_FFFF_FFFD,
+                64'hFFFF_FFFD_AAAA_AAAA, 64'hBBBB_BBBB_5566_7788);
+  int_move_e8("vmv.v.v e8", 1'b0, 64'd0,
+              64'hFEDC_BA98_7654_AAAA, 64'hBBBB_BBBB_BBBB_FF00);
+  int_move_e8("vmv.v.x e8", 1'b1, 64'h0000_0000_0000_003C,
+              64'h3C3C_3C3C_3C3C_AAAA, 64'hBBBB_BBBB_BBBB_3C3C);
+  int_move_e8("vmv.v.i e8", 1'b1, 64'h0000_0000_0000_000F,
+              64'h0F0F_0F0F_0F0F_AAAA, 64'hBBBB_BBBB_BBBB_0F0F);
 
   //------------------------------------------------------------------
   // A3: mixed-width operations (expected values measured on qemu 10)

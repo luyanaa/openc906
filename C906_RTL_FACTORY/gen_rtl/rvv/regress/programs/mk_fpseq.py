@@ -158,6 +158,11 @@ instruction stream under qemu-riscv64 as an independent reference:
              expected status 0x80000b00 (MEIP=11, vstart=0)
   a3flush    younger illegal instruction -> trap flush while the older
              vsmul result must survive; slot3 expected 0x00020000
+  a3masklog  vmandn/vmand/vmor/vmxor/vmorn/vmnand/vmnor/vmxnor.mm on raw
+             mask bits (VLEN=128, vl=80/vstart=6, plus vd=0 vmxnor shadow)
+  a3merge    vmerge.vvm/.vxm/.vim at e8 (vl10/vstart2) and e32 (vl3/vstart1),
+             old-vd tails and vl=0 / vstart==vl no-ops
+  a3move     vmv.v.v/.v.x/.v.i at e8/e32, vd=0 move and vl=0 no-op
 
 usage: mk_fpseq.py <out.pat> <mode>
 """
@@ -4947,12 +4952,37 @@ def vaop(funct3, funct6, vd, vs2, vs1):
             ((vd & 31) << 7) | 0x57)
 
 
+def a3_vaop_vm(funct3, funct6, vm, vd, vs2, vs1):
+    """OP-V word with an explicit vm bit (vmerge uses vm=0, moves vm=1)."""
+    return (((funct6 & 0x3f) << 26) | ((1 if vm else 0) << 25) |
+            ((vs2 & 31) << 20) | ((vs1 & 31) << 15) |
+            ((funct3 & 7) << 12) | ((vd & 31) << 7) | 0x57)
+
+
 def a3_vopvv(funct6, vd, vs2, vs1):    return vaop(0, funct6, vd, vs2, vs1)
 def a3_vopvx(funct6, vd, vs2, rs1):    return vaop(4, funct6, vd, vs2, rs1)
 def a3_vopvi(funct6, vd, vs2, imm):    return vaop(3, funct6, vd, vs2, imm)
 def a3_vopmvv(funct6, vd, vs2, vs1):   return vaop(2, funct6, vd, vs2, vs1)
 def a3_vopmvx(funct6, vd, vs2, rs1):   return vaop(6, funct6, vd, vs2, rs1)
 def a3_vext(sel, vd, vs2):             return vaop(2, 0x12, vd, vs2, sel)
+
+
+def _a3_load_reg_e8(p, reg, addr):
+    """Load one full 16-byte register at e8/m1/vl=16 from `addr`."""
+    p.append(addi(t0, x0, 16))
+    p.append(vsetvli(x0, t0, vt(0, 0, ta=0, ma=0)))
+    li(p, t1, addr)
+    p.append(vle8(reg, t1))
+    p.append(FENCE_IORW)
+
+
+def _a3_store_reg_e8(p, reg, addr):
+    """Spill one full 16-byte register at e8/m1/vl=16 to `addr`."""
+    p.append(addi(t0, x0, 16))
+    p.append(vsetvli(x0, t0, vt(0, 0, ta=0, ma=0)))
+    li(p, t1, addr)
+    p.append(vse8(reg, t1))
+    p.append(FENCE_IORW)
 
 A3_VSMUL = 0x27
 A3_VWSLL = 0x35
@@ -6297,11 +6327,155 @@ def a4_scalar_fp(mode):
     return p
 
 
+def _a3_hash_slots(p, slots):
+    """Hash each slot's contiguous spill buffers (list of (addr, nbytes))."""
+    for slot, (addr, nbytes) in enumerate(slots):
+        _a3_hash_mem(p, addr, nbytes, slot)
+
+
+def a3_masklog():
+    """Integer mask-logical .mm group on raw mask bits (SEW/LMUL ignored).
+    vsetvli e8/m8 gives VLMAX=128; vl=80 and vstart=6 leave the low 6 and
+    high 48 bits undisturbed.  Slots 0..2 each hash two ops; slot 3 hashes
+    vmorn, vmxnor and a vd=0 vmxnor (exercising writes to architectural v0)."""
+    p = []; emit = p.append; _a3_prologue(p)
+    v8 = [0x0F0F0F0F, 0xF0F0F0F0, 0x0F0F0F0F, 0x0F0F0F0F]
+    v12 = [0x00FF00FF, 0xFF00FF00, 0x00FF00FF, 0x00FF00FF]
+    old4 = [0xAAAAAAAA, 0xAAAAAAAA, 0x11111111, 0x11111111]
+    old0 = [0xBBBBBBBB, 0xBBBBBBBB, 0xCCCCCCCC, 0xCCCCCCCC]
+    _a3_write_words(p, 0x2400, v8)
+    _a3_write_words(p, 0x2410, v12)
+    _a3_write_words(p, 0x2420, old4)
+    _a3_write_words(p, 0x2430, old0)
+    emit(FENCE_IORW)
+    _a3_load_reg_e8(p, 8, 0x2400)
+    _a3_load_reg_e8(p, 12, 0x2410)
+
+    def run(funct6, vd, spill, reload_addr):
+        _a3_load_reg_e8(p, vd, reload_addr)
+        _a3_setvl(p, 80, 0, 3)              # e8/m8, vl=80
+        li(p, t1, 6); emit(csrw(VSTART, t1))
+        emit(FENCE_IORW)
+        emit(a3_vopmvv(funct6, vd, 8, 12))  # OPMVV, vm=1
+        emit(FENCE_IORW)
+        _a3_store_reg_e8(p, vd, spill)
+
+    # slot0: vmand (0x19), vmnand (0x1d)
+    run(0x19, 4, 0x2800, 0x2420)
+    run(0x1d, 4, 0x2810, 0x2420)
+    # slot1: vmandn (0x18), vmxor (0x1b)
+    run(0x18, 4, 0x2820, 0x2420)
+    run(0x1b, 4, 0x2830, 0x2420)
+    # slot2: vmor (0x1a), vmnor (0x1e)
+    run(0x1a, 4, 0x2840, 0x2420)
+    run(0x1e, 4, 0x2850, 0x2420)
+    # slot3: vmorn (0x1c), vmxnor (0x1f), and vd=0 vmxnor
+    run(0x1c, 4, 0x2860, 0x2420)
+    run(0x1f, 4, 0x2870, 0x2420)
+    run(0x1f, 0, 0x2880, 0x2430)
+    _a3_hash_slots(p, [(0x2800, 32), (0x2820, 32), (0x2840, 32), (0x2860, 48)])
+    emit(jal(x0, 0))
+    return p
+
+
+def _a3_int_setup(p):
+    """Common merge/move register file: vs2, vs1, old vd, masks."""
+    vs2 = [0x89ABCDEF, 0x01234567, 0x55667788, 0x11223344]
+    vs1 = [0x76543210, 0xFEDCBA98, 0xDDEEFF00, 0x99AABBCC]
+    old = [0xAAAAAAAA, 0xAAAAAAAA, 0xBBBBBBBB, 0xBBBBBBBB]
+    m8 = [0x000003A5, 0, 0, 0]
+    m32 = [0x00000002, 0, 0, 0]
+    _a3_write_words(p, 0x2400, vs2)
+    _a3_write_words(p, 0x2410, vs1)
+    _a3_write_words(p, 0x2420, old)
+    _a3_write_words(p, 0x2430, m8)
+    _a3_write_words(p, 0x2440, m32)
+    p.append(FENCE_IORW)
+
+
+def a3_merge():
+    """vmerge.vvm/.vxm/.vim at e8 (vl=10, vstart=2) and e32 (vl=3,
+    vstart=1) with old-destination tails, plus vl=0 and vstart=vl no-ops.
+    v0 masks: e8 element bits 0..9 = 0x3A5; e32 element bits = 0b010."""
+    p = []; emit = p.append; _a3_prologue(p)
+    _a3_int_setup(p)
+    _a3_load_reg_e8(p, 8, 0x2400)           # vs2
+    _a3_load_reg_e8(p, 12, 0x2410)          # vs1
+
+    def run(funct3, vd, vs2, src, eew, vl, vstart, mask_addr, old_addr, spill):
+        _a3_load_reg_e8(p, vd, old_addr)
+        _a3_load_reg_e8(p, 0, mask_addr)
+        if eew == 0:
+            _a3_setvl(p, vl, 0, 0)          # e8/m1
+        else:
+            _a3_setvl(p, vl, 2, 0)          # e32/m1
+        li(p, t1, vstart); emit(csrw(VSTART, t1))
+        emit(FENCE_IORW)
+        emit(a3_vaop_vm(funct3, 0x17, 0, vd, vs2, src))
+        emit(FENCE_IORW)
+        _a3_store_reg_e8(p, vd, spill)
+
+    li(p, a5, 0x5A)
+    run(0, 4, 8, 12, 0, 10, 2, 0x2430, 0x2420, 0x2800)      # e8 vvm
+    run(4, 4, 8, a5, 0, 10, 2, 0x2430, 0x2420, 0x2810)      # e8 vxm
+    run(3, 4, 8, 16, 0, 10, 2, 0x2430, 0x2420, 0x2820)      # e8 vim -16
+    run(0, 4, 8, 12, 2, 3, 1, 0x2440, 0x2420, 0x2830)       # e32 vvm
+    li(p, a5, 0xCAFEBABE)
+    run(4, 4, 8, a5, 2, 3, 1, 0x2440, 0x2420, 0x2840)       # e32 vxm
+    run(3, 4, 8, 29, 2, 3, 1, 0x2440, 0x2420, 0x2850)       # e32 vim -3
+    # vstart == vl and vl == 0 leave the destination unchanged
+    run(0, 4, 8, 12, 0, 10, 10, 0x2430, 0x2420, 0x2860)
+    run(0, 4, 8, 12, 0, 0, 0, 0x2430, 0x2420, 0x2870)
+    _a3_hash_slots(p, [(0x2800, 32), (0x2820, 32), (0x2840, 32),
+                       (0x2860, 32)])
+    emit(jal(x0, 0))
+    return p
+
+
+def a3_move():
+    """vmv.v.v/.v.x/.v.i at e8 (vl=10, vstart=2) and e32 (vl=3, vstart=1),
+    plus a vd=0 move and a vl=0 no-op.  Move has vs2=0 and vm=1."""
+    p = []; emit = p.append; _a3_prologue(p)
+    _a3_int_setup(p)
+    oldv0 = [0x99999999, 0x99999999, 0x77777777, 0x77777777]
+    _a3_write_words(p, 0x2450, oldv0)
+    p.append(FENCE_IORW)
+    _a3_load_reg_e8(p, 12, 0x2410)          # source vs1
+
+    def run(funct3, vd, src, eew, vl, vstart, old_addr, spill):
+        _a3_load_reg_e8(p, vd, old_addr)
+        if eew == 0:
+            _a3_setvl(p, vl, 0, 0)
+        else:
+            _a3_setvl(p, vl, 2, 0)
+        li(p, t1, vstart); emit(csrw(VSTART, t1))
+        emit(FENCE_IORW)
+        emit(a3_vaop_vm(funct3, 0x17, 1, vd, 0, src))
+        emit(FENCE_IORW)
+        _a3_store_reg_e8(p, vd, spill)
+
+    run(0, 4, 12, 0, 10, 2, 0x2420, 0x2800)                  # e8 v.v
+    li(p, a5, 0x3C)
+    run(4, 4, a5, 0, 10, 2, 0x2420, 0x2810)                  # e8 v.x
+    run(3, 4, 15, 0, 10, 2, 0x2420, 0x2820)                  # e8 v.i 15
+    run(0, 4, 12, 2, 3, 1, 0x2420, 0x2830)                   # e32 v.v
+    li(p, a5, 0xCAFEBABE)
+    run(4, 4, a5, 2, 3, 1, 0x2420, 0x2840)                   # e32 v.x
+    run(3, 4, 29, 2, 3, 1, 0x2420, 0x2850)                   # e32 v.i -3
+    run(0, 0, 12, 0, 10, 2, 0x2450, 0x2860)                  # e8 v.v vd=0
+    run(3, 4, 15, 0, 0, 0, 0x2420, 0x2870)                   # vl=0 no-op
+    _a3_hash_slots(p, [(0x2800, 32), (0x2820, 32), (0x2840, 32),
+                       (0x2860, 32)])
+    emit(jal(x0, 0))
+    return p
+
+
 A3_MODES = ("a3vwadd", "a3vwaddw", "a3vwaddx", "a3vwaddwx", "a3vwsll",
             "a3ext", "a3ext8", "a3narrow", "a3narrowx", "a3narrowni",
             "a3frac", "a3vsmul", "a3vsmulx", "a3wmul", "a3wmulx",
             "a3wmacc", "a3wmaccx", "a3ctx", "a3interleave", "a3maxgrp",
-            "a3lmul8", "a3vsmul64", "a3irq", "a3flush")
+            "a3lmul8", "a3vsmul64", "a3irq", "a3flush",
+            "a3masklog", "a3merge", "a3move")
 
 A4_MODES = ("a4muls", "a4muld", "a4fmas", "a4fmad", "a4rms", "a4chains", "a4chaind")
 
@@ -7202,6 +7376,7 @@ elif mode in A3_MODES:
         "a3ctx": a3_ctx, "a3interleave": a3_interleave,
         "a3maxgrp": a3_maxgrp, "a3lmul8": a3_lmul8,
         "a3vsmul64": a3_vsmul64, "a3irq": a3_irq, "a3flush": a3_flush,
+        "a3masklog": a3_masklog, "a3merge": a3_merge, "a3move": a3_move,
     }[mode]()
 elif mode in A4_MODES:
     words = a4_scalar_fp(mode)

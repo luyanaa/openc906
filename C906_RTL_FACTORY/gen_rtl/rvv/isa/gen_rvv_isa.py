@@ -65,7 +65,7 @@ def read_tbl():
         for f in forms:
             if f not in FORM_FUNCT3:
                 raise Bad("%s:%d: bad form %r" % (TBL, n, f))
-        if vm not in ("any", "1"):
+        if vm not in ("any", "1", "0"):
             raise Bad("%s:%d: bad vm %r" % (TBL, n, vm))
         if guard not in ("none", "vs2=0", "vs1"):
             raise Bad("%s:%d: bad guard %r" % (TBL, n, guard))
@@ -121,7 +121,22 @@ def operand_candidates(form, row):
     do not depend on operand order, so a wrong guess can only fail to assemble,
     never corrupt the table.
     """
+    mn = row["mnemonic"]
+    # Merge spellings name the form in the mnemonic (vmerge.vvm/vxm/vim) and
+    # take the v0 mask as a fourth operand.
+    if mn.endswith(".vvm"):
+        return ["v8, v2, v3, v0"]
+    if mn.endswith(".vxm"):
+        return ["v8, v2, a1, v0"]
+    if mn.endswith(".vim"):
+        return ["v8, v2, 5, v0"]
     if row["guard"] == "vs2=0":
+        if form in ("OPIVX", "OPMVX"):
+            return ["v8, a1"]                   # vmv.v.x vd, rs1
+        if form == "OPIVI":
+            return ["v8, 5"]                    # vmv.v.i vd, imm
+        if form == "OPFVF":
+            return ["v8, ft1"]                  # vfmv.v.f vd, fs1
         return ["v8, v2"]                       # vmv.v.v vd, vs2
     if row["guard"] == "vs1":
         return ["v8, v2"]                       # vzext.vfN vd, vs2
@@ -138,7 +153,9 @@ SUFFIX = {"OPIVV": ".vv", "OPMVV": ".vv", "OPFVV": ".vv",
           "OPIVX": ".vx", "OPMVX": ".vx", "OPFVF": ".vf", "OPIVI": ".vi"}
 W_SUFFIX = {"OPIVV": ".wv", "OPMVV": ".wv", "OPFVV": ".wv",
             "OPIVX": ".wx", "OPMVX": ".wx", "OPFVF": ".wx", "OPIVI": ".wi"}
-EXT_SUFFIX = (".vf2", ".vf4", ".vf8")
+# Spellings that are the whole mnemonic rather than a form-suffixed family
+# member: extension selectors, mask logical (.mm) and merge (.vvm/.vxm/.vim).
+EXT_SUFFIX = (".vf2", ".vf4", ".vf8", ".mm", ".vvm", ".vxm", ".vim")
 
 
 def mnemonic_for_form(mn, form):
@@ -196,6 +213,15 @@ def encode(rows):
                     problems.append("line %d: %s is listed vm=1 but assembles"
                                     " with vm=%d" % (row["line"], mn, vm))
                     continue
+                if row["vm"] == "0" and vm != 0:
+                    problems.append("line %d: %s is listed vm=0 but assembles"
+                                    " with vm=%d" % (row["line"], mn, vm))
+                    continue
+                if row["guard"] == "vs2=0" and ((words >> 20) & 0x1F) != 0:
+                    problems.append("line %d: %s is listed vs2=0 but assembles"
+                                    " with vs2=%d" % (row["line"], mn,
+                                                      (words >> 20) & 0x1F))
+                    continue
                 f6 = (words >> 26) & 0x3F
                 if row["guard"] == "vs1":
                     # The selector is part of the encoding, read from the
@@ -207,28 +233,32 @@ def encode(rows):
                 problems.append("line %d: %s" % (row["line"], err))
                 continue
             for (f6, vs1) in sorted(got, key=lambda k: (k[0], -1 if k[1] is None else k[1])):
-                out.append((row["mnemonic"], form, f6, vs1))
+                out.append((row["mnemonic"], form, f6, vs1, row["vm"]))
     if problems:
         raise Bad("table rejected\n" + "\n".join("  " + p for p in problems))
 
     seen = {}
-    for mn, form, f6, vs1 in out:
-        key = (form, f6, vs1)
+    for mn, form, f6, vs1, vmd in out:
+        key = (form, f6, vs1, vmd)
         if key in seen and seen[key] != mn:
-            raise Bad("%s and %s both claim %s funct6=0x%02x vs1=%s"
-                      % (seen[key], mn, form, f6,
+            raise Bad("%s and %s both claim %s funct6=0x%02x vm=%s vs1=%s"
+                      % (seen[key], mn, form, f6, vmd,
                          "any" if vs1 is None else str(vs1)))
         seen[key] = mn
-    # A selector-specific row cannot share its (form,funct6) with an
+    # A selector-specific row cannot share its (form,funct6,vm) with an
     # unconstrained row: the unconstrained row would also claim the selector.
-    for form, f6 in {(f, n) for (_, f, n, _) in out}:
-        specific = {v for (m, f, n, v) in out
-                    if f == form and n == f6 and v is not None}
-        if any(v is None for (m, f, n, v) in out if f == form and n == f6):
+    for form, f6, vmd in {(f, n, d) for (_, f, n, _, d) in out}:
+        specific = {v for (m, f, n, v, d) in out
+                    if f == form and n == f6 and d == vmd and v is not None}
+        if any(v is None for (m, f, n, v, d) in out
+               if f == form and n == f6 and d == vmd):
             if specific:
-                raise Bad("%s funct6=0x%02x has both an unconstrained row and"
-                          " vs1 selector rows" % (form, f6))
+                raise Bad("%s funct6=0x%02x vm=%s has both an unconstrained"
+                          " row and vs1 selector rows" % (form, f6, vmd))
     return out
+
+
+VM_ORDER = {"0": 0, "1": 1, "any": 2}
 
 
 def write_enc(out, rows):
@@ -243,16 +273,19 @@ def write_enc(out, rows):
          "#     python3 rvv/isa/gen_rvv_isa.py --encode",
          "#",
          "# vs1 is `any` for the usual data/register field and the exact 5-bit",
-         "# selector value for the vzext/vsext extension space.",
+         "# selector value for the vzext/vsext extension space.  vm is the vm",
+         "# predicate the tbl declares (any, 1 or 0); vm=0 is the masked-form",
+         "# encoding (vmerge) and vm=1 vs2=0 is the move encoding of funct6 0x17.",
          "#",
-         "# mnemonic      form   funct6  vs1"]
+         "# mnemonic      form   funct6  vs1    vm"]
     def sort_key(t):
-        mn, form, f6, vs1 = t
-        return (FORM_ORDER.index(form), f6, -1 if vs1 is None else vs1)
-    for mn, form, f6, vs1 in sorted(out, key=sort_key):
-        L.append("%-13s %-5s  0x%02x   %s"
+        mn, form, f6, vs1, vmd = t
+        return (FORM_ORDER.index(form), f6,
+                -1 if vs1 is None else vs1, VM_ORDER[vmd])
+    for mn, form, f6, vs1, vmd in sorted(out, key=sort_key):
+        L.append("%-13s %-5s  0x%02x   %-4s   %s"
                  % (mn, form, f6,
-                    "any" if vs1 is None else "0x%02x" % vs1))
+                    "any" if vs1 is None else "0x%02x" % vs1, vmd))
     return "\n".join(L) + "\n"
 
 
@@ -263,18 +296,20 @@ def read_enc():
         if not s:
             continue
         f = s.split()
-        if len(f) != 4:
-            raise Bad("%s:%d: expected 4 columns, got %d" % (ENC, n, len(f)))
-        mn, form, f6, vs1 = f
+        if len(f) != 5:
+            raise Bad("%s:%d: expected 5 columns, got %d" % (ENC, n, len(f)))
+        mn, form, f6, vs1, vmd = f
         if form not in FORM_FUNCT3:
             raise Bad("%s:%d: bad form %r" % (ENC, n, form))
+        if vmd not in ("any", "1", "0"):
+            raise Bad("%s:%d: bad vm %r" % (ENC, n, vmd))
         if vs1 == "any":
             v = None
         else:
             v = int(vs1, 16)
             if v < 0 or v > 31:
                 raise Bad("%s:%d: bad vs1 selector %r" % (ENC, n, vs1))
-        rows.append((mn, form, int(f6, 16), v))
+        rows.append((mn, form, int(f6, 16), v, vmd))
     return rows
 
 
@@ -330,7 +365,7 @@ def check_semantics(rows):
 def build_entries(rows, enc):
     by = {r["mnemonic"]: r for r in rows}
     grouped = {}
-    for mn, form, f6, vs1 in enc:
+    for mn, form, f6, vs1, vmd in enc:
         if mn not in by:
             raise Bad("%s lists %s, which is not in rvv_int_isa.tbl; rerun"
                       " --encode" % (ENC, mn))
@@ -340,6 +375,9 @@ def build_entries(rows, enc):
                       " --encode" % (ENC, mn, form, "/".join(r["forms"])))
         if r["uop"] not in CFIG_CACHE:
             raise Bad("line %d: unknown uop macro %s" % (r["line"], r["uop"]))
+        if vmd != r["vm"]:
+            raise Bad("%s lists %s with vm=%s, but the table says %s; rerun"
+                      " --encode" % (ENC, mn, vmd, r["vm"]))
         if r["guard"] == "vs1":
             if vs1 is None:
                 raise Bad("%s needs a vs1 selector but %s says any; rerun"
@@ -347,20 +385,22 @@ def build_entries(rows, enc):
         elif vs1 is not None:
             raise Bad("%s has vs1 selector %d but the table guard is %r"
                       % (mn, vs1, r["guard"]))
-        e = dict(uop=r["uop"], vm=r["vm"], guard=r["guard"], vs1=vs1,
+        e = dict(uop=r["uop"], vm=vmd, guard=r["guard"], vs1=vs1,
                  mnemonic=mn)
         grouped.setdefault((form, f6), []).append(e)
     want = {(r["mnemonic"], f) for r in rows for f in r["forms"]}
-    have = {(mn, form) for mn, form, _, _ in enc}
+    have = {(mn, form) for mn, form, _, _, _ in enc}
     missing = want - have
     if missing:
         raise Bad("%s is missing %d row(s), e.g. %s; rerun --encode"
                   % (ENC, len(missing), sorted(missing)[0]))
     # Deterministic order inside a (form,funct6): selector-specific rows by
-    # ascending selector, then the unconstrained rows.
+    # ascending selector, then the unconstrained rows; within one selector the
+    # vm predicate orders vm=0, vm=1, then any.
     for k in grouped:
         grouped[k].sort(key=lambda e: (e["vs1"] is None,
-                                       -1 if e["vs1"] is None else e["vs1"]))
+                                       -1 if e["vs1"] is None else e["vs1"],
+                                       VM_ORDER[e["vm"]]))
     # Reject predicate overlap: two entries in one space may only be listed if
     # their decode conditions are disjoint.
     for (form, f6), es in grouped.items():
@@ -368,15 +408,19 @@ def build_entries(rows, enc):
             for j in range(i + 1, len(es)):
                 a, b = es[i], es[j]
                 av = a["vs1"]; bv = b["vs1"]
+                # Distinct concrete vm predicates (vm=0 vs vm=1) cannot match
+                # the same instruction; vm=any matches both.
+                if (a["vm"] != "any" and b["vm"] != "any" and
+                        a["vm"] != b["vm"]):
+                    continue
                 same_vs2 = ((a["guard"] == "vs2=0") ==
                             (b["guard"] == "vs2=0"))
                 if a["guard"] == "vs1" or b["guard"] == "vs1":
                     same_v1 = (av == bv)
                 else:
                     same_v1 = True
-                # vm=1 and vm=any can both match; both are checked only via
-                # the common predicates.  Any pair that can match at the same
-                # time would make the table ambiguous.
+                # Any pair that can match at the same time would make the table
+                # ambiguous.
                 if same_vs2 and same_v1:
                     raise Bad("%s funct6=0x%02x has overlapping rows %s and"
                               " %s" % (form, f6, a["mnemonic"],
@@ -454,6 +498,8 @@ def emit(entries, mc_note):
                 cs = []
                 if e["vm"] == "1":
                     cs.append("vm")
+                elif e["vm"] == "0":
+                    cs.append("!vm")
                 if e["guard"] == "vs2=0":
                     cs.append("(vs2 == 5'd0)")
                 if e["guard"] == "vs1":
@@ -490,9 +536,10 @@ def emit(entries, mc_note):
     a("endmodule")
     a("")
     a("`ifndef SYNTHESIS")
-    a("// Golden tuples for the unit test.  Layout: [21:19] form, [18:13] funct6,")
-    a("// [12] vm required, [11:7] predicate value (vs2 value for vs2=0 and")
-    a("// unconstrained rows; vs1 selector for the extension rows), [6:0] uop_op.")
+    a("// Golden tuples for the unit test.  Layout: [22:20] form, [19:14] funct6,")
+    a("// [13:12] vm requirement (0=any, 1=requires vm=1, 2=requires vm=0),")
+    a("// [11:7] predicate value (vs2 value for vs2=0 and unconstrained rows;")
+    a("// vs1 selector for the extension rows), [6:0] uop_op.")
     a("// A test that needs to know whether an encoding is executable asks this")
     a("// array rather than keeping another list.")
     a("module aq_rvv_isa_golden (")
@@ -500,10 +547,10 @@ def emit(entries, mc_note):
     # aliases every row from 64 up, which is invisible until the table
     # crosses 64 entries.
     a("    input  [%d:0]  i," % (max(1, (n - 1).bit_length() - 1)))
-    a("    output reg [21:0] g")
+    a("    output reg [22:0] g")
     a(");")
     a("    always @(*) begin")
-    a("        g = 22'd0;")
+    a("        g = 23'd0;")
     a("        case (i)")
     for i, (form, f6, e) in enumerate(all_rows):
         guard = e["guard"]
@@ -513,9 +560,9 @@ def emit(entries, mc_note):
             pred = e["vs1"]
         else:
             pred = 2
-        a("        %2d: g = {3'b%s, 6'h%02x, %s, 5'd%-2d, %-25s}; // %s"
-          % (i, format(FORM_FUNCT3[form], "03b"), f6,
-             "1'b1" if e["vm"] == "1" else "1'b0", pred,
+        vmcode = {"any": 0, "1": 1, "0": 2}[e["vm"]]
+        a("        %2d: g = {3'b%s, 6'h%02x, 2'd%d, 5'd%-2d, %-25s}; // %s"
+          % (i, format(FORM_FUNCT3[form], "03b"), f6, vmcode, pred,
              op_expr(e["uop"]).replace("{1'b1, ", "").rstrip("}"),
              e["mnemonic"]))
     a("        default: ;")

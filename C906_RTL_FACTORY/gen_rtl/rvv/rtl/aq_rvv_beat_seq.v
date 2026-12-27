@@ -61,6 +61,9 @@ module aq_rvv_beat_seq #(
     input  [2:0]                vs2_emul,
     input  [2:0]                vs1_eew,
     input  [2:0]                vs1_emul,
+    // mask-logical mode: whole mask register is VLEN (2) 64-bit beats,
+    // bit positions [vstart, vl) independent of SEW/LMUL; no v0 mask
+    input                       mask_mode,
 
     // dedicated v0 mask read (one 64-bit bank)
     input  [DLEN-1:0]           v0_rdata,
@@ -75,6 +78,9 @@ module aq_rvv_beat_seq #(
     output [7:0]                body_mask,
     output [7:0]                v0_mask,
     output [7:0]                active_mask,
+    // mask-logical 64-bit beat masks (active bit positions in this beat)
+    output [63:0]               body_mask64,
+    output [63:0]               active_mask64,
 
     output [VREG_W-1:0]         vd_reg,
     output [VREG_W-1:0]         vs2_reg,
@@ -107,6 +113,7 @@ module aq_rvv_beat_seq #(
     reg [7:0]  vl_r;
     reg [6:0]  vstart_r;
     reg        vm_r;
+    reg        mask_mode_r;
     reg [VREG_W-1:0] vd_r, vs2_r, vs1_r;
     reg [2:0]  vd_eew_r, vd_emul_r;
     reg [2:0]  vs2_eew_r, vs2_emul_r;
@@ -119,7 +126,11 @@ module aq_rvv_beat_seq #(
     reg [7:0]  elem_base_c;
     reg [7:0]  body_c;
     reg [7:0]  v0m_c;
+    reg [63:0] body64_c;
+    reg [63:0] active64_c;
     reg [7:0]  mask_ec;
+    integer    mb;
+    reg [7:0]  bit_pos;
     reg [5:0]  v0_shift_c;
     reg [2:0]  elem_shift_c;
     reg [7:0]  vs2_ob_c, vs1_ob_c;
@@ -179,24 +190,11 @@ module aq_rvv_beat_seq #(
         elem_base_c  = beat_r << elem_shift_c;
         v0_shift_c   = elem_base_c[5:0];
         v0_rbank     = {1'b0, elem_base_c[6]};
-
-        // body = [vstart, vl) inside this beat
-        body_c = 8'b0;
-        for (i = 0; i < EMAX; i = i + 1) begin
-            if ((i < ecount) &&
-                ((elem_base_c + i) >= {1'b0, vstart_r}) &&
-                ((elem_base_c + i) < vl_r))
-                body_c[i] = 1'b1;
-        end
-
-        // v0 bits for this beat (E<=8 fits in one 64-bit bank)
-        case (vd_eew_r)
-        3'd0: mask_ec = 8'hFF;
-        3'd1: mask_ec = 8'h0F;
-        3'd2: mask_ec = 8'h03;
-        default: mask_ec = 8'h01;
-        endcase
-        v0m_c = (v0_rdata[63:0] >> v0_shift_c) & mask_ec;
+        body_c       = 8'b0;
+        v0m_c        = 8'b0;
+        body64_c     = 64'b0;
+        active64_c   = 64'b0;
+        mask_ec      = 8'b0;
 
         // per-operand beat/register/bank mapping
         vs2_ob_c     = op_beat_of(beat_r, vs2_eew_r, vd_eew_r);
@@ -210,16 +208,58 @@ module aq_rvv_beat_seq #(
         vd_beat_c    = op_beat_out(beat_r, vd_emul_r);
         vs2_beat_c   = op_beat_out(vs2_ob_c, vs2_emul_r);
         vs1_beat_c   = op_beat_out(vs1_ob_c, vs1_emul_r);
+        vd_reg_c     = {1'b0, vd_r}  + vd_reg_off_c;
+        vs2_reg_c    = {1'b0, vs2_r} + vs2_reg_off_c;
+        vs1_reg_c    = {1'b0, vs1_r} + vs1_reg_off_c;
 
-        vd_reg_c  = {1'b0, vd_r}  + vd_reg_off_c;
-        vs2_reg_c = {1'b0, vs2_r} + vs2_reg_off_c;
-        vs1_reg_c = {1'b0, vs1_r} + vs1_reg_off_c;
+        if (mask_mode_r) begin
+            // Whole mask register: each 64-bit beat covers bit positions
+            // [64*beat, 64*beat+63], one operand register each, no SEW/LMUL
+            // scaling, no v0 mask.  The destination mask word is the whole
+            // beat (bank = beat[0], shift = 0).
+            elem_base_c  = {1'b0, beat_r[0], 6'b0};
+            v0_rbank     = 2'd0;
+            vd_reg_c     = {1'b0, vd_r};
+            vs2_reg_c    = {1'b0, vs2_r};
+            vs1_reg_c    = {1'b0, vs1_r};
+            vd_bank_c    = {1'b0, beat_r[0]};
+            vs2_bank_c   = {1'b0, beat_r[0]};
+            vs1_bank_c   = {1'b0, beat_r[0]};
+            vd_beat_c    = {1'b0, beat_r[0]};
+            vs2_beat_c   = {1'b0, beat_r[0]};
+            vs1_beat_c   = {1'b0, beat_r[0]};
+            for (mb = 0; mb < 64; mb = mb + 1) begin
+                bit_pos = {1'b0, beat_r[0], mb[5:0]};
+                if ((bit_pos >= {1'b0, vstart_r}) && (bit_pos < vl_r))
+                    body64_c[mb] = 1'b1;
+            end
+            active64_c = vm_r ? body64_c : 64'b0;
+        end else begin
+            // body = [vstart, vl) inside this beat
+            for (i = 0; i < EMAX; i = i + 1) begin
+                if ((i < ecount) &&
+                    ((elem_base_c + i) >= {1'b0, vstart_r}) &&
+                    ((elem_base_c + i) < vl_r))
+                    body_c[i] = 1'b1;
+            end
+
+            // v0 bits for this beat (E<=8 fits in one 64-bit bank)
+            case (vd_eew_r)
+            3'd0: mask_ec = 8'hFF;
+            3'd1: mask_ec = 8'h0F;
+            3'd2: mask_ec = 8'h03;
+            default: mask_ec = 8'h01;
+            endcase
+            v0m_c = (v0_rdata[63:0] >> v0_shift_c) & mask_ec;
+        end
     end
 
     assign elem_base     = elem_base_c;
     assign body_mask     = body_c;
     assign v0_mask       = v0m_c;
     assign active_mask   = body_c & (vm_r ? 8'hFF : v0m_c);
+    assign body_mask64   = body64_c;
+    assign active_mask64 = active64_c;
 
     assign vd_reg        = vd_reg_c[VREG_W-1:0];
     assign vs2_reg       = vs2_reg_c[VREG_W-1:0];
@@ -246,6 +286,7 @@ module aq_rvv_beat_seq #(
             vl_r    <= 8'd0;
             vstart_r<= 7'd0;
             vm_r    <= 1'b0;
+            mask_mode_r <= 1'b0;
             vd_r    <= {VREG_W{1'b0}};
             vs2_r   <= {VREG_W{1'b0}};
             vs1_r   <= {VREG_W{1'b0}};
@@ -266,6 +307,7 @@ module aq_rvv_beat_seq #(
                     vl_r     <= vl;
                     vstart_r <= vstart;
                     vm_r     <= vm;
+                    mask_mode_r <= mask_mode;
                     vd_r     <= vd;
                     vs2_r    <= vs2;
                     vs1_r    <= vs1;
@@ -273,12 +315,19 @@ module aq_rvv_beat_seq #(
                     vs2_eew_r <= vs2_eew; vs2_emul_r <= vs2_emul;
                     vs1_eew_r <= vs1_eew; vs1_emul_r <= vs1_emul;
 
-                    first_beat  = {1'b0, vstart} >> (3'd3 - vd_eew);
-                    total_beats = (vl + (8'd1 << (3'd3 - vd_eew)) - 8'd1)
-                                  >> (3'd3 - vd_eew);
+                    if (mask_mode) begin
+                        first_beat  = {7'b0, vstart[6]};
+                        total_beats = (vl >> 6) +
+                                      ((|vl[5:0]) ? 8'd1 : 8'd0);
+                    end else begin
+                        first_beat  = {1'b0, vstart} >> (3'd3 - vd_eew);
+                        total_beats = (vl + (8'd1 << (3'd3 - vd_eew)) - 8'd1)
+                                      >> (3'd3 - vd_eew);
+                    end
 
                     total_r <= total_beats;
-                    if ((vl == 8'd0) || (first_beat >= total_beats)) begin
+                    if ((vl == 8'd0) || (first_beat >= total_beats) ||
+                        (mask_mode && ({1'b0, vstart} >= vl))) begin
                         // vl=0 or vstart>=vl: defined no-op, no beats
                         busy_r <= 1'b0;
                         done_r <= 1'b1;

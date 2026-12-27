@@ -93,6 +93,14 @@ module aq_rvv_lane(
     localparam [6:0] OP_ALU_WSUBUW      = `RVV_ALU_WSUBUW;
     localparam [6:0] OP_ALU_WSUBW       = `RVV_ALU_WSUBW;
     localparam [6:0] OP_ALU_XOR         = {2'b0, `RVV_ALU_XOR};
+    localparam [6:0] OP_ALU_VMAND       = `RVV_ALU_VMAND;
+    localparam [6:0] OP_ALU_VMNAND      = `RVV_ALU_VMNAND;
+    localparam [6:0] OP_ALU_VMANDN      = `RVV_ALU_VMANDN;
+    localparam [6:0] OP_ALU_VMXOR       = `RVV_ALU_VMXOR;
+    localparam [6:0] OP_ALU_VMOR        = `RVV_ALU_VMOR;
+    localparam [6:0] OP_ALU_VMNOR       = `RVV_ALU_VMNOR;
+    localparam [6:0] OP_ALU_VMORN       = `RVV_ALU_VMORN;
+    localparam [6:0] OP_ALU_VMXNOR      = `RVV_ALU_VMXNOR;
 
     integer e, b, k;
     reg [7:0]  q0_e;            // Q[0] per element, for RNE and ROD
@@ -431,6 +439,19 @@ module aq_rvv_lane(
         OP_ALU_AND: result = src0 & src1;
         OP_ALU_OR:  result = src0 | src1;
         OP_ALU_XOR: result = src0 ^ src1;
+        //--------------------------------------------------------------
+        // mask logical (.mm): full 64-bit bitwise, independent of SEW/LMUL.
+        // The engine drives all bytes valid so the envelope cannot inject
+        // src2; bit-level tail/vstart merge happens at writeback.
+        //--------------------------------------------------------------
+        OP_ALU_VMAND:  result =  src0 &  src1;
+        OP_ALU_VMNAND: result = ~(src0 &  src1);
+        OP_ALU_VMANDN: result =  src0 & ~src1;
+        OP_ALU_VMXOR:  result =  src0 ^  src1;
+        OP_ALU_VMOR:   result =  src0 |  src1;
+        OP_ALU_VMNOR:  result = ~(src0 |  src1);
+        OP_ALU_VMORN:  result =  src0 | ~src1;
+        OP_ALU_VMXNOR: result = ~(src0 ^  src1);
         //--------------------------------------------------------------
         // shifts: the amount is the low bits of each element
         //--------------------------------------------------------------

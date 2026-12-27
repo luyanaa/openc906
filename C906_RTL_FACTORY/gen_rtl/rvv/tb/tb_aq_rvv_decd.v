@@ -324,6 +324,59 @@ initial begin
     inst = opv(3'b010, 6'h19, 1'b1, 5'd2, 5'd3, 5'd1);
     chk_ef("vmand.mm", 0, EU_VMISC, {3'b010,6'h19,1'b1,5'd3,5'b0});
     chk_val("vmand.mm", 1,0,0,0,0, 1,1,0,0, 0,0,0,0, 0,0);
+    chk_regs("vmand.mm", 5'd2, 5'd3, 5'd1);
+    // mask-logical vtype: SEW/LMUL are irrelevant to raw mask bits, so a
+    // reserved vsew/vlmul without vill is still legal; vill traps.
+    setv(3'd2, 3'd0, 7'd0);
+    vsew = 3'b100;  // reserved vsew, vill=0
+    inst = opv(3'b010, 6'h19, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vmand.mm vsew=4 legal", 0, EU_VMISC, {3'b010,6'h19,1'b1,5'd3,5'b0});
+    setv(3'd2, 3'b100, 7'd0);  // reserved vlmul, vill=0
+    inst = opv(3'b010, 6'h1a, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vmor.mm vlmul=4 legal", 0, EU_VMISC, {3'b010,6'h1a,1'b1,5'd3,5'b0});
+    vill = 1'b1;
+    inst = opv(3'b010, 6'h1b, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vmxor.mm vill illegal", 1, EU_VMISC, {3'b010,6'h1b,1'b1,5'd3,5'b0});
+    vill = 1'b0;
+
+    // merge/move scalar source roles and vtype legality
+    setv(3'd2, 3'd0, 7'd0);
+    inst = opv(3'b100, 6'h17, 1'b0, 5'd2, 5'd3, 5'd1);   // vmerge.vxm
+    chk_ef("vmerge.vxm", 0, EU_VMISC, {3'b100,6'h17,1'b0,5'd3,5'b0});
+    chk_val("vmerge.vxm", 1,0,0,0,0, 1,0,0,1, 0,1,0,0, 0,0);
+    chk_regs("vmerge.vxm", 5'd2, 5'd3, 5'd1);
+    inst = opv(3'b011, 6'h17, 1'b0, 5'd2, 5'd16, 5'd1);  // vmerge.vim -16
+    chk_ef("vmerge.vim", 0, EU_VMISC, {3'b011,6'h17,1'b0,5'd16,5'b0});
+    chk_val("vmerge.vim", 1,0,0,0,0, 1,0,0,1, 0,0,1,0, 0,0);
+    inst = opv(3'b100, 6'h17, 1'b1, 5'd0, 5'd3, 5'd1);   // vmv.v.x
+    chk_ef("vmv.v.x", 0, EU_VMISC, {3'b100,6'h17,1'b1,5'd3,5'b0});
+    chk_val("vmv.v.x", 1,0,0,0,0, 0,0,0,0, 0,1,0,0, 0,0);
+    chk_regs("vmv.v.x", 5'd0, 5'd3, 5'd1);
+    inst = opv(3'b011, 6'h17, 1'b1, 5'd0, 5'd15, 5'd1);  // vmv.v.i 15
+    chk_ef("vmv.v.i", 0, EU_VMISC, {3'b011,6'h17,1'b1,5'd15,5'b0});
+    chk_val("vmv.v.i", 1,0,0,0,0, 0,0,0,0, 0,0,1,0, 0,0);
+    inst = opv(3'b000, 6'h17, 1'b0, 5'd2, 5'd3, 5'd0);   // vmerge vd=v0 illegal
+    chk_ef("vmerge vd=v0 illegal", 1, EU_VMISC, {3'b000,6'h17,1'b0,5'd3,5'b0});
+    inst = opv(3'b000, 6'h17, 1'b1, 5'd0, 5'd3, 5'd0);   // vmv vd=v0 legal
+    chk_ef("vmv vd=v0 legal", 0, EU_VMISC, {3'b000,6'h17,1'b1,5'd3,5'b0});
+    // merge and move keep full vtype legality
+    vsew = 3'b100;  // reserved vsew, vill=0
+    inst = opv(3'b000, 6'h17, 1'b0, 5'd2, 5'd3, 5'd1);
+    chk_ef("vmerge vsew=4 illegal", 1, EU_VMISC, {3'b000,6'h17,1'b0,5'd3,5'b0});
+    inst = opv(3'b000, 6'h17, 1'b1, 5'd0, 5'd3, 5'd1);
+    chk_ef("vmv vsew=4 illegal", 1, EU_VMISC, {3'b000,6'h17,1'b1,5'd3,5'b0});
+    setv(3'd2, 3'b100, 7'd0);  // reserved vlmul, vill=0
+    inst = opv(3'b000, 6'h17, 1'b0, 5'd2, 5'd3, 5'd1);
+    chk_ef("vmerge vlmul=4 illegal", 1, EU_VMISC, {3'b000,6'h17,1'b0,5'd3,5'b0});
+    inst = opv(3'b000, 6'h17, 1'b1, 5'd0, 5'd3, 5'd1);
+    chk_ef("vmv vlmul=4 illegal", 1, EU_VMISC, {3'b000,6'h17,1'b1,5'd3,5'b0});
+    vill = 1'b1;
+    inst = opv(3'b000, 6'h17, 1'b0, 5'd2, 5'd3, 5'd1);
+    chk_ef("vmerge vill illegal", 1, EU_VMISC, {3'b000,6'h17,1'b0,5'd3,5'b0});
+    inst = opv(3'b000, 6'h17, 1'b1, 5'd0, 5'd3, 5'd1);
+    chk_ef("vmv vill illegal", 1, EU_VMISC, {3'b000,6'h17,1'b1,5'd3,5'b0});
+    vill = 1'b0;
+    setv(3'd2, 3'd0, 7'd0);
 
     // reductions read vs1[0], not vd
     inst = opv(3'b010, 6'h00, 1'b1, 5'd2, 5'd3, 5'd1);

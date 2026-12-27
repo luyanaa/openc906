@@ -105,6 +105,8 @@ module aq_rvv_math_engine #(
     input      [63:0]    ext_v0_data
 );
     localparam [6:0] OP_ALU_ADD         = {2'b0, `RVV_ALU_ADD};
+    localparam [6:0] OP_ALU_MERGE       = {2'b0, `RVV_ALU_MERGE};
+    localparam [6:0] OP_ALU_MV          = {2'b0, `RVV_ALU_MV};
     localparam [6:0] OP_ALU_BSRL        = {2'b0, `RVV_ALU_BSRL};
     localparam [6:0] OP_ALU_RSUB        = {2'b0, `RVV_ALU_RSUB};
     localparam [6:0] OP_ALU_SADDU       = {1'b0, `RVV_ALU_SADDU};
@@ -139,18 +141,23 @@ module aq_rvv_math_engine #(
     localparam integer BEAT_W = (NBEATS > 1) ? $clog2(NBEATS) : 1;
     localparam DESC_W = `RVV_OP_W;
     // descriptor queue entry layout:
-    //   {mshift[5:0], active[7:0], wdesc[DESC_W-1:0],
-    //    desc_c[DESC_W-1:0], desc_b[DESC_W-1:0], desc_a[DESC_W-1:0],
-    //    tag[TAG_W-1:0]}
+    //   {m64[63:0], beat_idx[7:0], mshift[5:0], body[7:0], active[7:0],
+    //    wdesc[DESC_W-1:0], desc_c[DESC_W-1:0], desc_b[DESC_W-1:0],
+    //    desc_a[DESC_W-1:0], tag[TAG_W-1:0]}
+    // active/body are the per-element 8-bit masks; m64 holds the whole
+    // 64-bit mask beat for the mask-logical group, whose bit positions are
+    // independent of SEW.
     localparam integer Q_TAG_LSB     = 0;
     localparam integer Q_DESC_A_LSB  = TAG_W;
     localparam integer Q_DESC_B_LSB  = TAG_W + DESC_W;
     localparam integer Q_DESC_C_LSB  = TAG_W + 2*DESC_W;
     localparam integer Q_WDESC_LSB   = TAG_W + 3*DESC_W;
     localparam integer Q_ACTIVE_LSB  = TAG_W + 4*DESC_W;
-    localparam integer Q_MSHIFT_LSB  = TAG_W + 4*DESC_W + 8;
-    localparam integer Q_BEAT_LSB    = TAG_W + 4*DESC_W + 14;
-    localparam integer QW            = TAG_W + 4*DESC_W + 22;
+    localparam integer Q_BODY_LSB    = TAG_W + 4*DESC_W + 8;
+    localparam integer Q_MSHIFT_LSB  = TAG_W + 4*DESC_W + 16;
+    localparam integer Q_BEAT_LSB    = TAG_W + 4*DESC_W + 22;
+    localparam integer Q_M64_LSB     = TAG_W + 4*DESC_W + 30;
+    localparam integer QW            = TAG_W + 4*DESC_W + 94;
 
     reg        state;
     reg  [1:0] q_count;
@@ -195,6 +202,17 @@ module aq_rvv_math_engine #(
     wire       is_waddsub_r = (op_r >= OP_ALU_WADDU) && (op_r <= OP_ALU_WSUBW);
     wire       is_widen_alu_r = is_waddsub_r || (op_r == OP_ALU_VWSLL) || is_unary_r;
     wire       is_a3_r      = (op_r >= OP_ALU_WADDU) && (op_r <= OP_MDU_WMACCSU);
+    // Integer mask-logical group (bitwise on whole mask words) and integer
+    // merge / move (funct6 0x17, vm=0/1).
+    wire       is_masklog_r = (op_r >= `RVV_ALU_VMAND) &&
+                              (op_r <= `RVV_ALU_VMXNOR);
+    // Same test on the incoming op, used only at the start edge: the beat
+    // sequencer latches its mask-logical mode when it accepts start, which
+    // is the same cycle the engine captures op_r.
+    wire       start_masklog = (op >= `RVV_ALU_VMAND) &&
+                               (op <= `RVV_ALU_VMXNOR);
+    wire       is_merge_r   = (op_r == OP_ALU_MERGE);
+    wire       is_move_r    = (op_r == OP_ALU_MV);
     // Vector FP FMUL/FMA family (A5).  The funct6 attributes are folded
     // into the uop: acc forms overwrite vd as the accumulator, add forms
     // multiply vd-old by vs1 and add vs2.  neg flips the product sign,
@@ -241,7 +259,8 @@ module aq_rvv_math_engine #(
                        (op >= OP_MDU_MUL && op <= OP_MDU_REM) ||
                        (op >= OP_ALU_WADDU && op <= OP_ALU_VNCLIP) ||
                        (op >= OP_MDU_WMULU && op <= OP_MDU_WMACCSU) ||
-                       (op >= `RVV_FPU_MUL && op <= `RVV_FPU_WNMSAC);
+                       (op >= `RVV_FPU_MUL && op <= `RVV_FPU_WNMSAC) ||
+                       (op >= `RVV_ALU_VMAND && op <= `RVV_ALU_VMXNOR);
     wire op_unsupported = !op_in_range;
     // every mask-destination compare writes only vd's LSBs, so each of them
     // selects the mask write port instead of the full-width one
@@ -253,6 +272,7 @@ module aq_rvv_math_engine #(
     // ---------------------------------------------------------------
     wire        bs_start_ready, bs_busy, bs_done, bs_beat_vld;
     wire [7:0]  bs_beat_idx, bs_elem_base, bs_body, bs_v0, bs_active;
+    wire [63:0] bs_body64, bs_active64;
     wire [4:0]  bs_vd_reg, bs_vs2_reg, bs_vs1_reg;
     wire [1:0]  bs_vd_bank, bs_vs2_bank, bs_vs1_bank;
     wire [1:0]  bs_vd_beat, bs_vs2_beat, bs_vs1_beat;
@@ -286,10 +306,12 @@ module aq_rvv_math_engine #(
         .vd_eew(vd_eew), .vd_emul(vd_emul),
         .vs2_eew(vs2_eew), .vs2_emul(vs2_emul),
         .vs1_eew(vs1_eew), .vs1_emul(vs1_emul),
+        .mask_mode(start_masklog),
         .v0_rdata(v0_rdata), .v0_rbank(bs_v0_rbank),
         .start_ready(bs_start_ready), .busy(bs_busy), .done(bs_done),
         .beat_vld(bs_beat_vld), .beat_idx(bs_beat_idx), .elem_base(bs_elem_base),
         .body_mask(bs_body), .v0_mask(bs_v0), .active_mask(bs_active),
+        .body_mask64(bs_body64), .active_mask64(bs_active64),
         .vd_reg(bs_vd_reg), .vs2_reg(bs_vs2_reg), .vs1_reg(bs_vs1_reg),
         .vd_bank(bs_vd_bank), .vs2_bank(bs_vs2_bank), .vs1_bank(bs_vs1_bank),
         .vd_beat(bs_vd_beat), .vs2_beat(bs_vs2_beat), .vs1_beat(bs_vs1_beat),
@@ -312,24 +334,34 @@ module aq_rvv_math_engine #(
     // operand-local beat positions come from the mixed-EEW beat sequencer
     wire        mac_needs_c = (is_old_mdu_r && (op_r[3:0] >= 4'd4) &&
                                (op_r[3:0] <= 4'd7)) || is_wmacc_r || is_fpu_r;
-    wire [4:0]  new_c_reg   = is_cmp_r ? bs_mask_dst_reg : bs_vd_reg;
-    wire [1:0]  new_c_beat  = is_cmp_r ? bs_mask_dst_bank : bs_vd_beat;
-    wire [4:0]  new_wreg    = is_cmp_r ? bs_mask_dst_reg : bs_vd_reg;
-    wire [1:0]  new_wbeat   = is_cmp_r ? bs_mask_dst_bank : bs_vd_beat;
+    // Mask destination (compare results and mask-logical words) selects the
+    // dedicated mask write port; move/merge read old vd as the undisturbed
+    // tail merge source, and merge additionally needs vs2 (desc_a) as its
+    // merge value.  Move has no vs2 operand at all.
+    wire        maskdst_r   = is_cmp_r || is_masklog_r;
+    wire [4:0]  new_c_reg   = maskdst_r ? bs_mask_dst_reg : bs_vd_reg;
+    wire [1:0]  new_c_beat  = maskdst_r ? bs_mask_dst_bank : bs_vd_beat;
+    wire [4:0]  new_wreg    = maskdst_r ? bs_mask_dst_reg : bs_vd_reg;
+    wire [1:0]  new_wbeat   = maskdst_r ? bs_mask_dst_bank : bs_vd_beat;
+    // Descriptor field layout is aq_rvv_op_desc.vh: {use, eew, emul,
+    // beat, fp, reg}.  Written out explicitly here: Icarus Verilog 12's
+    // precompiled-define handoff drops the first character of the first
+    // argument when the first use of a function-like macro in a library
+    // file is expanded from -P defines (which would turn !is_move_r into
+    // is_move_r and corrupt the use bit).
     wire [DESC_W-1:0] new_desc_a =
-        `RVV_OP_DESC(1'b1, 1'b0, bs_vs2_reg, bs_vs2_beat,
-                     vs2_eew_r, vs2_emul_r);
+        {(!is_move_r), vs2_eew_r, vs2_emul_r, bs_vs2_beat, 1'b0, bs_vs2_reg};
     wire [DESC_W-1:0] new_desc_b =
-        `RVV_OP_DESC(!scalar_en_r && !is_unary_r, 1'b0, bs_vs1_reg, bs_vs1_beat,
-                     vs1_eew_r, vs1_emul_r);
+        {(!scalar_en_r && !is_unary_r), vs1_eew_r, vs1_emul_r, bs_vs1_beat,
+         1'b0, bs_vs1_reg};
     wire [DESC_W-1:0] new_desc_c =
-        `RVV_OP_DESC(is_cmp_r | mac_needs_c | !(&bs_active), 1'b0,
-                     new_c_reg, new_c_beat, vd_eew_r, vd_emul_r);
+        {(is_cmp_r | is_masklog_r | is_merge_r | mac_needs_c | !(&bs_active)),
+         vd_eew_r, vd_emul_r, new_c_beat, 1'b0, new_c_reg};
     wire [DESC_W-1:0] new_wdesc =
-        `RVV_WB_DESC(1'b0, new_wreg, new_wbeat,
-                     vd_eew_r, vd_emul_r);
+        {1'b1, vd_eew_r, vd_emul_r, new_wbeat, 1'b0, new_wreg};
     wire [TAG_W-1:0] new_tag = tag_r;
-    wire [QW-1:0] new_q = {bs_beat_idx, bs_mask_dst_shift, bs_active, new_wdesc,
+    wire [QW-1:0] new_q = {bs_active64, bs_beat_idx, bs_mask_dst_shift,
+                           bs_body, bs_active, new_wdesc,
                            new_desc_c, new_desc_b, new_desc_a, new_tag};
 
     // queue head fields
@@ -349,8 +381,12 @@ module aq_rvv_math_engine #(
     wire [7:0]  q1_active= q1[Q_ACTIVE_LSB +: 8];
     wire [5:0]  q0_mshift= q0[Q_MSHIFT_LSB +: 6];
     wire [5:0]  q1_mshift= q1[Q_MSHIFT_LSB +: 6];
+    wire [7:0]  q0_body  = q0[Q_BODY_LSB +: 8];
+    wire [7:0]  q1_body  = q1[Q_BODY_LSB +: 8];
     wire [7:0]  q0_bidx  = q0[Q_BEAT_LSB +: 8];
     wire [7:0]  q1_bidx  = q1[Q_BEAT_LSB +: 8];
+    wire [63:0] q0_m64   = q0[Q_M64_LSB +: 64];
+    wire [63:0] q1_m64   = q1[Q_M64_LSB +: 64];
 
     // ---------------------------------------------------------------
     // operand collector / Math RF
@@ -381,8 +417,7 @@ module aq_rvv_math_engine #(
                      col_op_valid && !flush;
     wire [DESC_W-1:0] pref_desc_a =
         {q0_desc_a[DESC_W-1:8], 2'b01, q0_desc_a[5:0]};
-    wire [DESC_W-1:0] pref_desc_z =
-        `RVV_OP_DESC(1'b0, 1'b0, 5'd0, 2'd0, 3'd0, 3'd0);
+    wire [DESC_W-1:0] pref_desc_z = {DESC_W{1'b0}};
 
     wire main_req_valid = (state == 1'b1) && !pop &&
                           !narrow_pref_phase &&
@@ -651,8 +686,13 @@ module aq_rvv_math_engine #(
                             is_widen_alu_r ? (scalar_en_r ? scalar_widen_b :
                                               (cb_use ? conv_b_dst_data : op_b)) :
                             alu_src1;
-    wire [63:0] lane_src2 = op_c;
+    // Merge's architectural merge value (when v0 is 0) is vs2, which the
+    // engine collector presents on op_a; move and the rest use old vd.
+    wire [63:0] lane_src2 = is_merge_r ? op_a : op_c;
+    // Mask-logical operations act on whole 64-bit words independent of SEW:
+    // every byte participates, so all validity/byte enables are asserted.
     wire [7:0] lane_valid =
+        is_masklog_r ? 8'hFF :
         is_narrow_r ? ((nf_state == NF_STEPB) ? narrow_valid_b : narrow_valid_a) :
         (is_widen_alu_r || is_wmacc_r) ? active_bytes(vd_eew_r, q0_active) :
         active_bytes_v;
@@ -1098,9 +1138,17 @@ module aq_rvv_math_engine #(
                            is_narrow_r ? conv_n_dst_data :
                            is_old_mdu_r ? exec_data : alu_result;
     wire [2:0] merge_eew = (is_a3_r || is_fpu_r) ? vd_eew_r : sew_r;
-    wire [63:0] merged      = merge_beat(merge_eew, q0_active, res_data, op_c);
+    // Merge writes every body element (v0=1 selects vs1, v0=0 selects vs2),
+    // so its write mask is body, not active; move uses active (== body for
+    // its vm=1 encoding).  Mask-logical writes a full 64-bit word with tail
+    // and vstart bits preserved from old vd.
+    wire [63:0] merged = is_merge_r
+                         ? merge_beat(sew_r, q0_body, res_data, op_c)
+                         : merge_beat(merge_eew, q0_active, res_data, op_c);
     wire [63:0] merged_mask = merge_mask(op_c, alu_cmp_mask, q0_mshift, q0_active);
-    wire [63:0] write_data  = is_cmp_r ? merged_mask : merged;
+    wire [63:0] merged_masklog = (op_c & ~q0_m64) | (res_data & q0_m64);
+    wire [63:0] write_data  = is_cmp_r ? merged_mask :
+                              is_masklog_r ? merged_masklog : merged;
 
     wire [1:0] wbank;
     wire [ROW_W-1:0] wrow;
@@ -1156,7 +1204,7 @@ module aq_rvv_math_engine #(
     wire push_ok = (state == 1'b1) && bs_beat_vld && !all_issued && !done_r &&
                    ((is_a3_r || is_fpu_r) ? ((q_count == 2'd0) && !pop) :
                     ((free_after_pop < 2'd2) &&
-                     (!is_cmp_r || (free_after_pop == 2'd0))));
+                     (!(is_cmp_r || is_masklog_r) || (free_after_pop == 2'd0))));
     wire push = push_ok;
     assign beat_ack = push;
 

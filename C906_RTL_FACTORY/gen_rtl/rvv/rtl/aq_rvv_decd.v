@@ -1399,11 +1399,15 @@ always @(*) begin
     // FP state / rounding mode
     if (form_fp_r) fp_chk_r = (cp0_fs != 2'b00) && (cp0_frm <= 3'd4);
 
-    // vtype legality: vset*, whole-register and vmv<nr>r ignore vtype
+    // vtype legality: vset*, whole-register and vmv<nr>r ignore vtype.
+    // Mask logical instructions operate on raw mask bit positions independent
+    // of SEW/LMUL (so a reserved vtype encoding without vill does not trap
+    // them), but vill still makes every vtype-dependent vector op illegal.
     vtype_dep = !(cls_r == C_VSET || cls_r == C_VMVNR ||
                   (f_whole_r && (cls_r == C_LOAD || cls_r == C_STORE)));
     vtype_bad = rvv_vsew[2] || (rvv_vlmul == 3'b100);
-    vtype_chk_r = !(vtype_dep && (rvv_vill || vtype_bad));
+    vtype_chk_r = !(vtype_dep &&
+                    (rvv_vill || (vtype_bad && cls_r != C_MASKLOG)));
 
     // register alignment / range
     if (dstv_r) align_chk_r = align_chk_r && d_align && d_range;

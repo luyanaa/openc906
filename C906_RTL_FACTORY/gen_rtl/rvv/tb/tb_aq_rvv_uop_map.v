@@ -88,6 +88,20 @@ initial begin
     chk("vror.vv",  6'h14,1,5'd2,5'd3,5'd1,3'b000,1,5'd17);
     chk("vrol.vv",  6'h15,1,5'd2,5'd3,5'd1,3'b000,1,5'd16);
     chk("vmv.v.v",  6'h17,1,5'd0,5'd3,5'd1,3'b000,1,5'd15);
+    chk("vmv.v.x",  6'h17,1,5'd0,5'd3,5'd1,3'b100,1,5'd15);
+    chk("vmv.v.i",  6'h17,1,5'd0,5'd3,5'd1,3'b011,1,5'd15);
+    chk("vmerge.vvm",6'h17,0,5'd2,5'd3,5'd1,3'b000,1,`RVV_ALU_MERGE);
+    chk("vmerge.vxm",6'h17,0,5'd2,5'd3,5'd1,3'b100,1,`RVV_ALU_MERGE);
+    chk("vmerge.vim",6'h17,0,5'd2,5'd3,5'd1,3'b011,1,`RVV_ALU_MERGE);
+    // mask logical: OPMVV funct6 0x18..0x1f, vm=1, whole-register ops
+    chk("vmandn.mm",6'h18,1,5'd2,5'd3,5'd1,3'b010,1,`RVV_ALU_VMANDN);
+    chk("vmand.mm", 6'h19,1,5'd2,5'd3,5'd1,3'b010,1,`RVV_ALU_VMAND);
+    chk("vmor.mm",  6'h1a,1,5'd2,5'd3,5'd1,3'b010,1,`RVV_ALU_VMOR);
+    chk("vmxor.mm", 6'h1b,1,5'd2,5'd3,5'd1,3'b010,1,`RVV_ALU_VMXOR);
+    chk("vmorn.mm", 6'h1c,1,5'd2,5'd3,5'd1,3'b010,1,`RVV_ALU_VMORN);
+    chk("vmnand.mm",6'h1d,1,5'd2,5'd3,5'd1,3'b010,1,`RVV_ALU_VMNAND);
+    chk("vmnor.mm", 6'h1e,1,5'd2,5'd3,5'd1,3'b010,1,`RVV_ALU_VMNOR);
+    chk("vmxnor.mm",6'h1f,1,5'd2,5'd3,5'd1,3'b010,1,`RVV_ALU_VMXNOR);
     // RVV 1.0 encodes vmsltu at 0x1a and vmslt at 0x1b, vmseq/vmsne at
     // 0x18/0x19; the form availability differs per compare and the assembler is
     // the oracle for it (see rvv_int_isa.tbl).
@@ -115,7 +129,8 @@ initial begin
     chk("vrsub.vx", 6'h03,1,5'd2,5'd3,5'd1,3'b100,1,5'd22);
     // non-engine forms / encodings
     chk("vandn.vv", 6'h01,1,5'd2,5'd3,5'd1,3'b000,0,5'd0);
-    chk("vmerge",   6'h17,0,5'd2,5'd3,5'd1,3'b000,0,5'd0);
+    chk("vmv.v.v vs2!=0",6'h17,1,5'd2,5'd3,5'd1,3'b000,0,5'd0);
+    chk("vmand vm=0",   6'h19,0,5'd2,5'd3,5'd1,3'b010,0,5'd0);
     // the mask compares are implemented now, so they resolve to their own uops
     chk("vmseq.vv", 6'h18,1,5'd2,5'd3,5'd1,3'b000,1,5'd23);
     chk("vmsne.vv", 6'h19,1,5'd2,5'd3,5'd1,3'b000,1,5'd24);

@@ -376,6 +376,48 @@ initial begin
   end
   sew=0; vxrm=0;
 
+  //------------------------------------------------------------------
+  // Integer mask-logical and merge / move lane semantics
+  //------------------------------------------------------------------
+  // mask logical: full 64-bit truth tables, independent of SEW
+  ben=8'hff; s0v=8'hff; s1v=8'hff; s2v=8'hff; rnd=0;
+  a=64'hF0F0F0F0_0F0F0F0F; b=64'hFF00FF00_00FF00FF; c=0;
+  sew=2;
+  op=`RVV_ALU_VMAND;  check("masklog vmand",  64'hF000F000_000F000F, 8'h0);
+  op=`RVV_ALU_VMNAND; check("masklog vmnand", 64'h0FFF0FFF_FFF0FFF0, 8'h0);
+  op=`RVV_ALU_VMANDN; check("masklog vmandn", 64'h00F000F0_0F000F00, 8'h0);
+  op=`RVV_ALU_VMXOR;  check("masklog vmxor",  64'h0FF00FF0_0FF00FF0, 8'h0);
+  op=`RVV_ALU_VMOR;   check("masklog vmor",   64'hFFF0FFF0_0FFF0FFF, 8'h0);
+  op=`RVV_ALU_VMNOR;  check("masklog vmnor",  64'h000F000F_F000F000, 8'h0);
+  op=`RVV_ALU_VMORN;  check("masklog vmorn",  64'hF0FFF0FF_FF0FFF0F, 8'h0);
+  op=`RVV_ALU_VMXNOR; check("masklog vmxnor", 64'hF00FF00F_F00FF00F, 8'h0);
+  // same result at SEW=8 and SEW=64: SEW is ignored by mask logical
+  sew=0; op=`RVV_ALU_VMAND;
+  check("masklog vmand e8", 64'hF000F000_000F000F, 8'h0);
+  sew=3; op=`RVV_ALU_VMOR;
+  check("masklog vmor e64", 64'hFFF0FFF0_0FFF0FFF, 8'h0);
+
+  // merge per element width; mask selects src1 (b) vs src2 (c)
+  sew=1; op=`RVV_ALU_MERGE; mask=8'h05;
+  b=64'h1111_2222_3333_4444; c=64'hAAAA_BBBB_CCCC_DDDD;
+  check("merge e16", 64'hAAAA_2222_CCCC_4444, 8'h0);
+  sew=2; mask=8'h02;
+  b=64'h33333333_44444444; c=64'hBBBBBBBB_AAAAAAAA;
+  check("merge e32", 64'h33333333_AAAAAAAA, 8'h0);
+  sew=3; mask=8'h01;
+  b=64'h12345678_9ABCDEF0; c=64'h0FEDCBA9_87654321;
+  check("merge e64 mask1", 64'h12345678_9ABCDEF0, 8'h0);
+  mask=8'h00;
+  check("merge e64 mask0", 64'h0FEDCBA9_87654321, 8'h0);
+
+  // move envelope: inactive bytes keep the architectural merge value (src2)
+  sew=0; op=`RVV_ALU_MV; ben=8'h0f;
+  b=64'h11223344_55667788; c=64'h99AABBCC_DDEEFF00;
+  check("move byte enable", 64'h99AABBCC_55667788, 8'h0);
+  ben=8'hff; s1v=8'h0f;
+  check("move src1 valid low", 64'h99AABBCC_55667788, 8'h0);
+  ben=8'hff; s0v=8'hff; s1v=8'hff; s2v=8'hff; mask=0; sew=0;
+
   if (errors==0) $display("PASS: aq_rvv_lane R1 adder/flags/round/valid/byte-enable");
   else $display("FAIL: aq_rvv_lane %0d errors",errors);
   $finish;
