@@ -69,3 +69,14 @@ whole CPU, starving init after the timer starts.
   requires `LINUX_SRC`, `OPENSBI_SRC`, `BUSYBOX_SRC`, optional `WORK`),
   `build_tb.sh` (Verilator model), `run_linux.sh` (runs `work/linux_boot.hex`
   in `work/`).
+
+## Captured boot transcript (2e13)
+
+`boot_log.txt` is the captured UART console output from the first complete
+RTL run (commit 2e13): OpenSBI v1.5 banner and firmware init, Linux 6.6.120
+boot to `/init`, `C906_LINUX_READY`, the `C906>` BusyBox prompt, the echoed
+command and the shell-produced `C906_SHELL_OK` marker.  The harness gate
+printed `LINUX_SHELL_PASS` and `SIM_LINUX: PASS at cyc=20068537` with the
+364,745-word `linux_boot.hex`.  A fresh `build_tb.sh` at later HEADs
+reaches OpenSBI and Linux earlycon with the same image; full ~20M-cycle RTL
+runs are long, so the complete captured pass remains the 2e13 gate.

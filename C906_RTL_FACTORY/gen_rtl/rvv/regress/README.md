@@ -260,9 +260,10 @@ becomes a raw product client and extracts the SEW low/high fields plus
 MAC/div exactly as before, preserving its 2-edge packed / 3-edge e64
 latency and single-outstanding contract.  `aq_rvv_shared_mdu` and the
 math engine's local MDU generate path instantiate the kernel beside
-`aq_rvv_int_mdu`; client 1 is tied off until A3-A5 wire widening and FP
-significand consumers.  Behavior-neutral: the 188-row ON / 59-row OFF
-battery is bit-identical to 2e9.
+`aq_rvv_int_mdu`; at A2 client 1 is tied off until the A4/A5 FP
+significand consumers activate it (A4 scalar FP on c1, A5 vector FP on the
+new c2 client).  Behavior-neutral: the 188-row ON / 59-row OFF battery is
+bit-identical to 2e9.
 
 Mainline A3 (2e11) integrates the mixed-width stream and adds the
 widen/narrow/vsmul/round/saturate instruction group.  The ISA decode table
@@ -309,6 +310,22 @@ bit-identical.  Also fixes the smart_run loader cap (1024 -> 16384
 instructions) in `smart_run/logical/tb/tb.v`; longer programs previously
 executed zeros past the 4KB boundary.  Details in
 `r2b_beat_delivery.md` 2e15.
+
+Flush ownership is split per client instead of inheriting the integer
+MDU's `flush & own_vec_r` condition.  The raw product kernel keeps its own
+`active_r`/`owner_r`/`flushable_r` state and receives the plain backend
+flush: c0 captures `flushable = vec_fire` (scalar drains, vector is
+killed), c1 (scalar FP) is always non-flushable and drains across flush,
+and A5's c2 (vector FP) is always flushable and is killed.  `aq_rvv_int_mdu`
+alone still uses `kern_flush = flush & own_vec_r`; its scalar-owned state
+is never flushed, and the owner latch clears only on a vector-owned flush
+or response take.  `aq_rvv_scalar_fma` is killed only by the async
+debug-halt flush (`rtu_yy_xx_async_flush`): it cancels an unaccepted c1
+request, drains/discards an accepted c1 response and suppresses writeback/
+fflags, so the kernel cannot wedge.  Normal backend flush does not cancel
+already-retired scalar FP work.  Covered by `tb_aq_rvv_shared_mdu` c1/c2
+drain/kill rows, `tb_aq_rvv_prod_kernel` flushable/c2 rows and
+`tb_aq_rvv_scalar_fma` kill-before-accept/kill-drain checks.
 
 ## P2g Integration
 
