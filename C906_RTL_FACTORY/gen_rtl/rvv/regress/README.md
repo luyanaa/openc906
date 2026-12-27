@@ -327,6 +327,32 @@ already-retired scalar FP work.  Covered by `tb_aq_rvv_shared_mdu` c1/c2
 drain/kill rows, `tb_aq_rvv_prod_kernel` flushable/c2 rows and
 `tb_aq_rvv_scalar_fma` kill-before-accept/kill-drain checks.
 
+## Unified Math A5 (2e16): vector FP FMUL/FMA
+
+The vector FMUL/FMA family (`vfmul`, `vfmadd`/`vfnmadd`/`vfmsub`/`vfnmsub`,
+`vfmacc`/`vfnmacc`/`vfmsac`/`vfnmsac`, and widening `vfwmul`/`vfwmacc`/
+`vfwnmacc`/`vfwmsac`/`vfwnmsac`) executes in `.vv` and `.vf` forms for
+e16/e32/e64 (widening e16->e32, e32->e64) behind `rvv_vector_fp_ufma`
+(committed default OFF; `programs/swv.py on|off` flips it for experiments).
+A5 is new enablement, not a cutover; the OFF build keeps the pre-A5 trap
+behavior bit-exact and qemu-riscv64 10.0.13 (+zvfh) is the differential
+oracle.  The engine gets FP columns (1x FP64, 2x FP32, 2x FP16), an exact
+narrow-to-wide prepare stage, per-element active-mask fflags accumulation
+via the bridge sideband, frm/fs plumbing, mstatus.FS dirty on vector FP
+completion, and a `.vf` FPR read/forward/RAW-ready interlock path.  Kernel
+client c2 carries the 128-bit raw product with flushable/killed flush
+semantics; c0/c1 are unchanged.  `run_a5_qemu.py` covers 10 modes (mul/fma
+e16/e32/e64, wide, rm sweep, mask/tail, vd chains) pinned in
+`qemu/a5_ref_pins.txt`.  Details in `r2b_a5_vector_fp.md`.
+
+Scope gaps after A5: vector reductions, gather/slide/compress, mask
+logical, scalar/vector move/merge, and vector FP add/sub/compare/convert/
+div/sqrt remain unimplemented; no RVV 1.0/RVA23 compatibility claim is
+made.  A5's flat PPA spot check (recorded in commit 401811d) measured
+LUT 168,948 -> 186,755 (+10.5%), DFF 35,542 -> 35,787, and timing proxy
+148,929 -> 396,492 ps with no new mapped combinational loop beyond the
+pre-existing LSU SCC.
+
 ## P2g Integration
 
 P2g-1 implemented `aq_rvv_math_engine.v`, the first integrated integer

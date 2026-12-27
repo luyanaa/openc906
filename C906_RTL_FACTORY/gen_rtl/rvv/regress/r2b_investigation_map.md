@@ -1704,7 +1704,12 @@ behind `rvv_scalar_fp_ufma` in `aq_core.v`, committed default OFF,
 `programs/swu.py` experiment switch; 7-mode qemu differential bit-exact
 on both OFF `vtb_sw1_baf9dcba` and ON `vtb_sw1_e5e01524`, ON/OFF
 bit-identical incl. dependency chains; smart_run loader 4KB cap fixed),
-A5 vector FP / Zfh, A6 unified math RF.  Before
+**A5 vector FP / Zfh done 2e16** (vector FMUL/FMA `.vv`/`.vf` e16/e32/e64
+plus widening on the unified engine behind `rvv_vector_fp_ufma` default
+OFF; kernel client c2, FP16/FP32/FP64 columns, widen prepare, fflags
+sideband, FPR `.vf` path, 10-mode qemu differential; flat PPA spot check
+and remaining RVV gaps recorded in `README.md`), A6 unified math RF
+(waiting on PPA/dynamic choice; baseline now 2e14/2e16).  Before
 the generators (P3): the LSU and the math engine hold their own instruction
 PC/length/epoch and
 completion/exception valids -- the 2dn/2do PC fix is a fixed-pipeline repair,
@@ -1721,7 +1726,9 @@ page fault and flush-during-`FLD` residuals are closed and pinned by
 `mk_fpseq.py`'s fpstfault/fpfsdfull/fpldflush/fpldtrap/fpsquash rows);
 **P1** the memory and
 arithmetic descriptors, the mixed-EEW gearbox, the raw product kernel, the
-full-core PPA baseline (**done 2e14**); **P2** RVV FP / Zfh (scalar FP cut-over done 2e15);
+full-core PPA baseline (**done 2e14**); **P2** RVV FP / Zfh (scalar FP
+cut-over done 2e15, vector FMUL/FMA done 2e16; vector FP add/sub/compare/
+convert/div/sqrt and permutation/reduction/mask/move groups still open);
 **P3** the RF/BPU/cache/pipeline generators; **P4** the P extension and RVA22
 closure (the `csrr 0xfff` non-illegal among them).
 

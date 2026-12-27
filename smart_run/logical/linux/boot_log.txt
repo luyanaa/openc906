@@ -57,7 +57,7 @@ Boot HART MHPM Info       : 8 (0x000007f8)
 Boot HART Debug Triggers  : 10 triggers
 Boot HART MIDELEG         : 0x0000000000000222
 Boot HART MEDELEG         : 0x000000000000b109
-Linux version 6.6.120 (yanlu@flunitrazepam) (riscv64-linux-gnu-gcc (Debian 14.2.0-19) 14.2.0, GNU ld (GNU Binutils for Debian) 2.44) #5 Wed Dec 23 07:23:22 HKT 2026
+Linux version 6.6.120 (yanlu@flunitrazepam) (riscv64-linux-gnu-gcc (Debian 14.2.0-19) 14.2.0, GNU ld (GNU Binutils for Debian) 2.44) #7 Wed Dec 23 08:33:09 HKT 2026
 Machine model: OpenC906 Scalar Linux Bringup
 SBI specification v2.0 detected
 SBI implementation ID=0x1 Version=0x10005
@@ -114,7 +114,7 @@ Kernel memory protection not selected by kernel config.
 Run /init as init process
 
 C906_LINUX_INIT_OK
-Linux (none) 6.6.120 #5 Wed Dec 23 07:23:22 HKT 2026 riscv64 GNU/Linux
+Linux (none) 6.6.120 #7 Wed Dec 23 08:33:09 HKT 2026 riscv64 GNU/Linux
 C906_LINUX_READY
 /bin/sh: can't access tty; job control turned off
 C906> echo C906_''SHELL_OK
