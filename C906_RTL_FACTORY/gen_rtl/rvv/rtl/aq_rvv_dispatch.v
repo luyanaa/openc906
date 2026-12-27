@@ -20,6 +20,8 @@ module aq_rvv_dispatch #(
     input                uop_valid,
     output               uop_ready,
     output               uop_vxsat_set,
+    output               uop_fflags_set,
+    output     [4:0]     uop_fflags_data,
     input      [6:0]     uop_op,
     input      [2:0]     uop_sew,
     input      [7:0]     uop_vl,
@@ -37,6 +39,8 @@ module aq_rvv_dispatch #(
     input      [2:0]     uop_vs1_eew,
     input      [2:0]     uop_vs1_emul,
     input      [1:0]     vxrm,
+    input      [2:0]     frm,
+    output     [2:0]     eng_frm,
     input      [63:0]    uop_pc,
     input      [31:0]    uop_inst,
     input                uop_scalar_en,
@@ -51,6 +55,15 @@ module aq_rvv_dispatch #(
     input                mdu_resp_valid,
     output               mdu_resp_ready,
     input      [63:0]    mdu_resp_data,
+    // vector FP raw significand product client (kernel c2)
+    output               vf_req_valid,
+    input                vf_req_ready,
+    output     [2:0]     vf_req_mode,
+    output     [63:0]    vf_req_a,
+    output     [63:0]    vf_req_b,
+    input                vf_resp_valid,
+    output               vf_resp_ready,
+    input      [127:0]   vf_resp_prod,
     output               uop_done,
     output               uop_exc,
     output     [1:0]     uop_exc_code,
@@ -72,7 +85,10 @@ module aq_rvv_dispatch #(
     reg        run, issued;
     reg        done_r, exc_r;
     reg        vxsat_r;
+    reg        fflags_vld_r;
+    reg  [4:0] fflags_r;
     reg  [1:0] vxrm_r;
+    reg [2:0]  frm_r;
     reg [1:0]  exc_code_r;
     reg [6:0]  op_r;
     reg [4:0]  vd_r, vs2_r, vs1_r;
@@ -92,10 +108,14 @@ module aq_rvv_dispatch #(
     reg [63:0] epc_r;
 
     wire eng_start_ready, eng_busy, eng_done, eng_exc, eng_vxsat_set;
+    wire eng_fflags_set;
+    wire [4:0] eng_fflags_data;
     wire [1:0] eng_exc_code;
 
     assign uop_ready = !run;
     assign uop_done = done_r;
+    // Captured dynamic FP rounding mode, exported for the P2 engine port.
+    assign eng_frm = frm_r;
     // The engine raises its saturation report in the cycle its own done is
     // high, which is one cycle before this shell presents uop_done.  Forwarding
     // the pin combinationally would therefore pulse vxsat a cycle early and
@@ -104,6 +124,8 @@ module aq_rvv_dispatch #(
     // where a CSR write-back expects to see it.  A flushed or cancelled
     // instruction clears the latch below and never reports at all.
     assign uop_vxsat_set = done_r && vxsat_r;
+    assign uop_fflags_set  = done_r && fflags_vld_r;
+    assign uop_fflags_data = fflags_r;
     assign uop_exc = exc_r;
     assign uop_exc_code = exc_code_r;
     assign exc_cause = cause_r;
@@ -116,6 +138,7 @@ module aq_rvv_dispatch #(
         .rvv_clk(rvv_clk), .cpurst_b(cpurst_b), .flush(flush),
         .start(run && !issued), .op(op_r), .sew(sew_r), .vl(vl_r),
         .vstart(vstart_r), .vlmul(vlmul_r), .vm(vm_r), .vxrm(vxrm_r),
+        .frm(frm_r),
         .vd(vd_r), .vs2(vs2_r), .vs1(vs1_r),
         .vd_eew(vd_eew_r), .vd_emul(vd_emul_r),
         .vs2_eew(vs2_eew_r), .vs2_emul(vs2_emul_r),
@@ -126,8 +149,13 @@ module aq_rvv_dispatch #(
         .mdu_req_a(mdu_req_a), .mdu_req_b(mdu_req_b), .mdu_req_c(mdu_req_c),
         .mdu_resp_valid(mdu_resp_valid), .mdu_resp_ready(mdu_resp_ready),
         .mdu_resp_data(mdu_resp_data),
+        .vf_req_valid(vf_req_valid), .vf_req_ready(vf_req_ready),
+        .vf_req_mode(vf_req_mode), .vf_req_a(vf_req_a), .vf_req_b(vf_req_b),
+        .vf_resp_valid(vf_resp_valid), .vf_resp_ready(vf_resp_ready),
+        .vf_resp_prod(vf_resp_prod),
         .start_ready(eng_start_ready), .busy(eng_busy), .done(eng_done),
         .vxsat_set(eng_vxsat_set),
+        .fflags_set(eng_fflags_set), .fflags_data(eng_fflags_data),
         .wb_valid(), .wb_tag(), .wb_desc(), .wb_data(),
         .exc(eng_exc), .exc_code(eng_exc_code),
         .ext_we(ext_we), .ext_wr_row(ext_wr_row), .ext_wr_data(ext_wr_data),
@@ -138,6 +166,9 @@ module aq_rvv_dispatch #(
         if (!cpurst_b) begin
             run <= 1'b0; issued <= 1'b0; done_r <= 1'b0; exc_r <= 1'b0;
             vxsat_r <= 1'b0;
+            fflags_vld_r <= 1'b0;
+            fflags_r <= 5'b0;
+            frm_r <= 3'd0;
             exc_code_r <= 2'd0; cause_r <= 4'd0; tval_r <= 64'b0; epc_r <= 64'b0;
             vd_eew_r <= 3'd0; vd_emul_r <= 3'd0;
             vs2_eew_r <= 3'd0; vs2_emul_r <= 3'd0;
@@ -145,6 +176,9 @@ module aq_rvv_dispatch #(
         end else if (flush) begin
             run <= 1'b0; issued <= 1'b0; done_r <= 1'b0; exc_r <= 1'b0;
             vxsat_r <= 1'b0;
+            fflags_vld_r <= 1'b0;
+            fflags_r <= 5'b0;
+            frm_r <= 3'd0;
             exc_code_r <= 2'd0; cause_r <= 4'd0; tval_r <= 64'b0; epc_r <= 64'b0;
         end else begin
             done_r <= 1'b0; exc_r <= 1'b0;
@@ -152,6 +186,13 @@ module aq_rvv_dispatch #(
             // a new one, set only while the resident instruction is running
             if (!run) vxsat_r <= 1'b0;
             else if (eng_vxsat_set) vxsat_r <= 1'b1;
+            if (!run) begin
+                fflags_vld_r <= 1'b0;
+                fflags_r     <= 5'b0;
+            end else if (eng_fflags_set) begin
+                fflags_vld_r <= 1'b1;
+                fflags_r     <= eng_fflags_data;
+            end
             if (!run) begin
                 if (uop_valid) begin
                     run <= 1'b1; issued <= 1'b0;
@@ -163,6 +204,7 @@ module aq_rvv_dispatch #(
                     vs2_eew_r <= uop_vs2_eew; vs2_emul_r <= uop_vs2_emul;
                     vs1_eew_r <= uop_vs1_eew; vs1_emul_r <= uop_vs1_emul;
                     vxrm_r <= vxrm;
+                    frm_r <= frm;
                     pc_r <= uop_pc; inst_r <= uop_inst;
                 end
             end else begin

@@ -1273,11 +1273,17 @@ wire             rvv_rtu_fp_dirty;
 wire             rvv_rtu_vec_dirty;               
 wire    [5 :0]   rvv_rtu_fflag;                   
 wire             rvv_rtu_fflag_vld;               
+// Vector-FP engine-completion fflags sideband from the P2g front end.
+// Constant zero in P1 (p2g_top drives it 0); P2 drives it from the engine.
+wire    [5 :0]   p2g_rtu_fflag;
+wire             p2g_rtu_fflag_vld;
 wire    [63:0]   rvv_rtu_gpr_wb_data;             
 wire    [5 :0]   rvv_rtu_gpr_wb_index;            
 wire             rvv_rtu_gpr_wb_req;              
 wire             rvv_rtu_no_op;                   
 wire    [63 :0]  vpu_vidu_fp_fwd_data;            
+wire    [63 :0]  vidu_vec_fprd_data;
+wire             vidu_vec_fp_wb_hazard;
 wire    [4  :0]  vpu_vidu_fp_fwd_reg;             
 wire             vpu_vidu_fp_fwd_vld;             
 wire    [63 :0]  vpu_vidu_fp_wb_data;             
@@ -1636,6 +1642,9 @@ aq_vidu_top  x_aq_vidu_top (
   .vidu_idu_fp_full                 (vidu_idu_fp_full                ),
   .vidu_idu_vec_full                (vidu_idu_vec_full               ),
   .vidu_rtu_no_op                   (vidu_rtu_no_op                  ),
+  .vec_fprd_addr                     (rvv_idu_ex1_inst[19:15]        ),
+  .vidu_vec_fprd_data               (vidu_vec_fprd_data              ),
+  .vidu_vec_fp_wb_hazard            (vidu_vec_fp_wb_hazard           ),
   .vidu_vpu_vid_fp_inst_dp_vld      (vidu_vpu_vid_fp_inst_dp_vld     ),
   .vidu_vpu_vid_fp_inst_dst_reg     (vidu_vpu_vid_fp_inst_dst_reg    ),
   .vidu_vpu_vid_fp_inst_dst_vld     (vidu_vpu_vid_fp_inst_dst_vld    ),
@@ -2373,6 +2382,7 @@ aq_cp0_top  x_aq_cp0_top (
   .rtu_yy_xx_expt_vld           (rtu_yy_xx_expt_vld          ),
   .rtu_yy_xx_flush              (rtu_yy_xx_flush             ),
   .rvv_cp0_unit_wait            (rvv_cp0_unit_wait           ),
+  .vector_fp_en                 (rvv_vector_fp_ufma          ),
   .sysio_cp0_apb_base           (sysio_cp0_apb_base          ),
   .vidu_cp0_vid_fof_vld         (vidu_cp0_vid_fof_vld        )
 );
@@ -2707,6 +2717,11 @@ wire [2:0] vec_mdu_sew;
 wire [63:0] vec_mdu_a, vec_mdu_b, vec_mdu_c;
 wire vec_mdu_resp_valid, vec_mdu_resp_ready;
 wire [63:0] vec_mdu_resp_data;
+wire vec_vf_req_valid, vec_vf_req_ready;
+wire [2:0] vec_vf_req_mode;
+wire [63:0] vec_vf_req_a, vec_vf_req_b;
+wire vec_vf_resp_valid, vec_vf_resp_ready;
+wire [127:0] vec_vf_resp_prod;
 
 aq_rvv_shared_mdu x_aq_rvv_shared_mdu (
     .rvv_clk(forever_cpuclk), .cpurst_b(cpurst_b), .flush(rtu_yy_xx_flush),
@@ -2723,7 +2738,11 @@ aq_rvv_shared_mdu x_aq_rvv_shared_mdu (
     // A4 scalar FP client (aq_rvv_scalar_fma inside x_aq_vpu_top)
     .fp_req_valid(ufma_fp_req_valid), .fp_req_ready(ufma_fp_req_ready),
     .fp_req_mode(ufma_fp_req_mode), .fp_req_a(ufma_fp_req_a), .fp_req_b(ufma_fp_req_b),
-    .fp_resp_valid(ufma_fp_resp_valid), .fp_resp_ready(ufma_fp_resp_ready), .fp_resp_prod(ufma_fp_resp_prod)
+    .fp_resp_valid(ufma_fp_resp_valid), .fp_resp_ready(ufma_fp_resp_ready), .fp_resp_prod(ufma_fp_resp_prod),
+    // vector FP client (kernel c2)
+    .vf_req_valid(vec_vf_req_valid), .vf_req_ready(vec_vf_req_ready),
+    .vf_req_mode(vec_vf_req_mode), .vf_req_a(vec_vf_req_a), .vf_req_b(vec_vf_req_b),
+    .vf_resp_valid(vec_vf_resp_valid), .vf_resp_ready(vec_vf_resp_ready), .vf_resp_prod(vec_vf_resp_prod)
 );
 // One VRF port owner at a time; IDU holds EX1 until this accept condition.
 // The sequencer's captured-but-not-yet-walking access is in flight too: its
@@ -2735,8 +2754,37 @@ aq_rvv_shared_mdu x_aq_rvv_shared_mdu (
 // is issued -- so this term is the switch-ON path's equivalent of the busy
 // term above it.  The LSU slot's own gate (lsu_idu_full) already carries both
 // terms; only the vector dispatch path needed the pend half.
+//----------------------------------------------------------
+// A5 vector .vf scalar FP operand (P4)
+//----------------------------------------------------------
+// The architectural FPR readout is combinational out of the VIDU
+// file (write-through for same-cycle writes).  The one hazard the
+// readout cannot cover is the writeback presentation cycle of a
+// scalar FP load or F5 result: the WBT entry already reads clean
+// while the value only exists on the forward bus, exactly as in
+// the scalar dispatch datapath.  The mux and the stall replicate
+// that contract:
+//   * forward hit this cycle   -> forward data, no stall
+//   * any FP writeback entry outstanding, or an FP instruction
+//     dispatching into VIDU this cycle (its WBT entry only exists
+//     from the next cycle on)  -> hold the vector in EX1
+//   * otherwise                -> the readout is architectural
+// OPFVF (vector-scalar FP, .vf) funct3 is 3'b101 per the OP-V encoding;
+// 3'b001 is OPFVV (.vv).  Getting this wrong leaves .vf scalar reads
+// completely unordered -- the hazard never engages and the readout sees
+// the register's old value.
+wire        rvv_opfvf      = rvv_idu_ex1_inst[6:0] == 7'b1010111
+                             && rvv_idu_ex1_inst[14:12] == 3'b101;
+wire        rvv_fp_fwd_hit = vpu_vidu_fp_fwd_vld
+                             && vpu_vidu_fp_fwd_reg == rvv_idu_ex1_inst[19:15];
+wire        rvv_vf_fp_stall = rvv_vector_fp_ufma && rvv_opfvf
+                              && vidu_vec_fp_wb_hazard && !rvv_fp_fwd_hit;
+wire [63:0] rvv_vf_fp_rs1   = rvv_fp_fwd_hit ? vpu_vidu_fp_fwd_data
+                                             : vidu_vec_fprd_data;
+
 assign idu_rvv_ready = !rvv_mem_busy && !rvv_unit_busy && rvv_unit_inst_ready
-                    && !(rvv_mem_via_lsu && rvv_lsu_seq_pend);
+                    && !(rvv_mem_via_lsu && rvv_lsu_seq_pend)
+                    && !rvv_vf_fp_stall;
 assign rvv_mem_inst = (rvv_idu_ex1_inst[6:0] == 7'b0000111) ||
                       (rvv_idu_ex1_inst[6:0] == 7'b0100111);
 assign rvv_issue_score_ok = rvv_vec_score_ok;
@@ -2762,12 +2810,21 @@ aq_rvv_p2g_core_if #(.VLEN(128), .NBEATS(2), .ROW_W(6), .TAG_W(8),
     .mdu_resp_valid       (vec_mdu_resp_valid  ),
     .mdu_resp_ready       (vec_mdu_resp_ready  ),
     .mdu_resp_data        (vec_mdu_resp_data   ),
+    .vf_req_valid         (vec_vf_req_valid    ),
+    .vf_req_ready         (vec_vf_req_ready    ),
+    .vf_req_mode          (vec_vf_req_mode     ),
+    .vf_req_a             (vec_vf_req_a        ),
+    .vf_req_b             (vec_vf_req_b        ),
+    .vf_resp_valid        (vec_vf_resp_valid   ),
+    .vf_resp_ready        (vec_vf_resp_ready   ),
+    .vf_resp_prod         (vec_vf_resp_prod    ),
     .flush                (rtu_yy_xx_flush     ),
     .inst_valid           (rvv_issue_fire      ),
     .inst_ready           (rvv_unit_inst_ready ),
     .inst                 (rvv_idu_ex1_inst     ),
     .pc                   (rvv_idu_ex1_pc       ),
     .rs1_data             (rvv_idu_rs1_data     ),
+    .fp_rs1_data          (rvv_vf_fp_rs1       ),
     .rs1_is_x0            (rvv_idu_rs1_is_x0   ),
     .uimm                 (5'b0                ),
     .use_cp0_state        (1'b1                ),
@@ -2776,9 +2833,15 @@ aq_rvv_p2g_core_if #(.VLEN(128), .NBEATS(2), .ROW_W(6), .TAG_W(8),
     .cp0_vlmul            (cp0_idu_vlmul       ),
     .cp0_vstart           (cp0_idu_vstart      ),
     .cp0_vxrm             (cp0_idu_vxrm        ),
+    .cp0_frm              (cp0_idu_frm         ),
+    .cp0_fs               (cp0_idu_fs          ),
+    .vector_fp_en         (rvv_vector_fp_ufma  ),
     .cp0_vl               (cp0_idu_vl          ),
     .inst_done            (rvv_unit_inst_done  ),
     .vxsat_set            (rvv_unit_vxsat_set  ),
+    .p2g_frm              (                    ),
+    .p2g_rtu_fflag_vld    (p2g_rtu_fflag_vld   ),
+    .p2g_rtu_fflag        (p2g_rtu_fflag       ),
     .trap_valid           (rvv_unit_trap_valid ),
     .mcause               (rvv_unit_mcause     ),
     .mepc                 (rvv_unit_mepc       ),
@@ -2864,6 +2927,12 @@ assign rvv_mem_via_lsu = 1'b1;
 // patches rewrite this literal for the ON/OFF equivalence runs.
 wire                 rvv_scalar_fp_ufma;
 assign rvv_scalar_fp_ufma = 1'b0;
+
+// A5 vector FP enable switch: 1 lets vector FMUL/FMA uops enter the
+// math engine, 0 keeps the pre-A5 behavior where they trap illegal.
+// Regression patches rewrite this literal for experiment builds.
+wire                 rvv_vector_fp_ufma;
+assign rvv_vector_fp_ufma = 1'b0;
 
 // kernel client-1 handshake between the shared product kernel
 // (aq_rvv_shared_mdu) and the scalar FP unit inside the VPU
@@ -3492,9 +3561,14 @@ aq_rvv_vpu_rtu_bridge x_aq_rvv_vpu_rtu_bridge (
                            ? {32'b0, rvv_idu_ex1_inst} : rvv_unit_mtval),
     .busy                 (rvv_unit_busy || rvv_mem_busy),
     .vec_dirty            (rvv_unit_inst_done || rvv_mem_done),
-    .fp_dirty             (1'b0                ),
-    .fflag_vld            (1'b0                ),
-    .fflag                (6'b0                ),
+    // A5: vector FP uops write fflags and the destination arch state
+    // exactly like scalar FP; mstatus.FS must go dirty on completion.
+    // The bit is a function of the completed instruction, so it rides
+    // the same completion pulse as vec_dirty.  Gated by the switch so
+    // the OFF state is bit-identical.
+    .fp_dirty             (rvv_vector_fp_ufma && p2g_rtu_fflag_vld),
+    .fflag_vld            (p2g_rtu_fflag_vld   ),
+    .fflag                (p2g_rtu_fflag       ),
     .gpr_wb_req           (1'b0                ),
     .gpr_wb_index         (6'b0                ),
     .gpr_wb_data          (64'b0               ),

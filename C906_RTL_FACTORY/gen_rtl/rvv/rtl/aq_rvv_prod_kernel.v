@@ -18,11 +18,13 @@
 //     and the full 128-bit product is returned as resp_prod with the same
 //     mode/tag.  resp_prod is the raw kernel result; no field extraction
 //     or saturation happens here.
-//   - Two clients share the kernel.  Client 0 has strict priority when
-//     both clients are valid; c0_req_ready is independent of c0_req_valid
-//     (c1_req_ready may depend on c0_req_valid), matching the scalar/
-//     vector MDU arbitration convention.  Only the owner's resp_valid is
-//     asserted; the other client sees resp_valid low.
+//   - Three clients share the kernel with strict priority c0 > c1 > c2
+//     when more than one is valid; c0_req_ready is independent of
+//     c0_req_valid (c1_req_ready may depend on c0_req_valid, c2_req_ready
+//     on c0_req_valid/c1_req_valid), matching the scalar/vector MDU
+//     arbitration convention.  Only the owner's resp_valid is asserted;
+//     the other clients see resp_valid low.  With client 2 idle the c0/c1
+//     behavior is identical to the two-client kernel.
 //   - resp_valid is held with a stable resp_prod/mode/tag until
 //     resp_ready is taken.  A new request may be accepted on the same
 //     edge the previous response is taken (single outstanding transaction
@@ -70,6 +72,19 @@ module aq_rvv_prod_kernel #(
     output                   c1_resp_valid,
     input                    c1_resp_ready,
 
+    // client 2 (vector FP significand raw client)
+    input                    c2_req_valid,
+    output                   c2_req_ready,
+    input      [2:0]         c2_req_mode,
+    input                    c2_req_signed_a,
+    input                    c2_req_signed_b,
+    input      [63:0]        c2_req_a,
+    input      [63:0]        c2_req_b,
+    input      [TAG_W-1:0]   c2_req_tag,
+    input                    c2_req_flushable,
+    output                   c2_resp_valid,
+    input                    c2_resp_ready,
+
     // shared raw response payload (qualified by the owner's resp_valid)
     output [127:0]           resp_prod,
     output [2:0]             resp_mode,
@@ -84,7 +99,7 @@ module aq_rvv_prod_kernel #(
     reg  [127:0]          hold_prod_r;
     reg  [2:0]            mode_r;
     reg  [TAG_W-1:0]      tag_r;
-    reg                   owner_r;         // 0 = client 0, 1 = client 1
+    reg  [1:0]            owner_r;         // 0 = client 0, 1 = client 1, 2 = client 2
     reg                   flushable_r;
 
     // raw multiplier interface
@@ -100,9 +115,11 @@ module aq_rvv_prod_kernel #(
     wire kill = flush & active_r & flushable_r;
     wire core_resp_valid = core_resp_valid_mul & ~kill;
 
-    assign c0_resp_valid = core_resp_valid & ~owner_r;
-    assign c1_resp_valid = core_resp_valid &  owner_r;
-    wire core_resp_ready = owner_r ? c1_resp_ready : c0_resp_ready;
+    assign c0_resp_valid = core_resp_valid & (owner_r == 2'd0);
+    assign c1_resp_valid = core_resp_valid & (owner_r == 2'd1);
+    assign c2_resp_valid = core_resp_valid & (owner_r == 2'd2);
+    wire core_resp_ready = (owner_r == 2'd0) ? c0_resp_ready :
+                           (owner_r == 2'd1) ? c1_resp_ready : c2_resp_ready;
     wire resp_taken = core_resp_valid & core_resp_ready;
 
     assign resp_prod = hold_r ? hold_prod_r : mul_prod;
@@ -118,19 +135,28 @@ module aq_rvv_prod_kernel #(
 
     assign c0_req_ready = core_avail & ~flush;
     assign c1_req_ready = core_avail & ~flush & ~c0_req_valid;
+    assign c2_req_ready = core_avail & ~flush & ~c0_req_valid & ~c1_req_valid;
 
     wire c0_fire = c0_req_valid & c0_req_ready;
     wire c1_fire = c1_req_valid & c1_req_ready;
-    wire accept = c0_fire | c1_fire;
-    wire accept_sel = c1_fire;
+    wire c2_fire = c2_req_valid & c2_req_ready;
+    wire accept = c0_fire | c1_fire | c2_fire;
+    wire [1:0] accept_sel = c0_fire ? 2'd0 : (c1_fire ? 2'd1 : 2'd2);
 
-    wire [2:0]        sel_mode   = c0_fire ? c0_req_mode   : c1_req_mode;
-    wire              sel_sa     = c0_fire ? c0_req_signed_a : c1_req_signed_a;
-    wire              sel_sb     = c0_fire ? c0_req_signed_b : c1_req_signed_b;
-    wire [63:0]       sel_a      = c0_fire ? c0_req_a      : c1_req_a;
-    wire [63:0]       sel_b      = c0_fire ? c0_req_b      : c1_req_b;
-    wire [TAG_W-1:0]  sel_tag    = c0_fire ? c0_req_tag    : c1_req_tag;
-    wire              sel_flush  = c0_fire ? c0_req_flushable : c1_req_flushable;
+    wire [2:0]        sel_mode   = c0_fire ? c0_req_mode   :
+                                   c1_fire ? c1_req_mode   : c2_req_mode;
+    wire              sel_sa     = c0_fire ? c0_req_signed_a :
+                                   c1_fire ? c1_req_signed_a : c2_req_signed_a;
+    wire              sel_sb     = c0_fire ? c0_req_signed_b :
+                                   c1_fire ? c1_req_signed_b : c2_req_signed_b;
+    wire [63:0]       sel_a      = c0_fire ? c0_req_a      :
+                                   c1_fire ? c1_req_a      : c2_req_a;
+    wire [63:0]       sel_b      = c0_fire ? c0_req_b      :
+                                   c1_fire ? c1_req_b      : c2_req_b;
+    wire [TAG_W-1:0]  sel_tag    = c0_fire ? c0_req_tag    :
+                                   c1_fire ? c1_req_tag    : c2_req_tag;
+    wire              sel_flush  = c0_fire ? c0_req_flushable :
+                                   c1_fire ? c1_req_flushable : c2_req_flushable;
 
     // A non-flushable in-flight request must survive a core flush, so
     // mul64 is only cleared when no request is active or the active request
@@ -163,7 +189,7 @@ module aq_rvv_prod_kernel #(
             hold_prod_r <= 128'b0;
             mode_r      <= 3'd0;
             tag_r       <= {TAG_W{1'b0}};
-            owner_r     <= 1'b0;
+            owner_r     <= 2'd0;
             flushable_r <= 1'b0;
         end
         else if (kill) begin

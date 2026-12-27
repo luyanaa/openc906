@@ -114,19 +114,35 @@ initial begin
     $display("FAIL expt source"); errors=errors+1;
   end
 
-  // ---- 6. late-writeback priority when both sources assert ----------
+  // ---- 6. late-writeback OR merge when both sources assert (R2.5) ---
   defaults(); #1;
-  legacy_fflag=6'h3f; legacy_fflag_vld=1;
-  rvv_fflag=6'h0c;    rvv_fflag_vld=1;
+  legacy_fflag=6'h2a; legacy_fflag_vld=1;
+  rvv_fflag=6'h15;    rvv_fflag_vld=1;
   legacy_gpr=64'hAAAA; legacy_gpr_idx=6'd3; legacy_gpr_req=1;
   rvv_gpr=64'hBBBB;    rvv_gpr_idx=6'd4;    rvv_gpr_req=1; #1;
   if (fflag_vld_o!==1 || fflag_o!==6'h3f) begin
-    $display("FAIL fflag priority vld=%b data=%h (expected 1/3f)",
+    $display("FAIL fflag OR merge vld=%b data=%h (expected 1/3f)",
              fflag_vld_o,fflag_o); errors=errors+1;
   end
   if (gpr_req_o!==1 || gpr_o!==64'hAAAA || gpr_idx_o!==6'd3) begin
     $display("FAIL gpr priority req=%b data=%h idx=%0d (expected 1/aaaa/3)",
              gpr_req_o,gpr_o,gpr_idx_o); errors=errors+1;
+  end
+
+  // ---- 6b. single-source fflags ignore the inactive payload --------
+  defaults(); #1;
+  legacy_fflag=6'h3f; legacy_fflag_vld=0;
+  rvv_fflag=6'h0c;    rvv_fflag_vld=1; #1;
+  if (fflag_vld_o!==1 || fflag_o!==6'h0c) begin
+    $display("FAIL rvv-only fflags vld=%b data=%h (expected 1/0c)",
+             fflag_vld_o,fflag_o); errors=errors+1;
+  end
+  defaults(); #1;
+  legacy_fflag=6'h2a; legacy_fflag_vld=1;
+  rvv_fflag=6'h3f;    rvv_fflag_vld=0; #1;
+  if (fflag_vld_o!==1 || fflag_o!==6'h2a) begin
+    $display("FAIL legacy-only fflags vld=%b data=%h (expected 1/2a)",
+             fflag_vld_o,fflag_o); errors=errors+1;
   end
 
   // ---- 7. no_op is the AND of both units ----------------------------

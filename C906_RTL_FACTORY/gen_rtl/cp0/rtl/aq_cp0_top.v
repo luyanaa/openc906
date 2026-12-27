@@ -225,6 +225,7 @@ module aq_cp0_top(
   rtu_yy_xx_flush,
   rvv_cp0_unit_wait,
   sysio_cp0_apb_base,
+  vector_fp_en,
   vidu_cp0_vid_fof_vld
 );
 
@@ -307,6 +308,7 @@ input            rtu_yy_xx_expt_vld;
 input            rtu_yy_xx_flush;              
 input            rvv_cp0_unit_wait;            
 input   [39 :0]  sysio_cp0_apb_base;           
+input            vector_fp_en;
 input            vidu_cp0_vid_fof_vld;         
 output           cp0_biu_icg_en;               
 output  [1  :0]  cp0_biu_lpmd_b;               
@@ -734,6 +736,7 @@ wire    [4  :0]  rtu_yy_xx_expt_vec;
 wire             rtu_yy_xx_expt_vld;           
 wire             rtu_yy_xx_flush;              
 wire             rvv_cp0_unit_wait;            
+wire             vector_fp_en;
 wire             special_iui_stall;            
 wire    [63 :0]  special_iui_vsetvl_wdata;     
 wire             special_regs_vill;            
@@ -854,6 +857,7 @@ aq_cp0_iui  x_aq_cp0_iui (
   .rvv_cp0_unit_wait             (rvv_cp0_unit_wait            ),
   .special_iui_stall             (special_iui_stall            ),
   .special_iui_vsetvl_wdata      (rvv_vset_rd                  ),
+  .vector_fp_en                  (vector_fp_en                 ),
   .vidu_cp0_vid_fof_vld          (vidu_cp0_vid_fof_vld         )
 );
 

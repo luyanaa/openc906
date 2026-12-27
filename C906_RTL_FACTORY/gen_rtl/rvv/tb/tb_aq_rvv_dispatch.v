@@ -3,6 +3,7 @@ module tb_aq_rvv_dispatch;
 localparam VLEN=128, NBEATS=2, ROW_W=6;
 reg clk, cpurst_b, flush, uop_valid;
 reg [6:0] uop_op; reg [2:0] uop_sew; reg [7:0] uop_vl; reg [6:0] uop_vstart; reg [2:0] uop_vlmul; reg uop_vm;
+reg [2:0] frm; wire [2:0] eng_frm;
 reg [4:0] uop_vd,uop_vs2,uop_vs1; reg [63:0] uop_pc; reg [31:0] uop_inst;
 reg [2:0] uop_vd_eew,uop_vd_emul,uop_vs2_eew,uop_vs2_emul,uop_vs1_eew,uop_vs1_emul;
 wire uop_ready,uop_done,uop_exc,busy; wire [1:0] uop_exc_code; wire [3:0] exc_cause; wire [63:0] exc_tval,exc_pc;
@@ -19,10 +20,14 @@ aq_rvv_dispatch #(.VLEN(VLEN),.NBEATS(NBEATS),.ROW_W(ROW_W)) dut(
     .uop_vd_eew(uop_vd_eew), .uop_vd_emul(uop_vd_emul),
     .uop_vs2_eew(uop_vs2_eew), .uop_vs2_emul(uop_vs2_emul),
     .uop_vs1_eew(uop_vs1_eew), .uop_vs1_emul(uop_vs1_emul),
+    .vxrm(2'b0), .frm(frm), .eng_frm(eng_frm),
     .uop_scalar_en(1'b0), .uop_scalar(64'b0),
     .mdu_req_valid(), .mdu_req_ready(1'b0), .mdu_req_op(), .mdu_req_sew(),
     .mdu_req_a(), .mdu_req_b(), .mdu_req_c(),
     .mdu_resp_valid(1'b0), .mdu_resp_ready(), .mdu_resp_data(64'b0),
+ .vf_req_valid(), .vf_req_ready(1'b0), .vf_req_mode(),
+ .vf_req_a(), .vf_req_b(),
+ .vf_resp_valid(1'b0), .vf_resp_ready(), .vf_resp_prod(128'b0),
     .uop_done(uop_done), .uop_exc(uop_exc), .uop_exc_code(uop_exc_code),
     .exc_cause(exc_cause), .exc_tval(exc_tval), .exc_pc(exc_pc), .busy(busy),
     .ext_we(ext_we), .ext_wr_row(ext_wr_row), .ext_wr_data(ext_wr_data),
@@ -71,7 +76,7 @@ initial begin
   clk=0; cpurst_b=0; flush=0; uop_valid=0; uop_op=0; uop_sew=0; uop_vl=0; uop_vstart=0;
   uop_vlmul=0; uop_vm=1; uop_vd=0; uop_vs2=0; uop_vs1=0; uop_pc=0; uop_inst=0;
   uop_vd_eew=0; uop_vd_emul=0; uop_vs2_eew=0; uop_vs2_emul=0;
-  uop_vs1_eew=0; uop_vs1_emul=0;
+  uop_vs1_eew=0; uop_vs1_emul=0; frm=0;
   ext_we=0; ext_rd_en=0; ext_wr_row=0; ext_rd_row=0; ext_wr_data=0;
   ext_v0_we=0; ext_v0_beat=0; ext_v0_data=0; errors=0; first_done_seen=0;
   repeat(3) @(posedge clk); cpurst_b=1; repeat(2) @(posedge clk);
@@ -120,6 +125,7 @@ initial begin
   uop_vd_eew=3'd1; uop_vd_emul=3'd2;
   uop_vs2_eew=3'd0; uop_vs2_emul=3'd7;
   uop_vs1_eew=3'd2; uop_vs1_emul=3'd3;
+  frm=3'd5;
   while (!uop_ready) @(negedge clk);
   @(posedge clk); #1; uop_valid=0;
   if (dut.vd_eew_r !== 3'd1 || dut.vd_emul_r !== 3'd2 ||
@@ -128,6 +134,11 @@ initial begin
     $display("FAIL dispatch metadata latch vd=%0d/%0d vs2=%0d/%0d vs1=%0d/%0d",
              dut.vd_eew_r, dut.vd_emul_r, dut.vs2_eew_r, dut.vs2_emul_r,
              dut.vs1_eew_r, dut.vs1_emul_r);
+    errors=errors+1;
+  end
+  if (dut.frm_r !== 3'd5 || eng_frm !== 3'd5) begin
+    $display("FAIL dispatch frm capture frm_r=%0d eng_frm=%0d (expected 5)",
+             dut.frm_r, eng_frm);
     errors=errors+1;
   end
   if (dut.eng.vd_eew !== 3'd1 || dut.eng.vd_emul !== 3'd2 ||
@@ -145,7 +156,7 @@ initial begin
   end
   uop_vd_eew=0; uop_vd_emul=0;
   uop_vs2_eew=0; uop_vs2_emul=0;
-  uop_vs1_eew=0; uop_vs1_emul=0;
+  uop_vs1_eew=0; uop_vs1_emul=0; frm=0;
 
   if (errors==0) $display("PASS: aq_rvv_dispatch (P2g-3a)");
   else $display("FAIL: aq_rvv_dispatch %0d errors", errors);

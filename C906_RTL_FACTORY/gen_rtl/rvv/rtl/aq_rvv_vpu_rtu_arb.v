@@ -90,12 +90,14 @@ module aq_rvv_vpu_rtu_arb (
     // fflags and the integer-register writeback leave the legacy FP pipe
     // three stages after EX1, on the VPU writeback rbus
     // (aq_vpu_fwd_wb_rbus.v:349,370).  They must not be gated by anything
-    // scoped to EX1.  The legacy FP path owns this port; the RVV unit's
-    // equivalents are currently tied off in aq_core.v, so the priority mux
-    // below is exact rather than a compromise.
+    // scoped to EX1.  Scalar ufma and vector FP can complete in the same
+    // cycle (R2.5), and the architectural fflags register is sticky/OR-merged
+    // by cp0 (aq_rtu_wb.v, aq_cp0_float_csr.v), so both payloads are ORed
+    // rather than priority-selected.  Each source is gated by its own valid
+    // so a single-source update is bit-identical to the old mux.
     //--------------------------------------------------------------
-    assign vpu_rtu_fflag          = legacy_fp_fflag_vld
-                                  ? legacy_fp_fflag : rvv_fflag;
+    assign vpu_rtu_fflag          = (legacy_fp_fflag_vld ? legacy_fp_fflag : 6'b0)
+                                  | (rvv_fflag_vld      ? rvv_fflag      : 6'b0);
     assign vpu_rtu_fflag_vld      = legacy_fp_fflag_vld | rvv_fflag_vld;
 
     assign vpu_rtu_gpr_wb_data    = legacy_fp_gpr_wb_req
@@ -111,9 +113,9 @@ module aq_rvv_vpu_rtu_arb (
     //
     // A single-issue in-order IDU cannot place an FP and a vector
     // instruction in EX1 in the same cycle, and one instruction cannot
-    // produce a completion, a fflags update or a GPR writeback from both
-    // units.  If any of these ever fires, the forwarding above must become a
-    // real per-source ticket.
+    // produce a completion or a GPR writeback from both units.  fflags are
+    // the one exception: scalar ufma and vector FP completions can coincide
+    // and are OR-merged above (R2.5), so that pair is legal.
     //--------------------------------------------------------------
     // synopsys translate_off
 `ifndef SYNTHESIS
@@ -123,8 +125,6 @@ module aq_rvv_vpu_rtu_arb (
                 $fatal(1, "ERROR: aq_rvv_vpu_rtu_arb: FP and vector issued together");
             if (legacy_fp_cmplt && rvv_cmplt)
                 $fatal(1, "ERROR: aq_rvv_vpu_rtu_arb: two completion sources in one cycle");
-            if (legacy_fp_fflag_vld && rvv_fflag_vld)
-                $fatal(1, "ERROR: aq_rvv_vpu_rtu_arb: two fflags sources in one cycle");
             if (legacy_fp_gpr_wb_req && rvv_gpr_wb_req)
                 $fatal(1, "ERROR: aq_rvv_vpu_rtu_arb: two gpr writeback sources in one cycle");
         end

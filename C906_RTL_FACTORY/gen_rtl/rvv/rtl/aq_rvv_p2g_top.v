@@ -9,6 +9,10 @@
 // aq_cp0_float_csr.  It executes vsetvli/vsetvl/vsetivli through the
 // real vector CSR, then arithmetic instructions through the engine.
 // ======================================================================
+`ifndef RVV_VLEN
+`include "aq_rvv_cfig.h"
+`endif
+
 module aq_rvv_p2g_top #(
     parameter VLEN   = 128,
     parameter NBEATS = VLEN / 64,
@@ -24,6 +28,10 @@ module aq_rvv_p2g_top #(
     input      [31:0]    inst,
     input      [63:0]    pc,
     input      [63:0]    rs1_data,
+    // architectural f[rs1] value for OPFVF forms: the scalar pipe's own
+    // dependency logic resolves/stalls pending FP writes before issue, so
+    // this input is the final architectural value — no forwarding needed.
+    input      [63:0]    fp_rs1_data,
     input                rs1_is_x0,
     input      [4:0]     uimm,
     input                use_cp0_state,
@@ -33,8 +41,19 @@ module aq_rvv_p2g_top #(
     input      [6:0]     cp0_vstart,
     input      [7:0]     cp0_vl,
     input      [1:0]     cp0_vxrm,
+    input      [2:0]     cp0_frm,
+    input      [1:0]     cp0_fs,
+    // A5 vector-FP enable, constant at build time: FP uops
+    // (RVV_FPU_MUL..RVV_FPU_WNMSAC) trap illegal while it is 0, exactly as
+    // they did before the FP table rows existed.
+    input                vector_fp_en,
     output               inst_done,
     output               vxsat_set,
+    // Vector-FP architectural state/fflags sideband (P1 foundation; the P2
+    // engine completion path will drive the fflag outputs, currently 0).
+    output     [2:0]     p2g_frm,
+    output               p2g_rtu_fflag_vld,
+    output     [5:0]     p2g_rtu_fflag,
     output               inst_exc,
     output     [3:0]     exc_cause,
     output     [63:0]    exc_tval,
@@ -50,6 +69,15 @@ module aq_rvv_p2g_top #(
     input                mdu_resp_valid,
     output               mdu_resp_ready,
     input      [63:0]    mdu_resp_data,
+    // vector FP raw significand product client (kernel c2)
+    output               vf_req_valid,
+    input                vf_req_ready,
+    output     [2:0]     vf_req_mode,
+    output     [63:0]    vf_req_a,
+    output     [63:0]    vf_req_b,
+    input                vf_resp_valid,
+    output               vf_resp_ready,
+    input      [127:0]   vf_resp_prod,
     // external RF/v0 load/inspect for the integration test
     input      [3:0]     ext_we,
     input      [4*ROW_W-1:0] ext_wr_row,
@@ -77,6 +105,7 @@ module aq_rvv_p2g_top #(
     wire [4:0] uop_vd, uop_vs1, uop_vs2;
     wire       uop_vm;
     reg [63:0] pc_r, rs1_r;
+    reg [63:0] fp_rs1_r;
     reg        rs1_x0_r;
     reg [4:0]  uimm_r;
 
@@ -102,6 +131,7 @@ module aq_rvv_p2g_top #(
     wire [63:0] vset_vtype;
     wire        uop_supported;
     wire [6:0]  uop_op;
+    wire        uop_is_fp = (uop_op >= `RVV_FPU_MUL) && (uop_op <= `RVV_FPU_WNMSAC);
     wire        uop_scalar_en;
     wire        is_opivi = (vec_form == 3'b011);
     // The .vi forms carry the immediate in the rs1 field, so there is no
@@ -115,7 +145,9 @@ module aq_rvv_p2g_top #(
     wire [63:0] imm_signed5   = {{59{imm_field[4]}}, imm_field};
     wire [63:0] imm_unsigned5 = {59'b0, imm_field};
     wire [63:0] imm_rotate6   = {58'b0, inst_r[26], imm_field};
-    wire [63:0] scalar_src = !is_opivi            ? rs1_r        :
+    wire        uop_fp_scalar;
+    wire [63:0] scalar_src = uop_fp_scalar         ? fp_rs1_r     :
+                             !is_opivi            ? rs1_r        :
                              (imm_kind == 2'd1)   ? imm_unsigned5 :
                              (imm_kind == 2'd2)   ? imm_rotate6   :
                                                     imm_signed5;
@@ -134,7 +166,7 @@ module aq_rvv_p2g_top #(
     aq_rvv_decd dec(
         .inst(inst_r), .rvv_vill(active_vill), .rvv_vsew(active_vsew),
         .rvv_vlmul(active_vlmul), .rvv_vstart(active_vstart),
-        .cp0_frm(3'd0), .cp0_fs(2'd2), .vec_vld(vec_vld),
+        .cp0_frm(cp0_frm), .cp0_fs(cp0_fs), .vec_vld(vec_vld),
         .vec_illegal(vec_illegal), .vec_op_legal(), .vec_grp(),
         .vec_form(vec_form),
         .vec_eu(), .vec_func(), .vec_vset(vec_vset), .vec_vsetvl(vec_vsetvl),
@@ -197,7 +229,7 @@ module aq_rvv_p2g_top #(
         .uop_vd_eew(uop_vd_eew), .uop_vd_emul(uop_vd_emul),
         .uop_vs2_eew(uop_vs2_eew), .uop_vs2_emul(uop_vs2_emul),
         .uop_vs1_eew(uop_vs1_eew), .uop_vs1_emul(uop_vs1_emul),
-        .uop_scalar_en(uop_scalar_en));
+        .uop_scalar_en(uop_scalar_en), .uop_fp_scalar(uop_fp_scalar));
 
     wire        disp_ready, disp_done, disp_exc, disp_busy;
     wire [1:0]  disp_exc_code;
@@ -215,14 +247,20 @@ module aq_rvv_p2g_top #(
         .uop_vs2_eew(uop_vs2_eew), .uop_vs2_emul(uop_vs2_emul),
         .uop_vs1_eew(uop_vs1_eew), .uop_vs1_emul(uop_vs1_emul),
         .vxrm(cp0_vxrm),
+        .frm(cp0_frm), .eng_frm(p2g_frm),
         .uop_pc(pc_r), .uop_inst(inst_r), .uop_done(disp_done),
         .uop_vxsat_set(vxsat_set),
+        .uop_fflags_set(uop_fflags_set), .uop_fflags_data(uop_fflags_data),
         .uop_scalar_en(uop_scalar_en), .uop_scalar(scalar_src),
         .mdu_req_valid(mdu_req_valid), .mdu_req_ready(mdu_req_ready),
         .mdu_req_op(mdu_req_op), .mdu_req_sew(mdu_req_sew),
         .mdu_req_a(mdu_req_a), .mdu_req_b(mdu_req_b), .mdu_req_c(mdu_req_c),
         .mdu_resp_valid(mdu_resp_valid), .mdu_resp_ready(mdu_resp_ready),
         .mdu_resp_data(mdu_resp_data),
+        .vf_req_valid(vf_req_valid), .vf_req_ready(vf_req_ready),
+        .vf_req_mode(vf_req_mode), .vf_req_a(vf_req_a), .vf_req_b(vf_req_b),
+        .vf_resp_valid(vf_resp_valid), .vf_resp_ready(vf_resp_ready),
+        .vf_resp_prod(vf_resp_prod),
         .uop_exc(disp_exc), .uop_exc_code(disp_exc_code),
         .exc_cause(disp_cause), .exc_tval(disp_tval), .exc_pc(disp_epc),
         .busy(disp_busy), .ext_we(ext_we), .ext_wr_row(ext_wr_row),
@@ -233,6 +271,13 @@ module aq_rvv_p2g_top #(
 
     assign inst_ready = (state == S_IDLE);
     assign inst_done = done_r;
+    // Vector-FP fflags sideband: one pulse per completed FP instruction,
+    // aligned with done the same way vxsat is; bit5 stays 0 (no FS-dirty
+    // claim yet).  Integer instructions never pulse it.
+    wire       uop_fflags_set;
+    wire [4:0] uop_fflags_data;
+    assign p2g_rtu_fflag_vld = uop_fflags_set;
+    assign p2g_rtu_fflag     = {1'b0, uop_fflags_data};
     assign inst_exc = exc_r;
     assign exc_cause = cause_r;
     assign exc_tval = tval_r;
@@ -251,6 +296,7 @@ module aq_rvv_p2g_top #(
             case (state)
             S_IDLE: if (inst_valid) begin
                 inst_r <= inst; pc_r <= pc; rs1_r <= rs1_data;
+                fp_rs1_r <= fp_rs1_data;
                 rs1_x0_r <= rs1_is_x0; uimm_r <= uimm;
                 arith_issued <= 1'b0;
                 state <= S_DECIDE;
@@ -258,7 +304,8 @@ module aq_rvv_p2g_top #(
             S_DECIDE: begin
                 if (vec_vld && !vec_illegal && vec_vset) begin
                     state <= S_VSET;
-                end else if (vec_vld && !vec_illegal && !vec_vset && uop_supported) begin
+                end else if (vec_vld && !vec_illegal && !vec_vset && uop_supported &&
+                             (vector_fp_en || !uop_is_fp)) begin
                     state <= S_ARITH;
                 end else begin
                     exc_r <= 1'b1; cause_r <= 4'd2;

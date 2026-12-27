@@ -71,7 +71,10 @@ module aq_vidu_top(
   vpu_vidu_wbt_fp_wb0_reg,
   vpu_vidu_wbt_fp_wb0_vld,
   vpu_vidu_wbt_fp_wb1_reg,
-  vpu_vidu_wbt_fp_wb1_vld
+  vpu_vidu_wbt_fp_wb1_vld,
+  vec_fprd_addr,
+  vidu_vec_fprd_data,
+  vidu_vec_fp_wb_hazard
 );
 
 // &Ports; @26
@@ -110,6 +113,9 @@ output           vidu_fp_st_operand_vld;
 output           vidu_idu_fp_full;                
 output           vidu_idu_vec_full;               
 output           vidu_rtu_no_op;                  
+input   [4  :0]  vec_fprd_addr;
+output  [63 :0]  vidu_vec_fprd_data;
+output           vidu_vec_fp_wb_hazard;
 output           vidu_vpu_vid_fp_inst_dp_vld;     
 output  [5  :0]  vidu_vpu_vid_fp_inst_dst_reg;    
 output           vidu_vpu_vid_fp_inst_dst_vld;    
@@ -388,7 +394,9 @@ aq_vidu_vid_rf_backend  x_aq_vidu_vid_rf_backend (
   .pad_yy_icg_scan_en  (pad_yy_icg_scan_en ),
   .vpu_vidu_fp_wb_data (vpu_vidu_fp_wb_data),
   .vpu_vidu_fp_wb_reg  (vpu_vidu_fp_wb_reg ),
-  .vpu_vidu_fp_wb_vld  (vpu_vidu_fp_wb_vld )
+  .vpu_vidu_fp_wb_vld  (vpu_vidu_fp_wb_vld ),
+  .vec_fprd_addr       (vec_fprd_addr      ),
+  .vec_fprd_data       (vidu_vec_fprd_data )
 );
 
 
@@ -428,6 +436,22 @@ aq_vidu_vid_wbt  x_aq_vidu_vid_wbt_fp (
 //----------------------------------------------------------
 assign vidu_dtu_debug_info[0] = split_fp_ctrl_entry_vld;
 assign vidu_dtu_debug_info[1] = wbt_top_fp_gpr_no_wb;
+
+// A5 vector .vf hazard export for the core-level scalar-operand
+// path: the RVV pipe reads architectural FPRs combinationally at
+// issue, bypassing VIDU dispatch and its WBT/forward resolution.
+// This bit is the conservative dependency condition the core must
+// stall on: any FP register-file writeback entry outstanding
+// (wbt_top_fp_gpr_no_wb: at least one of the 32 entries is not
+// clean) or an FP instruction dispatching into the queue this very
+// cycle -- its entry only exists from the next cycle on, so a
+// consumer reading this cycle could never see the dependency.
+// The core additionally forwards the writeback presentation cycle
+// through the vpu_vidu_fp_fwd bus, matching the scalar datapath's
+// own contract.
+assign vidu_vec_fp_wb_hazard = wbt_top_fp_gpr_no_wb
+                               || ctrl_wbt_fp_dis_inst_vld;
+
 
 // &ConnRule(s/vecx/vec0/); @61
 // &Instance("aq_vidu_vid_split_vec", "x_aq_vidu_vid_split_vec0"); @62

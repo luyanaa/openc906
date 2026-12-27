@@ -23,10 +23,10 @@
 `endif
 
 `ifndef AQ_RVV_ISA_N
-`define AQ_RVV_ISA_N 160        // rows in the table below
+`define AQ_RVV_ISA_N 188        // rows in the table below
 `endif
 
-// 160 executable encodings
+// 188 executable encodings
 //   vadd.vv       OPIVV funct6=0x00 vm=any guard=none  -> RVV_ALU_ADD
 //   vsub.vv       OPIVV funct6=0x02 vm=any guard=none  -> RVV_ALU_SUB
 //   vminu.vv      OPIVV funct6=0x04 vm=any guard=none  -> RVV_ALU_MINU
@@ -187,6 +187,34 @@
 //   vnclipu.wv    OPIVI funct6=0x2e vm=any guard=none  -> RVV_ALU_VNCLIPU
 //   vnclip.wv     OPIVI funct6=0x2f vm=any guard=none  -> RVV_ALU_VNCLIP
 //   vwsll.vv      OPIVI funct6=0x35 vm=any guard=none  -> RVV_ALU_VWSLL
+//   vfmul.vv      OPFVV funct6=0x24 vm=any guard=none  -> RVV_FPU_MUL
+//   vfmadd.vv     OPFVV funct6=0x28 vm=any guard=none  -> RVV_FPU_MADD
+//   vfnmadd.vv    OPFVV funct6=0x29 vm=any guard=none  -> RVV_FPU_NMADD
+//   vfmsub.vv     OPFVV funct6=0x2a vm=any guard=none  -> RVV_FPU_MSUB
+//   vfnmsub.vv    OPFVV funct6=0x2b vm=any guard=none  -> RVV_FPU_NMSUB
+//   vfmacc.vv     OPFVV funct6=0x2c vm=any guard=none  -> RVV_FPU_MACC
+//   vfnmacc.vv    OPFVV funct6=0x2d vm=any guard=none  -> RVV_FPU_NMACC
+//   vfmsac.vv     OPFVV funct6=0x2e vm=any guard=none  -> RVV_FPU_MSAC
+//   vfnmsac.vv    OPFVV funct6=0x2f vm=any guard=none  -> RVV_FPU_NMSAC
+//   vfwmul.vv     OPFVV funct6=0x38 vm=any guard=none  -> RVV_FPU_WMUL
+//   vfwmacc.vv    OPFVV funct6=0x3c vm=any guard=none  -> RVV_FPU_WMACC
+//   vfwnmacc.vv   OPFVV funct6=0x3d vm=any guard=none  -> RVV_FPU_WNMACC
+//   vfwmsac.vv    OPFVV funct6=0x3e vm=any guard=none  -> RVV_FPU_WMSAC
+//   vfwnmsac.vv   OPFVV funct6=0x3f vm=any guard=none  -> RVV_FPU_WNMSAC
+//   vfmul.vv      OPFVF funct6=0x24 vm=any guard=none  -> RVV_FPU_MUL
+//   vfmadd.vv     OPFVF funct6=0x28 vm=any guard=none  -> RVV_FPU_MADD
+//   vfnmadd.vv    OPFVF funct6=0x29 vm=any guard=none  -> RVV_FPU_NMADD
+//   vfmsub.vv     OPFVF funct6=0x2a vm=any guard=none  -> RVV_FPU_MSUB
+//   vfnmsub.vv    OPFVF funct6=0x2b vm=any guard=none  -> RVV_FPU_NMSUB
+//   vfmacc.vv     OPFVF funct6=0x2c vm=any guard=none  -> RVV_FPU_MACC
+//   vfnmacc.vv    OPFVF funct6=0x2d vm=any guard=none  -> RVV_FPU_NMACC
+//   vfmsac.vv     OPFVF funct6=0x2e vm=any guard=none  -> RVV_FPU_MSAC
+//   vfnmsac.vv    OPFVF funct6=0x2f vm=any guard=none  -> RVV_FPU_NMSAC
+//   vfwmul.vv     OPFVF funct6=0x38 vm=any guard=none  -> RVV_FPU_WMUL
+//   vfwmacc.vv    OPFVF funct6=0x3c vm=any guard=none  -> RVV_FPU_WMACC
+//   vfwnmacc.vv   OPFVF funct6=0x3d vm=any guard=none  -> RVV_FPU_WNMACC
+//   vfwmsac.vv    OPFVF funct6=0x3e vm=any guard=none  -> RVV_FPU_WMSAC
+//   vfwnmsac.vv   OPFVF funct6=0x3f vm=any guard=none  -> RVV_FPU_WNMSAC
 //
 module aq_rvv_isa_tbl (
     input      [2:0] form,
@@ -395,6 +423,44 @@ module aq_rvv_isa_tbl (
             default: ;
             endcase
         end
+        3'b001: begin                   // OPFVV
+            case (funct6)
+            6'h24: sel = {1'b1, `RVV_FPU_MUL}        ;  // vfmul.vv
+            6'h28: sel = {1'b1, `RVV_FPU_MADD}       ;  // vfmadd.vv
+            6'h29: sel = {1'b1, `RVV_FPU_NMADD}      ;  // vfnmadd.vv
+            6'h2a: sel = {1'b1, `RVV_FPU_MSUB}       ;  // vfmsub.vv
+            6'h2b: sel = {1'b1, `RVV_FPU_NMSUB}      ;  // vfnmsub.vv
+            6'h2c: sel = {1'b1, `RVV_FPU_MACC}       ;  // vfmacc.vv
+            6'h2d: sel = {1'b1, `RVV_FPU_NMACC}      ;  // vfnmacc.vv
+            6'h2e: sel = {1'b1, `RVV_FPU_MSAC}       ;  // vfmsac.vv
+            6'h2f: sel = {1'b1, `RVV_FPU_NMSAC}      ;  // vfnmsac.vv
+            6'h38: sel = {1'b1, `RVV_FPU_WMUL}       ;  // vfwmul.vv
+            6'h3c: sel = {1'b1, `RVV_FPU_WMACC}      ;  // vfwmacc.vv
+            6'h3d: sel = {1'b1, `RVV_FPU_WNMACC}     ;  // vfwnmacc.vv
+            6'h3e: sel = {1'b1, `RVV_FPU_WMSAC}      ;  // vfwmsac.vv
+            6'h3f: sel = {1'b1, `RVV_FPU_WNMSAC}     ;  // vfwnmsac.vv
+            default: ;
+            endcase
+        end
+        3'b101: begin                   // OPFVF
+            case (funct6)
+            6'h24: sel = {1'b1, `RVV_FPU_MUL}        ;  // vfmul.vv
+            6'h28: sel = {1'b1, `RVV_FPU_MADD}       ;  // vfmadd.vv
+            6'h29: sel = {1'b1, `RVV_FPU_NMADD}      ;  // vfnmadd.vv
+            6'h2a: sel = {1'b1, `RVV_FPU_MSUB}       ;  // vfmsub.vv
+            6'h2b: sel = {1'b1, `RVV_FPU_NMSUB}      ;  // vfnmsub.vv
+            6'h2c: sel = {1'b1, `RVV_FPU_MACC}       ;  // vfmacc.vv
+            6'h2d: sel = {1'b1, `RVV_FPU_NMACC}      ;  // vfnmacc.vv
+            6'h2e: sel = {1'b1, `RVV_FPU_MSAC}       ;  // vfmsac.vv
+            6'h2f: sel = {1'b1, `RVV_FPU_NMSAC}      ;  // vfnmsac.vv
+            6'h38: sel = {1'b1, `RVV_FPU_WMUL}       ;  // vfwmul.vv
+            6'h3c: sel = {1'b1, `RVV_FPU_WMACC}      ;  // vfwmacc.vv
+            6'h3d: sel = {1'b1, `RVV_FPU_WNMACC}     ;  // vfwnmacc.vv
+            6'h3e: sel = {1'b1, `RVV_FPU_WMSAC}      ;  // vfwmsac.vv
+            6'h3f: sel = {1'b1, `RVV_FPU_WNMSAC}     ;  // vfwnmsac.vv
+            default: ;
+            endcase
+        end
         default: ;
         endcase
     end
@@ -573,6 +639,34 @@ module aq_rvv_isa_golden (
         157: g = {3'b011, 6'h2e, 1'b0, 5'd2 , `RVV_ALU_VNCLIPU         }; // vnclipu.wv
         158: g = {3'b011, 6'h2f, 1'b0, 5'd2 , `RVV_ALU_VNCLIP          }; // vnclip.wv
         159: g = {3'b011, 6'h35, 1'b0, 5'd2 , `RVV_ALU_VWSLL           }; // vwsll.vv
+        160: g = {3'b001, 6'h24, 1'b0, 5'd2 , `RVV_FPU_MUL             }; // vfmul.vv
+        161: g = {3'b001, 6'h28, 1'b0, 5'd2 , `RVV_FPU_MADD            }; // vfmadd.vv
+        162: g = {3'b001, 6'h29, 1'b0, 5'd2 , `RVV_FPU_NMADD           }; // vfnmadd.vv
+        163: g = {3'b001, 6'h2a, 1'b0, 5'd2 , `RVV_FPU_MSUB            }; // vfmsub.vv
+        164: g = {3'b001, 6'h2b, 1'b0, 5'd2 , `RVV_FPU_NMSUB           }; // vfnmsub.vv
+        165: g = {3'b001, 6'h2c, 1'b0, 5'd2 , `RVV_FPU_MACC            }; // vfmacc.vv
+        166: g = {3'b001, 6'h2d, 1'b0, 5'd2 , `RVV_FPU_NMACC           }; // vfnmacc.vv
+        167: g = {3'b001, 6'h2e, 1'b0, 5'd2 , `RVV_FPU_MSAC            }; // vfmsac.vv
+        168: g = {3'b001, 6'h2f, 1'b0, 5'd2 , `RVV_FPU_NMSAC           }; // vfnmsac.vv
+        169: g = {3'b001, 6'h38, 1'b0, 5'd2 , `RVV_FPU_WMUL            }; // vfwmul.vv
+        170: g = {3'b001, 6'h3c, 1'b0, 5'd2 , `RVV_FPU_WMACC           }; // vfwmacc.vv
+        171: g = {3'b001, 6'h3d, 1'b0, 5'd2 , `RVV_FPU_WNMACC          }; // vfwnmacc.vv
+        172: g = {3'b001, 6'h3e, 1'b0, 5'd2 , `RVV_FPU_WMSAC           }; // vfwmsac.vv
+        173: g = {3'b001, 6'h3f, 1'b0, 5'd2 , `RVV_FPU_WNMSAC          }; // vfwnmsac.vv
+        174: g = {3'b101, 6'h24, 1'b0, 5'd2 , `RVV_FPU_MUL             }; // vfmul.vv
+        175: g = {3'b101, 6'h28, 1'b0, 5'd2 , `RVV_FPU_MADD            }; // vfmadd.vv
+        176: g = {3'b101, 6'h29, 1'b0, 5'd2 , `RVV_FPU_NMADD           }; // vfnmadd.vv
+        177: g = {3'b101, 6'h2a, 1'b0, 5'd2 , `RVV_FPU_MSUB            }; // vfmsub.vv
+        178: g = {3'b101, 6'h2b, 1'b0, 5'd2 , `RVV_FPU_NMSUB           }; // vfnmsub.vv
+        179: g = {3'b101, 6'h2c, 1'b0, 5'd2 , `RVV_FPU_MACC            }; // vfmacc.vv
+        180: g = {3'b101, 6'h2d, 1'b0, 5'd2 , `RVV_FPU_NMACC           }; // vfnmacc.vv
+        181: g = {3'b101, 6'h2e, 1'b0, 5'd2 , `RVV_FPU_MSAC            }; // vfmsac.vv
+        182: g = {3'b101, 6'h2f, 1'b0, 5'd2 , `RVV_FPU_NMSAC           }; // vfnmsac.vv
+        183: g = {3'b101, 6'h38, 1'b0, 5'd2 , `RVV_FPU_WMUL            }; // vfwmul.vv
+        184: g = {3'b101, 6'h3c, 1'b0, 5'd2 , `RVV_FPU_WMACC           }; // vfwmacc.vv
+        185: g = {3'b101, 6'h3d, 1'b0, 5'd2 , `RVV_FPU_WNMACC          }; // vfwnmacc.vv
+        186: g = {3'b101, 6'h3e, 1'b0, 5'd2 , `RVV_FPU_WMSAC           }; // vfwmsac.vv
+        187: g = {3'b101, 6'h3f, 1'b0, 5'd2 , `RVV_FPU_WNMSAC          }; // vfwnmsac.vv
         default: ;
         endcase
     end

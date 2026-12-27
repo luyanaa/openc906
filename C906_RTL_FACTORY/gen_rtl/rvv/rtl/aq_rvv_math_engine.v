@@ -41,6 +41,7 @@ module aq_rvv_math_engine #(
     input      [6:0]     vstart,
     input      [2:0]     vlmul,
     input      [1:0]     vxrm,
+    input      [2:0]     frm,
     input                vm,
     input      [4:0]     vd,
     input      [4:0]     vs2,
@@ -64,12 +65,26 @@ module aq_rvv_math_engine #(
     input                mdu_resp_valid,
     output               mdu_resp_ready,
     input      [63:0]    mdu_resp_data,
+    // vector FP raw significand product client (kernel c2)
+    output               vf_req_valid,
+    input                vf_req_ready,
+    output     [2:0]     vf_req_mode,
+    output     [63:0]    vf_req_a,
+    output     [63:0]    vf_req_b,
+    input                vf_resp_valid,
+    output               vf_resp_ready,
+    input      [127:0]   vf_resp_prod,
     output               start_ready,
     output               busy,
     output               done,
     // any element of this instruction saturated; sticky at the architectural
     // level, so it is reported once, with done, and never per beat
     output               vxsat_set,
+    // Vector-FP fflags: sticky OR of all per-element flags over the whole
+    // instruction, valid once at completion alongside done (aligned like
+    // vxsat_set).  Flushed instructions contribute nothing.
+    output               fflags_set,
+    output     [4:0]     fflags_data,
     output               exc,
     output     [1:0]     exc_code,
     // tagged unified writeback record (also forwarded into the collector)
@@ -153,6 +168,7 @@ module aq_rvv_math_engine #(
     reg [63:0] scalar_r;
     reg        mdu_pending;
     reg  [1:0] vxrm_r;
+    reg  [2:0]  frm_r;
     reg  [TAG_W-1:0] tag_r;
     // A3 mixed-width stream state
     reg         npref_done, pref_sent;
@@ -179,6 +195,27 @@ module aq_rvv_math_engine #(
     wire       is_waddsub_r = (op_r >= OP_ALU_WADDU) && (op_r <= OP_ALU_WSUBW);
     wire       is_widen_alu_r = is_waddsub_r || (op_r == OP_ALU_VWSLL) || is_unary_r;
     wire       is_a3_r      = (op_r >= OP_ALU_WADDU) && (op_r <= OP_MDU_WMACCSU);
+    // Vector FP FMUL/FMA family (A5).  The funct6 attributes are folded
+    // into the uop: acc forms overwrite vd as the accumulator, add forms
+    // multiply vd-old by vs1 and add vs2.  neg flips the product sign,
+    // neg^sub flips the addend sign (qemu-verified scalar/vector rule).
+    wire       is_fpu_r     = (op_r >= `RVV_FPU_MUL) && (op_r <= `RVV_FPU_WNMSAC);
+    wire       is_fpwide_r  = (op_r >= `RVV_FPU_WMUL);
+    wire       fp_fused_r   = is_fpu_r && (op_r != `RVV_FPU_MUL) && (op_r != `RVV_FPU_WMUL);
+    wire       fp_acc_r     = (op_r >= `RVV_FPU_MACC) && (op_r <= `RVV_FPU_NMSAC) ||
+                              (op_r == `RVV_FPU_WMACC) || (op_r == `RVV_FPU_WNMACC) ||
+                              (op_r == `RVV_FPU_WMSAC) || (op_r == `RVV_FPU_WNMSAC);
+    // funct6[0] (odd uop numbering pairs MADD/NMADD etc.) -> product neg
+    wire       fp_neg_r;
+    wire       fp_sub_r;
+    assign fp_neg_r = (op_r == `RVV_FPU_NMADD) || (op_r == `RVV_FPU_NMSUB) ||
+                      (op_r == `RVV_FPU_NMACC) || (op_r == `RVV_FPU_NMSAC) ||
+                      (op_r == `RVV_FPU_WNMACC) || (op_r == `RVV_FPU_WNMSAC);
+    // funct6[1]: MSUB/NMSUB/MSAC/NMSAC subtract the product from the
+    // addend — implemented as an additional addend sign flip.
+    assign fp_sub_r = (op_r == `RVV_FPU_MSUB) || (op_r == `RVV_FPU_NMSUB) ||
+                      (op_r == `RVV_FPU_MSAC) || (op_r == `RVV_FPU_NMSAC) ||
+                      (op_r == `RVV_FPU_WMSAC) || (op_r == `RVV_FPU_WNMSAC);
     wire       busy_i = (state == 1'b1) || bs_busy;
 
     // beat_ack is driven below (assign beat_ack = push) and consumed by
@@ -203,7 +240,8 @@ module aq_rvv_math_engine #(
                        (op >= OP_ALU_SSRL && op <= OP_ALU_VASUB) ||
                        (op >= OP_MDU_MUL && op <= OP_MDU_REM) ||
                        (op >= OP_ALU_WADDU && op <= OP_ALU_VNCLIP) ||
-                       (op >= OP_MDU_WMULU && op <= OP_MDU_WMACCSU);
+                       (op >= OP_MDU_WMULU && op <= OP_MDU_WMACCSU) ||
+                       (op >= `RVV_FPU_MUL && op <= `RVV_FPU_WNMSAC);
     wire op_unsupported = !op_in_range;
     // every mask-destination compare writes only vd's LSBs, so each of them
     // selects the mask write port instead of the full-width one
@@ -273,7 +311,7 @@ module aq_rvv_math_engine #(
     // new descriptors from the current beat: per-operand EEW/EMUL and
     // operand-local beat positions come from the mixed-EEW beat sequencer
     wire        mac_needs_c = (is_old_mdu_r && (op_r[3:0] >= 4'd4) &&
-                               (op_r[3:0] <= 4'd7)) || is_wmacc_r;
+                               (op_r[3:0] <= 4'd7)) || is_wmacc_r || is_fpu_r;
     wire [4:0]  new_c_reg   = is_cmp_r ? bs_mask_dst_reg : bs_vd_reg;
     wire [1:0]  new_c_beat  = is_cmp_r ? bs_mask_dst_bank : bs_vd_beat;
     wire [4:0]  new_wreg    = is_cmp_r ? bs_mask_dst_reg : bs_vd_reg;
@@ -637,6 +675,286 @@ module aq_rvv_math_engine #(
         .carry(alu_carry), .ovf(alu_ovf), .sat_v(alu_sat_v), .sat(alu_sat));
 
     // ---------------------------------------------------------------
+    // Vector FP FMUL/FMA execution (A5, non-widening in P2)
+    //
+    // One 64-bit beat carries 1/2/4 independent FP FMAs.  The shared
+    // product kernel (vf client, kernel c2) produces the raw significand
+    // products; combinational aq_rvv_fp_fma_top instances complete them.
+    // The scalar A4 wrapper established the exactness contract: kernel
+    // significands use the hidden-bit rule with NO subnormal
+    // normalization, and NaN/inf products are garbage the finite path
+    // never uses.  Vector semantics are canonical-NaN per the RISC-V
+    // vector spec (no payload propagation layer).
+    //
+    // Element geometry:
+    //   e64: 1 element/beat, kernel mode 1 (two passes), prod[105:0]
+    //   e32: 2 elements/beat, kernel mode 5, prod[47:0] / prod[111:64]
+    //   e16: 4 elements/beat, kernel mode 3, prod[32k+:32] low 22 bits;
+    //        the two FP16 cores evaluate elements 0/1 then 2/3.
+    //
+    // Operand roles (qemu-verified): acc forms: product = vs1 x vs2,
+    // addend = vd-old (op_c).  add forms: product = vd-old x vs1,
+    // addend = vs2 (op_a).  desc_b (vs1) is replaced by the broadcast fp
+    // scalar for .vf forms; the NaN-box check happens before broadcast.
+    // ---------------------------------------------------------------
+    localparam [2:0] FP_IDLE  = 3'd0, FP_REQ = 3'd1, FP_WAIT = 3'd2,
+                     FP_EVAL1 = 3'd3, FP_EVAL2 = 3'd4;
+    reg  [2:0]   fp_state;
+    reg  [127:0] fp_prod_r;      // captured kernel response
+    reg  [63:0]  fp_res01_r;     // e16 first-pair results (elements 0,1)
+    reg  [9:0]   fp_fl01_r;      // first-pair flags
+    reg  [4:0]   fp_flags_acc;   // sticky per-instruction accumulation
+    wire [2:0]   fp_sew = sew_r; // non-widening: element width = SEW
+    // widening: the wide output width is SEW+1; the narrow sources use
+    // SEW.  Kernel/FMA resources are shared per wide width: fp16->fp32
+    // reuses the two FP32 cores, fp32->fp64 the FP64 core.
+    wire         fp_e64 = is_fpwide_r ? (fp_sew == 3'd2) : (fp_sew == 3'd3);
+    wire         fp_e32 = is_fpwide_r ? (fp_sew == 3'd1) : (fp_sew == 3'd2);
+    wire         fp_e16 = !is_fpwide_r && (fp_sew == 3'd1);
+
+    // ---- operand role muxing (raw element beats before sign flips) ----
+    // product operands: acc -> op_b(vs1) x op_a(vs2); add -> op_c(vd-old) x op_b(vs1)
+    wire [63:0] fp_op_b_v = scalar_en_r ? scalar_fp_b : op_b;
+    // acc-style routing also covers the non-fused pure multiply: its
+    // product is vs1 x vs2 and the addend input is irrelevant.  Only the
+    // fused add forms multiply vd-old by vs1 and add vs2.
+    wire        fp_addroute = fp_fused_r && !fp_acc_r;
+    wire [63:0] fp_pa = fp_addroute ? op_c      : fp_op_b_v; // product operand a
+    wire [63:0] fp_pb = fp_addroute ? fp_op_b_v : op_a;      // product operand b
+    wire [63:0] fp_addend = fp_addroute ? op_a : op_c;
+
+    // broadcast fp scalar for .vf forms: NaN-box check at SEW width before
+    // replication.  RISC-V NaN-boxing: a valid narrow scalar in the FPR
+    // carries all-ones in the upper bits; anything else is misboxed and
+    // the element behaves as the canonical quiet NaN (qemu-verified).
+    wire        fp_box32_bad = ~&scalar_r[63:32];
+    wire        fp_box16_bad = ~&scalar_r[63:16];
+    wire [15:0] fp_s16 = fp_box16_bad ? 16'h7e00 : scalar_r[15:0];
+    wire [31:0] fp_s32 = fp_box32_bad ? 32'h7fc00000 : scalar_r[31:0];
+    // replicate at the SOURCE width: for widening forms the scalar is a
+    // narrow NaN-boxed element (box check at SEW, per qemu).
+    wire [63:0] scalar_fp_b = (sew_r == 3'd1) ? {4{fp_s16}} :
+                              (sew_r == 3'd2) ? {2{fp_s32}} : scalar_r;
+
+    // ---- per-element significand extraction (hidden-bit rule) ----
+    // a/b element slice helpers, width-selected.
+    function [10:0] sig16_of;
+        input [15:0] v;
+        reg hid;
+        begin
+            hid = |v[14:10];
+            sig16_of = {hid & ~(&v[14:10] & (|v[9:0])), v[9:0]};
+        end
+    endfunction
+    // kernel operand packing: element k's significand in its tile lane
+    // hidden-bit rule exactly as the scalar wrapper: hidden = exponent
+    // nonzero, suppressed for NaN inputs (their products are never used).
+    wire        hida64 = (|fp_pa[62:52]) & ~((&fp_pa[62:52]) & (|fp_pa[51:0]));
+    wire        hidb64 = (|fp_pb[62:52]) & ~((&fp_pb[62:52]) & (|fp_pb[51:0]));
+    wire [63:0] fp_reqa64 = {11'b0, hida64, fp_pa[51:0]};
+    wire [63:0] fp_reqb64 = {11'b0, hidb64, fp_pb[51:0]};
+
+    wire hid_a0 = |fp_pa[30:23], hid_a1 = |fp_pa[62:55];
+    wire hid_b0 = |fp_pb[30:23], hid_b1 = |fp_pb[62:55];
+    wire nan_a0 = (&fp_pa[30:23]) & (|fp_pa[22:0]);
+    wire nan_a1 = (&fp_pa[62:55]) & (|fp_pa[54:32]);
+    wire nan_b0 = (&fp_pb[30:23]) & (|fp_pb[22:0]);
+    wire nan_b1 = (&fp_pb[62:55]) & (|fp_pb[54:32]);
+    wire [23:0] sg32_a0 = {hid_a0 & ~nan_a0, fp_pa[22:0]};
+    wire [23:0] sg32_a1 = {hid_a1 & ~nan_a1, fp_pa[54:32]};
+    wire [23:0] sg32_b0 = {hid_b0 & ~nan_b0, fp_pb[22:0]};
+    wire [23:0] sg32_b1 = {hid_b1 & ~nan_b1, fp_pb[54:32]};
+
+    // e16: four 11-bit significands in 16-bit lanes (low bits)
+    wire [15:0] ela0 = fp_pa[15:0],  ela1 = fp_pa[31:16];
+    wire [15:0] ela2 = fp_pa[47:32], ela3 = fp_pa[63:48];
+    wire [15:0] elb0 = fp_pb[15:0],  elb1 = fp_pb[31:16];
+    wire [15:0] elb2 = fp_pb[47:32], elb3 = fp_pb[63:48];
+
+    // widening significand packing: fp16->fp32 uses mode 3 lanes 0/1
+    // (elements selected by q0_bidx[0]); fp32->fp64 uses mode 5 lane 0.
+    // two 16-bit significand lanes (5+11 each) sit at [15:0]/[31:16],
+    // the single 32-bit lane (8+24) at [31:0] -- exactly the mode-3/5
+    // source-lane geometry, upper bits zero.
+    wire [63:0] fp_wreq_a = (fp_sew == 3'd1) ?
+                                {32'b0, {5'b0, wsig32a_1}, {5'b0, wsig32a_0}} :
+                                {32'b0, {8'b0, wsig64a}};
+    wire [63:0] fp_wreq_b = (fp_sew == 3'd1) ?
+                                {32'b0, {5'b0, wsig32b_1}, {5'b0, wsig32b_0}} :
+                                {32'b0, {8'b0, wsig64b}};
+    wire [63:0] fp_req_a = !is_fpwide_r ? (fp_e64 ? fp_reqa64 :
+                           fp_e32 ? {{8'b0, sg32_a1}, {8'b0, sg32_a0}} :
+                                    {{5'b0, sig16_of(ela3)}, {5'b0, sig16_of(ela2)},
+                                     {5'b0, sig16_of(ela1)}, {5'b0, sig16_of(ela0)}}) : fp_wreq_a;
+    wire [63:0] fp_req_b = !is_fpwide_r ? (fp_e64 ? fp_reqb64 :
+                           fp_e32 ? {{8'b0, sg32_b1}, {8'b0, sg32_b0}} :
+                                    {{5'b0, sig16_of(elb3)}, {5'b0, sig16_of(elb2)},
+                                     {5'b0, sig16_of(elb1)}, {5'b0, sig16_of(elb0)}}) : fp_wreq_b;
+
+    // ---- kernel client (c2) drive ----
+    // FSM: IDLE -> REQ (assert valid until kernel accepts) -> WAIT (hold
+    // resp_ready; on resp_valid capture the product, then pair 0/1 is
+    // combinationally valid NEXT cycle in FP_EVAL1) -> FP_EVAL1 (e64/e32
+    // pop here; e16 latches pair 0/1 and advances) -> FP_EVAL2 (e16 pops
+    // here with pair 2/3 combinational and pair 0/1 registered).
+    wire fp_head = (state == 1'b1) && (q_count != 2'd0) && q0_issued &&
+                   col_op_valid && is_fpu_r && !flush;
+    assign vf_req_valid  = fp_head && (fp_state == FP_REQ);
+    // kernel mode follows the narrow significand geometry: wide16 uses
+    // mode 3 (16-bit lanes), wide32 mode 5 (32-bit lanes) — numerically
+    // the same selection as the non-wide narrow forms at the same SEW,
+    // i.e. simply the narrow width.
+    assign vf_req_mode   = is_fpwide_r ? ((fp_sew == 3'd1) ? 3'd3 : 3'd5) :
+                           fp_e64 ? 3'd1 : fp_e32 ? 3'd5 : 3'd3;
+    assign vf_req_a      = fp_req_a;
+    assign vf_req_b      = fp_req_b;
+    assign vf_resp_ready = fp_head && (fp_state == FP_WAIT);
+
+    // In the standalone configuration the local kernel's c2 is the vf
+    // client endpoint; in the core the response arrives on the vf_* ports.
+    wire         vf_req_ready_i;
+    wire         vf_resp_valid_i;
+    wire [127:0] vf_resp_prod_i;
+    generate
+        if (EXTERNAL_MDU) begin : g_vf_ext
+            assign vf_req_ready_i  = vf_req_ready;
+            assign vf_resp_valid_i = vf_resp_valid;
+            assign vf_resp_prod_i  = vf_resp_prod;
+        end
+    endgenerate
+
+    // ------------------------------------------------------------------
+    // sign flips: product flip on operand a only; addend flip = neg^sub.
+    // Flips never affect NaN handling — fp_fma_top canonicalizes anyway.
+    // ------------------------------------------------------------------
+    function [15:0] flip16; input [15:0] v; input f; begin flip16 = {v[15]^f, v[14:0]}; end endfunction
+    function [31:0] flip32; input [31:0] v; input f; begin flip32 = {v[31]^f, v[30:0]}; end endfunction
+    function [63:0] flip64; input [63:0] v; input f; begin flip64 = {v[63]^f, v[62:0]}; end endfunction
+
+    wire fp_addflip = fp_neg_r ^ fp_sub_r;
+
+    // ------------------------------------------------------------------
+    // Widening prepare (P3): narrow source elements are exactly widened
+    // into wide operands; kernel significands come from the normalized
+    // narrow significands and products are left-justified into the wide
+    // core's prod port (contract in aq_rvv_fp_widen_prep.v).
+    //
+    // Source element selection: one narrow source beat spans two wide
+    // destination beats, q0_bidx[0] picks the half.  fp16->fp32 uses
+    // elements {0,1} or {2,3} of the narrow-packed beat; fp32->fp64 uses
+    // element 0 or 1.
+    // ------------------------------------------------------------------
+    wire        fp_whalf = q0_bidx[0];
+    // narrow slices of the product operands (source layout)
+    wire [15:0] npa16_0 = fp_whalf ? fp_pa[47:32] : fp_pa[15:0];
+    wire [15:0] npa16_1 = fp_whalf ? fp_pa[63:48] : fp_pa[31:16];
+    wire [15:0] npb16_0 = fp_whalf ? fp_pb[47:32] : fp_pb[15:0];
+    wire [15:0] npb16_1 = fp_whalf ? fp_pb[63:48] : fp_pb[31:16];
+    wire [31:0] npa32   = fp_whalf ? fp_pa[63:32] : fp_pa[31:0];
+    wire [31:0] npb32   = fp_whalf ? fp_pb[63:32] : fp_pb[31:0];
+
+    wire [31:0] wa32_0, wa32_1, wb32_0, wb32_1;
+    wire [10:0] wsig32a_0, wsig32a_1, wsig32b_0, wsig32b_1;
+    wire [63:0] wa64, wb64;
+    wire [23:0] wsig64a, wsig64b;
+    // The prep canonicalizes narrow NaNs to qNaN, so the signaling-NaN
+    // invalid flag must be captured from the narrow inputs directly and
+    // ORed back into the per-element flags (RISC-V NV on sNaN).
+    wire wpa0_snan, wpa1_snan, wpb0_snan, wpb1_snan;
+    wire wpa64_snan, wpb64_snan;
+    aq_rvv_fp_widen_prep #(.EXP_W(5), .FRAC_W(10), .WEXP_W(8), .WFRAC_W(23)) wpa0(
+        .a_narrow(npa16_0), .a_wide(wa32_0), .sig(wsig32a_0),
+        .exp_adj(), .sign(), .is_zero(), .is_sub(), .is_inf(), .is_nan(), .is_snan(wpa0_snan));
+    aq_rvv_fp_widen_prep #(.EXP_W(5), .FRAC_W(10), .WEXP_W(8), .WFRAC_W(23)) wpa1(
+        .a_narrow(npa16_1), .a_wide(wa32_1), .sig(wsig32a_1),
+        .exp_adj(), .sign(), .is_zero(), .is_sub(), .is_inf(), .is_nan(), .is_snan(wpa1_snan));
+    aq_rvv_fp_widen_prep #(.EXP_W(5), .FRAC_W(10), .WEXP_W(8), .WFRAC_W(23)) wpb0(
+        .a_narrow(npb16_0), .a_wide(wb32_0), .sig(wsig32b_0),
+        .exp_adj(), .sign(), .is_zero(), .is_sub(), .is_inf(), .is_nan(), .is_snan(wpb0_snan));
+    aq_rvv_fp_widen_prep #(.EXP_W(5), .FRAC_W(10), .WEXP_W(8), .WFRAC_W(23)) wpb1(
+        .a_narrow(npb16_1), .a_wide(wb32_1), .sig(wsig32b_1),
+        .exp_adj(), .sign(), .is_zero(), .is_sub(), .is_inf(), .is_nan(), .is_snan(wpb1_snan));
+    aq_rvv_fp_widen_prep #(.EXP_W(8), .FRAC_W(23), .WEXP_W(11), .WFRAC_W(52)) wpa64(
+        .a_narrow(npa32), .a_wide(wa64), .sig(wsig64a),
+        .exp_adj(), .sign(), .is_zero(), .is_sub(), .is_inf(), .is_nan(), .is_snan(wpa64_snan));
+    aq_rvv_fp_widen_prep #(.EXP_W(8), .FRAC_W(23), .WEXP_W(11), .WFRAC_W(52)) wpb64(
+        .a_narrow(npb32), .a_wide(wb64), .sig(wsig64b),
+        .exp_adj(), .sign(), .is_zero(), .is_sub(), .is_inf(), .is_nan(), .is_snan(wpb64_snan));
+
+    // ------------------------------------------------------------------
+    // ---- FMA core column: 1x FP64, 2x FP32, 2x FP16 ----
+    wire [63:0] res64_c; wire [4:0] fl64_c;
+    wire [31:0] res32_0, res32_1; wire [4:0] fl32_0, fl32_1;
+    wire [15:0] res16_0, res16_1; wire [4:0] fl16_0, fl16_1;
+
+    // per-pair element selection for e16 (two passes through 2 cores)
+    wire fp_pair2 = (fp_state == FP_EVAL2);   // second pair in flight for e16
+    wire [15:0] pa16_0 = fp_pair2 ? ela2 : ela0;
+    wire [15:0] pa16_1 = fp_pair2 ? ela3 : ela1;
+    wire [15:0] pb16_0 = fp_pair2 ? elb2 : elb0;
+    wire [15:0] pb16_1 = fp_pair2 ? elb3 : elb1;
+    wire [15:0] ad16_0 = fp_pair2 ? fp_addend[47:32] : fp_addend[15:0];
+    wire [15:0] ad16_1 = fp_pair2 ? fp_addend[63:48] : fp_addend[31:16];
+    wire [21:0] pr16_0 = fp_pair2 ? fp_prod_r[64 +: 22] : fp_prod_r[0 +: 22];
+    wire [21:0] pr16_1 = fp_pair2 ? fp_prod_r[96 +: 22] : fp_prod_r[32 +: 22];
+
+    // wide32: operands are the exactly-widened preps, product is the
+    // 24x24 narrow product left-justified by 58 (prep contract).
+    wire        fp_w32 = is_fpwide_r && (fp_sew == 3'd2);
+    wire        fp_w16 = is_fpwide_r && (fp_sew == 3'd1);
+    wire [63:0] fp64_a_in = fp_w32 ? wa64 : fp_pa;
+    wire [63:0] fp64_b_in = fp_w32 ? wb64 : fp_pb;
+    wire [105:0] fp64_prod = fp_w32 ? {fp_prod_r[47:0], 58'b0} : fp_prod_r[105:0];
+    aq_rvv_fp_fma_top #(.EXP_W(11), .FRAC_W(52), .W(162)) vfp64(
+        .a_fp(flip64(fp64_a_in, fp_neg_r)), .b_fp(fp64_b_in),
+        .c_fp(flip64(fp_addend, fp_addflip)),
+        .prod(fp64_prod), .fma(fp_fused_r), .rm(frm_r),
+        .result(res64_c), .fflags(fl64_c));
+
+    // wide16: operands are the exactly-widened preps; each 22-bit narrow
+    // product (mode-3 32-bit field) left-justifies by 26 into prod.
+    wire [31:0] fp32a_0_in = fp_w16 ? wa32_0 : fp_pa[31:0];
+    wire [31:0] fp32b_0_in = fp_w16 ? wb32_0 : fp_pb[31:0];
+    wire [31:0] fp32a_1_in = fp_w16 ? wa32_1 : fp_pa[63:32];
+    wire [31:0] fp32b_1_in = fp_w16 ? wb32_1 : fp_pb[63:32];
+    wire [47:0] fp32_prod0 = fp_w16 ? {fp_prod_r[0 +: 22], 26'b0} : fp_prod_r[47:0];
+    wire [47:0] fp32_prod1 = fp_w16 ? {fp_prod_r[32 +: 22], 26'b0} : fp_prod_r[64 +: 48];
+    aq_rvv_fp_fma_top #(.EXP_W(8), .FRAC_W(23), .W(75)) vfp32_0(
+        .a_fp(flip32(fp32a_0_in, fp_neg_r)), .b_fp(fp32b_0_in),
+        .c_fp(flip32(fp_addend[31:0], fp_addflip)),
+        .prod(fp32_prod0), .fma(fp_fused_r), .rm(frm_r),
+        .result(res32_0), .fflags(fl32_0));
+    aq_rvv_fp_fma_top #(.EXP_W(8), .FRAC_W(23), .W(75)) vfp32_1(
+        .a_fp(flip32(fp32a_1_in, fp_neg_r)), .b_fp(fp32b_1_in),
+        .c_fp(flip32(fp_addend[63:32], fp_addflip)),
+        .prod(fp32_prod1), .fma(fp_fused_r), .rm(frm_r),
+        .result(res32_1), .fflags(fl32_1));
+
+    aq_rvv_fp_fma_top #(.EXP_W(5), .FRAC_W(10), .W(36)) vfp16_0(
+        .a_fp(flip16(pa16_0, fp_neg_r)), .b_fp(pb16_0),
+        .c_fp(flip16(ad16_0, fp_addflip)),
+        .prod(pr16_0), .fma(fp_fused_r), .rm(frm_r),
+        .result(res16_0), .fflags(fl16_0));
+    aq_rvv_fp_fma_top #(.EXP_W(5), .FRAC_W(10), .W(36)) vfp16_1(
+        .a_fp(flip16(pa16_1, fp_neg_r)), .b_fp(pb16_1),
+        .c_fp(flip16(ad16_1, fp_addflip)),
+        .prod(pr16_1), .fma(fp_fused_r), .rm(frm_r),
+        .result(res16_1), .fflags(fl16_1));
+
+    // ---- result assembly ----
+    // Beat layout little-endian: e16 element k at [16k+:16], e32 element k
+    // at [32k+:32].  In FP_EVAL2 pair 2/3 is combinational and pair 0/1
+    // sits in fp_res01_r ({e1,e0} at [31:0]).
+    wire [63:0] fp_res_beat =
+        fp_e64 ? res64_c :
+        fp_e32 ? {res32_1, res32_0} :
+                 {res16_1, res16_0, fp_res01_r[31:0]};
+    wire [4:0] fp_fl_beat =
+        fp_e64 ? fl64_c :
+        fp_e32 ? (fl32_0 | fl32_1) :
+                 (fp_fl01_r[4:0] | fp_fl01_r[9:5] | fl16_0 | fl16_1);
+
+    // ---------------------------------------------------------------
     // MDU request/response path
     // ---------------------------------------------------------------
     // Keep the collector's oldest operands and descriptor until MDU
@@ -685,6 +1003,10 @@ module aq_rvv_math_engine #(
             wire [63:0]  lp_req_a, lp_req_b;
             wire         lp_resp_valid, lp_resp_ready;
             wire [127:0] lp_resp_prod;
+            wire         lp_c2_req_ready, lp_c2_resp_valid;
+            assign vf_req_ready_i  = lp_c2_req_ready;
+            assign vf_resp_valid_i = lp_c2_resp_valid;
+            assign vf_resp_prod_i  = lp_resp_prod;
             aq_rvv_prod_kernel #(.TAG_W(4)) u_prod(
                 .rvv_clk            (rvv_clk),
                 .cpurst_b           (cpurst_b),
@@ -711,6 +1033,17 @@ module aq_rvv_math_engine #(
                 .c1_req_flushable   (1'b0),
                 .c1_resp_valid      (),
                 .c1_resp_ready      (1'b0),
+                .c2_req_valid       (vf_req_valid),
+                .c2_req_ready       (lp_c2_req_ready),
+                .c2_req_mode        (vf_req_mode),
+                .c2_req_signed_a    (1'b0),
+                .c2_req_signed_b    (1'b0),
+                .c2_req_a           (vf_req_a),
+                .c2_req_b           (vf_req_b),
+                .c2_req_tag         (4'd0),
+                .c2_req_flushable   (1'b1),
+                .c2_resp_valid      (lp_c2_resp_valid),
+                .c2_resp_ready      (vf_resp_ready),
                 .resp_prod          (lp_resp_prod),
                 .resp_mode          (),
                 .resp_tag           ()
@@ -760,10 +1093,11 @@ module aq_rvv_math_engine #(
     // Result selection: legacy MDU and pure widening multiply read the
     // MDU response directly; narrowing reads the beat converter's packed
     // destination beat; everything else comes from the lane.
-    wire [63:0] res_data = is_wmul_r ? exec_data :
+    wire [63:0] res_data = is_fpu_r ? fp_res_beat :
+                           is_wmul_r ? exec_data :
                            is_narrow_r ? conv_n_dst_data :
                            is_old_mdu_r ? exec_data : alu_result;
-    wire [2:0] merge_eew = is_a3_r ? vd_eew_r : sew_r;
+    wire [2:0] merge_eew = (is_a3_r || is_fpu_r) ? vd_eew_r : sew_r;
     wire [63:0] merged      = merge_beat(merge_eew, q0_active, res_data, op_c);
     wire [63:0] merged_mask = merge_mask(op_c, alu_cmp_mask, q0_mshift, q0_active);
     wire [63:0] write_data  = is_cmp_r ? merged_mask : merged;
@@ -798,12 +1132,14 @@ module aq_rvv_math_engine #(
     // ---------------------------------------------------------------
     wire base_pop_ok = (state == 1'b1) && (q_count != 2'd0) && q0_issued &&
                        col_op_valid && !flush;
+    wire fp_pop_ok  = !is_fpu_r ||
+                      (fp_e16 ? (fp_state == FP_EVAL2) : (fp_state == FP_EVAL1));
     wire mdu_pop_ok = is_vsmul_r ? (sm_state == SM_DONE) :
                       is_mdu_1r_r ? (mdu_pending && exec_valid) : 1'b1;
     wire narrow_pop_ok = is_narrow_r ?
                          ((nf_state == NF_WAIT) && conv_n_dst_valid) : 1'b1;
     wire conv_pop_ok = (!is_widen_alu_r) || (ca_ok && cb_ok);
-    assign pop = base_pop_ok && mdu_pop_ok && narrow_pop_ok && conv_pop_ok;
+    assign pop = base_pop_ok && mdu_pop_ok && narrow_pop_ok && conv_pop_ok && fp_pop_ok;
     assign conv_n_dst_ready = pop && is_narrow_r;
 
     // Unified tagged writeback record: the destination descriptor and beat
@@ -818,7 +1154,7 @@ module aq_rvv_math_engine #(
     // prefetch and multi-response MDU controls all own one head beat at a
     // time.  Legacy same-width ops keep the two-entry prefetch path.
     wire push_ok = (state == 1'b1) && bs_beat_vld && !all_issued && !done_r &&
-                   (is_a3_r ? ((q_count == 2'd0) && !pop) :
+                   ((is_a3_r || is_fpu_r) ? ((q_count == 2'd0) && !pop) :
                     ((free_after_pop < 2'd2) &&
                      (!is_cmp_r || (free_after_pop == 2'd0))));
     wire push = push_ok;
@@ -872,6 +1208,28 @@ module aq_rvv_math_engine #(
     reg  sat_seen;
     wire sat_commit = is_narrow_r ? (nsat_a_r | nsat_b_r) : alu_sat;
     assign vxsat_set = done_r && sat_seen;
+
+    // fflags mirror the vxsat contract: one sticky 5-bit accumulation per
+    // FP instruction, reported once with done.  fp_inst_r remembers the
+    // instruction carried FP work so integer ops report nothing.
+    reg        fp_inst_r;
+    assign fflags_set  = done_r && fp_inst_r;
+    assign fflags_data = fp_flags_acc;
+
+    // per-element flag gating: masked-off/tail lanes raise no flags.
+    // element-indexed q0_active: e16 elem k -> bit k, e32 elem k -> bit k.
+    // Widen-prep canonicalizes narrow NaNs, so restore the narrow sNaN NV
+    // into the element flag word before gating.
+    wire [4:0] fl32_0_eff = fl32_0 | (fp_w16 ? {wpa0_snan | wpb0_snan, 4'b0} : 5'b0);
+    wire [4:0] fl32_1_eff = fl32_1 | (fp_w16 ? {wpa1_snan | wpb1_snan, 4'b0} : 5'b0);
+    wire [4:0] fl64_eff   = fl64_c | (fp_w32 ? {wpa64_snan | wpb64_snan, 4'b0} : 5'b0);
+    wire       fp_act0e16 = q0_active[fp_pair2 ? 2 : 0];
+    wire       fp_act1e16 = q0_active[fp_pair2 ? 3 : 1];
+    wire [4:0] fp_fl16_pair = ({5{fp_act0e16}} & fl16_0) | ({5{fp_act1e16}} & fl16_1);
+    wire [4:0] fp_fl32_pair = ({5{q0_active[0]}} & fl32_0_eff) | ({5{q0_active[1]}} & fl32_1_eff);
+    wire [4:0] fp_fl64_one  = {5{q0_active[0]}} & fl64_eff;
+    wire [4:0] fp_fl_gated  = fp_e64 ? fp_fl64_one :
+                              fp_e32 ? fp_fl32_pair : fp_fl16_pair;
     assign start_ready = (state == 1'b0) && bs_start_ready && res_issue_ok;
     assign busy = (state == 1'b1) || bs_busy;
     assign done = done_r;
@@ -894,6 +1252,9 @@ module aq_rvv_math_engine #(
             ca_cnt <= 4'd0; cb_cnt <= 4'd0; ca_phase <= 3'd0; cb_phase <= 3'd0;
             nf_state <= NF_IDLE; nsat_a_r <= 1'b0; nsat_b_r <= 1'b0;
             sm_state <= SM_IDLE; sm_low_r <= 64'b0; sm_high_r <= 64'b0;
+            fp_state <= FP_IDLE; fp_prod_r <= 128'b0; fp_res01_r <= 64'b0;
+            fp_fl01_r <= 10'b0; fp_flags_acc <= 5'b0; fp_inst_r <= 1'b0;
+            frm_r <= 3'd0;
         end else if (flush) begin
             state <= 1'b0; q_count <= 2'd0; q0 <= {QW{1'b0}}; q1 <= {QW{1'b0}};
             q0_issued <= 1'b0; q1_issued <= 1'b0; all_issued <= 1'b0;
@@ -905,6 +1266,8 @@ module aq_rvv_math_engine #(
             ca_cnt <= 4'd0; cb_cnt <= 4'd0; ca_phase <= 3'd0; cb_phase <= 3'd0;
             nf_state <= NF_IDLE; nsat_a_r <= 1'b0; nsat_b_r <= 1'b0;
             sm_state <= SM_IDLE; sm_low_r <= 64'b0; sm_high_r <= 64'b0;
+            fp_state <= FP_IDLE; fp_prod_r <= 128'b0; fp_res01_r <= 64'b0;
+            fp_fl01_r <= 10'b0; fp_flags_acc <= 5'b0; fp_inst_r <= 1'b0;
         end else begin
             exc_r <= 1'b0; exc_code_r <= 2'd0;
             done_r <= 1'b0;
@@ -923,6 +1286,11 @@ module aq_rvv_math_engine #(
                         vs2_eew_r <= vs2_eew; vs2_emul_r <= vs2_emul;
                         vs1_eew_r <= vs1_eew; vs1_emul_r <= vs1_emul;
                         scalar_en_r <= scalar_en; scalar_r <= scalar;
+                        frm_r <= frm;
+                        fp_state <= FP_IDLE; fp_prod_r <= 128'b0;
+                        fp_res01_r <= 64'b0; fp_fl01_r <= 10'b0;
+                        fp_flags_acc <= 5'b0;
+                        fp_inst_r <= (op >= `RVV_FPU_MUL) && (op <= `RVV_FPU_WNMSAC);
                         q_count <= 2'd0; q0 <= {QW{1'b0}}; q1 <= {QW{1'b0}};
                         q0_issued <= 1'b0; q1_issued <= 1'b0;
                         all_issued <= 1'b0;
@@ -942,6 +1310,39 @@ module aq_rvv_math_engine #(
                 if (pop && !flush && sat_commit) sat_seen <= 1'b1;
                 q0 <= n0; q1 <= n1; q0_issued <= n0i; q1_issued <= n1i;
                 q_count <= ncount;
+
+                // vector FP kernel/FMA sequence
+                if (is_fpu_r) begin
+                    case (fp_state)
+                    FP_IDLE: if (col_op_valid) fp_state <= FP_REQ;
+                    FP_REQ:  if (vf_req_valid && vf_req_ready_i) fp_state <= FP_WAIT;
+                    FP_WAIT: if (vf_resp_valid_i && vf_resp_ready) begin
+                        fp_prod_r <= vf_resp_prod_i;
+                        fp_state  <= FP_EVAL1;
+                    end
+                    FP_EVAL1: begin
+                        // gated flags for pair 0/1 (or the whole beat for
+                        // e32/e64) accumulate exactly once per beat: the pop
+                        // for e32/e64 happens this same cycle; e16 advances.
+                        fp_flags_acc <= fp_flags_acc | fp_fl_gated;
+                        if (fp_e16 && !pop) begin
+                            fp_res01_r <= {32'b0, res16_1, res16_0};
+                            fp_fl01_r  <= {5'b0, {5{fp_act0e16}} & fl16_0} |
+                                          {{5{fp_act1e16}} & fl16_1, 5'b0};
+                            fp_state   <= FP_EVAL2;
+                        end else if (pop) begin
+                            fp_state <= FP_IDLE;
+                        end
+                    end
+                    FP_EVAL2: begin
+                        fp_flags_acc <= fp_flags_acc | fp_fl_gated;
+                        if (pop) fp_state <= FP_IDLE;
+                    end
+                    default: fp_state <= FP_IDLE;
+                    endcase
+                end else begin
+                    fp_state <= FP_IDLE;
+                end
 
                 // widening operand gearbox state
                 if (is_widen_alu_r) begin

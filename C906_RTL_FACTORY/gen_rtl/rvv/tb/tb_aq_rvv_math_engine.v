@@ -17,7 +17,7 @@ wire start_ready,busy,done,exc; wire [1:0] exc_code;
 reg [3:0] ext_we; reg [23:0] ext_wr_row; reg [255:0] ext_wr_data;
 reg [3:0] ext_rd_en; reg [23:0] ext_rd_row; wire [255:0] ext_rd_data;
 reg ext_v0_we; reg [1:0] ext_v0_beat; reg [63:0] ext_v0_data;
-wire vxsat_set;
+wire vxsat_set; wire fflags_set; wire [4:0] fflags_data;
 wire wb_valid; wire [TAG_W-1:0] wb_tag;
 wire [`RVV_OP_W-1:0] wb_desc; wire [63:0] wb_data;
 
@@ -27,13 +27,16 @@ aq_rvv_math_engine #(.VLEN(VLEN),.NBEATS(NBEATS),.ROW_W(ROW_W),.TAG_W(TAG_W)) du
     .vd_eew(vd_eew), .vd_emul(vd_emul),
     .vs2_eew(vs2_eew), .vs2_emul(vs2_emul),
     .vs1_eew(vs1_eew), .vs1_emul(vs1_emul),
-    .vxrm(vxrm),
+    .vxrm(vxrm), .frm(3'd0),
     .scalar_en(scalar_en), .scalar(scalar),
     .mdu_req_valid(), .mdu_req_ready(1'b0), .mdu_req_op(), .mdu_req_sew(),
     .mdu_req_a(), .mdu_req_b(), .mdu_req_c(),
     .mdu_resp_valid(1'b0), .mdu_resp_ready(), .mdu_resp_data(64'b0),
+    .vf_req_valid(), .vf_req_ready(1'b0), .vf_req_mode(), .vf_req_a(), .vf_req_b(),
+    .vf_resp_valid(1'b0), .vf_resp_ready(), .vf_resp_prod(128'b0),
     .vd(vd), .vs2(vs2), .vs1(vs1), .start_ready(start_ready), .busy(busy), .done(done),
-    .vxsat_set(vxsat_set), .exc(exc), .exc_code(exc_code),
+    .vxsat_set(vxsat_set), .fflags_set(fflags_set), .fflags_data(fflags_data),
+    .exc(exc), .exc_code(exc_code),
     .wb_valid(wb_valid), .wb_tag(wb_tag), .wb_desc(wb_desc), .wb_data(wb_data),
     .ext_we(ext_we), .ext_wr_row(ext_wr_row), .ext_wr_data(ext_wr_data),
     .ext_rd_en(ext_rd_en), .ext_rd_row(ext_rd_row), .ext_rd_data(ext_rd_data),
@@ -154,6 +157,116 @@ task check_fp;
     end
     while (busy) @(posedge clk);
     vxrm = 2'd0;
+  end
+endtask
+
+// A5 vector FP: vfmul/vfmacc families through the local kernel c2 and the
+// fp_fma_top column.  Operands are one repeated 64-bit pattern per beat; the
+// expectations are the IEEE double/single results computed by hand/python.
+task check_vfp;
+  input [255:0] nm; input [6:0] o; input [2:0] sw;
+  input [63:0] av, bv, cv, exp;
+  input [4:0] exp_fl;
+  reg [63:0] got; integer i;
+  begin
+    load_all();
+    ext_write(5'd12, 2'd0, av); ext_write(5'd12, 2'd1, av);   // vs2
+    ext_write(5'd4,  2'd0, bv); ext_write(5'd4,  2'd1, bv);   // vs1
+    ext_write(5'd8,  2'd0, cv); ext_write(5'd8,  2'd1, cv);   // vd-old
+    while (!start_ready) @(negedge clk);
+    @(negedge clk); start=1; op=o; sew=sw; vl=(sw==3'd3)?8'd2:(sw==3'd2)?8'd4:8'd8; vstart=7'd0;
+    vlmul=3'd0; vm=1'b1; vd=5'd8; vs2=5'd12; vs1=5'd4; vxrm=2'd0;
+    set_md(sw, 3'd0);
+    @(posedge clk); #1; start=0;
+    cyc=0;
+    while (!done && cyc<600) begin @(posedge clk); #1; cyc=cyc+1; end
+    if (!done) begin $display("FAIL vfp timeout %0s", nm); errors=errors+1; end
+    if (!fflags_set) begin
+      $display("FAIL %0s fflags_set missing", nm); errors=errors+1;
+    end
+    if (fflags_data !== exp_fl) begin
+      $display("FAIL %0s fflags=%h exp=%h", nm, fflags_data, exp_fl); errors=errors+1;
+    end
+    for (i=0;i<2;i=i+1) begin
+      ext_read(5'd8, i[1:0], got);
+      if (got !== exp) begin
+        $display("FAIL %0s beat=%0d got=%h exp=%h", nm, i, got, exp); errors=errors+1;
+      end
+    end
+    while (busy) @(posedge clk);
+  end
+endtask
+
+// widening variant: vd is wide (vd_eew=sew+1), sources narrow; the
+// destination element count per beat halves, so vl counts WIDE elements
+// and the two 64-bit destination beats hold vl=4 wide elements (e32 out)
+// or vl=2 (e64 out).
+task check_vfpw;
+  input [255:0] nm; input [6:0] o; input [2:0] sw;
+  input [63:0] av, bv, cv, exp;
+  input [4:0] exp_fl;
+  reg [63:0] got; integer i;
+  begin
+    load_all();
+    ext_write(5'd12, 2'd0, av); ext_write(5'd12, 2'd1, av);   // vs2 narrow
+    ext_write(5'd4,  2'd0, bv); ext_write(5'd4,  2'd1, bv);   // vs1 narrow
+    ext_write(5'd8,  2'd0, cv); ext_write(5'd8,  2'd1, cv);   // vd-old wide
+    while (!start_ready) @(negedge clk);
+    @(negedge clk); start=1; op=o; sew=sw;
+    vl=(sw==3'd2)?8'd2:8'd4; vstart=7'd0;
+    vlmul=3'd0; vm=1'b1; vd=5'd8; vs2=5'd12; vs1=5'd4; vxrm=2'd0;
+    // metadata: narrow sources, wide destination
+    vd_eew=sw+3'd1; vd_emul=3'd1;
+    vs2_eew=sw; vs2_emul=3'd0; vs1_eew=sw; vs1_emul=3'd0;
+    @(posedge clk); #1; start=0;
+    cyc=0;
+    while (!done && cyc<600) begin @(posedge clk); #1; cyc=cyc+1; end
+    if (!done) begin $display("FAIL vfpw timeout %0s", nm); errors=errors+1; end
+    if (fflags_data !== exp_fl) begin
+      $display("FAIL %0s fflags=%h exp=%h", nm, fflags_data, exp_fl); errors=errors+1;
+    end
+    for (i=0;i<2;i=i+1) begin
+      ext_read(5'd8, i[1:0], got);
+      if (got !== exp) begin
+        $display("FAIL %0s beat=%0d got=%h exp=%h", nm, i, got, exp); errors=errors+1;
+      end
+    end
+    while (busy) @(posedge clk);
+  end
+endtask
+
+// .vf form: the scalar replaces vs1, replicated per element after the
+// NaN-box check at SEW width.  sw selects the width, sc is the raw
+// 64-bit scalar as it arrives from the FPR readout.
+task check_vfpvf;
+  input [255:0] nm; input [6:0] o; input [2:0] sw;
+  input [63:0] av, sc, cv, exp;
+  input [4:0] exp_fl;
+  reg [63:0] got; integer i;
+  begin
+    load_all();
+    ext_write(5'd12, 2'd0, av); ext_write(5'd12, 2'd1, av);   // vs2
+    ext_write(5'd8,  2'd0, cv); ext_write(5'd8,  2'd1, cv);   // vd-old
+    while (!start_ready) @(negedge clk);
+    @(negedge clk); start=1; op=o; sew=sw;
+    vl=(sw==3'd3)?8'd2:(sw==3'd2)?8'd4:8'd8; vstart=7'd0;
+    vlmul=3'd0; vm=1'b1; vd=5'd8; vs2=5'd12; vs1=5'd4; vxrm=2'd0;
+    scalar_en=1'b1; scalar=sc;
+    set_md(sw, 3'd0);
+    @(posedge clk); #1; start=0; scalar_en=1'b0;
+    cyc=0;
+    while (!done && cyc<600) begin @(posedge clk); #1; cyc=cyc+1; end
+    if (!done) begin $display("FAIL vfpvf timeout %0s", nm); errors=errors+1; end
+    if (fflags_data !== exp_fl) begin
+      $display("FAIL %0s fflags=%h exp=%h", nm, fflags_data, exp_fl); errors=errors+1;
+    end
+    for (i=0;i<2;i=i+1) begin
+      ext_read(5'd8, i[1:0], got);
+      if (got !== exp) begin
+        $display("FAIL %0s beat=%0d got=%h exp=%h", nm, i, got, exp); errors=errors+1;
+      end
+    end
+    while (busy) @(posedge clk);
   end
 endtask
 
@@ -1493,6 +1606,118 @@ initial begin
             8'd8, 7'd0, 1'b1, 5'd8, 5'd2, 5'd4, 2'd0, 1'b0, 64'd0);
   a3_wait();
   chk_result2("vwadd post-flush", 1'b0, 64'h0000ff820000ff81, 64'h00490037ff830081);
+
+  //------------------------------------------------------------------
+  // A5: vector FP FMUL/FMA through kernel c2 and the fp_fma_top column.
+  // Expectations are exact IEEE results (host-computed); fflags must be
+  // the OR of per-element flags across the whole instruction.
+  //------------------------------------------------------------------
+  $display("A5: vfmul e64 1.5*2.25");
+  check_vfp("vfmul e64", `RVV_FPU_MUL, 3'd3,
+            64'h4002000000000000, 64'h3ff8000000000000, 64'h0,
+            64'h400b000000000000, 5'h00);
+  $display("A5: vfmacc e64 0.5+1.5*2.25");
+  check_vfp("vfmacc e64", `RVV_FPU_MACC, 3'd3,
+            64'h4002000000000000, 64'h3ff8000000000000, 64'h3fe0000000000000,
+            64'h400f000000000000, 5'h00);
+  $display("A5: vfmul e32 1.5*2.25 both lanes");
+  check_vfp("vfmul e32", `RVV_FPU_MUL, 3'd2,
+            64'h4010000040100000, 64'h3fc000003fc00000, 64'h0,
+            64'h4058000040580000, 5'h00);
+  $display("A5: vfmadd e32 add-form vd*vs1+vs2");
+  check_vfp("vfmadd e32", `RVV_FPU_MADD, 3'd2,
+            64'h3fa000003fa00000, 64'h4040000040400000, 64'h4000000040000000,
+            64'h40e8000040e80000, 5'h00);
+  $display("A5: vfmul e16 1.5*2.0 four lanes");
+  check_vfp("vfmul e16", `RVV_FPU_MUL, 3'd1,
+            64'h4000400040004000, 64'h3e003e003e003e00, 64'h0,
+            64'h4200420042004200, 5'h00);
+  $display("A5: e32 inf*0 canonical qnan NV");
+  check_vfp("vfmul e32 inf*0", `RVV_FPU_MUL, 3'd2,
+            64'h0000000000000000, 64'h7f8000007f800000, 64'h0,
+            64'h7fc000007fc00000, 5'h10);
+  $display("A5: e32 inexact NX");
+  check_vfp("vfmul e32 0.1*0.3", `RVV_FPU_MUL, 3'd2,
+            64'h3e99999a3e99999a, 64'h3dcccccd3dcccccd, 64'h0,
+            64'h3cf5c2903cf5c290, 5'h01);
+
+  //------------------------------------------------------------------
+  // A5 widening: vfwmul/vfwmacc through the exact widen-prepare stage.
+  // 1.5h x 2.0h = 3.0f exactly; 1.5f x 2.25f = 3.375d exactly.
+  //------------------------------------------------------------------
+  $display("A5: vfwmul e16 -> e32");
+  check_vfpw("vfwmul e16", `RVV_FPU_WMUL, 3'd1,
+             64'h4000400040004000, 64'h3e003e003e003e00, 64'h0,
+             64'h4040000040400000, 5'h00);
+  $display("A5: vfwmul e32 -> e64");
+  check_vfpw("vfwmul e32", `RVV_FPU_WMUL, 3'd2,
+             64'h4010000040100000, 64'h3fc000003fc00000, 64'h0,
+             64'h400b000000000000, 5'h00);
+  $display("A5: vfwmacc e32 widening");
+  check_vfpw("vfwmacc e32", `RVV_FPU_WMACC, 3'd2,
+             64'h4000000040000000, 64'h4040000040400000, 64'h3ff0000000000000,
+             64'h401c000000000000, 5'h00);
+  $display("A5: vfwmacc e16 addend 0.5f");
+  check_vfpw("vfwmacc e16", `RVV_FPU_WMACC, 3'd1,
+             64'h4000400040004000, 64'h3e003e003e003e00, 64'h3f0000003f000000,
+             64'h4060000040600000, 5'h00);
+
+  //------------------------------------------------------------------
+  // A5 .vf: scalar broadcast, NaN-box check at SEW before replication.
+  //------------------------------------------------------------------
+  $display("A5: vfmul.vf e32 boxed scalar 2.25");
+  check_vfpvf("vfmul.vf e32 boxed", `RVV_FPU_MUL, 3'd2,
+              64'h3fc000003fc00000, 64'hffffffff40100000, 64'h0,
+              64'h4058000040580000, 5'h00);
+  $display("A5: vfmul.vf e32 misboxed scalar -> canonical qNaN");
+  check_vfpvf("vfmul.vf e32 misbox", `RVV_FPU_MUL, 3'd2,
+              64'h3fc000003fc00000, 64'h0000000040100000, 64'h0,
+              64'h7fc000007fc00000, 5'h00);
+  $display("A5: vfmul.vf e16 boxed scalar 2.0");
+  check_vfpvf("vfmul.vf e16 boxed", `RVV_FPU_MUL, 3'd1,
+              64'h3e003e003e003e00, 64'hffffffffffff4000, 64'h0,
+              64'h4200420042004200, 5'h00);
+  $display("A5: vfmacc.vf e64 scalar 1.5 no box");
+  check_vfpvf("vfmacc.vf e64", `RVV_FPU_MACC, 3'd3,
+              64'h4002000000000000, 64'h3ff8000000000000, 64'h3fe0000000000000,
+              64'h400f000000000000, 5'h00);
+  $display("A5: vfwmul.vf e16 narrow-boxed scalar");
+  check_vfpvf("vfwmul.vf e16", `RVV_FPU_WMUL, 3'd1,
+              64'h3e003e003e003e00, 64'hffffffffffff4000, 64'h0,
+              64'h4040000040400000, 5'h00);
+
+  //------------------------------------------------------------------
+  // A5 hardening: flush mid vector-FP clears the FP FSM and sticky
+  // flags and the next vector-FP instruction still runs.
+  //------------------------------------------------------------------
+  $display("A5: flush mid vfmul e32");
+  load_all();
+  ext_write(5'd12, 2'd0, 64'h4000000040000000);
+  ext_write(5'd12, 2'd1, 64'h4000000040000000);
+  ext_write(5'd4,  2'd0, 64'h4040000040400000);
+  ext_write(5'd4,  2'd1, 64'h4040000040400000);
+  while (!start_ready) @(negedge clk);
+  @(negedge clk); start=1; op=`RVV_FPU_MUL; sew=3'd2; vl=8'd8; vstart=7'd0;
+  vlmul=3'd0; vm=1'b1; vd=5'd8; vs2=5'd12; vs1=5'd4; vxrm=2'd0;
+  set_md(3'd2, 3'd0);
+  @(posedge clk); #1; start=0;
+  repeat (3) @(posedge clk);
+  #1; flush=1; @(posedge clk); #1; flush=0;
+  if (busy || done || fflags_set) begin
+    $display("FAIL a5 flush busy=%b done=%b fflags=%b",
+             busy, done, fflags_set);
+    errors=errors+1;
+  end
+  for (n = 0; n < 12; n = n + 1) begin
+    @(posedge clk); #1;
+    if (done || fflags_set) begin
+      $display("FAIL a5 flush done/fflags at %0d", n); errors=errors+1; n=12;
+    end
+  end
+  $display("A5: vfwmul e32 -> e64 after flush");
+  check_vfpw("vfwmul e32 post-flush", `RVV_FPU_WMUL, 3'd2,
+             64'h4010000040100000, 64'h3fc000003fc00000, 64'h0,
+             64'h400b000000000000, 5'h00);
 
   if (errors==0) $display("PASS: aq_rvv_math_engine (P2g-2c)");
   else $display("FAIL: aq_rvv_math_engine %0d errors", errors);

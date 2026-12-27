@@ -62,8 +62,12 @@ module aq_rvv_fp_fma_top #(
         .is_zero(zc), .is_sub(subc), .is_norm(nc), .is_inf(ic), .is_nan(qc));
 
     // signed exponents
-    localparam signed [EXP_W+2:0] BIAS_E = (EXP_W+3)'(BIAS);
-    localparam signed [EXP_W+2:0] P1_E   = (EXP_W+3)'(P-1);
+    // width-exact constant: sized literal of the integer localparam value
+    localparam [EXP_W+2:0] BIAS_U = BIAS[EXP_W+2:0];
+    wire signed [EXP_W+2:0] BIAS_E = $signed(BIAS_U);
+    localparam integer P1_INT = P-1;
+    localparam [EXP_W+2:0] P1_U = P1_INT[EXP_W+2:0];
+    wire signed [EXP_W+2:0] P1_E = $signed(P1_U);
     wire signed [EXP_W+2:0] ea_x = $signed({3'b000, ea_f});
     wire signed [EXP_W+2:0] eb_x = $signed({3'b000, eb_f});
     wire signed [EXP_W+2:0] ec_x = $signed({3'b000, ec_f});

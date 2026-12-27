@@ -194,8 +194,9 @@ module tb_aq_rvv_isa_tbl;
                   (g_op >= `RVV_ALU_SSRL && g_op <= `RVV_ALU_VASUB) ||
                   (g_op >= `RVV_MDU_MUL && g_op <= `RVV_MDU_REM) ||
                   (g_op >= `RVV_ALU_WADDU && g_op <= `RVV_ALU_VNCLIP) ||
-                  (g_op >= `RVV_MDU_WMULU && g_op <= `RVV_MDU_WMACCSU))) begin
-                $display("FAIL entry %0d: funct6=%02h yields op %0d, outside the ALU and MDU ranges",
+                  (g_op >= `RVV_MDU_WMULU && g_op <= `RVV_MDU_WMACCSU) ||
+                  (g_op >= `RVV_FPU_MUL && g_op <= `RVV_FPU_WNMSAC))) begin
+                $display("FAIL entry %0d: funct6=%02h yields op %0d, outside the ALU, MDU and FPU ranges",
                          i, gr[i][18:13], g_op);
                 errors = errors + 1;
             end

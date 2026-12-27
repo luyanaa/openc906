@@ -57,7 +57,9 @@ module aq_vidu_vid_rf_backend(
   pad_yy_icg_scan_en,
   vpu_vidu_fp_wb_data,
   vpu_vidu_fp_wb_reg,
-  vpu_vidu_fp_wb_vld
+  vpu_vidu_fp_wb_vld,
+  vec_fprd_addr,
+  vec_fprd_data
 );
 
 input           cp0_idu_icg_en;
@@ -73,6 +75,8 @@ input           vpu_vidu_fp_wb_vld;
 output  [63:0]  gpr_fp_dp_src0_data;
 output  [63:0]  gpr_fp_dp_src1_data;
 output  [63:0]  gpr_fp_dp_src2_data;
+input   [4 :0]  vec_fprd_addr;
+output  [63:0]  vec_fprd_data;
 
 // The legacy file, unmodified, behind the interface.  The inner
 // instance name stays the legacy one so the model's scope churn on
@@ -90,7 +94,9 @@ aq_vidu_vid_gpr_fp  x_aq_vidu_vid_gpr_fp (
   .pad_yy_icg_scan_en  (pad_yy_icg_scan_en ),
   .vpu_vidu_fp_wb_data (vpu_vidu_fp_wb_data),
   .vpu_vidu_fp_wb_reg  (vpu_vidu_fp_wb_reg ),
-  .vpu_vidu_fp_wb_vld  (vpu_vidu_fp_wb_vld )
+  .vpu_vidu_fp_wb_vld  (vpu_vidu_fp_wb_vld ),
+  .vec_fprd_addr       (vec_fprd_addr      ),
+  .vec_fprd_data       (vec_fprd_data      )
 );
 
 endmodule

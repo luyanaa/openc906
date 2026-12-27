@@ -24,6 +24,8 @@ module aq_vidu_vid_gpr_fp(
   gpr_fp_dp_src0_data,
   gpr_fp_dp_src1_data,
   gpr_fp_dp_src2_data,
+  vec_fprd_addr,
+  vec_fprd_data,
   pad_yy_icg_scan_en,
   vpu_vidu_fp_wb_data,
   vpu_vidu_fp_wb_reg,
@@ -36,6 +38,7 @@ input           cp0_yy_clk_en;
 input   [4 :0]  dp_gpr_fp_src0_reg;       
 input   [4 :0]  dp_gpr_fp_src1_reg;       
 input   [4 :0]  dp_gpr_fp_src2_reg;       
+input   [4 :0]  vec_fprd_addr;
 input           forever_cpuclk;           
 input           pad_yy_icg_scan_en;       
 input   [63:0]  vpu_vidu_fp_wb_data;      
@@ -44,11 +47,13 @@ input           vpu_vidu_fp_wb_vld;
 output  [63:0]  gpr_fp_dp_src0_data;      
 output  [63:0]  gpr_fp_dp_src1_data;      
 output  [63:0]  gpr_fp_dp_src2_data;      
+output  [63:0]  vec_fprd_data;
 
 // &Regs; @25
 reg     [63:0]  gpr_fp_dp_src0_data;      
 reg     [63:0]  gpr_fp_dp_src1_data;      
 reg     [63:0]  gpr_fp_dp_src2_data;      
+reg     [63:0]  vec_fprd_data;
 
 // &Wires; @26
 wire            cp0_idu_icg_en;           
@@ -766,6 +771,89 @@ begin
 end
 
 // &ModuleEnd; @266
-endmodule
 
+//----------------------------------------------------------
+//               Vector .vf Scalar Read (A5)
+//----------------------------------------------------------
+// Fourth combinational read port, same contract as the three
+// scalar dispatch ports: in the read cycle a same-cycle write is
+// passed through by the register cells, so the architectural or
+// in-flight-write value appears here without any further muxing.
+// The address is the vector instruction's scalar FP index (fs1),
+// driven all the way from aq_core because the RVV vector path
+// bypasses VIDU dispatch entirely.
+// &CombBeg;
+always @( read_data_0[63:0]
+       or read_data_1[63:0]
+       or read_data_2[63:0]
+       or read_data_3[63:0]
+       or read_data_4[63:0]
+       or read_data_5[63:0]
+       or read_data_6[63:0]
+       or read_data_7[63:0]
+       or read_data_8[63:0]
+       or read_data_9[63:0]
+       or read_data_10[63:0]
+       or read_data_11[63:0]
+       or read_data_12[63:0]
+       or read_data_13[63:0]
+       or read_data_14[63:0]
+       or read_data_15[63:0]
+       or read_data_16[63:0]
+       or read_data_17[63:0]
+       or read_data_18[63:0]
+       or read_data_19[63:0]
+       or read_data_20[63:0]
+       or read_data_21[63:0]
+       or read_data_22[63:0]
+       or read_data_23[63:0]
+       or read_data_24[63:0]
+       or read_data_25[63:0]
+       or read_data_26[63:0]
+       or read_data_27[63:0]
+       or read_data_28[63:0]
+       or read_data_29[63:0]
+       or read_data_30[63:0]
+       or read_data_31[63:0]
+       or vec_fprd_addr[4:0])
+begin
+  case (vec_fprd_addr[4:0])
+    5'd0   : vec_fprd_data[63:0] = read_data_0[63:0];
+    5'd1   : vec_fprd_data[63:0] = read_data_1[63:0];
+    5'd2   : vec_fprd_data[63:0] = read_data_2[63:0];
+    5'd3   : vec_fprd_data[63:0] = read_data_3[63:0];
+    5'd4   : vec_fprd_data[63:0] = read_data_4[63:0];
+    5'd5   : vec_fprd_data[63:0] = read_data_5[63:0];
+    5'd6   : vec_fprd_data[63:0] = read_data_6[63:0];
+    5'd7   : vec_fprd_data[63:0] = read_data_7[63:0];
+    5'd8   : vec_fprd_data[63:0] = read_data_8[63:0];
+    5'd9   : vec_fprd_data[63:0] = read_data_9[63:0];
+    5'd10  : vec_fprd_data[63:0] = read_data_10[63:0];
+    5'd11  : vec_fprd_data[63:0] = read_data_11[63:0];
+    5'd12  : vec_fprd_data[63:0] = read_data_12[63:0];
+    5'd13  : vec_fprd_data[63:0] = read_data_13[63:0];
+    5'd14  : vec_fprd_data[63:0] = read_data_14[63:0];
+    5'd15  : vec_fprd_data[63:0] = read_data_15[63:0];
+    5'd16  : vec_fprd_data[63:0] = read_data_16[63:0];
+    5'd17  : vec_fprd_data[63:0] = read_data_17[63:0];
+    5'd18  : vec_fprd_data[63:0] = read_data_18[63:0];
+    5'd19  : vec_fprd_data[63:0] = read_data_19[63:0];
+    5'd20  : vec_fprd_data[63:0] = read_data_20[63:0];
+    5'd21  : vec_fprd_data[63:0] = read_data_21[63:0];
+    5'd22  : vec_fprd_data[63:0] = read_data_22[63:0];
+    5'd23  : vec_fprd_data[63:0] = read_data_23[63:0];
+    5'd24  : vec_fprd_data[63:0] = read_data_24[63:0];
+    5'd25  : vec_fprd_data[63:0] = read_data_25[63:0];
+    5'd26  : vec_fprd_data[63:0] = read_data_26[63:0];
+    5'd27  : vec_fprd_data[63:0] = read_data_27[63:0];
+    5'd28  : vec_fprd_data[63:0] = read_data_28[63:0];
+    5'd29  : vec_fprd_data[63:0] = read_data_29[63:0];
+    5'd30  : vec_fprd_data[63:0] = read_data_30[63:0];
+    5'd31  : vec_fprd_data[63:0] = read_data_31[63:0];
+    default: vec_fprd_data[63:0] = {64{1'bx}};
+  endcase
+// &CombEnd;
+end
+
+endmodule
 

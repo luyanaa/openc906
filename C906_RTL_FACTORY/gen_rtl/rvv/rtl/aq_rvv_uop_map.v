@@ -54,7 +54,8 @@ module aq_rvv_uop_map (
     output     [2:0] uop_vs2_emul,
     output     [2:0] uop_vs1_eew,
     output     [2:0] uop_vs1_emul,
-    output           uop_scalar_en
+    output           uop_scalar_en,
+    output           uop_fp_scalar
 );
     localparam [2:0] F_OPMVX = 3'b110;
 
@@ -97,7 +98,16 @@ module aq_rvv_uop_map (
     // tell those apart, because both arrive already sign-extended to 64 bits.
     localparam [2:0] F_OPIVX = 3'b100;
     localparam [2:0] F_OPIVI = 3'b011;
+    localparam [2:0] F_OPFVF = 3'b101;
 
+    // OPFVF joins the scalar-operand forms for A5: the operand is the fp
+    // scalar register rather than x[rs1], but the engine sees the same
+    // broadcast-one-scalar shape; the FPR read path distinguishes them
+    // upstream.
     assign uop_scalar_en = (form == F_OPMVX) || (form == F_OPIVX) ||
-                           (form == F_OPIVI);
+                           (form == F_OPIVI) || (form == F_OPFVF);
+    // A5 .vf forms take their scalar from the FP register file, not
+    // x[rs1]; everything upstream of the engine's broadcast treats the
+    // two identically except this selection bit.
+    assign uop_fp_scalar = (form == F_OPFVF);
 endmodule

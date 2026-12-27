@@ -42,11 +42,16 @@ reg  [2:0]   fp_req_mode;
 reg  [63:0]  fp_req_a, fp_req_b;
 wire         fp_req_ready, fp_resp_valid;
 wire [127:0] fp_resp_prod;
+reg          vf_req_valid, vf_resp_ready;
+reg  [2:0]   vf_req_mode;
+reg  [63:0]  vf_req_a, vf_req_b;
+wire         vf_req_ready, vf_resp_valid;
+wire [127:0] vf_resp_prod;
 
 integer errors;
 integer n, guard;
 reg [63:0] exp64, exp_s, exp_v;
-reg [127:0] exp_fp;
+reg [127:0] exp_fp, exp_vf;
 reg        mon_en, soak_run;
 reg        ready_s0;
 reg [63:0] sq [0:1023];
@@ -68,7 +73,11 @@ aq_rvv_shared_mdu dut(
     .fp_req_valid(fp_req_valid), .fp_req_ready(fp_req_ready),
     .fp_req_mode(fp_req_mode), .fp_req_a(fp_req_a), .fp_req_b(fp_req_b),
     .fp_resp_valid(fp_resp_valid), .fp_resp_ready(fp_resp_ready),
-    .fp_resp_prod(fp_resp_prod)
+    .fp_resp_prod(fp_resp_prod),
+    .vf_req_valid(vf_req_valid), .vf_req_ready(vf_req_ready),
+    .vf_req_mode(vf_req_mode), .vf_req_a(vf_req_a), .vf_req_b(vf_req_b),
+    .vf_resp_valid(vf_resp_valid), .vf_resp_ready(vf_resp_ready),
+    .vf_resp_prod(vf_resp_prod)
 );
 
 task fail;
@@ -372,6 +381,97 @@ task take_fp;
 endtask
 
 //----------------------------------------------------------------------
+// c2 raw vector FP product helpers
+//----------------------------------------------------------------------
+task calc_vf;
+    input [2:0]  md;
+    input [63:0] av, bv;
+    integer      e;
+    reg [127:0]  ea, eb, tp;
+    begin
+        exp_vf = 128'b0;
+        case (md)
+        3'd1: begin
+            ea = {64'b0, av};
+            eb = {64'b0, bv};
+            exp_vf = ea * eb;
+        end
+        3'd3: begin // four independent 16x16 unsigned products
+            for (e = 0; e < 4; e = e + 1) begin
+                ea = {112'b0, av[16*e +: 16]};
+                eb = {112'b0, bv[16*e +: 16]};
+                tp = ea * eb;
+                exp_vf[32*e +: 32] = tp[31:0];
+            end
+        end
+        3'd4: begin // eight independent 8x8 unsigned products
+            for (e = 0; e < 8; e = e + 1) begin
+                ea = {120'b0, av[8*e +: 8]};
+                eb = {120'b0, bv[8*e +: 8]};
+                tp = ea * eb;
+                exp_vf[16*e +: 16] = tp[15:0];
+            end
+        end
+        3'd5: begin // two independent FP32 significand products
+            ea = {64'b0, av[31:0]};  eb = {64'b0, bv[31:0]};
+            tp = ea * eb;
+            exp_vf[63:0] = tp[63:0];
+            ea = {64'b0, av[63:32]}; eb = {64'b0, bv[63:32]};
+            tp = ea * eb;
+            exp_vf[127:64] = tp[63:0];
+        end
+        default: exp_vf = 128'b0;
+        endcase
+    end
+endtask
+
+task drive_vf;
+    input [2:0]  md;
+    input [63:0] av, bv;
+    begin
+        @(negedge clk);
+        vf_req_valid = 1'b1; vf_req_mode = md;
+        vf_req_a = av; vf_req_b = bv;
+        guard = 0;
+        @(posedge clk);
+        while (!vf_req_ready && guard < 30) begin
+            @(posedge clk); guard = guard + 1;
+        end
+        if (!vf_req_ready) $fatal(1, "vf client never ready");
+        @(negedge clk);
+        vf_req_valid = 1'b0;
+    end
+endtask
+
+task take_vf;
+    input [127:0] ev;
+    input integer hold_cycles;
+    reg [127:0] d0;
+    integer i;
+    begin
+        guard = 0;
+        while (!vf_resp_valid && guard < 80) begin
+            @(posedge clk); #1; guard = guard + 1;
+        end
+        if (!vf_resp_valid) $fatal(1, "no vf response");
+        d0 = vf_resp_prod;
+        for (i = 0; i < hold_cycles; i = i + 1) begin
+            @(posedge clk); #1;
+            if (!vf_resp_valid) fail("vf response dropped");
+            else if (vf_resp_prod !== d0) fail("vf response changed");
+        end
+        @(negedge clk); vf_resp_ready = 1'b1;
+        @(posedge clk); #1;
+        if (vf_resp_valid) fail("vf response not released");
+        @(negedge clk); vf_resp_ready = 1'b0;
+        if (d0 !== ev) begin
+            $display("FAIL vf data got=%h exp=%h", d0, ev);
+            errors = errors + 1;
+        end
+    end
+endtask
+
+//----------------------------------------------------------------------
 // soak
 //----------------------------------------------------------------------
 task soak_one;
@@ -428,6 +528,8 @@ initial begin
     vec_a = 0; vec_b = 0; vec_c = 0;
     fp_req_valid = 0; fp_req_mode = 0; fp_req_a = 0; fp_req_b = 0;
     fp_resp_ready = 0; exp_fp = 0;
+    vf_req_valid = 0; vf_req_mode = 0; vf_req_a = 0; vf_req_b = 0;
+    vf_resp_ready = 0; exp_vf = 0;
     mon_en = 0; soak_run = 0;
     sw = 0; sr = 0; vw = 0; vr = 0; errors = 0;
     repeat (3) @(posedge clk);
@@ -778,7 +880,174 @@ initial begin
     if (sr != sw || vr != vw) fail("soak responses left unconsumed");
     if (sw < 40 || vw < 40) fail("soak issued too few requests");
 
-    if (errors == 0) $display("PASS: aq_rvv_shared_mdu (arbitration, flush, soak)");
+    mon_en = 1'b0;
+
+    //--------------------------------------------------------------
+    // 16. c2 basic mode-3 request/response
+    //--------------------------------------------------------------
+    @(posedge clk); #1;
+    if (!vf_req_ready) fail("c2 not ready at idle");
+    calc_vf(3'd3, 64'h8001FFFF80007FFF, 64'hFFFF0002FFFF8001);
+    drive_vf(3'd3, 64'h8001FFFF80007FFF, 64'hFFFF0002FFFF8001);
+    take_vf(exp_vf, 2);
+
+    //--------------------------------------------------------------
+    // 17. strict 3-client priority c0 > c1 > c2 and ordering
+    //--------------------------------------------------------------
+    build_expected(4'd0, 3'd3, 64'h1122334455667788, 64'h8877665544332211, 64'b0);
+    exp_s = exp64;
+    calc_fp(3'd1, 64'h00000000FACE1234, 64'h0000000000000021);
+    calc_vf(3'd3, 64'h8001FFFF80007FFF, 64'hFFFF0002FFFF8001);
+
+    // combinational ready priority (no accepting edge yet)
+    @(negedge clk);
+    vf_req_valid = 1'b1; vf_req_mode = 3'd3;
+    vf_req_a = 64'h8001FFFF80007FFF; vf_req_b = 64'hFFFF0002FFFF8001;
+    #1;
+    if (!vf_req_ready) fail("c2 priority: c2 not ready when alone");
+    fp_req_valid = 1'b1; fp_req_mode = 3'd1;
+    fp_req_a = 64'h00000000FACE1234; fp_req_b = 64'h0000000000000021;
+    #1;
+    if (vf_req_ready)  fail("c2 priority: c2 ready with c1 valid");
+    if (!fp_req_ready) fail("c2 priority: c1 not ready with c2 valid");
+    scalar_valid = 1'b1; scalar_op = 4'd0; scalar_sew = 3'd3;
+    scalar_a = 64'h1122334455667788; scalar_b = 64'h8877665544332211;
+    scalar_c = 64'b0;
+    #1;
+    if (fp_req_ready)  fail("c2 priority: c1 ready with c0 valid");
+    if (vf_req_ready)  fail("c2 priority: c2 ready with c0 valid");
+    if (!scalar_ready) fail("c2 priority: c0 not ready");
+    // c0 accepted on this edge
+    @(posedge clk); #1;
+    @(negedge clk); scalar_valid = 1'b0;      // keep c1/c2 pending
+
+    // c1 must be accepted before c2 when the kernel frees
+    guard = 0;
+    @(posedge clk);
+    while (!fp_req_ready && guard < 80) begin
+        if (vf_req_ready) fail("c2 priority: c2 ready before c1");
+        @(posedge clk); guard = guard + 1;
+    end
+    if (!fp_req_ready) $fatal(1, "c2 priority: c1 never accepted");
+    #1;
+    @(negedge clk); fp_req_valid = 1'b0;
+
+    guard = 0;
+    while (!fp_resp_valid && guard < 80) begin
+        @(posedge clk); #1; guard = guard + 1;
+    end
+    if (!fp_resp_valid) $fatal(1, "c2 priority: no c1 response");
+    if (fp_resp_prod !== exp_fp) fail("c2 priority: c1 product");
+    repeat (2) begin
+        @(posedge clk); #1;
+        if (vf_req_ready)  fail("c2 priority: c2 ready while c1 response held");
+        if (vf_resp_valid) fail("c2 priority: c2 response while c1 owns kernel");
+        if (!fp_resp_valid) fail("c2 priority: c1 response dropped");
+    end
+    // release c1; c2 is accepted on the same edge
+    @(negedge clk); fp_resp_ready = 1'b1;
+    #1;
+    if (!vf_req_ready) fail("c2 priority: c2 not ready when c1 taken");
+    @(posedge clk); #1;
+    if (fp_resp_valid) fail("c2 priority: c1 response not released");
+    @(negedge clk); fp_resp_ready = 1'b0; vf_req_valid = 1'b0;
+
+    guard = 0;
+    while (!vf_resp_valid && guard < 80) begin
+        @(posedge clk); #1; guard = guard + 1;
+    end
+    if (!vf_resp_valid) $fatal(1, "c2 priority: no c2 response");
+    if (vf_resp_prod !== exp_vf) fail("c2 priority: c2 product");
+    @(negedge clk); vf_resp_ready = 1'b1;
+    @(posedge clk); #1;
+    if (vf_resp_valid) fail("c2 priority: c2 response not released");
+    @(negedge clk); vf_resp_ready = 1'b0;
+
+    take_scalar(exp_s, 0);
+
+    //--------------------------------------------------------------
+    // 18. flush kills in-flight c2 request, kernel recovers
+    //--------------------------------------------------------------
+    @(negedge clk);
+    vf_req_valid = 1'b1; vf_req_mode = 3'd3;
+    vf_req_a = 64'hDEADBEEFCAFEBABE; vf_req_b = 64'h0123456789ABCDEF;
+    #1;
+    if (!vf_req_ready) fail("c2 flush: not ready before accept");
+    @(posedge clk); #1;                 // accept
+    @(negedge clk); vf_req_valid = 1'b0; flush = 1'b1;
+    #1;
+    if (vf_req_ready) fail("c2 flush: ready during flush");
+    if (vf_resp_valid) fail("c2 flush: response visible during kill");
+    repeat (4) begin
+        @(posedge clk); #1;
+        if (vf_resp_valid) fail("c2 flush: killed request leaked response");
+        if (vf_req_ready)  fail("c2 flush: ready during flush");
+    end
+    @(negedge clk); flush = 1'b0;
+    #1;
+    if (!vf_req_ready) fail("c2 flush: not recovered after flush");
+    calc_vf(3'd3, 64'h8001FFFF80007FFF, 64'hFFFF0002FFFF8001);
+    drive_vf(3'd3, 64'h8001FFFF80007FFF, 64'hFFFF0002FFFF8001);
+    take_vf(exp_vf, 1);
+
+    //--------------------------------------------------------------
+    // 19. non-interference: c2 alongside c0 and c1
+    //--------------------------------------------------------------
+    // 19a. c2 request issued while a scalar c0 multiply is in flight
+    build_expected(4'd0, 3'd3, 64'h0F0F0F0F12345678, 64'h8000000087654321, 64'b0);
+    exp_s = exp64;
+    calc_vf(3'd3, 64'h12348000ABCD7FFF, 64'h0002FFFF8001FFFF);
+    @(negedge clk);
+    scalar_valid = 1'b1; scalar_op = 4'd0; scalar_sew = 3'd3;
+    scalar_a = 64'h0F0F0F0F12345678; scalar_b = 64'h8000000087654321;
+    scalar_c = 64'b0;
+    @(posedge clk);
+    if (!scalar_ready) $fatal(1, "c2 nonint: c0 not accepted");
+    @(negedge clk); scalar_valid = 1'b0;
+    vf_req_valid = 1'b1; vf_req_mode = 3'd3;
+    vf_req_a = 64'h12348000ABCD7FFF; vf_req_b = 64'h0002FFFF8001FFFF;
+    guard = 0;
+    @(posedge clk);
+    while (!vf_req_ready && guard < 80) begin
+        @(posedge clk); guard = guard + 1;
+    end
+    if (!vf_req_ready) $fatal(1, "c2 nonint: c2 never accepted after c0");
+    @(negedge clk); vf_req_valid = 1'b0;
+    take_scalar(exp_s, 1);
+    take_vf(exp_vf, 1);
+
+    // 19b. c2 request pending while a c1 response is held
+    calc_fp(3'd1, 64'h0000000000ABCDEF, 64'h0000000000000033);
+    calc_vf(3'd3, 64'hFFFF800000017FFF, 64'h8000FFFF0002FFFF);
+    @(negedge clk);
+    fp_req_valid = 1'b1; fp_req_mode = 3'd1;
+    fp_req_a = 64'h0000000000ABCDEF; fp_req_b = 64'h0000000000000033;
+    @(posedge clk);
+    if (!fp_req_ready) $fatal(1, "c2 nonint: c1 not accepted");
+    @(negedge clk); fp_req_valid = 1'b0;
+    vf_req_valid = 1'b1; vf_req_mode = 3'd3;
+    vf_req_a = 64'hFFFF800000017FFF; vf_req_b = 64'h8000FFFF0002FFFF;
+    guard = 0;
+    while (!fp_resp_valid && guard < 80) begin
+        @(posedge clk); #1; guard = guard + 1;
+    end
+    if (!fp_resp_valid) $fatal(1, "c2 nonint: no c1 response");
+    if (fp_resp_prod !== exp_fp) fail("c2 nonint: c1 product corrupted");
+    repeat (2) begin
+        @(posedge clk); #1;
+        if (vf_resp_valid) fail("c2 nonint: c2 response while c1 held");
+        if (!fp_resp_valid) fail("c2 nonint: c1 response dropped");
+        if (fp_resp_prod !== exp_fp) fail("c2 nonint: c1 response changed");
+    end
+    @(negedge clk); fp_resp_ready = 1'b1;
+    #1;
+    if (!vf_req_ready) fail("c2 nonint: c2 not ready after c1 take");
+    @(posedge clk); #1;
+    if (fp_resp_valid) fail("c2 nonint: c1 response not released");
+    @(negedge clk); fp_resp_ready = 1'b0; vf_req_valid = 1'b0;
+    take_vf(exp_vf, 1);
+
+    if (errors == 0) $display("PASS: aq_rvv_shared_mdu (arbitration, flush, c2, soak)");
     else             $display("FAIL: %0d checks failed", errors);
     $finish;
 end

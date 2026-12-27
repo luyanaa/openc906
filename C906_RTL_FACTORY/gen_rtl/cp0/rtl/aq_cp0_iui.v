@@ -126,6 +126,7 @@ module aq_cp0_iui(
   rvv_cp0_unit_wait,
   special_iui_stall,
   special_iui_vsetvl_wdata,
+  vector_fp_en,
   vidu_cp0_vid_fof_vld
 );
 
@@ -169,6 +170,7 @@ input           rtu_yy_xx_dbgon;
 input           rvv_cp0_unit_wait;            
 input           special_iui_stall;            
 input   [63:0]  special_iui_vsetvl_wdata;     
+input           vector_fp_en;
 input           vidu_cp0_vid_fof_vld;         
 output  [11:0]  cp0_dtu_addr;                 
 output          cp0_dtu_rreg;                 
@@ -805,11 +807,16 @@ assign iui_inst_dis_stall   = 1'b0;
 // old raw-vsetvl exemption belonged to the dead legacy bypass
 // (iui_inst_vsetvl_decd is tied 0 in aq_cp0_top) and let the next
 // instruction decode with the old state after a context restore.
+// The vset func words (FUNC_VSETVL/FUNC_VSETVLI) have zero low three bits,
+// so iui_inst_nop claims them; with vector FP enabled exclude the vset
+// family from that exemption or the decoder reads the old vtype for the
+// next instruction.  Gated by vector_fp_en so the pre-A5 OFF behavior is
+// bit-identical.
 assign iui_inst_flush = !(iui_inst_csr && !iui_csr_wen
                        || iui_inst_fence
                        || iui_inst_sfence
                        || iui_inst_sync
-                       || iui_inst_nop)
+                       || (iui_inst_nop && !(vector_fp_en && iui_inst_vsetvl)))
                        && iui_inst_sel && !iui_expt_vld && !iui_cancel;
 
 

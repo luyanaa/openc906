@@ -35,6 +35,13 @@ reg  [TAG_W-1:0] c1_req_tag;
 wire         c1_req_ready, c1_resp_valid;
 reg          c1_resp_ready;
 
+reg          c2_req_valid, c2_req_signed_a, c2_req_signed_b, c2_req_flushable;
+reg  [2:0]   c2_req_mode;
+reg  [63:0]  c2_req_a, c2_req_b;
+reg  [TAG_W-1:0] c2_req_tag;
+wire         c2_req_ready, c2_resp_valid;
+reg          c2_resp_ready;
+
 wire [127:0] resp_prod;
 wire [2:0]   resp_mode;
 wire [TAG_W-1:0] resp_tag;
@@ -62,6 +69,12 @@ aq_rvv_prod_kernel #(.TAG_W(TAG_W)) dut(
     .c1_req_a(c1_req_a), .c1_req_b(c1_req_b),
     .c1_req_tag(c1_req_tag), .c1_req_flushable(c1_req_flushable),
     .c1_resp_valid(c1_resp_valid), .c1_resp_ready(c1_resp_ready),
+    .c2_req_valid(c2_req_valid), .c2_req_ready(c2_req_ready),
+    .c2_req_mode(c2_req_mode),
+    .c2_req_signed_a(c2_req_signed_a), .c2_req_signed_b(c2_req_signed_b),
+    .c2_req_a(c2_req_a), .c2_req_b(c2_req_b),
+    .c2_req_tag(c2_req_tag), .c2_req_flushable(c2_req_flushable),
+    .c2_resp_valid(c2_resp_valid), .c2_resp_ready(c2_resp_ready),
     .resp_prod(resp_prod), .resp_mode(resp_mode), .resp_tag(resp_tag)
 );
 
@@ -297,6 +310,9 @@ initial begin
     c1_req_valid = 0; c1_req_mode = 0; c1_req_signed_a = 0; c1_req_signed_b = 0;
     c1_req_a = 0; c1_req_b = 0; c1_req_tag = 0; c1_req_flushable = 0;
     c1_resp_ready = 0;
+    c2_req_valid = 0; c2_req_mode = 0; c2_req_signed_a = 0; c2_req_signed_b = 0;
+    c2_req_a = 0; c2_req_b = 0; c2_req_tag = 0; c2_req_flushable = 0;
+    c2_resp_ready = 0;
     sa_r = 0; sb_r = 0; pa = 0; pb = 0; tg_r = 0; sel_r = 0;
     errors = 0;
 
@@ -569,6 +585,99 @@ initial begin
             sel_r = k[0] ^ n[0];
             run_one(sel_r, k[2:0], sa_r, sb_r, pa, pb, tg_r, 1'b1, n % 3);
         end
+    end
+
+    //--------------------------------------------------------------
+    // 10. client 2 (c2): priority, mode-3/5 product, flush kill
+    //--------------------------------------------------------------
+    @(negedge clk);
+    #1;
+    if (!c2_req_ready) fail("c2 not ready at idle");
+    c1_req_valid = 1'b1;
+    #1;
+    if (!c1_req_ready) fail("c1 not ready");
+    if (c2_req_ready)  fail("c2 ready with c1 valid");
+    c0_req_valid = 1'b1;
+    #1;
+    if (!c0_req_ready) fail("c0 not ready");
+    if (c1_req_ready)  fail("c1 ready with c0 valid");
+    if (c2_req_ready)  fail("c2 ready with c0 valid");
+    c0_req_valid = 1'b0; c1_req_valid = 1'b0;
+    #1;
+    if (!c2_req_ready) fail("c2 not ready after idle");
+    @(posedge clk); #1;
+    if (c0_resp_valid || c1_resp_valid || c2_resp_valid)
+        fail("c2 priority: stray response");
+
+    // basic mode-3 product
+    calc_expected(3'd3, 1'b0, 1'b0, 64'h8001FFFF80007FFF, 64'hFFFF0002FFFF8001);
+    @(negedge clk);
+    c2_req_valid = 1'b1; c2_req_mode = 3'd3;
+    c2_req_signed_a = 1'b0; c2_req_signed_b = 1'b0;
+    c2_req_a = 64'h8001FFFF80007FFF; c2_req_b = 64'hFFFF0002FFFF8001;
+    c2_req_tag = 4'h5; c2_req_flushable = 1'b1;
+    #1;
+    if (!c2_req_ready) fail("c2 basic: not ready");
+    @(posedge clk); #1;
+    if (c0_resp_valid || c1_resp_valid || c2_resp_valid)
+        fail("c2 basic: response on accept");
+    @(negedge clk); c2_req_valid = 1'b0;
+    guard = 0;
+    while (!c2_resp_valid && guard < 40) begin @(posedge clk); #1; guard = guard + 1; end
+    if (!c2_resp_valid) fail("c2 basic: no response");
+    if (c0_resp_valid || c1_resp_valid) fail("c2 basic: wrong client valid");
+    if (resp_prod !== exp_prod) fail("c2 basic: product");
+    if (resp_mode !== 3'd3) fail("c2 basic: mode echo");
+    if (resp_tag !== 4'h5) fail("c2 basic: tag echo");
+    @(negedge clk); c2_resp_ready = 1'b1;
+    @(posedge clk); #1;
+    if (c2_resp_valid) fail("c2 basic: response not released");
+    @(negedge clk); c2_resp_ready = 1'b0;
+
+    // mode-5 product
+    calc_expected(3'd5, 1'b0, 1'b0, 64'h807FFFFF7FFFFFFE, 64'h00000003FFFFFFFD);
+    @(negedge clk);
+    c2_req_valid = 1'b1; c2_req_mode = 3'd5;
+    c2_req_signed_a = 1'b0; c2_req_signed_b = 1'b0;
+    c2_req_a = 64'h807FFFFF7FFFFFFE; c2_req_b = 64'h00000003FFFFFFFD;
+    c2_req_tag = 4'h6; c2_req_flushable = 1'b1;
+    #1;
+    if (!c2_req_ready) fail("c2 mode5: not ready");
+    @(posedge clk); #1;
+    @(negedge clk); c2_req_valid = 1'b0;
+    guard = 0;
+    while (!c2_resp_valid && guard < 40) begin @(posedge clk); #1; guard = guard + 1; end
+    if (!c2_resp_valid) fail("c2 mode5: no response");
+    if (resp_prod !== exp_prod) fail("c2 mode5: product");
+    if (resp_mode !== 3'd5) fail("c2 mode5: mode echo");
+    if (resp_tag !== 4'h6) fail("c2 mode5: tag echo");
+    @(negedge clk); c2_resp_ready = 1'b1;
+    @(posedge clk); #1;
+    if (c2_resp_valid) fail("c2 mode5: response not released");
+    @(negedge clk); c2_resp_ready = 1'b0;
+
+    // flush kills an in-flight flushable c2 request (mode 0, 2 edges)
+    calc_expected(3'd0, 1'b0, 1'b0, 64'h8123456789ABCDEF, 64'hFEDCBA9876543210);
+    @(negedge clk);
+    c2_req_valid = 1'b1; c2_req_mode = 3'd0;
+    c2_req_signed_a = 1'b0; c2_req_signed_b = 1'b0;
+    c2_req_a = 64'h8123456789ABCDEF; c2_req_b = 64'hFEDCBA9876543210;
+    c2_req_tag = 4'h7; c2_req_flushable = 1'b1;
+    @(posedge clk); #1;
+    @(negedge clk); c2_req_valid = 1'b0;
+    @(posedge clk); #1;                         // phase 0
+    if (c2_resp_valid) fail("c2 flush: early response");
+    @(negedge clk); flush = 1'b1;
+    #1;
+    if (c2_req_ready) fail("c2 flush: ready during flush");
+    if (c2_resp_valid) fail("c2 flush: response visible during kill");
+    @(posedge clk); #1;
+    @(negedge clk); flush = 1'b0;
+    #1;
+    if (!c2_req_ready) fail("c2 flush: not ready after flush");
+    repeat (3) begin
+        @(posedge clk); #1;
+        if (c2_resp_valid) fail("c2 flush: killed request leaked");
     end
 
     if (errors == 0)

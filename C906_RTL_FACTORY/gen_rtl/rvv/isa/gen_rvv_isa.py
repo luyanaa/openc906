@@ -85,11 +85,11 @@ def read_cfig():
     """
     vals = {}
     for line in open(CFIG):
-        m = re.match(r"`define\s+(RVV_(?:ALU|MDU)_\w+)\s+(\d+)'d(\d+)", line)
+        m = re.match(r"`define\s+(RVV_(?:ALU|MDU|FPU)_\w+)\s+(\d+)'d(\d+)", line)
         if m:
             vals[m.group(1)] = (int(m.group(2)), int(m.group(3)))
     if not vals:
-        raise Bad("no RVV_ALU_*/RVV_MDU_* found in %s" % CFIG)
+        raise Bad("no RVV_ALU_*/RVV_MDU_*/RVV_FPU_* found in %s" % CFIG)
     return vals
 
 
@@ -127,6 +127,8 @@ def operand_candidates(form, row):
         return ["v8, v2"]                       # vzext.vfN vd, vs2
     if form in ("OPMVX", "OPIVX"):
         return ["v8, v2, a1", "v8, a1, v2"]
+    if form == "OPFVF":
+        return ["v8, v2, f1", "v8, f1, v2"]
     if form == "OPIVI":
         return ["v8, v2, 5", "v8, 5, v2", "v8, v2, 33", "v8, 33, v2"]
     return ["v8, v2, v1"]
@@ -309,7 +311,7 @@ def check_semantics(rows):
     problems = []
     for row in rows:
         op = row["uop"]
-        for pre in ("RVV_ALU_", "RVV_MDU_"):
+        for pre in ("RVV_ALU_", "RVV_MDU_", "RVV_FPU_"):
             if op.startswith(pre):
                 op = op[len(pre):]
                 break

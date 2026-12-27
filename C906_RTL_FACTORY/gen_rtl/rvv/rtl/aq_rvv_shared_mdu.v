@@ -13,6 +13,11 @@
 // and flushable = 0: an accepted scalar FP product drains across a flush
 // and the FP unit owns the c1 response backpressure.
 //
+// A third, independent raw product client (kernel c2) is exported with a
+// matching vf_* handshake for the vector FP significand path.  c2 always
+// carries signed_a/b = 0, tag = 0 and flushable = 1: vector FP work is
+// cancelled by the core flush, while scalar c0/c1 work drains.
+//
 // Arbitration
 //   - scalar has strict priority when both clients are valid;
 //   - scalar_ready never depends combinationally on scalar_valid (the IU
@@ -92,7 +97,17 @@ module aq_rvv_shared_mdu(
     input  [63:0]       fp_req_b,
     output              fp_resp_valid,
     input               fp_resp_ready,
-    output [127:0]      fp_resp_prod
+    output [127:0]      fp_resp_prod,
+
+    // vector FP raw significand product client (kernel c2)
+    input               vf_req_valid,
+    output              vf_req_ready,
+    input  [2:0]        vf_req_mode,
+    input  [63:0]       vf_req_a,
+    input  [63:0]       vf_req_b,
+    output              vf_resp_valid,
+    input               vf_resp_ready,
+    output [127:0]      vf_resp_prod
 );
 
     //------------------------------------------------------------------
@@ -199,12 +214,24 @@ module aq_rvv_shared_mdu(
         .c1_req_flushable   (1'b0),
         .c1_resp_valid      (fp_resp_valid),
         .c1_resp_ready      (fp_resp_ready),
+        .c2_req_valid       (vf_req_valid),
+        .c2_req_ready       (vf_req_ready),
+        .c2_req_mode        (vf_req_mode),
+        .c2_req_signed_a    (1'b0),
+        .c2_req_signed_b    (1'b0),
+        .c2_req_a           (vf_req_a),
+        .c2_req_b           (vf_req_b),
+        .c2_req_tag         (4'd0),
+        .c2_req_flushable   (1'b1),
+        .c2_resp_valid      (vf_resp_valid),
+        .c2_resp_ready      (vf_resp_ready),
         .resp_prod          (prod_resp_prod),
         .resp_mode          (),
         .resp_tag           ()
     );
 
     assign fp_resp_prod = prod_resp_prod;
+    assign vf_resp_prod = prod_resp_prod;
 
     aq_rvv_int_mdu u_mdu(
         .rvv_clk     (rvv_clk),

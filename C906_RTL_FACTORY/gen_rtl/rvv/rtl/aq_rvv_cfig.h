@@ -162,6 +162,24 @@
 `define RVV_MDU_WMACCUS 7'd85
 `define RVV_MDU_WMACCSU 7'd86
 
+// Vector FP FMUL/FMA family (A5).  7-bit uops; attributes decoded in the
+// engine: acc = *acc destructive form (else *add), neg = funct6[0],
+// sub = funct6[1], wide = widening variant.
+`define RVV_FPU_MUL     7'd90
+`define RVV_FPU_MADD    7'd91
+`define RVV_FPU_NMADD   7'd92
+`define RVV_FPU_MSUB    7'd93
+`define RVV_FPU_NMSUB   7'd94
+`define RVV_FPU_MACC    7'd95
+`define RVV_FPU_NMACC   7'd96
+`define RVV_FPU_MSAC    7'd97
+`define RVV_FPU_NMSAC   7'd98
+`define RVV_FPU_WMUL    7'd99
+`define RVV_FPU_WMACC   7'd100
+`define RVV_FPU_WNMACC  7'd101
+`define RVV_FPU_WMSAC   7'd102
+`define RVV_FPU_WNMSAC  7'd103
+
 `define RVV_ALU_SSRL   6'd48
 `define RVV_ALU_SSRA   6'd49
 `define RVV_ALU_VAADDU 6'd50

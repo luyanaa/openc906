@@ -2,14 +2,18 @@
 module tb_aq_rvv_fp_fma_top;
 localparam EW32=8, FW32=23, W32=75;
 localparam EW64=11, FW64=52, W64=162;
+localparam EW16=5, FW16=10, W16=36;
 reg [31:0] a32,b32,c32;
 reg [63:0] a64,b64,c64;
+reg [15:0] a16,b16,c16;
 reg fma;
 reg [2:0] rm;
 wire [31:0] r32;
 wire [4:0] f32;
 wire [63:0] r64;
 wire [4:0] f64;
+wire [15:0] r16;
+wire [4:0] fl16;
 integer errors;
 integer vi;
 `include "fma_vectors.vh"
@@ -17,21 +21,27 @@ integer vi;
 integer xi;
 reg [63:0] dummy;
 // unpack only to feed the raw product input
-wire s32a,s32b,s64a,s64b;
+wire s32a,s32b,s64a,s64b,s16a,s16b;
 wire [7:0] e32a,e32b; wire [22:0] f32a,f32b; wire [23:0] m32a,m32b; wire [2:0] c32a,c32b;
 wire [10:0] e64a,e64b; wire [51:0] f64a,f64b; wire [52:0] m64a,m64b; wire [2:0] c64a,c64b;
+wire [4:0] e16a,e16b; wire [9:0] f16a,f16b; wire [10:0] m16a,m16b; wire [2:0] c16a,c16b;
 wire z32a,z32b,n32a,n32b,i32a,i32b,q32a,q32b;
 wire z64a,z64b,n64a,n64b,i64a,i64b,q64a,q64b;
+wire z16a,z16b,n16a,n16b,i16a,i16b,q16a,q16b;
 wire [47:0] prod32;
 wire [105:0] prod64;
+wire [21:0] prod16;
 
 aq_rvv_fp_unpack #(.EXP_W(8),.FRAC_W(23)) ua32(.fp(a32),.sign(s32a),.exp(e32a),.frac(f32a),.sig(m32a),.cls(c32a),.is_zero(z32a),.is_sub(),.is_norm(n32a),.is_inf(i32a),.is_nan(q32a));
 aq_rvv_fp_unpack #(.EXP_W(8),.FRAC_W(23)) ub32(.fp(b32),.sign(s32b),.exp(e32b),.frac(f32b),.sig(m32b),.cls(c32b),.is_zero(z32b),.is_sub(),.is_norm(n32b),.is_inf(i32b),.is_nan(q32b));
 aq_rvv_fp_unpack #(.EXP_W(11),.FRAC_W(52)) ua64(.fp(a64),.sign(s64a),.exp(e64a),.frac(f64a),.sig(m64a),.cls(c64a),.is_zero(z64a),.is_sub(),.is_norm(n64a),.is_inf(i64a),.is_nan(q64a));
 aq_rvv_fp_unpack #(.EXP_W(11),.FRAC_W(52)) ub64(.fp(b64),.sign(s64b),.exp(e64b),.frac(f64b),.sig(m64b),.cls(c64b),.is_zero(z64b),.is_sub(),.is_norm(n64b),.is_inf(i64b),.is_nan(q64b));
+aq_rvv_fp_unpack #(.EXP_W(5),.FRAC_W(10)) ua16(.fp(a16),.sign(s16a),.exp(e16a),.frac(f16a),.sig(m16a),.cls(c16a),.is_zero(z16a),.is_sub(),.is_norm(n16a),.is_inf(i16a),.is_nan(q16a));
+aq_rvv_fp_unpack #(.EXP_W(5),.FRAC_W(10)) ub16(.fp(b16),.sign(s16b),.exp(e16b),.frac(f16b),.sig(m16b),.cls(c16b),.is_zero(z16b),.is_sub(),.is_norm(n16b),.is_inf(i16b),.is_nan(q16b));
 
 assign prod32 = {{(48-24){1'b0}}, m32a} * {{(48-24){1'b0}}, m32b};
 assign prod64 = {{(106-53){1'b0}}, m64a} * {{(106-53){1'b0}}, m64b};
+assign prod16 = {{(22-11){1'b0}}, m16a} * {{(22-11){1'b0}}, m16b};
 
 aq_rvv_fp_fma_top #(.EXP_W(8), .FRAC_W(23), .W(75)) top32(
     .a_fp(a32), .b_fp(b32), .c_fp(c32), .prod(prod32), .fma(fma), .rm(rm),
@@ -39,14 +49,19 @@ aq_rvv_fp_fma_top #(.EXP_W(8), .FRAC_W(23), .W(75)) top32(
 aq_rvv_fp_fma_top #(.EXP_W(11), .FRAC_W(52), .W(162)) top64(
     .a_fp(a64), .b_fp(b64), .c_fp(c64), .prod(prod64), .fma(fma), .rm(rm),
     .result(r64), .fflags(f64));
+aq_rvv_fp_fma_top #(.EXP_W(5), .FRAC_W(10), .W(36)) top16(
+    .a_fp(a16), .b_fp(b16), .c_fp(c16), .prod(prod16), .fma(fma), .rm(rm),
+    .result(r16), .fflags(fl16));
 
 task ck32; input [127:0] nm; input [31:0] er; input [4:0] ef;
 begin #1; if(r32!==er||f32!==ef) begin $display("FAIL32 %0s a=%h b=%h c=%h fma=%b got=%h/%b exp=%h/%b",nm,a32,b32,c32,fma,r32,f32,er,ef); errors=errors+1; end end endtask
 task ck64; input [127:0] nm; input [63:0] er; input [4:0] ef;
 begin #1; if(r64!==er||f64!==ef) begin $display("FAIL64 %0s a=%h b=%h c=%h fma=%b got=%h/%b exp=%h/%b",nm,a64,b64,c64,fma,r64,f64,er,ef); errors=errors+1; end end endtask
+task ck16; input [127:0] nm; input [15:0] er; input [4:0] ef;
+begin #1; if(r16!==er||fl16!==ef) begin $display("FAIL16 %0s a=%h b=%h c=%h fma=%b got=%h/%b exp=%h/%b",nm,a16,b16,c16,fma,r16,fl16,er,ef); errors=errors+1; end end endtask
 
 initial begin
- errors=0; a32=0;b32=0;c32=0;a64=0;b64=0;c64=0;fma=0;rm=0;
+ errors=0; a32=0;b32=0;c32=0;a64=0;b64=0;c64=0;a16=0;b16=0;c16=0;fma=0;rm=0;
  // FP32 exact
  a32=32'h3F800000;b32=32'h3F800000;c32=0;fma=1;rm=0; ck32("1*1+0",32'h3F800000,0);
  c32=32'h3F800000; ck32("1*1+1",32'h40000000,0);
@@ -80,6 +95,48 @@ initial begin
  // FP64 subnormal output
  a64=64'h0010000000000000;b64=64'h3FE0000000000000;c64=0;fma=0; ck64("64 2^-1022*0.5",64'h0008000000000000,0);
  a64=64'h0000000000000001;b64=64'h3FF0000000000000;c64=0;fma=0; ck64("64 sub input",64'h0000000000000001,0);
+ // ---- FP16 (EXP_W=5, FRAC_W=10, W=36) directed smoke ----
+ // normals
+ a16=16'h3C00;b16=16'h3C00;c16=16'h0000;fma=1;rm=0; ck16("16 1*1+0",16'h3C00,0);
+ c16=16'h3C00; ck16("16 1*1+1",16'h4000,0);
+ a16=16'h3E00;b16=16'h4000;c16=16'h3800; ck16("16 1.5*2+0.5",16'h4300,0);
+ a16=16'hBC00;b16=16'h3C00;c16=16'h0000; ck16("16 -1*1+0",16'hBC00,0);
+ a16=16'h3C00;b16=16'h3C00;c16=16'hC000; ck16("16 1*1-2",16'hBC00,0);
+ a16=16'h4000;b16=16'h4000;c16=16'h0000;fma=0; ck16("16 2*2 mul",16'h4400,0);
+ a16=16'h0000;b16=16'h3C00;c16=16'h4200;fma=1; ck16("16 0*1+3",16'h4200,0);
+ // rounding / tie near 1.0
+ a16=16'h3C00;b16=16'h3C00;c16=16'h1000;fma=1; ck16("16 1+2^-11 tie",16'h3C00,5'b00001);
+ c16=16'h1400; ck16("16 1+2^-10",16'h3C01,0);
+ // overflow to infinity
+ a16=16'h7BFF;b16=16'h4000;c16=16'h0000;fma=0; ck16("16 max*2",16'h7C00,5'b00101);
+ // subnormal input / output (exact)
+ a16=16'h0001;b16=16'h3C00;c16=16'h0000;fma=0; ck16("16 sub input",16'h0001,0);
+ a16=16'h0400;b16=16'h3800;c16=16'h0000;fma=0; ck16("16 min normal*0.5",16'h0200,0);
+ a16=16'h03FF;b16=16'h3C00;c16=16'h0000;fma=0; ck16("16 max subnormal",16'h03FF,0);
+ // subnormal output inexact (tie to even) / underflow to zero
+ a16=16'h0003;b16=16'h3800;c16=16'h0000;fma=0; ck16("16 sub tie even",16'h0002,5'b00011);
+ a16=16'h0001;b16=16'h3800;c16=16'h0000;fma=0; ck16("16 sub underflow zero",16'h0000,5'b00011);
+ // specials
+ a16=16'h7C00;b16=16'h3C00;c16=16'h3C00;fma=1; ck16("16 inf*1+1",16'h7C00,0);
+ a16=16'h7C00;b16=16'h0000;c16=16'h0000;fma=1; ck16("16 inf*0",16'h7E00,5'b10000);
+ a16=16'h7C00;b16=16'h3C00;c16=16'hFC00;fma=1; ck16("16 inf-inf",16'h7E00,5'b10000);
+ a16=16'h3C00;b16=16'h3C00;c16=16'h7E01;fma=1; ck16("16 nan+c",16'h7E00,0);
+ a16=16'h3C00;b16=16'h3C00;c16=16'h7C01;fma=1; ck16("16 snan+c",16'h7E00,5'b10000);
+ // exact cancellation (zero sign follows rm)
+ a16=16'h3C00;b16=16'h3C00;c16=16'hBC00;fma=1;
+ rm=0; ck16("16 cancel rne",16'h0000,0);
+ rm=1; ck16("16 cancel rtz",16'h0000,0);
+ rm=2; ck16("16 cancel rdn",16'h8000,0);
+ rm=3; ck16("16 cancel rup",16'h0000,0);
+ rm=4; ck16("16 cancel rmm",16'h0000,0);
+ rm=0;
+ a16=16'h0000;b16=16'h3C00;c16=16'h8000;fma=1;
+ rm=0; ck16("16 0prod+(-0) rne",16'h0000,0);
+ rm=2; ck16("16 0prod+(-0) rdn",16'h8000,0);
+ a16=16'h8000;b16=16'h3C00;c16=16'h0000;fma=0;rm=0;
+ ck16("16 -0*1 mul",16'h8000,0);
+ rm=2; ck16("16 -0*1 mul rdn",16'h8000,0);
+ fma=1;rm=0;
  for (vi = 0; vi < 120; vi = vi + 1) begin
    a32 = va32[vi]; b32 = vb32[vi]; c32 = vc32[vi]; fma = 1; rm = 0;
    #1;

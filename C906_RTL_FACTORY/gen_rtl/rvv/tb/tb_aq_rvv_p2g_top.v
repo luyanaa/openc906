@@ -3,7 +3,9 @@ module tb_aq_rvv_p2g_top;
 localparam VLEN=128, NBEATS=2, ROW_W=6;
 reg clk,cpurst_b,flush,inst_valid;
 reg [31:0] inst; reg [63:0] pc; reg [63:0] rs1_data; reg rs1_is_x0; reg [4:0] uimm; reg use_cp0_state, cp0_vill; reg [2:0] cp0_vsew,cp0_vlmul; reg [6:0] cp0_vstart; reg [7:0] cp0_vl;
+reg [2:0] cp0_frm; reg [1:0] cp0_fs;
 wire inst_ready,inst_done,inst_exc,busy;
+wire [2:0] p2g_frm; wire p2g_rtu_fflag_vld; wire [5:0] p2g_rtu_fflag;
 wire [3:0] exc_cause; wire [63:0] exc_tval,exc_pc;
 reg [3:0] ext_we,ext_rd_en; reg [23:0] ext_wr_row,ext_rd_row; reg [255:0] ext_wr_data; wire [255:0] ext_rd_data;
 reg ext_v0_we; reg [1:0] ext_v0_beat; reg [63:0] ext_v0_data;
@@ -13,10 +15,16 @@ aq_rvv_p2g_top #(.VLEN(VLEN),.NBEATS(NBEATS),.ROW_W(ROW_W)) dut(
  .rvv_clk(clk),.cpurst_b(cpurst_b),.flush(flush),.inst_valid(inst_valid),.inst_ready(inst_ready),
  .inst(inst),.pc(pc),.rs1_data(rs1_data),.rs1_is_x0(rs1_is_x0),.uimm(uimm),
  .use_cp0_state(use_cp0_state),.cp0_vill(cp0_vill),.cp0_vsew(cp0_vsew),.cp0_vlmul(cp0_vlmul),.cp0_vstart(cp0_vstart),.cp0_vl(cp0_vl),.cp0_vxrm(2'b0),
- .inst_done(inst_done),.inst_exc(inst_exc),.exc_cause(exc_cause),.exc_tval(exc_tval),.exc_pc(exc_pc),.busy(busy),
+ .cp0_frm(cp0_frm),.cp0_fs(cp0_fs),.vector_fp_en(1'b0),
+ .inst_done(inst_done),.p2g_frm(p2g_frm),
+ .p2g_rtu_fflag_vld(p2g_rtu_fflag_vld),.p2g_rtu_fflag(p2g_rtu_fflag),
+ .inst_exc(inst_exc),.exc_cause(exc_cause),.exc_tval(exc_tval),.exc_pc(exc_pc),.busy(busy),
  .mdu_req_valid(), .mdu_req_ready(1'b0), .mdu_req_op(), .mdu_req_sew(),
  .mdu_req_a(), .mdu_req_b(), .mdu_req_c(),
  .mdu_resp_valid(1'b0), .mdu_resp_ready(), .mdu_resp_data(64'b0),
+ .vf_req_valid(), .vf_req_ready(1'b0), .vf_req_mode(),
+ .vf_req_a(), .vf_req_b(),
+ .vf_resp_valid(1'b0), .vf_resp_ready(), .vf_resp_prod(128'b0),
  .ext_we(ext_we),.ext_wr_row(ext_wr_row),.ext_wr_data(ext_wr_data),
  .ext_rd_en(ext_rd_en),.ext_rd_row(ext_rd_row),.ext_rd_data(ext_rd_data),
  .ext_v0_we(ext_v0_we),.ext_v0_beat(ext_v0_beat),.ext_v0_data(ext_v0_data));
@@ -141,6 +149,7 @@ integer i,mo,ms; reg [63:0] got;
 initial begin
  clk=0;cpurst_b=0;flush=0;inst_valid=0;inst=0;pc=0;rs1_data=0;rs1_is_x0=0;uimm=0;
  use_cp0_state=0;cp0_vill=0;cp0_vsew=0;cp0_vlmul=0;cp0_vstart=0;cp0_vl=0;
+ cp0_frm=3'd0; cp0_fs=2'b10;
  ext_we=0;ext_rd_en=0;ext_wr_row=0;ext_rd_row=0;ext_wr_data=0;ext_v0_we=0;ext_v0_beat=0;ext_v0_data=0;errors=0;
  repeat(3) @(posedge clk); cpurst_b=1; repeat(2) @(posedge clk);
  for(i=0;i<2;i=i+1) begin ext_write(5'd4,i[1:0],64'h0); ext_write(5'd8,i[1:0],64'h0101010101010101);
@@ -155,8 +164,13 @@ initial begin
    if(got!==64'h0303030303030303) begin $display("FAIL p2g add beat=%0d got=%h",i,got); errors=errors+1; end end
  // vadd.vx v4, v12, x8: the second operand is the scalar input, not vs1.
  // vaddvx's first argument is vs2, so the vector side is v12 (0x02).
+ cp0_frm=3'd3;
  send(vaddvx(5'd12,5'd8,5'd4),64'h8000_0008,64'd5,1'b0,5'd0);
  if(!inst_done||inst_exc) begin $display("FAIL p2g vadd.vx done=%b exc=%b",inst_done,inst_exc); errors=errors+1; end
+ if(p2g_frm!==3'd3) begin $display("FAIL p2g frm capture got=%0d want=3",p2g_frm); errors=errors+1; end
+ if(p2g_rtu_fflag_vld!==0 || p2g_rtu_fflag!==6'b0) begin
+   $display("FAIL p2g fflags sideband vld=%b fflag=%h (expected 0)",p2g_rtu_fflag_vld,p2g_rtu_fflag); errors=errors+1; end
+ cp0_frm=3'd0;
  for(i=0;i<2;i=i+1) begin ext_read(5'd4,i[1:0],got);
    if(got!==64'h0707070707070707) begin $display("FAIL p2g vadd.vx beat=%0d got=%h",i,got); errors=errors+1; end end
  // vadd.vi v4, v12, -1: the immediate is a signed 5-bit field in rs1, so the
