@@ -44,8 +44,23 @@ A3_MODES = (
     "a3wmacc", "a3wmaccx", "a3ctx", "a3interleave", "a3maxgrp",
     "a3lmul8", "a3vsmul64", "a3irq", "a3flush",
     "a3masklog", "a3merge", "a3move", "a3fpmove",
+    "a3freeze", "a3freeze_start", "a3freeze_wb",
+    "a3freeze_last", "a3freeze_done", "a3freezec", "a3vtrap",
 )
-ARCH_SLOT3 = {"a3irq": 0x80000b00, "a3flush": 0x00020000}
+ARCH_SLOT3 = {
+    "a3irq": 0x80000b00,
+    "a3flush": 0x00020000,
+    "a3freeze": 0x0110b004,
+    "a3freeze_start": 0x0110b004,
+    "a3freeze_wb": 0x0110b004,
+    "a3freeze_last": 0x0110b004,
+    "a3freeze_done": 0x0110b004,
+    "a3freezec": 0x0110b004,
+    "a3vtrap": 0x00102000,
+}
+IRQ_MODES = {"a3irq"} | {m for m in ARCH_SLOT3 if m.startswith("a3freeze")}
+RETIRE_CHK_MODES = ({m for m in ARCH_SLOT3 if m.startswith("a3freeze")}
+                    | {"a3vtrap"})
 PRIV_MODES = set(ARCH_SLOT3)
 # zvfh=true is needed for the e16 vector-FP move/merge rows in a3fpmove; it
 # leaves the existing A3 signatures unchanged (verified against a3_ref_pins).
@@ -149,8 +164,10 @@ def rtl_signature(mode, binary):
             raise RuntimeError("missing data.pat at %s" % DATA_PAT)
         shutil.copyfile(DATA_PAT, os.path.join(d, "data.pat"))
         args = ["timeout", "300", binary, "+RVV_R2B_SMOKE"]
-        if mode == "a3irq":
+        if mode in IRQ_MODES:
             args.append("+RVV_IRQ_ARITH")
+        if mode in RETIRE_CHK_MODES:
+            args.append("+RVV_RETIRE_CHK")
         try:
             r = subprocess.run(args, cwd=d, capture_output=True, text=True,
                                timeout=330)

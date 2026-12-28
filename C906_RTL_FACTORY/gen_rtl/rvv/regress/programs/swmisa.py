@@ -8,8 +8,8 @@ p = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                  "..", "..", "..", "cpu", "rtl", "aq_core.v")
 p = os.path.normpath(p)
 s = io.open(p).read()
-off = "assign rvv_misa_vector = 1'b0;"
-on  = "assign rvv_misa_vector = 1'b1; // LOCAL EXPERIMENT"
+off = "`define RVV_MISA_VECTOR 0"
+on  = "`define RVV_MISA_VECTOR 1"
 if sys.argv[1] == "on":
     assert s.count(off) == 1
     s = s.replace(off, on)

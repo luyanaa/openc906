@@ -92,6 +92,7 @@ module aq_idu_id_ctrl(
   iu_yy_xx_cancel,
   lsu_idu_full,
   lsu_idu_global_full,
+  rvv_retire_hold,
   pad_yy_icg_scan_en,
   rvv_mem_via_lsu,
   rtu_idu_commit,
@@ -153,6 +154,7 @@ input           iu_idu_mult_issue_stall;
 input           iu_yy_xx_cancel;                 
 input           lsu_idu_full;                    
 input           lsu_idu_global_full;             
+input           rvv_retire_hold;
 input           pad_yy_icg_scan_en;              
 input           rvv_mem_via_lsu;                 
 input           rtu_idu_commit;                  
@@ -321,6 +323,7 @@ wire            iu_idu_mult_issue_stall;
 wire            iu_yy_xx_cancel;                 
 wire            lsu_idu_full;                    
 wire            lsu_idu_global_full;             
+wire            rvv_retire_hold;
 wire            pad_yy_icg_scan_en;              
 wire            rvv_mem_via_lsu;                 
 wire            rtu_idu_commit;                  
@@ -696,7 +699,8 @@ assign ctrl_ex1_issue_stall    = ex1_inst_vld
 //  hold and cannot issue (no sel / data no change)
 assign ctrl_ex1_internal_stall = ex1_inst_vld
                                  && (iu_idu_bju_global_full
-                                  || lsu_idu_global_full);
+                                  || lsu_idu_global_full
+                                  || rvv_retire_hold);
 //4.if no commit, ex1 inst should
 //  discard and cannot issue (no sel / inst no valid).
 //  if no commit, rtu will flush, idu could discard ex1 inst

@@ -130,6 +130,7 @@ module aq_idu_top(
   iu_yy_xx_cancel,
   lsu_idu_full,
   lsu_idu_global_full,
+  rvv_retire_hold,
   pad_yy_icg_scan_en,
   rvv_mem_via_lsu,
   rvv_misa_vector,
@@ -199,6 +200,7 @@ input            iu_idu_mult_issue_stall;
 input            iu_yy_xx_cancel;                 
 input            lsu_idu_full;                    
 input            lsu_idu_global_full;             
+input            rvv_retire_hold;
 input            pad_yy_icg_scan_en;              
 input            rvv_mem_via_lsu;                
 input            rvv_misa_vector;
@@ -473,6 +475,7 @@ wire             iu_idu_mult_issue_stall;
 wire             iu_yy_xx_cancel;                 
 wire             lsu_idu_full;                    
 wire             lsu_idu_global_full;             
+wire             rvv_retire_hold;
 wire             pad_yy_icg_scan_en;              
 wire             rvv_mem_via_lsu;                
 wire             rvv_misa_vector;
@@ -809,6 +812,7 @@ aq_idu_id_ctrl  x_aq_idu_id_ctrl (
   .iu_yy_xx_cancel                  (iu_yy_xx_cancel                 ),
   .lsu_idu_full                     (lsu_idu_full                    ),
   .lsu_idu_global_full              (lsu_idu_global_full             ),
+  .rvv_retire_hold                  (rvv_retire_hold                 ),
   .rvv_mem_via_lsu                  (rvv_mem_via_lsu                 ),
   .idu_rvv_lsu_owns_ex1             (idu_rvv_lsu_owns_ex1            ),
   .pad_yy_icg_scan_en               (pad_yy_icg_scan_en              ),

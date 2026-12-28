@@ -33,16 +33,27 @@ IMAGE="$LINUX_SRC/arch/riscv/boot/Image"
 # 3. DTB
 "$LINUX_SRC/scripts/dtc/dtc" -I dts -O dtb -o "$WORK/c906.dtb" "$HERE/c906.dts"
 
-# 4. OpenSBI generic fw_payload with C906 patches (expects clean source tree)
-if ! grep -q "OpenC906: enable I-cache" "$OPENSBI_SRC/firmware/fw_base.S"; then
-    patch -d "$OPENSBI_SRC" -p1 < "$HERE/opensbi_fw_base_mhcr.patch"
-fi
-if ! grep -q "rv64imafdc has no multi-letter" "$OPENSBI_SRC/platform/generic/platform.c"; then
-    patch -d "$OPENSBI_SRC" -p1 < "$HERE/opensbi_platform_generic_c906.patch"
-fi
-if ! grep -q "FDT_SERIAL_UART8250" "$OPENSBI_SRC/platform/generic/configs/defconfig"; then
-    patch -d "$OPENSBI_SRC" -p1 < "$HERE/opensbi_defconfig_c906.patch"
-fi
+# 4. OpenSBI generic fw_payload with C906 patches.  Check the actual patch
+# state rather than one marker string so partial/stale trees are diagnosed.
+apply_patch_once() {
+    local patch_file="$1" out rc
+    # Strict state check: fuzz=0 and reject patch's "Unreversed patch detected
+    # / Ignoring -R" fallback, which otherwise reports rc=0 on a clean tree.
+    rc=0
+    out=$(patch -d "$OPENSBI_SRC" -p1 --batch --silent --reverse --fuzz=0 --dry-run < "$patch_file" 2>&1) || rc=$?
+    if [ "$rc" -eq 0 ] && ! grep -q "Unreversed patch detected" <<<"$out"; then
+        echo "OpenSBI patch already applied: $(basename "$patch_file")"
+    elif patch -d "$OPENSBI_SRC" -p1 --batch --silent --forward --fuzz=0 --dry-run < "$patch_file" >/dev/null 2>&1; then
+        patch -d "$OPENSBI_SRC" -p1 --batch --silent --forward --fuzz=0 < "$patch_file"
+        echo "OpenSBI patch applied: $(basename "$patch_file")"
+    else
+        echo "ERROR: OpenSBI patch neither applies nor reverses cleanly: $patch_file" >&2
+        exit 1
+    fi
+}
+apply_patch_once "$HERE/opensbi_fw_base_mhcr.patch"
+apply_patch_once "$HERE/opensbi_platform_generic_c906.patch"
+apply_patch_once "$HERE/opensbi_defconfig_c906.patch"
 make -C "$OPENSBI_SRC" CROSS_COMPILE="$CROSS_COMPILE" PLATFORM=generic \
     FW_TEXT_START=0x80000000 FW_PAYLOAD=y FW_PAYLOAD_PATH="$IMAGE" \
     FW_PAYLOAD_OFFSET=0x200000 FW_FDT_PATH="$WORK/c906.dtb" \

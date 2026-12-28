@@ -98,6 +98,7 @@ module aq_lsu_vsplit(
 );
     reg [7:0] ele_idx;                // absolute element index of this beat
     reg [3:0] slot0;                  // element slots the base wastes
+    reg [2:0] base_off_q;             // base address low bits, captured at start
     reg [63:0] cons;                  // bytes consumed since the base was written
     integer   cap, room_ele, n;
 
@@ -120,10 +121,15 @@ module aq_lsu_vsplit(
         end
     endfunction
 
-    // combinatorial picture of the beat that starts at `ele_idx`
+    // Combinatorial picture of the beat that starts at `ele_idx`.  After the
+    // start edge the captured base offset is used: the AG's first-beat address
+    // already contains start_off, so feeding its low bits back here would make
+    // start_off depend on itself through ag_addr -> ag_pipe_addr_offset.
+    wire       busy_eff    = busy;
+    wire [2:0] base_off_e  = busy_eff ? base_off_q : base_off;
     wire [3:0] per_b   = per_beat_of(sew);
     wire [2:0] l2_b    = l2_of(sew);
-    wire [3:0] slot0_b = {1'b0, base_off} >> l2_b;
+    wire [3:0] slot0_b = {1'b0, base_off_e} >> l2_b;
     wire [4:0] slot_sum = {1'b0, slot0_b} + {1'b0, ele_idx[3:0]};
     wire [3:0] slot_i  = slot_sum[3:0] & (per_b - 4'd1);
 
@@ -131,7 +137,7 @@ module aq_lsu_vsplit(
     // doubleword that holds it.  Sixteen bits hold the largest case (vstart 255,
     // e64); the subtraction is exact -- base_off + start_off is the aligned
     // doubleword -- so no address goes below the access address.
-    wire [15:0] vst_byte  = ({9'b0, vstart} << l2_b) + {13'b0, base_off};
+    wire [15:0] vst_byte  = ({9'b0, vstart} << l2_b) + {13'b0, base_off_e};
     // Below one doubleword the first beat is simply the doubleword the access
     // address already sits in -- offset 0, and the element's own byte position
     // inside it is carried by acc_cnt/base_off, not by the offset.  Above that
@@ -140,7 +146,7 @@ module aq_lsu_vsplit(
     // negative, so no beat is ever addressed below the access.
     wire [63:0] start_off_c = (vst_byte < 16'd8)
                               ? 64'd0
-                              : ({48'b0, (vst_byte & 16'hfff8)} - {61'b0, base_off});
+                              : ({48'b0, (vst_byte & 16'hfff8)} - {61'b0, base_off_e});
 
     assign start_off = start_off_c;
     // The memory axis: one doubleword per beat, always, and a beat only exists
@@ -184,16 +190,19 @@ module aq_lsu_vsplit(
             done   <= 1'b0;
             ele_idx <= 8'd0;
             slot0  <= 4'd0;
+            base_off_q <= 3'd0;
             cons   <= 64'd0;
         end else if (flush) begin
             busy   <= 1'b0;
             done   <= 1'b0;
             ele_idx <= 8'd0;
+            base_off_q <= 3'd0;
             cons   <= 64'd0;
         end else begin
             if (start && !busy) begin
                 ele_idx <= {1'b0, vstart};
                 slot0   <= slot0_b;
+                base_off_q <= base_off;
                 cons    <= 64'd0;
                 // vl <= vstart: nothing to do.  The instruction still retires,
                 // it just has no beat -- which is the case that has to be

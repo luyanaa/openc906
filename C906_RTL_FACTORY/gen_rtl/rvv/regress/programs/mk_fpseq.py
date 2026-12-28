@@ -5798,6 +5798,266 @@ def _a3_bytes_regs(bs, nregs):
              for k in range(4)] for r in range(nregs)]
 
 
+def csrrwi(rd, csr, uimm):         return enc_i(0x73, rd, 5, uimm & 0x1f, csr)
+def csrrsi(rd, csr, uimm):         return enc_i(0x73, rd, 6, uimm & 0x1f, csr)
+def csrrci(rd, csr, uimm):         return enc_i(0x73, rd, 7, uimm & 0x1f, csr)
+C_NOP = 0x0001
+def c_addi(rd, imm):
+    assert rd != 0 and -32 <= imm < 32
+    i = imm & 0x3f
+    return (((i >> 5) & 1) << 12) | ((rd & 0x1f) << 7) | ((i & 0x1f) << 2) | 1
+def c_bnez(rs1, offset):
+    """CB-format C.BEQZ/C.BNEZ (funct3=111) with a byte offset."""
+    assert 8 <= rs1 <= 15 and offset % 2 == 0 and -256 <= offset <= 254
+    v = (offset >> 1) & 0xff
+    return ((0x7 << 13) | (((v >> 7) & 1) << 12) |
+            (((v >> 2) & 3) << 10) | (((rs1 - 8) & 7) << 7) |
+            (((v >> 5) & 3) << 5) | ((v & 3) << 3) |
+            (((v >> 4) & 1) << 2) | 1)
+assert c_addi(9, -1) == 0x14fd
+assert c_bnez(9, -2) == 0xfcfd and c_bnez(9, -6) == 0xfced
+
+
+class _ByteProg:
+    """Byte-accurate program image for RVC tests; append() accepts words."""
+    def __init__(self):
+        self.buf = bytearray()
+    def append(self, word):
+        assert 0 <= word <= 0xffffffff
+        self.buf.extend(word.to_bytes(4, "little"))
+    def extend(self, words):
+        for w in words:
+            self.append(w)
+    def half(self, half):
+        assert 0 <= half <= 0xffff
+        self.buf.extend(half.to_bytes(2, "little"))
+    def pc(self):
+        return len(self.buf)
+    def align4(self):
+        if len(self.buf) % 4:
+            self.half(C_NOP)
+    def patch_w(self, off, word):
+        assert off % 4 == 0
+        self.buf[off:off + 4] = word.to_bytes(4, "little")
+    def words(self):
+        assert len(self.buf) % 4 == 0
+        return [int.from_bytes(self.buf[i:i + 4], "little")
+                for i in range(0, len(self.buf), 4)]
+
+
+def _a3_retire_handler(p, emit, advance=False):
+    li(p, t3, 0x2a00)
+    emit(csrr(t0, MCAUSE)); emit(sw(t0, t3, 0))
+    emit(srli(t1, t0, 32)); emit(sw(t1, t3, 4))
+    emit(csrr(t0, MEPC));   emit(sw(t0, t3, 8))
+    emit(csrr(t0, VSTART)); emit(sw(t0, t3, 12))
+    emit(lw(t0, t3, 16)); emit(addi(t0, t0, 1)); emit(sw(t0, t3, 16))
+    if advance:
+        emit(csrr(t0, MEPC)); emit(addi(t0, t0, 4)); emit(csrw(MEPC, t0))
+    emit(MRET)
+    emit(jal(x0, 0))
+
+
+CAP_VECTOR_CSRS = (0x008, 0x009, 0x00A, 0x00F, 0xC20, 0xC21, 0xC22)
+
+def capgate():
+    """Capability gating: with misa.V=0 all seven vector CSRs must trap for
+    every CSR access form (register/immediate read/write/set/clear), and the
+    vset/vector opcode families must trap too.  The handler counts traps and
+    sums mcause; slots 0..3 are misa low32, mstatus, trap count (63 expected),
+    and mcause sum (126 expected).  Run with +RVV_CAP_PROBE on the OFF model."""
+    p = []; emit = p.append
+    _a3_prologue(p)
+    li(p, t0, 0x6600); emit(csrw(MSTATUS, t0))   # FS=3 + attempted VS=3
+    emit(csrr(t0, 0x301)); emit(sw(t0, a2, 0))   # misa low32
+    emit(csrr(t0, MSTATUS)); emit(sw(t0, a2, 4))
+    emit(addi(s0, x0, 0))                         # trap count
+    emit(addi(s1, x0, 0))                         # sum of mcause
+    mtvec_slot = len(p); p.extend([0, 0, 0])
+    for csr in CAP_VECTOR_CSRS:
+        emit(csrrw(t1, csr, t0))
+        emit(csrrs(t1, csr, t0))
+        emit(csrrc(t1, csr, t0))
+        emit(csrrwi(t1, csr, 1))
+        emit(csrrsi(t1, csr, 1))
+        emit(csrrci(t1, csr, 1))
+        emit(csrrs(t1, csr, x0))                  # csrr read form
+        emit(csrrw(x0, csr, t0))                  # csrw write-only form
+    # vset/vector opcode gates (7 more expected traps)
+    emit(addi(t0, x0, 4))
+    emit(vsetvli(t1, t0, vt(0, 0)))
+    emit(vsetvl(t1, t0, t0))
+    emit(vsetivli(t1, 4, vt(0, 0)))
+    emit(a3_vopvv(0x00, 1, 2, 3))                 # vadd.vv
+    emit(a3_vaop_vm(3, 0x17, 1, 4, 0, 1))         # vmv.v.i v4,1
+    li(p, a0, 0x2400)
+    emit(vle8(8, a0))
+    emit(vse8(8, a0))
+    emit(sw(s0, a2, 8))
+    emit(sw(s1, a2, 12))
+    emit(jal(x0, 0))
+    handler = len(p)
+    emit(csrr(t0, MCAUSE))
+    emit(addi(s0, s0, 1))
+    emit(add(s1, s1, t0))
+    emit(csrr(t0, MEPC)); emit(addi(t0, t0, 4)); emit(csrw(MEPC, t0))
+    emit(MRET); emit(jal(x0, 0))
+    assert handler * 4 < 2048, handler
+    p[mtvec_slot]     = lui(t3, 0)
+    p[mtvec_slot + 1] = addi(t3, x0, handler * 4)
+    p[mtvec_slot + 2] = csrw(MTVEC, t3)
+    return p
+
+
+def a3_retire(stage=1):
+    """Permanent retirement-freeze probe: a 50-iteration vadd.vi loop with
+    scalar/vset instructions between vector ops and one asynchronous MEIP
+    injection.  MSCRATCH selects the injection stage: 1=engine busy (the
+    original temporary probe), 2=engine start, 3=RF writeback, 4=last beat,
+    5=completion pulse.  Slots 0..2 are QEMU-differential (v1[0], iterations,
+    v1[1]); slot3 records trap status (expected 0x0110b004)."""
+    return _a3_retire_build_uncompressed(stage)
+
+
+def _a3_retire_build_uncompressed(stage):
+    p = []; emit = p.append
+    _a3_prologue(p)
+    li(p, t0, 0x800); emit(csrw(MIE, t0))
+    mtvec_slot = len(p); p.extend([0, 0, 0])
+    li(p, t0, 0x6208); emit(csrw(MSTATUS, t0))
+    emit(vsetivli(x0, 4, vt(2, 0, 1, 1)))
+    emit(a3_vaop_vm(3, 0x17, 1, 1, 0, 0))
+    li(p, t0, stage); emit(csrw(MSCRATCH, t0))
+    emit(addi(s0, x0, 0))
+    li(p, s1, 50)
+    loop = len(p)
+    emit(a3_vopvi(0x00, 1, 1, 1))
+    emit(addi(s0, s0, 1))
+    emit(vsetivli(x0, 4, vt(2, 0, 1, 1)))
+    emit(addi(s1, s1, -1))
+    br = len(p); p.append(0)
+    p[br] = bne(s1, x0, (loop - br) * 4)
+    # tail: spill v1, write slot1, then status/handler
+    li(p, a0, 0x2900)
+    emit(vse32_m(1, a0)); emit(FENCE_IORW)
+    emit(lw(t0, a0, 0)); emit(sw(t0, a2, 0))
+    emit(sw(s0, a2, 4))
+    emit(lw(t0, a0, 4)); emit(sw(t0, a2, 8))
+    # status and handler (same status body but without spilling again)
+    li(p, a0, 0x2a00)
+    emit(lw(t0, a0, 0)); emit(lw(t1, a0, 4)); emit(lw(t2, a0, 8))
+    emit(lw(t3, a0, 12)); emit(lw(t4, a0, 16))
+    emit(srli(t1, t1, 63))
+    li(p, t5, loop * 4); emit(sub(t2, t2, t5)); emit(andi(t2, t2, 0xfff))
+    emit(andi(t0, t0, 0xf)); emit(slli(t0, t0, 12))
+    emit(andi(t3, t3, 0xf)); emit(slli(t3, t3, 16))
+    emit(andi(t4, t4, 0xf)); emit(slli(t4, t4, 20))
+    emit(slli(t1, t1, 24))
+    emit(or_(t0, t0, t1)); emit(or_(t0, t0, t3))
+    emit(or_(t0, t0, t4)); emit(or_(t0, t0, t2))
+    emit(sw(t0, a2, 12))
+    emit(jal(x0, 0))
+    handler = len(p)
+    _a3_retire_handler(p, emit)
+    assert handler * 4 < 2048, handler
+    p[mtvec_slot]     = lui(t3, 0)
+    p[mtvec_slot + 1] = addi(t3, x0, handler * 4)
+    p[mtvec_slot + 2] = csrw(MTVEC, t3)
+    return p
+
+
+def a3_vtrap():
+    """Precise p2g vector trap with a younger scalar in EX1: vrgather.vv is
+    decodable but not implemented by the p2g mapper, so it must trap (cause 2,
+    EPC = its own PC) and the following addi must not commit first.  Slots
+    0/1/2 are QEMU-differential (post-trap v1 value 10, s0=0x2a, marker);
+    slot3 records cause/count/vstart/mepc-offset -> expected 0x00102000."""
+    p = []; emit = p.append
+    _a3_prologue(p)
+    mtvec_slot = len(p); p.extend([0, 0, 0])
+    emit(vsetivli(x0, 4, vt(2, 0, 1, 1)))
+    emit(a3_vaop_vm(3, 0x17, 1, 1, 0, 0))          # vmv.v.i v1,0
+    trap_pc = len(p)
+    emit(a3_vopvv(0x0c, 1, 2, 3))                  # vrgather.vv v1,v2,v3
+    emit(addi(s0, x0, 0x2a))                       # younger scalar
+    emit(vsetivli(x0, 4, vt(2, 0, 1, 1)))
+    emit(a3_vaop_vm(3, 0x17, 1, 1, 0, 0x0a))       # vmv.v.i v1,10
+    li(p, a0, 0x2900)
+    emit(vse32_m(1, a0)); emit(FENCE_IORW)
+    emit(lw(t0, a0, 0)); emit(sw(t0, a2, 0))
+    emit(sw(s0, a2, 4))
+    li(p, t0, 0x7ac0); emit(sw(t0, a2, 8))
+    li(p, a0, 0x2a00)
+    emit(lw(t0, a0, 0)); emit(lw(t1, a0, 4)); emit(lw(t2, a0, 8))
+    emit(lw(t3, a0, 12)); emit(lw(t4, a0, 16))
+    emit(srli(t1, t1, 63))
+    li(p, t5, trap_pc * 4); emit(sub(t2, t2, t5)); emit(andi(t2, t2, 0xfff))
+    emit(andi(t0, t0, 0xf)); emit(slli(t0, t0, 12))
+    emit(andi(t3, t3, 0xf)); emit(slli(t3, t3, 16))
+    emit(andi(t4, t4, 0xf)); emit(slli(t4, t4, 20))
+    emit(slli(t1, t1, 24))
+    emit(or_(t0, t0, t1)); emit(or_(t0, t0, t3))
+    emit(or_(t0, t0, t4)); emit(or_(t0, t0, t2))
+    emit(sw(t0, a2, 12))
+    emit(jal(x0, 0))
+    handler = len(p)
+    _a3_retire_handler(p, emit, advance=True)
+    assert handler * 4 < 2048, handler
+    p[mtvec_slot]     = lui(t3, 0)
+    p[mtvec_slot + 1] = addi(t3, x0, handler * 4)
+    p[mtvec_slot + 2] = csrw(MTVEC, t3)
+    return p
+
+
+def a3_retire_compressed(stage=1):
+    """Compressed counterpart of the retirement probe: an 8-iteration loop
+    of 32-bit vadd.vi, 16-bit c.addi and 16-bit c.bnez (8 bytes/iteration)
+    with the same injection and status encoding as a3_retire.  QEMU
+    differential slots: v1[0]=8, final c.addi counter=0, v1[1]=8."""
+    p = _ByteProg(); emit = p.append
+    _a3_prologue(p)
+    li(p, t0, 0x800); emit(csrw(MIE, t0))
+    mtvec_off = p.pc(); p.extend([0, 0, 0])
+    li(p, t0, 0x6208); emit(csrw(MSTATUS, t0))
+    emit(vsetivli(x0, 4, vt(2, 0, 1, 1)))
+    emit(a3_vaop_vm(3, 0x17, 1, 1, 0, 0))
+    li(p, t0, stage); emit(csrw(MSCRATCH, t0))
+    li(p, s1, 8)
+    p.align4()
+    loop_off = p.pc()
+    emit(a3_vopvi(0x00, 1, 1, 1))                  # 4 bytes
+    p.half(c_addi(s1, -1))                         # 2 bytes
+    br_off = p.pc()
+    p.half(c_bnez(s1, loop_off - br_off))          # 2 bytes
+    assert p.pc() - loop_off == 8 and p.pc() % 4 == 0
+    li(p, a0, 0x2900)
+    emit(vse32_m(1, a0)); emit(FENCE_IORW)
+    emit(lw(t0, a0, 0)); emit(sw(t0, a2, 0))
+    emit(sw(s1, a2, 4))
+    emit(lw(t0, a0, 4)); emit(sw(t0, a2, 8))
+    li(p, a0, 0x2a00)
+    emit(lw(t0, a0, 0)); emit(lw(t1, a0, 4)); emit(lw(t2, a0, 8))
+    emit(lw(t3, a0, 12)); emit(lw(t4, a0, 16))
+    emit(srli(t1, t1, 63))
+    li(p, t5, loop_off); emit(sub(t2, t2, t5)); emit(andi(t2, t2, 0xfff))
+    emit(andi(t0, t0, 0xf)); emit(slli(t0, t0, 12))
+    emit(andi(t3, t3, 0xf)); emit(slli(t3, t3, 16))
+    emit(andi(t4, t4, 0xf)); emit(slli(t4, t4, 20))
+    emit(slli(t1, t1, 24))
+    emit(or_(t0, t0, t1)); emit(or_(t0, t0, t3))
+    emit(or_(t0, t0, t4)); emit(or_(t0, t0, t2))
+    emit(sw(t0, a2, 12))
+    emit(jal(x0, 0))
+    p.align4()
+    handler_off = p.pc()
+    _a3_retire_handler(p, emit)
+    assert handler_off % 4 == 0 and handler_off < 2048, handler_off
+    p.patch_w(mtvec_off, lui(t3, 0))
+    p.patch_w(mtvec_off + 4, addi(t3, x0, handler_off))
+    p.patch_w(mtvec_off + 8, csrw(MTVEC, t3))
+    return p.words()
+
+
 def a3_irq():
     """Asynchronous machine external interrupt injected while the A3
     vsmul.vv engine is busy (tb hook +RVV_IRQ_ARITH waits for eng.busy while
@@ -6537,7 +6797,9 @@ A3_MODES = ("a3vwadd", "a3vwaddw", "a3vwaddx", "a3vwaddwx", "a3vwsll",
             "a3frac", "a3vsmul", "a3vsmulx", "a3wmul", "a3wmulx",
             "a3wmacc", "a3wmaccx", "a3ctx", "a3interleave", "a3maxgrp",
             "a3lmul8", "a3vsmul64", "a3irq", "a3flush",
-            "a3masklog", "a3merge", "a3move", "a3fpmove")
+            "a3masklog", "a3merge", "a3move", "a3fpmove",
+            "a3freeze", "a3freeze_start", "a3freeze_wb",
+            "a3freeze_last", "a3freeze_done", "a3freezec", "a3vtrap")
 
 A4_MODES = ("a4muls", "a4muld", "a4fmas", "a4fmad", "a4rms", "a4chains", "a4chaind")
 
@@ -7425,6 +7687,8 @@ elif mode == "fpldtrap":
     words = fpldtrap()
 elif mode == "fpsquash":
     words = fpsquash()
+elif mode == "capgate":
+    words = capgate()
 elif mode in A3_MODES:
     words = {
         "a3vwadd": a3_vwadd, "a3vwaddw": a3_vwaddw,
@@ -7440,6 +7704,13 @@ elif mode in A3_MODES:
         "a3vsmul64": a3_vsmul64, "a3irq": a3_irq, "a3flush": a3_flush,
         "a3masklog": a3_masklog, "a3merge": a3_merge, "a3move": a3_move,
         "a3fpmove": a3_fpmove,
+        "a3freeze": lambda: a3_retire(1),
+        "a3freeze_start": lambda: a3_retire(2),
+        "a3freeze_wb": lambda: a3_retire(3),
+        "a3freeze_last": lambda: a3_retire(4),
+        "a3freeze_done": lambda: a3_retire(5),
+        "a3freezec": lambda: a3_retire_compressed(1),
+        "a3vtrap": a3_vtrap,
     }[mode]()
 elif mode in A4_MODES:
     words = a4_scalar_fp(mode)

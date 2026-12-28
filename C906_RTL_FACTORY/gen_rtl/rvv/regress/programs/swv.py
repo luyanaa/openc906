@@ -7,8 +7,8 @@ p = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                  "..", "..", "..", "cpu", "rtl", "aq_core.v")
 p = os.path.normpath(p)
 s = io.open(p).read()
-off = "assign rvv_vector_fp_ufma = 1'b0;"
-on  = "assign rvv_vector_fp_ufma = 1'b1; // LOCAL EXPERIMENT"
+off = "`define RVV_VECTOR_FP_UFMA 0"
+on  = "`define RVV_VECTOR_FP_UFMA 1"
 if sys.argv[1] == "on":
     assert s.count(off) == 1
     s = s.replace(off, on)

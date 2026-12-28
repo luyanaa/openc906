@@ -8391,3 +8391,55 @@ constant 0 and the release build is byte-identical.
   `LINUX_SHELL_PASS`, `SIM_LINUX: PASS at cyc=23893147` (harness RC=0,
   transcript `smart_run/logical/linux/v_boot_log.txt`).
 * `git diff --check` clean; no ISA table/generated artifact changes.
+
+### 2e22: retirement invariants and validation gaps
+
+Follow-up review items closed:
+
+* **LSU combinational loop:** `aq_lsu_vsplit` captures `base_off_q` at start;
+  `aq_lsu_ag` derives `ag_vsplit_base_off` from the pre-`start_off` access
+  address, removing the `ag_addr -> base_off -> start_off ->
+  ag_pipe_addr_offset -> ag_addr` SCC.  Verilator's UNOPTFLAT report no longer
+  contains `aq_lsu_ag.ag_addr` (19 remaining UNOPTFLAT warnings are outside
+  the LSU).
+* **Explicit hold interface:** `aq_idu_top`/`aq_idu_id_ctrl` gain
+  `rvv_retire_hold`; `aq_core` drives it from `rvv_lsu_freeze ||
+  rvv_arith_freeze` instead of OR-ing into `lsu_idu_global_full`.
+* **Invariant monitor:** `smart_run/logical/tb/tb.v` + `+RVV_RETIRE_CHK`
+  enforces vector_inflight -> no_younger_retire, vector_done ->
+  exactly_one_retire, vector_trap -> no_younger_commit and vector_flush ->
+  no_stale_writeback.
+* **Permanent probes:** `mk_fpseq.py` adds `a3freeze` (50-iteration vadd.vi +
+  MEIP on engine busy, the temporary probe), `a3freeze_start`, `a3freeze_wb`,
+  `a3freeze_last`, `a3freeze_done` (MSCRATCH-selected injection stage),
+  `a3freezec` (32-bit vadd.vi + 16-bit c.addi/c.bnez loop) and `a3vtrap`
+  (p2g vrgather trap with a younger scalar held; slot3 traps status
+  `0x00102000`).  Run through `run_a3_qemu.py --bin`.
+* **P2g trap PC:** `aq_core` feeds `aq_rvv_p2g_core_if.pc` from
+  `iu_rtu_ex1_cur_pc` rather than the RAS `pc_pred` wire, so p2g trap EPCs are
+  architectural.
+* **Vector CSR gate regression:** `mk_fpseq.py capgate` +
+  `qemu/run_cap_gate.py` drive all 7 vector CSRs x 8 access forms plus 7
+  vset/vector-op gates on an OFF model (`+RVV_CAP_PROBE`): 63 traps, mcause
+  sum 126, misa.V=0, mstatus.VS=Off, `vs=00`.  ON negative control sees 0
+  traps and is rejected.
+* **Parameterised builds:** `aq_core.v` switches are compile-time macros;
+  `b.sh` and `smart_run/logical/linux/build_tb.sh` take
+  `RVV_MEM_VIA_LSU`/`RVV_MISA_VECTOR`/`RVV_SCALAR_FP_UFMA`/`RVV_VECTOR_FP_UFMA`
+  without editing RTL.  The V model built with the three V/A4/A5 switches
+  (`Vsim_linux` md5 `bbafc1f2a3d14e852c31a2f4290713ee`).
+* **Linux ISA audit:** `smart_run/logical/linux/check_vtest_isa.py` derives 248
+  accepted spellings from the ISA table/memory legality artifacts and checks
+  the 386 compiler-generated instructions (nine mnemonics); unknown mnemonics
+  fail.  `build_v.sh`/`build_all.sh` OpenSBI patch application now checks
+  strict reverse/forward `patch --dry-run --fuzz=0`, rejecting partial trees.
+
+Evidence (2e22): unit 78/0/0; core lint PASS 0 errors / 164 warnings; ON
+`vtb_sw1m1u1v1_4bc64dfd` md5 `4bc64dfdc88f65327779e99111ae5b0f` passes
+A3 35/35 (including the seven new rows), A4 7/7 and A5 10/10; OFF
+`vtb_sw1m0u0v0_7ea30c3e` md5
+`7ea30c3ead95e0b370bcc5663fe6ff6d` passes `run_cap_gate.py`.  Defaults remain
+`RVV_MEM_VIA_LSU=1`, `RVV_MISA_VECTOR=0`, `RVV_SCALAR_FP_UFMA=0`,
+`RVV_VECTOR_FP_UFMA=0`.  Full Linux boot not rerun in 2e22 (see 2e21 artifact
+at `db06c76`); PPA measurements must explicitly enable `RVV_MISA_VECTOR=1`
+for the vector configuration.

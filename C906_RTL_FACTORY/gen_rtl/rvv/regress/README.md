@@ -40,10 +40,13 @@ The IDU dispatch item (`decd_sel[5]`, dispatch code `6'h20`) and the full
 3-bit `vtype` path from CP0 are wired. `misa.V` is gated by the core
 capability switch `rvv_misa_vector` in `aq_core.v` (committed default 0):
 when 0 the IDU traps every vector opcode, CP0 rejects every vector CSR, and
-`mstatus`/`sstatus.VS` reads as Off and ignores writes; `swmisa.py on|off`
-flips the switch for the experimental V-enabled Linux and full-core
-differentials. `RVV_MISA_V_EN` in `aq_idu_id_decd.v` remains the decoder
-compile-time cut-over to the runtime capability/VS/encoding trap set.
+`mstatus`/`sstatus.VS` reads as Off and ignores writes.  The switches are
+compile-time defines in `aq_core.v` (`RVV_MEM_VIA_LSU`, `RVV_MISA_VECTOR`,
+`RVV_SCALAR_FP_UFMA`, `RVV_VECTOR_FP_UFMA`); experiment builds override them
+with `b.sh`/`build_tb.sh` without editing RTL, while the legacy `sw*.py`
+helpers still flip the source defaults for historical workflows.
+`RVV_MISA_V_EN` in `aq_idu_id_decd.v` remains the decoder compile-time
+cut-over to the runtime capability/VS/encoding trap set.
 
 
 ## Physical datapath (P0/P1)
@@ -2574,3 +2577,81 @@ roughly 22 min flat + 8 min hierarchical per revision):
 ```sh
 C906_RTL_FACTORY/gen_rtl/rvv/regress/run_core_ppa.sh b1bf6fa 3f0edef
 ```
+
+## Retirement invariants and validation-gap closure (2e22)
+
+The p2g arithmetic path is asynchronous to the single-issue scalar pipe.  Its
+retirement hold is now an explicit IDU input `rvv_retire_hold` (from
+`rvv_lsu_freeze || rvv_arith_freeze`) instead of sharing
+`lsu_idu_global_full`, and four invariants are checked in simulation
+(`smart_run/logical/tb/tb.v`, enabled by `+RVV_RETIRE_CHK`):
+
+* `vector_inflight -> no_younger_retire`
+* `vector_done -> exactly_one_retire`
+* `vector_trap -> no_younger_commit`
+* `vector_flush -> no_stale_writeback`
+
+The checks cover engine in-flight, completion/trap, retirement and
+flush windows.  The p2g front end now receives the real EX1 PC
+(`iu_rtu_ex1_cur_pc`) rather than the IFU RAS `pc_pred` value, so p2g trap
+EPCs/mepc point at the offending vector instruction.
+
+Permanent A3 rows replace the temporary retirement probes:
+`a3freeze` (50-iteration vadd.vi + `+RVV_IRQ_ARITH`, the original probe),
+`a3freeze_start`, `a3freeze_wb`, `a3freeze_last` and `a3freeze_done` (MSCRATCH
+selects interrupt injection at engine start, RF writeback, last beat and
+outer completion pulse), `a3freezec` (8-iteration 32-bit vadd.vi + 16-bit
+c.addi/c.bnez loop, 8 bytes per iteration) and `a3vtrap` (unsupported legal
+vrgather.vv with a younger addi in EX1, precise p2g trap EPC, no younger
+commit).  `run_a3_qemu.py` passes `+RVV_RETIRE_CHK` for these rows.
+
+The LSU vector-split combinational loop is also closed: `aq_lsu_vsplit` now
+captures `base_off_q` at start and `aq_lsu_ag` feeds it a pre-`start_off`
+address expression (`ag_vsplit_base_off`) that excludes the first-beat
+`vsplit_start_off` term.  Verilator that once reported `aq_lsu_ag.ag_addr`
+as UNOPTFLAT no longer emits that warning; no LSU combinational SCC remains
+(the other 19 pre-existing UNOPTFLAT reports are outside the LSU).
+
+Validation gap closures:
+
+* `qemu/run_cap_gate.py` runs the permanent `mk_fpseq.py capgate` program on
+  the capability-OFF model with `+RVV_CAP_PROBE`: all seven vector CSRs
+  (`vstart`, `vxsat`, `vxrm`, `vcsr`, `vl`, `vtype`, `vlenb`) are exercised
+  with eight access forms (`csrrw`, `csrrs`, `csrrc`, `csrrwi`, `csrrsi`,
+  `csrrci`, `csrr`, `csrw`) plus the seven vset/vector-op gates (63 traps
+  expected, mcause sum 126).  The OFF run reports misa `0x0094112d` (V=0),
+  mstatus `0x6000` (VS=Off), traps=63, cause_sum=126, `vs=00`; the ON
+  negative control reports misa `0x00b4112d`, mstatus `0x6600`, traps=0,
+  `vs=11` and is rejected.
+* V-enabled RTL builds are parameterised: `RVV_MISA_VECTOR=1
+  RVV_SCALAR_FP_UFMA=1 RVV_VECTOR_FP_UFMA=1 ./build_tb.sh` produced a V
+  `Vsim_linux` (md5 `bbafc1f2a3d14e852c31a2f4290713ee`) with the source tree
+  unchanged.  `b.sh` takes the same environment variables and labels builds
+  `sw*m*u*v*` from them.
+* `smart_run/logical/linux/check_vtest_isa.py` derives the accepted Linux
+  vector mnemonic set from `rvv_int_isa.tbl`/`.enc`, `rvv_mem_legal.enc` and
+  the three vset encodings (248 spellings); the current 386 compiler-emitted
+  vector instructions (nine mnemonics) pass, and an injected unknown mnemonic
+  is rejected.  `build_v.sh` and `build_all.sh` check OpenSBI patches with
+  strict (`--fuzz=0`) reverse/forward dry-runs rather than marker strings;
+  partial or stale trees fail.
+
+Evidence (2e22):
+
+* `run_unit.sh`: 78 passed / 0 failed / 0 skipped (including all five
+  `gen_rvv_* --check` gates).
+* `run_core_lint.sh`: PASS, 0 errors, 164 warnings, none above baseline.
+* Full-core ON `vtb_sw1m1u1v1_4bc64dfd` (md5
+  `4bc64dfdc88f65327779e99111ae5b0f`): `run_a3_qemu.py --bin ...` 35/35
+  (QEMU+RTL), including all seven new rows; `run_a4_qemu.py` 7/7;
+  `run_a5_qemu.py` 10/10 (all ten A5 vectors re-run against the current
+  model).
+* Full-core OFF `vtb_sw1m0u0v0_7ea30c3e` (md5
+  `7ea30c3ead95e0b370bcc5663fe6ff6d`): `run_cap_gate.py` PASS as above.
+* Source defaults remain `RVV_MEM_VIA_LSU=1`, `RVV_MISA_VECTOR=0`,
+  `RVV_SCALAR_FP_UFMA=0`, `RVV_VECTOR_FP_UFMA=0`; no source switch edits are
+  required for the parameterised builds.  The 2e21 Linux RTL boot evidence
+  remains at commit `db06c76`; 2e22 rebuilt the parameterised V model but did
+  not rerun the hour-long Linux boot.  The 2e22 PPA follow-up must set
+  `RVV_MISA_VECTOR=1` (and the intended A4/A5 flags) so synthesis does not
+  constant-fold the vector logic away.

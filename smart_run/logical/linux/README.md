@@ -95,27 +95,35 @@ V-enabled experiment lives in separate files beside the scalar configs:
 - `vtests/rvvtests.c`: freestanding static compiler-generated RVV suite
   (`riscv64-linux-gnu-gcc -march=rv64gcv -mabi=lp64d -O2 -static -nostdlib`),
   using GCC `<riscv_vector.h>` intrinsics and raw Linux syscalls.
-- `build_v.sh`: builds `rvvtests`, checks every compiler-emitted vector
-  mnemonic against the implemented subset, builds BusyBox + initramfs,
-  Linux Image, `c906_v.dtb`, OpenSBI `fw_payload` and
-  `work_v/linux_boot.hex`.
+- `check_vtest_isa.py`: derives the accepted vector mnemonic set from
+  `rvv/isa/rvv_int_isa.tbl`/`.enc`, `rvv_mem_legal.enc` and the three vset
+  encodings, then audits the compiler-generated instructions; adding an
+  implemented ISA row widens the Linux audit automatically.
+- `build_v.sh`: builds `rvvtests`, runs `check_vtest_isa.py`, builds BusyBox +
+  initramfs, Linux Image, `c906_v.dtb`, OpenSBI `fw_payload` and
+  `work_v/linux_boot.hex`.  OpenSBI patches are applied only after a
+  reverse/forward `patch --dry-run` confirms the tree is wholly applied or
+  cleanly patchable (a partially applied tree is an error).
 
 Build/run (external source trees are shared with the scalar scripts):
 
 ```
 LINUX_SRC=... OPENSBI_SRC=... BUSYBOX_SRC=... WORK=<work_v> ./build_v.sh
 # RTL model for the experiment (misa.V=1 and A4/A5 on):
-python3 C906_RTL_FACTORY/gen_rtl/rvv/regress/programs/swmisa.py on
-python3 C906_RTL_FACTORY/gen_rtl/rvv/regress/programs/swu.py on
-python3 C906_RTL_FACTORY/gen_rtl/rvv/regress/programs/swv.py on
-JOBS=... ./build_tb.sh        # produces Vsim_linux
+RVV_MISA_VECTOR=1 RVV_SCALAR_FP_UFMA=1 RVV_VECTOR_FP_UFMA=1 \
+    JOBS=... ./build_tb.sh    # produces Vsim_linux, source tree untouched
 ```
 
-Restore the committed defaults afterwards with `swmisa.py off`, `swu.py off`
-and `swv.py off`.  `build_v.sh` compiled `vtests/rvvtests.c` with only these
-vector mnemonics: `vsetivli` (19), `vmv.v.i` (1), `vmv.v.x` (160),
-`vadd.vi` (1), `vle32.v` (2), `vle64.v` (4), `vse32.v` (195), `vse64.v` (3)
-and `vfmul.vv` (1).
+The four switches are compile-time defines in `aq_core.v` with committed
+defaults `RVV_MEM_VIA_LSU=1`, `RVV_SCALAR_FP_UFMA=0`,
+`RVV_VECTOR_FP_UFMA=0`, `RVV_MISA_VECTOR=0`; environment variables override
+them for `build_tb.sh` and `regress/b.sh` without editing RTL.  The legacy
+`sw*.py` helpers still flip the source defaults for historical workflows, but
+are not used by the parameterised V build.  In 2e21 `build_v.sh`'s audit
+recorded nine accepted mnemonics (`vsetivli` 19, `vmv.v.i` 1, `vmv.v.x` 160,
+`vadd.vi` 1, `vle32.v` 2, `vle64.v` 4, `vse32.v` 195, `vse64.v` 3,
+`vfmul.vv` 1); 2e22 replaces that hardcoded list with `check_vtest_isa.py`,
+which derives 248 spellings from the committed ISA artifacts.
 
 Linux RISC-V discards user vector state on syscall entry (and the signal
 `rt_sigreturn` path discards the handler's vector state before restoring the

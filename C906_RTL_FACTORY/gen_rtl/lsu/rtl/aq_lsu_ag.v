@@ -742,6 +742,7 @@ wire            vsplit_stall;
 wire    [63:0]  vsplit_start_off;
 wire            vsplit_first_beat;
 wire    [63:0]  vsplit_up_offset;              
+wire    [2:0]   ag_vsplit_base_off;
 
 
 parameter BYTE        = 2'b00,
@@ -1705,6 +1706,21 @@ assign ag_pipe_pa[`PA_WIDTH-1:0] = {mmu_pa[`PA_WIDTH-13:0],ag_pipe_addr[11:0]};
 //================================================
 //        vector split
 //================================================
+// The sequencer's start_off feeds ag_pipe_addr_offset for the first beat, so
+// taking base_off from ag_addr[2:0] closes a combinational loop:
+// ag_addr -> base_off -> start_off -> ag_pipe_addr_offset -> ag_addr.
+// Reproduce the access address from its two inputs instead, deliberately
+// excluding the start_off term; on the start cycle (busy=0) this is exactly
+// the instruction's base + offset, which is the base_off start_off needs.
+wire [63:0] ag_vsplit_off_pre;
+assign ag_vsplit_off_pre[63:0] = ag_elem_mode
+                                 ? vlsu_elem_offset[63:0]
+                                 : ag_req_buffer_vld_rep2
+                                   ? ag_req_buffer_src1_data[63:0]
+                                   : ag_offset_aft_shift[63:0];
+assign ag_vsplit_base_off[2:0] = ({3{ag_pipe_base_sel}} & ag_pipe_src0_data[2:0])
+                                 + ag_vsplit_off_pre[2:0];
+
 // &Instance("aq_lsu_vsplit", "x_aq_lsu_vsplit"); @860
 // &Instance("aq_lsu_vmask_extract", "x_aq_lsu_vmask_extract"); @862
 // &Force("nonport", "ag_pipe_lmul"); @864
@@ -1725,7 +1741,7 @@ aq_lsu_vsplit  x_aq_lsu_vsplit (
   .sew        (ag_pipe_sew[1:0]),
   .vl         (vlsu_vl         ),
   .vstart     (vlsu_vstart     ),
-  .base_off   (ag_addr[2:0]    ),
+  .base_off   (ag_vsplit_base_off[2:0]),
   .elem_mode  (ag_elem_mode    ),
   .busy       (vsplit_busy     ),
   .done       (vsplit_done     ),

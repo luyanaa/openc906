@@ -452,15 +452,149 @@ end
 // one-shot injection by writing a non-zero MSCRATCH, then the hook waits for
 // an instruction in flight in the math engine (not a vector memory walk) and
 // forces one machine external interrupt pending until the trap retires.
+// MSCRATCH selects the injection stage for the 2e22 retirement probe:
+//   1 = engine busy (legacy a3irq / a3freeze), 2 = engine start,
+//   3 = RF writeback, 4 = last beat, 5 = completion pulse.
+// Other values keep the legacy busy trigger.
+`define VENG `VCORE.x_aq_rvv_p2g_core_if.top.disp.eng
 initial begin
   if ($test$plusargs("RVV_IRQ_ARITH")) begin
     wait (rst_b === 1'b0);
     wait (rst_b === 1'b1);
     wait (`VCORE.x_aq_cp0_top.x_aq_cp0_regs.x_aq_cp0_trap_csr.mscratch != 64'd0);
-    wait (`VCORE.x_aq_rvv_p2g_core_if.top.disp.eng.busy === 1'b1);
+    case (`VCORE.x_aq_cp0_top.x_aq_cp0_regs.x_aq_cp0_trap_csr.mscratch[7:0])
+      8'd2:    wait (`VENG.start === 1'b1);
+      8'd3:    wait (`VENG.wb_valid === 1'b1);
+      8'd4:    wait (`VENG.bs.last_beat === 1'b1);
+      8'd5:    wait (`VCORE.rvv_unit_inst_done === 1'b1);
+      default: wait (`VENG.busy === 1'b1);
+    endcase
     force `VCORE.biu_cp0_me_int = 1'b1;
     wait (`VCORE.rtu_hpcp_int_vld === 1'b1);
     release `VCORE.biu_cp0_me_int;
+  end
+end
+
+// 2e22 retirement-invariant monitor (+RVV_RETIRE_CHK).  The p2g arithmetic
+// path is asynchronous to the single-issue scalar pipe, so the IDU holds the
+// younger instruction through the completion/trap pulse.  These checks pin
+// the four invariants of that hold:
+//   vector_inflight -> no_younger_retire
+//   vector_done     -> exactly_one_retire
+//   vector_trap     -> no_younger_commit
+//   vector_flush    -> no_stale_writeback
+// The probe programs run one interrupt at engine start / RF writeback / last
+// beat / completion pulse so each boundary is exercised.
+reg        ret_chk_active;
+reg        ret_chk_done;
+reg        ret_chk_trap;
+reg        ret_chk_wait_retire;
+reg        ret_chk_seen_retire;
+reg [39:0] ret_chk_pc;
+reg  [3:0] ret_chk_wait_cnt;
+wire       ret_chk_scalar_sel = `VCORE.idu_lsu_ex1_sel
+                              | `VCORE.idu_iu_ex1_alu_sel
+                              | `VCORE.idu_iu_ex1_bju_sel
+                              | `VCORE.idu_iu_ex1_mult_sel
+                              | `VCORE.idu_iu_ex1_div_sel
+                              | `VCORE.idu_vidu_ex1_fp_sel
+                              | `VCORE.idu_vidu_ex1_vec_sel
+                              | `VCORE.idu_cp0_ex1_sel;
+always @(posedge clk or negedge rst_b) begin
+  if (!rst_b) begin
+    ret_chk_active <= 1'b0;
+    ret_chk_done <= 1'b0;
+    ret_chk_trap <= 1'b0;
+    ret_chk_wait_retire <= 1'b0;
+    ret_chk_seen_retire <= 1'b0;
+    ret_chk_pc <= 40'b0;
+    ret_chk_wait_cnt <= 4'd0;
+  end else if (saw_reset_low && $test$plusargs("RVV_RETIRE_CHK")) begin
+    if (`VCORE.rvv_issue_fire && !`VCORE.rvv_mem_inst) begin
+      if (ret_chk_active && !ret_chk_wait_retire)
+        $fatal(1, "vector_inflight: new vector issue while previous retired=%b trap=%b pc=%h",
+               ret_chk_done, ret_chk_trap, ret_chk_pc);
+      ret_chk_active <= 1'b1;
+      ret_chk_done <= 1'b0;
+      ret_chk_trap <= 1'b0;
+      ret_chk_wait_retire <= 1'b0;
+      ret_chk_seen_retire <= 1'b0;
+      ret_chk_pc <= `VCORE.iu_rtu_ex1_cur_pc[39:0];
+      ret_chk_wait_cnt <= 4'd0;
+    end
+
+    if (ret_chk_active) begin
+      if (!ret_chk_done) begin
+        // vector_inflight -> no_younger_retire
+        if (`VCORE.rtu_hpcp_retire_inst_vld)
+          $fatal(1, "vector_inflight: lost younger_retire pc=%h vec_pc=%h",
+                 `VCORE.rtu_hpcp_retire_pc[39:0], ret_chk_pc);
+        if (ret_chk_scalar_sel)
+          $fatal(1, "vector_inflight: younger EX1 issue pc=%h vec_pc=%h",
+                 `VCORE.rtu_hpcp_retire_pc[39:0], ret_chk_pc);
+        if (`VCORE.rvv_unit_inst_done && `VCORE.rvv_unit_trap_valid)
+          $fatal(1, "vector_done: done and trap in same cycle pc=%h", ret_chk_pc);
+        if (`VCORE.rvv_unit_inst_done || `VCORE.rvv_unit_trap_valid) begin
+          if (!`VCORE.rvv_rtu_cmplt)
+            $fatal(1, "vector_done: completion pulse missing pc=%h", ret_chk_pc);
+          ret_chk_done <= 1'b1;
+          ret_chk_trap <= `VCORE.rvv_unit_trap_valid;
+          ret_chk_wait_retire <= 1'b1;
+          ret_chk_wait_cnt <= 4'd0;
+        end
+      end else begin
+        // vector_done -> exactly_one_retire; vector_trap -> no_younger_commit
+        if (ret_chk_wait_retire) begin
+          if (`VCORE.rtu_hpcp_retire_inst_vld) begin
+            if (`VCORE.rtu_hpcp_retire_pc[39:0] !== ret_chk_pc)
+              $fatal(1, "vector_done: retire pc=%h != vec_pc=%h",
+                     `VCORE.rtu_hpcp_retire_pc[39:0], ret_chk_pc);
+            if (ret_chk_trap &&
+                !`VCORE.x_aq_rtu_top.x_aq_rtu_retire.retire_trap_vld)
+              $fatal(1, "vector_trap: vector retired as normal pc=%h", ret_chk_pc);
+            if (ret_chk_seen_retire)
+              $fatal(1, "vector_done: second retire pc=%h", ret_chk_pc);
+            ret_chk_seen_retire <= 1'b1;
+            ret_chk_wait_retire <= 1'b0;
+            ret_chk_active <= 1'b0;
+          end else if (ret_chk_wait_cnt >= 4'd6) begin
+            $fatal(1, "vector_done: no retire within 6 cycles pc=%h", ret_chk_pc);
+          end else begin
+            ret_chk_wait_cnt <= ret_chk_wait_cnt + 4'd1;
+          end
+        end else if (`VCORE.rtu_hpcp_retire_inst_vld) begin
+          $fatal(1, "vector_done: duplicate retire pc=%h vec_pc=%h",
+                 `VCORE.rtu_hpcp_retire_pc[39:0], ret_chk_pc);
+        end
+      end
+    end
+
+    // vector_flush -> no_stale_writeback: a flush kills the engine without
+    // allowing the in-flight vector result to reach the VRF.
+    if (`VCORE.rtu_yy_xx_flush && (`VENG.state === 3'd1)) begin
+      if (`VENG.eng_we !== 4'b0000)
+        $fatal(1, "vector_flush: stale engine writeback we=%b pc=%h",
+               `VENG.eng_we, ret_chk_pc);
+      if (`VENG.v0_we !== 1'b0)
+        $fatal(1, "vector_flush: stale separate v0 writeback pc=%h", ret_chk_pc);
+    end
+    if ($test$plusargs("RVV_RETIRE_DBG")) begin
+      if (`VCORE.rvv_issue_fire)
+        $display("%0t RET issue fire pc=%h mem=%b busy=%b hold=%b",
+                 $time, `VCORE.iu_rtu_ex1_cur_pc[39:0], `VCORE.rvv_mem_inst,
+                 `VCORE.rvv_unit_busy, `VCORE.rvv_retire_hold);
+      if (`VCORE.rvv_unit_inst_done || `VCORE.rvv_unit_trap_valid)
+        $display("%0t RET done=%b trap=%b pc=%h cmplt=%b",
+                 $time, `VCORE.rvv_unit_inst_done, `VCORE.rvv_unit_trap_valid,
+                 ret_chk_pc, `VCORE.rvv_rtu_cmplt);
+      if (`VCORE.rtu_hpcp_retire_inst_vld)
+        $display("%0t RET retire pc=%h active=%b due=%b",
+                 $time, `VCORE.rtu_hpcp_retire_pc[39:0], ret_chk_active,
+                 ret_chk_wait_retire);
+      if (`VCORE.rtu_yy_xx_flush)
+        $display("%0t RET flush active=%b trap=%b", $time, ret_chk_active,
+                 ret_chk_done);
+    end
   end
 end
 always @(posedge clk) begin
@@ -2341,7 +2475,7 @@ initial begin
   if ($test$plusargs("RVV_R3_SMOKE")) #1000000;
   else if ($test$plusargs("RVV_R2B_LONG")) #1000000;
   else #200000;
-  if (!vset_dirty_seen)
+  if (!vset_dirty_seen && !$test$plusargs("RVV_CAP_PROBE"))
     $fatal(1, "RVV smoke missed immediate vset Dirty retirement");
   if ($test$plusargs("RVV_R2B_SMOKE")) begin
   // R2b: one address space.  The program wrote the source with scalar stores
@@ -2377,6 +2511,9 @@ initial begin
              `RTL_MEM.ram13.mem[19'h00300], `RTL_MEM.ram12.mem[19'h00300],
              `RTL_MEM.ram15.mem[19'h00300], `RTL_MEM.ram14.mem[19'h00300],
              `CPU_TOP.x_aq_top_0.x_aq_core.cp0_idu_vs);
+    if ($test$plusargs("RVV_CAP_PROBE")) begin
+      $display("RVV_CAP_PROBE_DUMP");
+    end else begin
     if (`RTL_MEM.ram0.mem[19'h00200]  !== 8'h12 ||
         `RTL_MEM.ram1.mem[19'h00200]  !== 8'h00 ||
         `RTL_MEM.ram4.mem[19'h00200]  !== 8'h23 ||
@@ -2393,6 +2530,7 @@ initial begin
     if (`CPU_TOP.x_aq_top_0.x_aq_core.cp0_idu_vs !== 2'b11)
       $fatal(1, "RVV_R2B_FAIL VS is not Dirty");
     $display("RVV_R2b_PASS");
+    end
   end
   else if ($test$plusargs("RVV_R3_SMOKE")) begin
     for (r3_beat = 0; r3_beat < 20; r3_beat = r3_beat + 1) begin

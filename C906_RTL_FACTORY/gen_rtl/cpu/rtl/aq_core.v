@@ -15,6 +15,23 @@ limitations under the License.
 
 // &Depend("cpu_cfig.h"); @23
 
+// Compile-time configuration switches.  The committed defaults are the
+// release configuration; experiment builds override them with the tool's
+// preprocessor defines (Verilator -DRVV_...=1) instead of editing this file.
+// `b.sh` and smart_run/logical/linux/build_tb.sh expose the four switches.
+`ifndef RVV_MEM_VIA_LSU
+`define RVV_MEM_VIA_LSU 1
+`endif
+`ifndef RVV_SCALAR_FP_UFMA
+`define RVV_SCALAR_FP_UFMA 0
+`endif
+`ifndef RVV_VECTOR_FP_UFMA
+`define RVV_VECTOR_FP_UFMA 0
+`endif
+`ifndef RVV_MISA_VECTOR
+`define RVV_MISA_VECTOR 0
+`endif
+
 // &ModuleBeg; @25
 module aq_core(
   biu_cp0_coreid,
@@ -1586,7 +1603,8 @@ aq_idu_top  x_aq_idu_top (
   .rvv_misa_vector              (rvv_misa_vector             ),
   .idu_rvv_lsu_owns_ex1         (idu_rvv_lsu_owns_ex1        ),
   .lsu_idu_full                 (lsu_idu_full                ),
-  .lsu_idu_global_full          (lsu_idu_global_full | rvv_lsu_freeze | rvv_arith_freeze),
+  .lsu_idu_global_full          (lsu_idu_global_full         ),
+  .rvv_retire_hold              (rvv_retire_hold             ),
   .pad_yy_icg_scan_en           (pad_yy_icg_scan_en          ),
   .rtu_idu_commit               (rtu_idu_commit              ),
   .rtu_idu_commit_for_bju       (rtu_idu_commit_for_bju      ),
@@ -2684,6 +2702,7 @@ wire                 rvv_lsu_seq_fof_vl_we;
 wire [7:0]           rvv_lsu_seq_fof_vl_data;
 wire                 rvv_lsu_trap_pkt;
 wire                 rvv_lsu_freeze;
+wire                 rvv_retire_hold;
 reg                  rvv_lsu_trap_hold;
 wire [39:0]          iu_rtu_ex1_cur_pc_rtu;
 wire                 lsu_rtu_ex1_cmplt_eff;
@@ -2825,7 +2844,10 @@ aq_rvv_p2g_core_if #(.VLEN(128), .NBEATS(2), .ROW_W(6), .TAG_W(8),
     .inst_valid           (rvv_issue_fire      ),
     .inst_ready           (rvv_unit_inst_ready ),
     .inst                 (rvv_idu_ex1_inst     ),
-    .pc                   (rvv_idu_ex1_pc       ),
+    // Actual EX1 architectural PC, not aq_rvv_idu_ex1_pack's pc_pred port:
+    // that port is IFU RAS predicted PC (only updated on predicts), so
+    // p2g trap EPCs would otherwise carry 0 for ordinary vector instructions.
+    .pc                   ({24'b0, iu_rtu_ex1_cur_pc}),
     .rs1_data             (rvv_idu_rs1_data     ),
     .fp_rs1_data          (rvv_vf_fp_rs1       ),
     .rs1_is_x0            (rvv_idu_rs1_is_x0   ),
@@ -2922,27 +2944,27 @@ aq_rvv_mem_unit x_aq_rvv_mem_unit (
 // Worth a net and not a literal because three separate decisions read it (the
 // issue gate, the RF port, the store-data port) and they have to agree.
 wire                 rvv_mem_via_lsu;
-assign rvv_mem_via_lsu = 1'b1;
+assign rvv_mem_via_lsu = (`RVV_MEM_VIA_LSU != 0);
 
 // A4 scalar FP cutover switch: 1 routes scalar single/double
 // FMUL/FMA through the shared-kernel aq_rvv_scalar_fma unit,
-// 0 keeps everything on the legacy vfmau pipe.  Regression
-// patches rewrite this literal for the ON/OFF equivalence runs.
+// 0 keeps everything on the legacy vfmau pipe.  Build with
+// -DRVV_SCALAR_FP_UFMA=1 for the ON/OFF equivalence runs.
 wire                 rvv_scalar_fp_ufma;
-assign rvv_scalar_fp_ufma = 1'b0;
+assign rvv_scalar_fp_ufma = (`RVV_SCALAR_FP_UFMA != 0);
 
 // A5 vector FP enable switch: 1 lets vector FMUL/FMA uops enter the
 // math engine, 0 keeps the pre-A5 behavior where they trap illegal.
-// Regression patches rewrite this literal for experiment builds.
+// Build with -DRVV_VECTOR_FP_UFMA=1 for experiment builds.
 wire                 rvv_vector_fp_ufma;
-assign rvv_vector_fp_ufma = 1'b0;
+assign rvv_vector_fp_ufma = (`RVV_VECTOR_FP_UFMA != 0);
 
 // ISA capability switch: 0 makes misa.V read 0, traps every vector opcode
 // and every vector CSR, and keeps mstatus/sstatus.VS read-only Off so the
 // advertised ISA matches the scalar core.  1 enables the experimental RVV
 // subset and advertises misa.V for V-enabled bring-up builds.
 wire                 rvv_misa_vector;
-assign rvv_misa_vector = 1'b0;
+assign rvv_misa_vector = (`RVV_MISA_VECTOR != 0);
 
 // kernel client-1 handshake between the shared product kernel
 // (aq_rvv_shared_mdu) and the scalar FP unit inside the VPU
@@ -3119,6 +3141,11 @@ assign rvv_lsu_freeze = rvv_mem_via_lsu && (rvv_lsu_seq_pend || rvv_lsu_seq_busy
 assign rvv_arith_freeze = rvv_misa_vector &&
                          (rvv_unit_busy || rvv_unit_inst_done
                           || rvv_unit_trap_valid);
+// Dedicated retirement hold port on the IDU: vector walks and asynchronous
+// p2g ops both borrow the scalar EX1 slot while they own retirement, but they
+// are not LSU capacity.  Keep that contract on its own explicit interface
+// instead of folding it into lsu_idu_global_full.
+assign rvv_retire_hold = rvv_lsu_freeze || rvv_arith_freeze;
 always @(posedge forever_cpuclk or negedge cpurst_b)
 begin
     if (!cpurst_b)
