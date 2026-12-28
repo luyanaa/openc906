@@ -44,8 +44,8 @@ module aq_rvv_p2g_top #(
     input      [2:0]     cp0_frm,
     input      [1:0]     cp0_fs,
     // A5 vector-FP enable, constant at build time: FP uops
-    // (RVV_FPU_MUL..RVV_FPU_WNMSAC) trap illegal while it is 0, exactly as
-    // they did before the FP table rows existed.
+    // (RVV_FPU_MUL..RVV_FPU_WNMSAC and RVV_FPU_VFMV/VFMERGE) trap illegal
+    // while it is 0, exactly as they did before the FP table rows existed.
     input                vector_fp_en,
     output               inst_done,
     output               vxsat_set,
@@ -131,7 +131,9 @@ module aq_rvv_p2g_top #(
     wire [63:0] vset_vtype;
     wire        uop_supported;
     wire [6:0]  uop_op;
-    wire        uop_is_fp = (uop_op >= `RVV_FPU_MUL) && (uop_op <= `RVV_FPU_WNMSAC);
+    wire        uop_is_fp = ((uop_op >= `RVV_FPU_MUL) && (uop_op <= `RVV_FPU_WNMSAC)) ||
+                            (uop_op == `RVV_FPU_VFMV) ||
+                            (uop_op == `RVV_FPU_VFMERGE);
     wire        uop_scalar_en;
     wire        is_opivi = (vec_form == 3'b011);
     // The .vi forms carry the immediate in the rs1 field, so there is no

@@ -346,9 +346,9 @@ e16/e32/e64, wide, rm sweep, mask/tail, vd chains) pinned in
 `qemu/a5_ref_pins.txt`.  Details in `r2b_a5_vector_fp.md`.
 
 Scope gaps after A5: vector reductions, gather/slide/compress, vector FP
-move/merge (`vfmv.v.f`/`vfmerge.vfm`), and vector FP add/sub/compare/
-convert/div/sqrt remain unimplemented; no RVV 1.0/RVA23 compatibility claim
-is made.  A5's flat PPA spot check (recorded in commit 401811d) measured
+add/sub/compare/convert/div/sqrt remain unimplemented (float `.vf`
+move/merge is closed in 2e20); no RVV 1.0/RVA23 compatibility claim is
+made.  A5's flat PPA spot check (recorded in commit 401811d) measured
 LUT 168,948 -> 186,755 (+10.5%), DFF 35,542 -> 35,787, and timing proxy
 148,929 -> 396,492 ps with no new mapped combinational loop beyond the
 pre-existing LSU SCC.
@@ -373,7 +373,26 @@ qemu-riscv64.  `run_a3_qemu.py` passes 27/27 QEMU+RTL modes on both the ON
 and OFF full-core builds; A4 7/7 and A5 10/10 stay exact, the A5 OFF build
 matches the pre-2e19 OFF trap signatures, `ab.sh` 18-case and R2/R3/R2b
 smoke results are unchanged, and core lint passes with no baseline change.
-Float `.vf` move/merge remains the deferred gap above.
+Float `.vf` move/merge was still the deferred gap above at 2e19.
+
+## Unified Math A5 extension (2e20): float `.vf` scalar move/merge
+
+`vfmv.v.f` (OPFVF funct6 0x17, vm=1, vs2=0 guard) and `vfmerge.vfm`
+(OPFVF funct6 0x17, vm=0) rejoin the existing engine move/merge paths
+behind the same `rvv_vector_fp_ufma` switch, with `uop_is_fp` extended so
+the OFF build still traps both encodings illegal exactly as before.  The
+scalar FPR operand is NaN-box checked at SEW before broadcast: e32 needs
+FPR[63:32] all ones and e16 needs FPR[63:16] all ones, otherwise the
+canonical qNaN (`0x7fc00000`/`0x7e00`) is replicated; e64 carries the raw
+64-bit scalar.  Active elements broadcast the scalar for `vfmv.v.f`, and
+`vfmerge.vfm` selects the scalar when the v0 mask bit is 1 and `vs2` when
+it is 0; tail and pre-vstart elements keep old `vd`.  Both pulse the fflags
+sideband with zero flag data.  The generator adds `.vfm` operand/spelling
+support and is regenerated with `RVV_LLVM_MC=llvm-mc-19`; `a3fpmove` is
+pinned in `qemu/a3_ref_pins.txt` and qemu-riscv64 (+zvfh for e16) is the
+oracle.  `run_a3_qemu.py` passes 28/28 QEMU+RTL modes on the ON build; the
+27 existing modes and A4 7/7 stay exact on OFF, A5 10/10 stays exact on ON,
+and the OFF build's new-mode trap matches the 2e19 OFF baseline.
 
 ## P2g Integration
 

@@ -183,6 +183,13 @@ vfwnmacc.vv  OPFVV+OPFVF  RVV_FPU_WNMACC any  none
 vfwmsac.vv   OPFVV+OPFVF  RVV_FPU_WMSAC  any  none
 vfwnmsac.vv  OPFVV+OPFVF  RVV_FPU_WNMSAC any  none
 
+# FP scalar broadcast move / merge (OPFVF funct6 0x17).  The whole mnemonics
+# carry the operand-form suffix (vfmerge.vfm) or are the guarded move
+# spelling (vfmv.v.f, vm=1 vs2=0), so they are not rewritten by
+# mnemonic_for_form.
+vfmv.v.f    OPFVF  RVV_FPU_VFMV     1  vs2=0
+vfmerge.vfm OPFVF  RVV_FPU_VFMERGE  0  none
+
 # --- deliberately absent -----------------------------------------------------
 # vwadd/vredsum/vrgather and the rest of the legal-but-unexecutable
 # encodings the decode harness counts are legal RVV 1.0 instructions with no

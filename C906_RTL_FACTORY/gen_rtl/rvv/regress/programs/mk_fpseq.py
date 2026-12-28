@@ -163,6 +163,8 @@ instruction stream under qemu-riscv64 as an independent reference:
   a3merge    vmerge.vvm/.vxm/.vim at e8 (vl10/vstart2) and e32 (vl3/vstart1),
              old-vd tails and vl=0 / vstart==vl no-ops
   a3move     vmv.v.v/.v.x/.v.i at e8/e32, vd=0 move and vl=0 no-op
+  a3fpmove   vfmv.v.f / vfmerge.vfm at e16/e32/e64 with NaN-boxed and
+             misboxed scalars, masked merge, old-vd tails and vl=0 no-op
 
 usage: mk_fpseq.py <out.pat> <mode>
 """
@@ -6470,12 +6472,72 @@ def a3_move():
     return p
 
 
+def a3_fpmove():
+    """A5 vector-FP scalar move/merge (OPFVF funct6 0x17): vfmv.v.f and
+    vfmerge.vfm at e16/e32/e64.  Covers NaN-boxed and misboxed scalars,
+    masked merge selecting scalar vs2, vstart/tail preservation, and a vl=0
+    merge no-op.  Spills are hashed in four signature words."""
+    p = []; emit = p.append; _a3_prologue(p)
+    _a3_int_setup(p)
+    # additional masks: e16=0xA5, e64=0x01, e32=0x05
+    _a3_write_words(p, 0x2450, [0x000000A5, 0, 0, 0])
+    _a3_write_words(p, 0x2460, [0x00000001, 0, 0, 0])
+    _a3_write_words(p, 0x24A0, [0x00000005, 0, 0, 0])
+    # scalar patterns: 2.25f boxed (flw), same raw bits misboxed (fld),
+    # 2.0h boxed/misboxed raw 64-bit, and 1.5d raw 64-bit
+    _a3_write_words(p, 0x2470, [0x40100000, 0, 0, 0])
+    _a3_write_words(p, 0x2478, [0x40100000, 0x00000000])
+    _a3_write_words(p, 0x2480, [0xFFFF4000, 0xFFFFFFFF])
+    _a3_write_words(p, 0x2488, [0x00004000, 0x00000000])
+    _a3_write_words(p, 0x2490, [0x00000000, 0x40020000])
+    emit(FENCE_IORW)
+    _a3_load_reg_e8(p, 8, 0x2400)           # vs2
+
+    def run(vm, vd, vs2, fsrc, eew, vl, vstart, old_addr, mask_addr,
+            scalar_addr, scalar_kind, spill):
+        _a3_load_reg_e8(p, vd, old_addr)
+        if mask_addr is not None:
+            _a3_load_reg_e8(p, 0, mask_addr)
+        _a3_setvl(p, vl, eew, 0)
+        li(p, t1, vstart); emit(csrw(VSTART, t1))
+        li(p, t1, scalar_addr)
+        if scalar_kind == "flw":
+            emit(flw(1, t1, 0))
+        else:
+            emit(fld(1, t1, 0))
+        emit(FENCE_IORW)
+        emit(a3_vaop_vm(5, 0x17, vm, vd, vs2, fsrc))
+        emit(FENCE_IORW)
+        _a3_store_reg_e8(p, vd, spill)
+
+    # slot 0: vfmv.v.f e32 boxed (vstart=1), e32 misbox, e64 raw (vstart=1)
+    run(1, 4, 0, 1, 2, 4, 1, 0x2420, None, 0x2470, "flw", 0x2800)
+    run(1, 4, 0, 1, 2, 4, 0, 0x2420, None, 0x2478, "fld", 0x2810)
+    run(1, 4, 0, 1, 3, 2, 1, 0x2420, None, 0x2490, "fld", 0x2820)
+    # slot 1: vfmv.v.f e16 boxed (vstart=2, vl=6) and misbox
+    run(1, 4, 0, 1, 1, 6, 2, 0x2420, None, 0x2480, "fld", 0x2830)
+    run(1, 4, 0, 1, 1, 8, 0, 0x2420, None, 0x2488, "fld", 0x2840)
+    # slot 2: vfmerge.vfm e32 boxed (vstart=1, mask=0x2) and misbox (mask=0x5)
+    run(0, 4, 8, 1, 2, 3, 1, 0x2420, 0x2440, 0x2470, "flw", 0x2850)
+    run(0, 4, 8, 1, 2, 4, 0, 0x2420, 0x24A0, 0x2478, "fld", 0x2860)
+    # slot 3: vfmerge.vfm e16 boxed/misbox (mask=0xA5), e64 raw (mask=0x1),
+    # and an e32 vl=0 no-op
+    run(0, 4, 8, 1, 1, 8, 0, 0x2420, 0x2450, 0x2480, "fld", 0x2870)
+    run(0, 4, 8, 1, 1, 8, 0, 0x2420, 0x2450, 0x2488, "fld", 0x2880)
+    run(0, 4, 8, 1, 3, 2, 0, 0x2420, 0x2460, 0x2490, "fld", 0x2890)
+    run(0, 4, 8, 1, 2, 0, 0, 0x2420, 0x2440, 0x2470, "flw", 0x28A0)
+    _a3_hash_slots(p, [(0x2800, 48), (0x2830, 32), (0x2850, 32),
+                       (0x2870, 64)])
+    emit(jal(x0, 0))
+    return p
+
+
 A3_MODES = ("a3vwadd", "a3vwaddw", "a3vwaddx", "a3vwaddwx", "a3vwsll",
             "a3ext", "a3ext8", "a3narrow", "a3narrowx", "a3narrowni",
             "a3frac", "a3vsmul", "a3vsmulx", "a3wmul", "a3wmulx",
             "a3wmacc", "a3wmaccx", "a3ctx", "a3interleave", "a3maxgrp",
             "a3lmul8", "a3vsmul64", "a3irq", "a3flush",
-            "a3masklog", "a3merge", "a3move")
+            "a3masklog", "a3merge", "a3move", "a3fpmove")
 
 A4_MODES = ("a4muls", "a4muld", "a4fmas", "a4fmad", "a4rms", "a4chains", "a4chaind")
 
@@ -7377,6 +7439,7 @@ elif mode in A3_MODES:
         "a3maxgrp": a3_maxgrp, "a3lmul8": a3_lmul8,
         "a3vsmul64": a3_vsmul64, "a3irq": a3_irq, "a3flush": a3_flush,
         "a3masklog": a3_masklog, "a3merge": a3_merge, "a3move": a3_move,
+        "a3fpmove": a3_fpmove,
     }[mode]()
 elif mode in A4_MODES:
     words = a4_scalar_fp(mode)

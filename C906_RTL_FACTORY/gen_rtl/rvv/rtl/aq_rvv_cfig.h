@@ -180,6 +180,13 @@
 `define RVV_FPU_WMSAC   7'd102
 `define RVV_FPU_WNMSAC  7'd103
 
+// Vector FP scalar move / merge (OPFVF funct6 0x17): vfmv.v.f is the vm=1
+// vs2=0 move encoding (broadcast fs1 to active elements), vfmerge.vfm the
+// vm=0 masked merge (v0 bit selects fs1 else vs2).  They reuse the engine's
+// move/merge paths; the scalar broadcast applies the SEW-width NaN-box check.
+`define RVV_FPU_VFMV    7'd112
+`define RVV_FPU_VFMERGE 7'd113
+
 // Integer mask-logical group (vmand/vmnand/vmandn/vmxor/vmor/vmnor/vmorn/
 // vmxnor .mm).  These operate bitwise on full 64-bit beats independently of
 // SEW/LMUL, so they are separate lane ops rather than element-wise ALU codes.

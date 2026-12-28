@@ -4,6 +4,8 @@ localparam VLEN=128, NBEATS=2, ROW_W=6;
 reg clk,cpurst_b,flush,inst_valid;
 reg [31:0] inst; reg [63:0] pc; reg [63:0] rs1_data; reg rs1_is_x0; reg [4:0] uimm; reg use_cp0_state, cp0_vill; reg [2:0] cp0_vsew,cp0_vlmul; reg [6:0] cp0_vstart; reg [7:0] cp0_vl;
 reg [2:0] cp0_frm; reg [1:0] cp0_fs;
+reg vector_fp_en; reg [63:0] fp_rs1_data;
+reg seen_fflag; reg [5:0] seen_fflag_data;
 wire inst_ready,inst_done,inst_exc,busy;
 wire [2:0] p2g_frm; wire p2g_rtu_fflag_vld; wire [5:0] p2g_rtu_fflag;
 wire [3:0] exc_cause; wire [63:0] exc_tval,exc_pc;
@@ -13,9 +15,9 @@ integer errors;
 
 aq_rvv_p2g_top #(.VLEN(VLEN),.NBEATS(NBEATS),.ROW_W(ROW_W)) dut(
  .rvv_clk(clk),.cpurst_b(cpurst_b),.flush(flush),.inst_valid(inst_valid),.inst_ready(inst_ready),
- .inst(inst),.pc(pc),.rs1_data(rs1_data),.rs1_is_x0(rs1_is_x0),.uimm(uimm),
+ .inst(inst),.pc(pc),.rs1_data(rs1_data),.fp_rs1_data(fp_rs1_data),.rs1_is_x0(rs1_is_x0),.uimm(uimm),
  .use_cp0_state(use_cp0_state),.cp0_vill(cp0_vill),.cp0_vsew(cp0_vsew),.cp0_vlmul(cp0_vlmul),.cp0_vstart(cp0_vstart),.cp0_vl(cp0_vl),.cp0_vxrm(2'b0),
- .cp0_frm(cp0_frm),.cp0_fs(cp0_fs),.vector_fp_en(1'b0),
+ .cp0_frm(cp0_frm),.cp0_fs(cp0_fs),.vector_fp_en(vector_fp_en),
  .inst_done(inst_done),.p2g_frm(p2g_frm),
  .p2g_rtu_fflag_vld(p2g_rtu_fflag_vld),.p2g_rtu_fflag(p2g_rtu_fflag),
  .inst_exc(inst_exc),.exc_cause(exc_cause),.exc_tval(exc_tval),.exc_pc(exc_pc),.busy(busy),
@@ -53,10 +55,14 @@ function [31:0] vaddvx; input [4:0] vs2,vs1,vd;
 task send; input [31:0] i; input [63:0] p; input [63:0] r; input x0; input [4:0] ui;
  integer c;
  begin
+  seen_fflag=0; seen_fflag_data=0;
   @(negedge clk); inst_valid=1; inst=i; pc=p; rs1_data=r; rs1_is_x0=x0; uimm=ui;
   while(!inst_ready) @(negedge clk);
   @(posedge clk); #1; inst_valid=0;
-  c=0; while(!inst_done && !inst_exc && c<400) begin @(posedge clk); #1; c=c+1; end
+  if(p2g_rtu_fflag_vld) begin seen_fflag=1; seen_fflag_data=p2g_rtu_fflag; end
+  c=0; while(!inst_done && !inst_exc && c<400) begin @(posedge clk); #1; c=c+1;
+   if(p2g_rtu_fflag_vld) begin seen_fflag=1; seen_fflag_data=p2g_rtu_fflag; end
+  end
   if(!inst_done && !inst_exc) begin $display("FAIL p2g timeout"); errors=errors+1; end
  end endtask
 
@@ -149,7 +155,8 @@ integer i,mo,ms; reg [63:0] got;
 initial begin
  clk=0;cpurst_b=0;flush=0;inst_valid=0;inst=0;pc=0;rs1_data=0;rs1_is_x0=0;uimm=0;
  use_cp0_state=0;cp0_vill=0;cp0_vsew=0;cp0_vlmul=0;cp0_vstart=0;cp0_vl=0;
- cp0_frm=3'd0; cp0_fs=2'b10;
+ cp0_frm=3'd0; cp0_fs=2'b10; vector_fp_en=0; fp_rs1_data=0;
+ seen_fflag=0; seen_fflag_data=0;
  ext_we=0;ext_rd_en=0;ext_wr_row=0;ext_rd_row=0;ext_wr_data=0;ext_v0_we=0;ext_v0_beat=0;ext_v0_data=0;errors=0;
  repeat(3) @(posedge clk); cpurst_b=1; repeat(2) @(posedge clk);
  for(i=0;i<2;i=i+1) begin ext_write(5'd4,i[1:0],64'h0); ext_write(5'd8,i[1:0],64'h0101010101010101);
@@ -381,6 +388,92 @@ initial begin
  if(!inst_done||inst_exc) begin $display("FAIL p2g vmv.v.i done=%b exc=%b",inst_done,inst_exc); errors=errors+1; end
  ext_read(5'd4,1'd0,got); if(got!==64'h0F0F_0F0F_0F0F_AAAA) begin $display("FAIL p2g vmv.v.i b0 got=%h",got); errors=errors+1; end
  ext_read(5'd4,1'd1,got); if(got!==64'hBBBB_BBBB_BBBB_0F0F) begin $display("FAIL p2g vmv.v.i b1 got=%h",got); errors=errors+1; end
+ // A5 FP scalar move/merge: OPFVF funct6 0x17.  With vector_fp_en=0 both
+ // trap illegal exactly as they did before the uops existed; with the switch
+ // on they execute through the engine move/merge path and pulse the
+ // fflags sideband with zero flag data.
+ use_cp0_state=1; cp0_vill=0; cp0_vsew=3'd2; cp0_vlmul=3'd0;
+ cp0_vstart=7'd0; cp0_vl=8'd4; cp0_frm=3'd0; cp0_fs=2'b10;
+ for(i=0;i<2;i=i+1) begin
+  ext_write(5'd4, i[1:0], i ? 64'h1111_2222_3333_4444 : 64'hDEAD_BEEF_CAFE_BABE);
+  ext_write(5'd12,i[1:0], i ? 64'h1122_3344_5566_7788 : 64'h0123_4567_89AB_CDEF);
+ end
+ fp_rs1_data=64'hFFFF_FFFF_4010_0000;
+ // OFF: vfmv.v.f v4, f1 traps
+ send({6'h17,1'b1,5'd0,5'd1,3'b101,5'd4,7'b1010111},64'h8000_0038,64'd0,1'b0,5'd0);
+ if(!inst_exc || inst_done || exc_cause!==4'd2 ||
+    exc_tval!=={32'b0,{6'h17,1'b1,5'd0,5'd1,3'b101,5'd4,7'b1010111}} ||
+    exc_pc!==64'h8000_0038 || seen_fflag) begin
+  $display("FAIL p2g vfmv OFF exc=%b done=%b cause=%0d fflag=%b",
+           inst_exc,inst_done,exc_cause,seen_fflag); errors=errors+1;
+ end
+ // OFF: vfmerge.vfm v4, v12, f1, v0 traps
+ send({6'h17,1'b0,5'd12,5'd1,3'b101,5'd4,7'b1010111},64'h8000_0039,64'd0,1'b0,5'd0);
+ if(!inst_exc || inst_done || exc_cause!==4'd2 || seen_fflag) begin
+  $display("FAIL p2g vfmerge OFF exc=%b done=%b cause=%0d fflag=%b",
+           inst_exc,inst_done,exc_cause,seen_fflag); errors=errors+1;
+ end
+ vector_fp_en=1;
+ // ON: vfmv.v.f e32 boxed, vl=3 vstart=1 -> old lane 0 and tail lane 3 kept
+ cp0_vstart=7'd1; cp0_vl=8'd3;
+ for(i=0;i<2;i=i+1) begin
+  ext_write(5'd4, i[1:0], i ? 64'h1111_2222_3333_4444 : 64'hDEAD_BEEF_CAFE_BABE);
+ end
+ send({6'h17,1'b1,5'd0,5'd1,3'b101,5'd4,7'b1010111},64'h8000_003a,64'd0,1'b0,5'd0);
+ if(!inst_done || inst_exc) begin
+  $display("FAIL p2g vfmv ON done=%b exc=%b",inst_done,inst_exc); errors=errors+1;
+ end
+ if(!seen_fflag || seen_fflag_data!==6'd0) begin
+  $display("FAIL p2g vfmv fflag vld=%b data=%h",seen_fflag,seen_fflag_data);
+  errors=errors+1;
+ end
+ ext_read(5'd4,1'd0,got);
+ if(got!==64'h4010_0000_CAFE_BABE) begin
+  $display("FAIL p2g vfmv b0 got=%h",got); errors=errors+1;
+ end
+ ext_read(5'd4,1'd1,got);
+ if(got!==64'h1111_2222_4010_0000) begin
+  $display("FAIL p2g vfmv b1 got=%h",got); errors=errors+1;
+ end
+ // ON: vfmv.v.f e32 misboxed scalar -> canonical qNaN in all active lanes
+ cp0_vstart=7'd0; cp0_vl=8'd4;
+ fp_rs1_data=64'h0000_0000_4010_0000;
+ for(i=0;i<2;i=i+1) ext_write(5'd4,i[1:0],i?64'h1111_2222_3333_4444:64'hDEAD_BEEF_CAFE_BABE);
+ send({6'h17,1'b1,5'd0,5'd1,3'b101,5'd4,7'b1010111},64'h8000_003b,64'd0,1'b0,5'd0);
+ if(!inst_done || inst_exc || !seen_fflag || seen_fflag_data!==6'd0) begin
+  $display("FAIL p2g vfmv misbox done=%b exc=%b fflag=%b data=%h",
+           inst_done,inst_exc,seen_fflag,seen_fflag_data); errors=errors+1;
+ end
+ ext_read(5'd4,1'd0,got);
+ if(got!==64'h7FC0_0000_7FC0_0000) begin
+  $display("FAIL p2g vfmv misbox b0 got=%h",got); errors=errors+1;
+ end
+ ext_read(5'd4,1'd1,got);
+ if(got!==64'h7FC0_0000_7FC0_0000) begin
+  $display("FAIL p2g vfmv misbox b1 got=%h",got); errors=errors+1;
+ end
+ // ON: vfmerge.vfm e32 boxed scalar with v0=0b0101 (elements 0,2 scalar)
+ fp_rs1_data=64'hFFFF_FFFF_4010_0000;
+ for(i=0;i<2;i=i+1) ext_write(5'd4,i[1:0],i?64'h1111_2222_3333_4444:64'hDEAD_BEEF_CAFE_BABE);
+ @(negedge clk); ext_v0_we=1; ext_v0_beat=2'd0; ext_v0_data=64'h0000_0000_0000_0005;
+ @(posedge clk); #1; ext_v0_we=0;
+ send({6'h17,1'b0,5'd12,5'd1,3'b101,5'd4,7'b1010111},64'h8000_003c,64'd0,1'b0,5'd0);
+ if(!inst_done || inst_exc) begin
+  $display("FAIL p2g vfmerge ON done=%b exc=%b",inst_done,inst_exc); errors=errors+1;
+ end
+ if(!seen_fflag || seen_fflag_data!==6'd0) begin
+  $display("FAIL p2g vfmerge fflag vld=%b data=%h",seen_fflag,seen_fflag_data);
+  errors=errors+1;
+ end
+ ext_read(5'd4,1'd0,got);
+ if(got!==64'h0123_4567_4010_0000) begin
+  $display("FAIL p2g vfmerge b0 got=%h",got); errors=errors+1;
+ end
+ ext_read(5'd4,1'd1,got);
+ if(got!==64'h1122_3344_4010_0000) begin
+  $display("FAIL p2g vfmerge b1 got=%h",got); errors=errors+1;
+ end
+ vector_fp_en=0;
  // Mask-logical vm=0 and move vs2!=0 are illegal encodings and must trap.
  send({6'h19,1'b0,5'd8,5'd12,3'b010,5'd4,7'b1010111},64'h8000_0036,64'd0,1'b0,5'd0);
  if(!inst_exc||exc_cause!==4'd2) begin $display("FAIL p2g vmand vm=0 exc=%b cause=%0d",inst_exc,exc_cause); errors=errors+1; end

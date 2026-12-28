@@ -130,6 +130,8 @@ def operand_candidates(form, row):
         return ["v8, v2, a1, v0"]
     if mn.endswith(".vim"):
         return ["v8, v2, 5, v0"]
+    if mn.endswith(".vfm"):
+        return ["v8, v2, f1, v0"]
     if row["guard"] == "vs2=0":
         if form in ("OPIVX", "OPMVX"):
             return ["v8, a1"]                   # vmv.v.x vd, rs1
@@ -155,7 +157,7 @@ W_SUFFIX = {"OPIVV": ".wv", "OPMVV": ".wv", "OPFVV": ".wv",
             "OPIVX": ".wx", "OPMVX": ".wx", "OPFVF": ".wx", "OPIVI": ".wi"}
 # Spellings that are the whole mnemonic rather than a form-suffixed family
 # member: extension selectors, mask logical (.mm) and merge (.vvm/.vxm/.vim).
-EXT_SUFFIX = (".vf2", ".vf4", ".vf8", ".mm", ".vvm", ".vxm", ".vim")
+EXT_SUFFIX = (".vf2", ".vf4", ".vf8", ".mm", ".vvm", ".vxm", ".vim", ".vfm")
 
 
 def mnemonic_for_form(mn, form):

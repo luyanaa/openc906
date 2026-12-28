@@ -28,3 +28,4 @@ a3flush      8be8e4e2a91bfc2f5d796a3600000200
 a3masklog    f7790657062eea02a78c9e5ccc26682c
 a3merge      f2317bc47c2f4ae1301908c6aaaaaaaa
 a3move       391eb727659e23f93f3edc4e44224f82
+a3fpmove     979ae895434c3ccce52de5c5094b8d66

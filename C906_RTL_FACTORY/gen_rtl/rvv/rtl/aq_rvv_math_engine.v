@@ -211,14 +211,18 @@ module aq_rvv_math_engine #(
     // is the same cycle the engine captures op_r.
     wire       start_masklog = (op >= `RVV_ALU_VMAND) &&
                                (op <= `RVV_ALU_VMXNOR);
-    wire       is_merge_r   = (op_r == OP_ALU_MERGE);
-    wire       is_move_r    = (op_r == OP_ALU_MV);
+    wire       is_fpmv_r    = (op_r == `RVV_FPU_VFMV);
+    wire       is_fpmerge_r = (op_r == `RVV_FPU_VFMERGE);
+    wire       is_merge_r   = (op_r == OP_ALU_MERGE) || is_fpmerge_r;
+    wire       is_move_r    = (op_r == OP_ALU_MV) || is_fpmv_r;
     // Vector FP FMUL/FMA family (A5).  The funct6 attributes are folded
     // into the uop: acc forms overwrite vd as the accumulator, add forms
     // multiply vd-old by vs1 and add vs2.  neg flips the product sign,
     // neg^sub flips the addend sign (qemu-verified scalar/vector rule).
+    // The scalar move/merge uops share the lane move/merge path instead of
+    // the FMA FSM, so is_fpu_r stays bounded to the multiply family.
     wire       is_fpu_r     = (op_r >= `RVV_FPU_MUL) && (op_r <= `RVV_FPU_WNMSAC);
-    wire       is_fpwide_r  = (op_r >= `RVV_FPU_WMUL);
+    wire       is_fpwide_r  = (op_r >= `RVV_FPU_WMUL) && (op_r <= `RVV_FPU_WNMSAC);
     wire       fp_fused_r   = is_fpu_r && (op_r != `RVV_FPU_MUL) && (op_r != `RVV_FPU_WMUL);
     wire       fp_acc_r     = (op_r >= `RVV_FPU_MACC) && (op_r <= `RVV_FPU_NMSAC) ||
                               (op_r == `RVV_FPU_WMACC) || (op_r == `RVV_FPU_WNMACC) ||
@@ -260,6 +264,7 @@ module aq_rvv_math_engine #(
                        (op >= OP_ALU_WADDU && op <= OP_ALU_VNCLIP) ||
                        (op >= OP_MDU_WMULU && op <= OP_MDU_WMACCSU) ||
                        (op >= `RVV_FPU_MUL && op <= `RVV_FPU_WNMSAC) ||
+                       (op >= `RVV_FPU_VFMV && op <= `RVV_FPU_VFMERGE) ||
                        (op >= `RVV_ALU_VMAND && op <= `RVV_ALU_VMXNOR);
     wire op_unsupported = !op_in_range;
     // every mask-destination compare writes only vd's LSBs, so each of them
@@ -551,8 +556,25 @@ module aq_rvv_math_engine #(
         end
     endfunction
 
+    // broadcast fp scalar for .vf forms: NaN-box check at SEW width before
+    // replication.  RISC-V NaN-boxing: a valid narrow scalar in the FPR
+    // carries all-ones in the upper bits; anything else is misboxed and
+    // the element behaves as the canonical quiet NaN (qemu-verified).
+    wire        fp_box32_bad = ~&scalar_r[63:32];
+    wire        fp_box16_bad = ~&scalar_r[63:16];
+    wire [15:0] fp_s16 = fp_box16_bad ? 16'h7e00 : scalar_r[15:0];
+    wire [31:0] fp_s32 = fp_box32_bad ? 32'h7fc00000 : scalar_r[31:0];
+    // replicate at the SOURCE width: for widening forms the scalar is a
+    // narrow NaN-boxed element (box check at SEW, per qemu).
+    wire [63:0] scalar_fp_b = (sew_r == 3'd1) ? {4{fp_s16}} :
+                              (sew_r == 3'd2) ? {2{fp_s32}} : scalar_r;
+
     wire [63:0] scalar_b = bcast(sew_r, op_scalar);
-    wire [63:0] alu_src1 = op_scalar_en ? scalar_b : op_b;
+    // FP scalar move/merge broadcast the NaN-box-checked scalar; the other
+    // scalar-operand forms keep the plain SEW truncation above.
+    wire [63:0] scalar_mv_b = (is_fpmv_r || is_fpmerge_r) ? scalar_fp_b
+                                                          : scalar_b;
+    wire [63:0] alu_src1 = op_scalar_en ? scalar_mv_b : op_b;
     wire widen_sign_ext = (op_r == OP_ALU_WADD) || (op_r == OP_ALU_WSUB) ||
                           (op_r == OP_ALU_WADDW) || (op_r == OP_ALU_WSUBW) ||
                           (op_r == OP_ALU_VSEXT);
@@ -671,7 +693,9 @@ module aq_rvv_math_engine #(
     // ---------------------------------------------------------------
     wire [2:0] lane_sew = is_narrow_r ? vs2_eew_r :
                           (is_widen_alu_r || is_wmacc_r) ? vd_eew_r : sew_r;
-    wire [6:0] lane_op = is_wmacc_r ? OP_ALU_ADD : op_r;
+    wire [6:0] lane_op = is_wmacc_r ? OP_ALU_ADD :
+                         is_fpmv_r ? OP_ALU_MV :
+                         is_fpmerge_r ? OP_ALU_MERGE : op_r;
     wire [63:0] lane_src0 = is_narrow_r ?
                               ((nf_state == NF_STEPB) ? narrow_b_r : op_a) :
                             is_vsmul_r ? sm_low_r :
@@ -762,19 +786,6 @@ module aq_rvv_math_engine #(
     wire [63:0] fp_pa = fp_addroute ? op_c      : fp_op_b_v; // product operand a
     wire [63:0] fp_pb = fp_addroute ? fp_op_b_v : op_a;      // product operand b
     wire [63:0] fp_addend = fp_addroute ? op_a : op_c;
-
-    // broadcast fp scalar for .vf forms: NaN-box check at SEW width before
-    // replication.  RISC-V NaN-boxing: a valid narrow scalar in the FPR
-    // carries all-ones in the upper bits; anything else is misboxed and
-    // the element behaves as the canonical quiet NaN (qemu-verified).
-    wire        fp_box32_bad = ~&scalar_r[63:32];
-    wire        fp_box16_bad = ~&scalar_r[63:16];
-    wire [15:0] fp_s16 = fp_box16_bad ? 16'h7e00 : scalar_r[15:0];
-    wire [31:0] fp_s32 = fp_box32_bad ? 32'h7fc00000 : scalar_r[31:0];
-    // replicate at the SOURCE width: for widening forms the scalar is a
-    // narrow NaN-boxed element (box check at SEW, per qemu).
-    wire [63:0] scalar_fp_b = (sew_r == 3'd1) ? {4{fp_s16}} :
-                              (sew_r == 3'd2) ? {2{fp_s32}} : scalar_r;
 
     // ---- per-element significand extraction (hidden-bit rule) ----
     // a/b element slice helpers, width-selected.
@@ -1137,7 +1148,8 @@ module aq_rvv_math_engine #(
                            is_wmul_r ? exec_data :
                            is_narrow_r ? conv_n_dst_data :
                            is_old_mdu_r ? exec_data : alu_result;
-    wire [2:0] merge_eew = (is_a3_r || is_fpu_r) ? vd_eew_r : sew_r;
+    wire [2:0] merge_eew = (is_a3_r || is_fpu_r || is_fpmv_r || is_fpmerge_r)
+                           ? vd_eew_r : sew_r;
     // Merge writes every body element (v0=1 selects vs1, v0=0 selects vs2),
     // so its write mask is body, not active; move uses active (== body for
     // its vm=1 encoding).  Mask-logical writes a full 64-bit word with tail
@@ -1338,7 +1350,8 @@ module aq_rvv_math_engine #(
                         fp_state <= FP_IDLE; fp_prod_r <= 128'b0;
                         fp_res01_r <= 64'b0; fp_fl01_r <= 10'b0;
                         fp_flags_acc <= 5'b0;
-                        fp_inst_r <= (op >= `RVV_FPU_MUL) && (op <= `RVV_FPU_WNMSAC);
+                        fp_inst_r <= ((op >= `RVV_FPU_MUL) && (op <= `RVV_FPU_WNMSAC)) ||
+                                     (op == `RVV_FPU_VFMV) || (op == `RVV_FPU_VFMERGE);
                         q_count <= 2'd0; q0 <= {QW{1'b0}}; q1 <= {QW{1'b0}};
                         q0_issued <= 1'b0; q1_issued <= 1'b0;
                         all_issued <= 1'b0;

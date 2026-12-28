@@ -43,11 +43,13 @@ A3_MODES = (
     "a3frac", "a3vsmul", "a3vsmulx", "a3wmul", "a3wmulx",
     "a3wmacc", "a3wmaccx", "a3ctx", "a3interleave", "a3maxgrp",
     "a3lmul8", "a3vsmul64", "a3irq", "a3flush",
-    "a3masklog", "a3merge", "a3move",
+    "a3masklog", "a3merge", "a3move", "a3fpmove",
 )
 ARCH_SLOT3 = {"a3irq": 0x80000b00, "a3flush": 0x00020000}
 PRIV_MODES = set(ARCH_SLOT3)
-QEMU_CPU = "rv64,v=true,zvbb=true,vlen=128,elen=64,vext_spec=v1.0"
+# zvfh=true is needed for the e16 vector-FP move/merge rows in a3fpmove; it
+# leaves the existing A3 signatures unchanged (verified against a3_ref_pins).
+QEMU_CPU = "rv64,v=true,zvbb=true,vlen=128,elen=64,vext_spec=v1.0,zvfh=true"
 PARK = 0x0000006f
 CSRW_MSTATUS_T0 = 0x30029073
 

@@ -14,7 +14,7 @@ wire uop_vm;
 wire [4:0] uop_vd, uop_vs2, uop_vs1;
 wire [2:0] uop_vd_eew, uop_vd_emul, uop_vs2_eew, uop_vs2_emul;
 wire [2:0] uop_vs1_eew, uop_vs1_emul;
-wire       uop_scalar_en;
+wire       uop_scalar_en, uop_fp_scalar;
 integer errors;
 
 aq_rvv_decd dec(
@@ -47,7 +47,7 @@ aq_rvv_uop_map map(
     .uop_vd_eew(uop_vd_eew), .uop_vd_emul(uop_vd_emul),
     .uop_vs2_eew(uop_vs2_eew), .uop_vs2_emul(uop_vs2_emul),
     .uop_vs1_eew(uop_vs1_eew), .uop_vs1_emul(uop_vs1_emul),
-    .uop_scalar_en(uop_scalar_en));
+    .uop_scalar_en(uop_scalar_en), .uop_fp_scalar(uop_fp_scalar));
 
 function [31:0] mk;
     input [5:0] f6; input v; input [4:0] s2, s1, d; input [2:0] fm;
@@ -74,6 +74,29 @@ task chk; input [255:0] nm; input [5:0] f6; input v; input [4:0] s2,s1,d;
     end
 endtask
 
+task chk_fp; input [255:0] nm; input [5:0] f6; input v; input [4:0] s2,s1,d;
+         input [2:0] fm; input esup; input [6:0] eop;
+    begin
+        inst = mk(f6, v, s2, s1, d, fm); #1;
+        if (supported !== esup || (esup && uop_op !== eop)) begin
+            $display("FAIL %0s form=%0d f6=%h got sup=%b op=%0d exp sup=%b op=%0d",
+                     nm, fm, f6, supported, uop_op, esup, eop);
+            errors = errors + 1;
+        end
+        if (esup && (uop_scalar_en !== 1'b1 || uop_fp_scalar !== 1'b1)) begin
+            $display("FAIL %0s scalar_en=%b fp_scalar=%b",
+                     nm, uop_scalar_en, uop_fp_scalar);
+            errors = errors + 1;
+        end
+        if (uop_vd_eew !== 3'd2 || uop_vd_emul !== 3'd0 ||
+            uop_vs2_eew !== 3'd2 || uop_vs2_emul !== 3'd0 ||
+            uop_vs1_eew !== 3'd2 || uop_vs1_emul !== 3'd0) begin
+            $display("FAIL %0s metadata pass-through", nm);
+            errors = errors + 1;
+        end
+    end
+endtask
+
 initial begin
     inst = 0; errors = 0;
     chk("vadd.vv",  6'h00,1,5'd2,5'd3,5'd1,3'b000,1,5'd0);
@@ -93,6 +116,11 @@ initial begin
     chk("vmerge.vvm",6'h17,0,5'd2,5'd3,5'd1,3'b000,1,`RVV_ALU_MERGE);
     chk("vmerge.vxm",6'h17,0,5'd2,5'd3,5'd1,3'b100,1,`RVV_ALU_MERGE);
     chk("vmerge.vim",6'h17,0,5'd2,5'd3,5'd1,3'b011,1,`RVV_ALU_MERGE);
+    // A5 OPFVF scalar move/merge: funct3=101, FUNCT6 0x17; the guarded move
+    // needs vm=1 and vs2=0, the merge needs vm=0, and both are FP-scalar forms.
+    chk_fp("vfmv.v.f",   6'h17,1,5'd0,5'd3,5'd1,3'b101,1,`RVV_FPU_VFMV);
+    chk_fp("vfmerge.vfm",6'h17,0,5'd2,5'd3,5'd1,3'b101,1,`RVV_FPU_VFMERGE);
+    chk_fp("vfmv.v.f vs2!=0",6'h17,1,5'd2,5'd3,5'd1,3'b101,0,7'd0);
     // mask logical: OPMVV funct6 0x18..0x1f, vm=1, whole-register ops
     chk("vmandn.mm",6'h18,1,5'd2,5'd3,5'd1,3'b010,1,`RVV_ALU_VMANDN);
     chk("vmand.mm", 6'h19,1,5'd2,5'd3,5'd1,3'b010,1,`RVV_ALU_VMAND);

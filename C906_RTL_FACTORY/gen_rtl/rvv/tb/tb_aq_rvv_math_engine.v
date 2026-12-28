@@ -930,6 +930,45 @@ task int_move_e8;
   end
 endtask
 
+//------------------------------------------------------------------
+// A5 FP scalar move / merge checks
+//   vfmv.v.f: NaN-boxed scalar broadcast on active elements; tail and
+//   pre-vstart elements keep old vd; e64 carries the raw 64-bit scalar.
+//   vfmerge.vfm: v0=1 selects the scalar broadcast, v0=0 selects vs2;
+//   tail and pre-vstart elements keep old vd.  Neither changes fflags,
+//   but both pulse fflags_set and carry zero flag data.
+//------------------------------------------------------------------
+task fp_move_merge;
+  input [255:0] nm;
+  input [6:0] o;
+  input [2:0] sw;
+  input [7:0] l;
+  input [6:0] vs;
+  input m;
+  input sen;
+  input [63:0] sc;
+  input [63:0] d0, d1, a0, a1;
+  input [63:0] v0b0, v0b1;
+  input [63:0] e0, e1;
+  begin
+    int_set_regs(d0, d1, a0, a1,
+                 64'h1111_2222_3333_4444, 64'h5555_6666_7777_8888);
+    if (!m) int_load_v0(v0b0, v0b1);
+    a3_launch(o, sw, 3'd0,
+              sw, sw, sw, 3'd0, 3'd0, 3'd0,
+              l, vs, m, 5'd8, 5'd12, 5'd4,
+              2'd0, sen, sc);
+    a3_wait();
+    if (!fflags_set) begin
+      $display("FAIL %0s fflags_set missing", nm); errors=errors+1;
+    end
+    if (fflags_data !== 5'b0) begin
+      $display("FAIL %0s fflags=%h exp=0", nm, fflags_data); errors=errors+1;
+    end
+    chk_result2(nm, 1'b0, e0, e1);
+  end
+endtask
+
 initial begin
   clk=0; cpurst_b=0; flush=0; start=0; op=0; sew=0; vl=0; vstart=0; vlmul=0; vm=1; vxrm=0;
   vd=0; vs2=0; vs1=0; scalar_en=1'b0; scalar=64'b0;
@@ -1117,6 +1156,68 @@ initial begin
               64'h3C3C_3C3C_3C3C_AAAA, 64'hBBBB_BBBB_BBBB_3C3C);
   int_move_e8("vmv.v.i e8", 1'b1, 64'h0000_0000_0000_000F,
               64'h0F0F_0F0F_0F0F_AAAA, 64'hBBBB_BBBB_BBBB_0F0F);
+
+  $display("INT: FP scalar move/merge e16/e32/e64");
+  fp_move_merge("vfmv.v.f e32 boxed vstart1", `RVV_FPU_VFMV, 3'd2,
+                8'd4, 7'd1, 1'b1, 1'b1, 64'hFFFF_FFFF_4010_0000,
+                64'hDEAD_BEEF_CAFE_BABE, 64'h1111_2222_3333_4444,
+                64'h0123_4567_89AB_CDEF, 64'h1122_3344_5566_7788,
+                64'd0, 64'd0,
+                64'h4010_0000_CAFE_BABE, 64'h4010_0000_4010_0000);
+  fp_move_merge("vfmv.v.f e32 misbox", `RVV_FPU_VFMV, 3'd2,
+                8'd4, 7'd0, 1'b1, 1'b1, 64'h0000_0000_4010_0000,
+                64'hDEAD_BEEF_CAFE_BABE, 64'h1111_2222_3333_4444,
+                64'h0123_4567_89AB_CDEF, 64'h1122_3344_5566_7788,
+                64'd0, 64'd0,
+                64'h7FC0_0000_7FC0_0000, 64'h7FC0_0000_7FC0_0000);
+  fp_move_merge("vfmv.v.f e16 boxed vl6", `RVV_FPU_VFMV, 3'd1,
+                8'd6, 7'd0, 1'b1, 1'b1, 64'hFFFF_FFFF_FFFF_4000,
+                64'hDEAD_BEEF_CAFE_BABE, 64'h1111_2222_3333_4444,
+                64'h0123_4567_89AB_CDEF, 64'h1122_3344_5566_7788,
+                64'd0, 64'd0,
+                64'h4000_4000_4000_4000, 64'h1111_2222_4000_4000);
+  fp_move_merge("vfmv.v.f e16 misbox", `RVV_FPU_VFMV, 3'd1,
+                8'd8, 7'd0, 1'b1, 1'b1, 64'h0000_0000_0000_4000,
+                64'hDEAD_BEEF_CAFE_BABE, 64'h1111_2222_3333_4444,
+                64'h0123_4567_89AB_CDEF, 64'h1122_3344_5566_7788,
+                64'd0, 64'd0,
+                64'h7E00_7E00_7E00_7E00, 64'h7E00_7E00_7E00_7E00);
+  fp_move_merge("vfmv.v.f e64 raw vstart1", `RVV_FPU_VFMV, 3'd3,
+                8'd2, 7'd1, 1'b1, 1'b1, 64'h4002_0000_0000_0000,
+                64'hDEAD_BEEF_CAFE_BABE, 64'h1111_2222_3333_4444,
+                64'h0123_4567_89AB_CDEF, 64'h1122_3344_5566_7788,
+                64'd0, 64'd0,
+                64'hDEAD_BEEF_CAFE_BABE, 64'h4002_0000_0000_0000);
+  fp_move_merge("vfmerge.vfm e32 boxed", `RVV_FPU_VFMERGE, 3'd2,
+                8'd3, 7'd1, 1'b0, 1'b1, 64'hFFFF_FFFF_4010_0000,
+                64'hDEAD_BEEF_CAFE_BABE, 64'h1111_2222_3333_4444,
+                64'h0123_4567_89AB_CDEF, 64'h1122_3344_5566_7788,
+                64'h0000_0000_0000_0002, 64'd0,
+                64'h4010_0000_CAFE_BABE, 64'h1111_2222_5566_7788);
+  fp_move_merge("vfmerge.vfm e32 misbox", `RVV_FPU_VFMERGE, 3'd2,
+                8'd4, 7'd0, 1'b0, 1'b1, 64'h0000_0000_4010_0000,
+                64'hDEAD_BEEF_CAFE_BABE, 64'h1111_2222_3333_4444,
+                64'h0123_4567_89AB_CDEF, 64'h1122_3344_5566_7788,
+                64'h0000_0000_0000_0005, 64'd0,
+                64'h0123_4567_7FC0_0000, 64'h1122_3344_7FC0_0000);
+  fp_move_merge("vfmerge.vfm e16 boxed", `RVV_FPU_VFMERGE, 3'd1,
+                8'd8, 7'd0, 1'b0, 1'b1, 64'hFFFF_FFFF_FFFF_4000,
+                64'hDEAD_BEEF_CAFE_BABE, 64'h1111_2222_3333_4444,
+                64'h1111_2222_3333_4444, 64'h5555_6666_7777_8888,
+                64'h0000_0000_0000_00A5, 64'd0,
+                64'h1111_4000_3333_4000, 64'h4000_6666_4000_8888);
+  fp_move_merge("vfmerge.vfm e16 misbox", `RVV_FPU_VFMERGE, 3'd1,
+                8'd8, 7'd0, 1'b0, 1'b1, 64'h0000_0000_0000_4000,
+                64'hDEAD_BEEF_CAFE_BABE, 64'h1111_2222_3333_4444,
+                64'h1111_2222_3333_4444, 64'h5555_6666_7777_8888,
+                64'h0000_0000_0000_00A5, 64'd0,
+                64'h1111_7E00_3333_7E00, 64'h7E00_6666_7E00_8888);
+  fp_move_merge("vfmerge.vfm e64 raw", `RVV_FPU_VFMERGE, 3'd3,
+                8'd2, 7'd0, 1'b0, 1'b1, 64'h4002_0000_0000_0000,
+                64'hDEAD_BEEF_CAFE_BABE, 64'h1111_2222_3333_4444,
+                64'h0123_4567_89AB_CDEF, 64'h1122_3344_5566_7788,
+                64'h0000_0000_0000_0001, 64'd0,
+                64'h4002_0000_0000_0000, 64'h1122_3344_5566_7788);
 
   //------------------------------------------------------------------
   // A3: mixed-width operations (expected values measured on qemu 10)

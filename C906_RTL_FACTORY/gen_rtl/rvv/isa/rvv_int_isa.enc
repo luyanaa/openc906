@@ -200,6 +200,8 @@ vfwmacc.vv    OPFVV  0x3c   any    any
 vfwnmacc.vv   OPFVV  0x3d   any    any
 vfwmsac.vv    OPFVV  0x3e   any    any
 vfwnmsac.vv   OPFVV  0x3f   any    any
+vfmerge.vfm   OPFVF  0x17   any    0
+vfmv.v.f      OPFVF  0x17   any    1
 vfmul.vv      OPFVF  0x24   any    any
 vfmadd.vv     OPFVF  0x28   any    any
 vfnmadd.vv    OPFVF  0x29   any    any
