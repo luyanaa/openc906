@@ -20,8 +20,15 @@ verilator --binary --timing -j "${JOBS:-8}" \
     -f ../logical/filelists/smart.fl -f ../logical/filelists/tb.fl \
     > "$STAGE/build.log" 2>&1 || { tail -40 "$STAGE/build.log"; exit 1; }
 md5=$(md5sum "$VWORK/obj_dir/Vtb" | cut -c1-8)
-# Line-scoped: a whole-file "LOCAL EXPERIMENT" grep also matched the stray
-# marker at aq_core.v:976 and mislabeled switch-off builds as sw1.
-if grep -q "assign rvv_mem_via_lsu = 1'b1" "$CODE_BASE_PATH/gen_rtl/cpu/rtl/aq_core.v"; then st=sw1; else st=sw0; fi
+# Line-scoped greps: a whole-file "LOCAL EXPERIMENT" grep also matched the
+# stray marker at aq_core.v:976 and mislabeled switch-off builds as sw1.
+# Label every local switch so two binaries with the same sw bit but different
+# A4/A5/capability state can never be confused in a transcript.
+CORE="$CODE_BASE_PATH/gen_rtl/cpu/rtl/aq_core.v"
+if grep -q "assign rvv_mem_via_lsu = 1'b1;" "$CORE"; then sw=sw1; else sw=sw0; fi
+if grep -q "assign rvv_misa_vector = 1'b1;" "$CORE"; then mv=m1; else mv=m0; fi
+if grep -q "assign rvv_scalar_fp_ufma = 1'b1;" "$CORE"; then uf=u1; else uf=u0; fi
+if grep -q "assign rvv_vector_fp_ufma = 1'b1;" "$CORE"; then vf=v1; else vf=v0; fi
+st="${sw}${mv}${uf}${vf}"
 cp "$VWORK/obj_dir/Vtb" "$STAGE/bin/vtb_${st}_${md5}"
 echo "BUILD_OK $st $md5"

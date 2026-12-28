@@ -35,7 +35,8 @@ module aq_idu_id_decd #(
   dp_decd_inst,
   dp_decd_vlmul,
   dp_decd_vsew,
-  rtu_yy_xx_dbgon
+  rtu_yy_xx_dbgon,
+  rvv_misa_vector
 );
 
 // &Ports; @30
@@ -52,6 +53,7 @@ input   [31 :0]  dp_decd_inst;
 input   [2  :0]  dp_decd_vlmul;                  
 input   [2  :0]  dp_decd_vsew;                   
 input            rtu_yy_xx_dbgon;                
+input            rvv_misa_vector;
 output  [264:0]  decd_dp_inst_data;              
 
 // &Regs; @31
@@ -3680,9 +3682,11 @@ end
 //
 // Trap rule: a reserved encoding or an unsupported vtype is illegal;
 // vset*, whole-register loads/stores and vmv<nr>r are independent of
-// vtype and stay legal when vill=1.  While misa.V is hardwired 0 the
-// IDU still traps every vector opcode (RVV_MISA_V_EN is the cut-over).
-// mstatus.VS=Off traps all vector instructions, including vset*.
+// vtype and stay legal when vill=1.  When the core capability switch
+// rvv_misa_vector (misa.V) is 0 the IDU traps every vector opcode;
+// RVV_MISA_V_EN is the compile-time cut-over that enables the runtime
+// capability/VS/encoding trap set.  mstatus.VS=Off traps all vector
+// instructions, including vset*.
 // The LSU does not take our micro-op word: it decides that an EX1 op is a
 // vector access from two bits of the 0.7.1 func encoding
 // (aq_lsu_dc.v:1436-1475, FVLS=11, FFLS=10), and that decision is what turns on
@@ -3778,10 +3782,12 @@ wire vec_trap = vec_illegal || (cp0_idu_vs[1:0] == 2'b00);
 
 // The unit-test/default view keeps the historical misa.V=0 trap so the
 // existing decoder test can check decode-side fields.  aq_idu_top, which
-// drives the architectural core, sets RVV_MISA_V_EN=1 and uses the actual
-// mstatus.VS/vtype/encoding trap set.  Unsupported but architecturally
-// legal vector encodings reach the vector unit and trap precisely there.
-assign decd_vec_illegal = RVV_MISA_V_EN ? vec_trap : vec_vld;
+// drives the architectural core, sets RVV_MISA_V_EN=1 and uses the runtime
+// rvv_misa_vector capability plus mstatus.VS/vtype/encoding trap set.
+// Unsupported but architecturally legal vector encodings reach the vector
+// unit and trap precisely there.
+assign decd_vec_illegal = RVV_MISA_V_EN ? (vec_trap || !rvv_misa_vector)
+                                        : vec_vld;
 
 // Architectural vector register fields.  vs2/vs1 are in the same bit
 // positions as the scalar fields; the decoder supplies the actual

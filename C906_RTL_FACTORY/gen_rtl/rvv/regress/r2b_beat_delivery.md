@@ -8276,3 +8276,118 @@ The unified scalar FMA is single-outstanding where the legacy vfmau
 pipelined independent scalar FMUL/FMA; the throughput regression on dense
 independent scalar FP streams is accepted for this milestone (half/bf16
 stay on the legacy pipe; no area claim in A4).
+
+## 2e21. ISA capability gating, A4/A5-OFF equivalence, and experimental V Linux validation
+
+### Capability gate
+
+`aq_core.v` gains a `rvv_misa_vector` switch (committed default `1'b0`) wired
+to `aq_cp0_info_csr`'s `misa_vector`, replacing the hardwired `1'b1`.  With
+the default 0:
+
+* `misa.V` reads 0, so OpenSBI reports `rv64imafdcx` (no V) and does not set
+  `mstatus.VS`;
+* `aq_cp0_regs` adds `!rvv_misa_vector` to `regs_vs_off`, making every vector
+  CSR illegal; `aq_cp0_top` gates software vector-CSR write enables and
+  `aq_rvv_cp0_vset_exec.vset_valid`;
+* `aq_cp0_trap_csr` forces `vs` to Off and masks `mstatus`/`sstatus.VS` and
+  `cp0_idu_vs` to 0 (SD uses the effective VS); dirty updates are gated;
+* `aq_idu_id_decd` traps every vector opcode via
+  `decd_vec_illegal = vec_trap || !rvv_misa_vector`.
+
+`programs/swmisa.py on|off` flips the switch; `b.sh` now labels all four
+switches `sw*m*u*v*`.  `tb_aq_cp0_trap_csr` checks VS read-only Off and
+masked dirty updates when misa.V=0; `tb_aq_idu_id_decd` checks vector decode
+traps when misa.V=0 with VS written on.  The committed defaults are restored:
+`rvv_mem_via_lsu=1`, `rvv_misa_vector=0`, `rvv_scalar_fp_ufma=0`,
+`rvv_vector_fp_ufma=0`.
+
+### RVV arithmetic retirement freeze
+
+Full-core interrupt probes with `+RVV_IRQ_ARITH` exposed a retirement-order
+hazard in the experimental RVV integration: IDU issued scalar instructions
+after an asynchronous p2g vector op, so the scalar's EX1 completion pulse
+retired the vector op's PC slot and advanced the BJU PC counter with the
+scalar's length.  With mixed 16/32-bit Linux code that shifted PC-relative
+branches; on a timer interrupt the vector op was flushed while EPC pointed
+past younger scalar instructions (pre-fix probe: out0=out1=50, scalar count
+51, mepc=0x6c).  `aq_core.v` now computes
+
+    rvv_arith_freeze = rvv_misa_vector &&
+        (rvv_unit_busy || rvv_unit_inst_done || rvv_unit_trap_valid)
+
+and ORs it into the IDU `lsu_idu_global_full` EX1 hold, so the younger
+instruction stays in EX1 through the completion/trap pulse and
+retirement/PC remain in program order.  With `rvv_misa_vector=0` the term is
+constant 0 and the release build is byte-identical.
+
+### Evidence (2e21)
+
+* Unit: `OUT=/tmp/opencode/out_unit_final ./run_unit.sh` -> 78 passed / 0
+  failed / 0 skipped, including all five `gen_rvv_* --check` gates.
+* Lint: `./run_core_lint.sh` -> PASS, 0 errors, 163 warnings, none above
+  baseline.
+* Capability probe (temporary full-core harness built from release-default
+  source with only the testbench's `vset_dirty_seen` precheck disabled so a
+  trap-only program can reach the signature dump):
+  * `sw1m0u0v0` (`Vtb_probe`): `R2B sig 3000: 112d 0094 6000 0000 0006 0000
+    000c 0000 vs=00` -> misa low32 0x0094112d (bit 21 V = 0); mstatus
+    readback 0x00006000 (FS=3, VS=00); six probes (vsetvli, vadd.vv, csrr
+    vtype, csrw vstart, csrr vlenb, vle8.v) trapped with mcause=2 (count 6,
+    sum of mcause 12); `cp0_idu_vs=00`.
+  * `sw1m1u1v1` (capability ON): `R2B sig 3000: 112d 00b4 6600 0000 0000
+    0000 0000 0000 vs=11` -> misa low32 0x00b4112d (V bit = 1); mstatus
+    0x00006600 (VS=11); 0 traps; `cp0_idu_vs=11`.
+* Retirement-freeze probe: after the fix the 50-iteration `vadd.vi` +
+  `+RVV_IRQ_ARITH` probe reports out0=out1=iters=50 and flag=1; a compressed
+  `c.addi`/`c.bnez` loop probe reports 8/8 with mepc at the instruction after
+  the vector op.
+* ON full-core regressions after the freeze:
+  `vtb_sw1m1u1v1_f860a184` (md5
+  `f860a184454310f727720eee765c5442`) passes `run_a3_qemu.py` 28/28
+  QEMU+RTL (including `a3irq`, `a3flush`, `a3fpmove`), `run_a4_qemu.py` 7/7
+  and `ab.sh` 18/18 with signatures identical to the pinned 2e19 set.  The
+  ON capability probe output is unchanged (`112d 00b4 6600 ... vs=11`).
+* OFF identity: release default `sw1m0u0v0` still builds to
+  `vtb_sw1m0u0v0_37537fea` (md5
+  `37537fea24ec5644fa7a7d9a4c1fe9db`) and `Vsim_linux` still builds to
+  `f40f0103326765e7c1e53a68a6030082`, byte-identical to the pre-freeze
+  artifacts.  The intermediate pre-freeze capability-ON/A4-A5-OFF
+  byte-identical artifact (`sw1m1u0v0_ac6b3b55`) is superseded because the
+  freeze is active in every `rvv_misa_vector=1` model.
+* Scalar Linux RTL boot, A4/A5 ON + capability default 0 (`sw1m0u1v1`,
+  `Vsim_linux` md5 6b996207915d8de5ed6eb837341a6206, checked-in scalar
+  364,745-word image): OpenSBI `Boot HART Base ISA : rv64imafdcx`; Linux
+  `riscv: base ISA extensions acdfim` / `ELF capabilities acdfim`;
+  `LINUX_SHELL_PASS`; `SIM_LINUX: PASS at cyc=20066350`; truncated UART
+  transcript in `smart_run/logical/linux/boot_log.txt`.
+* Release-default scalar RTL boot (`sw1m0u0v0`, `Vsim_linux` md5
+  f40f0103326765e7c1e53a68a6030082, checked-in 364,745-word image md5
+  c56096d8b9828d477991015862e35940): OpenSBI `Boot HART Base ISA :
+  rv64imafdcx`; Linux `riscv: base ISA extensions acdfim` / `ELF
+  capabilities acdfim`; `C906_LINUX_INIT_OK`, `C906_LINUX_READY`,
+  `C906_SHELL_OK`, `LINUX_SHELL_PASS`, `SIM_LINUX: PASS at cyc=20066350`,
+  `OFF_RUN_RC=0`.
+* Experimental V Linux (`smart_run/logical/linux`, 2e21 files): DT
+  `riscv,isa-base="rv64i"` + `riscv,isa-extensions` with `"v"` (kernel HWCAP
+  filled by `riscv_fill_hwcap_from_ext_list`, bypassing the T-Head legacy
+  string mask); `CONFIG_RISCV_ISA_V=y`,
+  `CONFIG_RISCV_ISA_V_DEFAULT_ENABLE=y`; compiler-generated freestanding
+  suite with 386 vector instructions limited to the implemented subset
+  (build_v audit: vsetivli 19, vmv.v.i 1, vmv.v.x 160, vadd.vi 1, vle32.v 2,
+  vle64.v 4, vse32.v 195, vse64.v 3, vfmul.vv 1).  Same Image,
+  config and initramfs passed a QEMU system boot
+  (`qemu-system-riscv64 -machine virt -cpu rv64,v=true,zvbb=true,vlen=128,elen=64,vext_spec=v1.0,zvfh=true`):
+  `PROC32_OK`, `THREAD32_OK`, `VFMUL_OK`, `TIMER_OK`, `SIGFRAME_OK`,
+  `FORKEXEC_OK`, `CROSSPAGE_OK`, `RVV_TESTS_ALL_OK`.  RTL boot of the
+  `sw1m1u1v1` model (fixed `Vsim_linux` md5
+  `df7ba02e25784b81451ac360b31f4480`, `build_v.sh` image md5
+  `031f0346d1b2a4ae66e6a6ca2b52a4a4`, 366,795 words): OpenSBI `rv64imafdcvx`;
+  Linux `riscv: base ISA extensions acdfimv` / `ELF capabilities acdfimv`
+  (no legacy fallback); all compiler-generated RVV test markers passed
+  (`PROC32_OK`, `THREAD32_OK`, `VFMUL_OK`, `TIMER_OK`, `SIGFRAME_OK`,
+  `FORKEXEC_OK`, `CROSSPAGE_OK`, `RVV_TESTS_ALL_OK`, `RVV_TESTS_RC=0`,
+  `RVV_TESTS_PASS`), then `C906_LINUX_READY`, `C906_SHELL_OK`,
+  `LINUX_SHELL_PASS`, `SIM_LINUX: PASS at cyc=23893147` (harness RC=0,
+  transcript `smart_run/logical/linux/v_boot_log.txt`).
+* `git diff --check` clean; no ISA table/generated artifact changes.

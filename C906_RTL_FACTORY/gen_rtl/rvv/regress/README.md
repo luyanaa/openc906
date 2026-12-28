@@ -37,9 +37,14 @@ The RVV 1.0 **decode** is complete in `rvv/rtl/aq_rvv_decd.v`:
   rules.
 
 The IDU dispatch item (`decd_sel[5]`, dispatch code `6'h20`) and the full
-3-bit `vtype` path from CP0 are wired. `misa.V` is still hardwired 0, so the
-IDU traps every vector opcode; `RVV_MISA_V_EN` in `aq_idu_id_decd.v` is the
-cut-over switch once the datapath exists.
+3-bit `vtype` path from CP0 are wired. `misa.V` is gated by the core
+capability switch `rvv_misa_vector` in `aq_core.v` (committed default 0):
+when 0 the IDU traps every vector opcode, CP0 rejects every vector CSR, and
+`mstatus`/`sstatus.VS` reads as Off and ignores writes; `swmisa.py on|off`
+flips the switch for the experimental V-enabled Linux and full-core
+differentials. `RVV_MISA_V_EN` in `aq_idu_id_decd.v` remains the decoder
+compile-time cut-over to the runtime capability/VS/encoding trap set.
+
 
 ## Physical datapath (P0/P1)
 
@@ -393,6 +398,93 @@ pinned in `qemu/a3_ref_pins.txt` and qemu-riscv64 (+zvfh for e16) is the
 oracle.  `run_a3_qemu.py` passes 28/28 QEMU+RTL modes on the ON build; the
 27 existing modes and A4 7/7 stay exact on OFF, A5 10/10 stays exact on ON,
 and the OFF build's new-mode trap matches the 2e19 OFF baseline.
+
+## ISA capability gating and experimental V Linux validation (2e21)
+
+The committed scalar core no longer advertises V.  `rvv_misa_vector` in
+`aq_core.v` (default `1'b0`) drives `aq_cp0_info_csr.misa_vector`, and the
+same wire gates the rest of the capability surface: CP0 marks every vector
+CSR illegal (`regs_vs_off` includes `!rvv_misa_vector`), blocks software
+vector-CSR writes and vset execution, and masks `mstatus`/`sstatus.VS` (and
+SD) to read-only Off; IDU traps every vector opcode in
+`decd_vec_illegal = vec_trap || !rvv_misa_vector`.  `programs/swmisa.py
+on|off` flips the switch for experiment builds; `b.sh` labels all switches
+(`sw*m*u*v*`).  `tb_aq_cp0_trap_csr` and `tb_aq_idu_id_decd` add the
+misa.V=0 VS-mask and vector-trap checks.
+
+The experimental p2g arithmetic path completes asynchronously while the
+scalar RTU retires one instruction per EX1 completion pulse.  A full-core
+`+RVV_IRQ_ARITH` probe exposed that scalar instructions following a vector
+op could retire its PC slot first (and with mixed 16/32-bit code shift the
+BJU PC counter).  `aq_core.v` now ORs
+`rvv_arith_freeze = rvv_misa_vector && (rvv_unit_busy ||
+rvv_unit_inst_done || rvv_unit_trap_valid)` into the IDU
+`lsu_idu_global_full` hold path, holding the younger EX1 instruction through
+the p2g completion/trap pulse.  The freeze is constant 0 for the release
+default `rvv_misa_vector=0`.
+
+Evidence:
+
+* `run_unit.sh`: 78 passed / 0 failed / 0 skipped (all five `gen_rvv_* --check`
+  gates PASS); `run_core_lint.sh`: PASS, 0 errors, 163 warnings (none above
+  baseline).
+* Full-core capability probe (temporary harness with the vset-Dirty
+  precondition disabled so a trap-only program reaches the signature dump):
+  on release-default `sw1m0u0v0` the signature is misa low `0x0094112d`
+  (V bit 21 = 0), mstatus readback `0x6000` (FS=3, VS=Off), six probes
+  (`vsetvli`, `vadd.vv`, `csrr vtype`, `csrw vstart`, `csrr vlenb`, `vle8.v`)
+  trapped with mcause=2 (trap count 6, sum 12), `vs=00`; on the capability-ON
+  `sw1m1u1v1` build misa reads `0x00b4112d` (V bit 21 = 1), mstatus reads
+  `0x6600`, zero traps, `vs=11`.
+* Retirement freeze / ON regressions: pre-fix the 50-iteration `vadd.vi`
+  interrupt probe reported out0=out1=50 with scalar count 51 and EPC 0x6c;
+  post-fix it reports out0=out1=iters=50 and flag=1, and a mixed compressed
+  loop probe reports 8/8 with EPC at the next instruction.
+  `vtb_sw1m1u1v1_f860a184` (md5 `f860a184454310f727720eee765c5442`) passes
+  `run_a3_qemu.py` 28/28 (QEMU+RTL, including `a3irq`, `a3flush`,
+  `a3fpmove`), `run_a4_qemu.py` 7/7 and `ab.sh` 18/18 with signatures
+  identical to the pinned 2e19 set.
+* Release-default OFF identity: `sw1m0u0v0` rebuilds to the same
+  `37537fea` binary (md5 `37537fea24ec5644fa7a7d9a4c1fe9db`) as before the
+  freeze, and its `Vsim_linux` rebuild is byte-identical
+  (`f40f0103326765e7c1e53a68a6030082`); the freeze folds to constant 0 when
+  `rvv_misa_vector=0`.  The pre-freeze capability isolation artifact
+  `sw1m1u0v0` (`ac6b3b55...`) is superseded because every
+  `rvv_misa_vector=1` model now carries the freeze.
+* Scalar Linux RTL boot on current HEAD with A4/A5 ON and capability default
+  0 (`sw1m0u1v1`): OpenSBI reports `Boot HART Base ISA : rv64imafdcx` (no V),
+  Linux reports `riscv: base ISA extensions acdfim` / `ELF capabilities
+  acdfim`, shell `LINUX_SHELL_PASS`, `SIM_LINUX: PASS at cyc=20066350`
+  (`smart_run/logical/linux/boot_log.txt`).  Release-default scalar boot
+  (`sw1m0u0v0`, `Vsim_linux` md5 `f40f0103326765e7c1e53a68a6030082`)
+  also passes on the checked-in 364,745-word image (md5
+  `c56096d8b9828d477991015862e35940`): OpenSBI `rv64imafdcx`, Linux
+  `acdfim`, `LINUX_SHELL_PASS`, `SIM_LINUX: PASS at cyc=20066350`,
+  `OFF_RUN_RC=0`.
+* Experimental V Linux (`smart_run/logical/linux/{c906_v.dts,
+  linux_v.config,init_v,rootfs_v.spec,build_v.sh,vtests/rvvtests.c}`):
+  DT uses `riscv,isa-base="rv64i"` plus `riscv,isa-extensions` including
+  `"v"` (no legacy ISA string, so the T-Head legacy-string V mask does not
+  mask HWCAP.V), kernel has `CONFIG_RISCV_ISA_V=y` +
+  `CONFIG_RISCV_ISA_V_DEFAULT_ENABLE=y`, and OpenSBI drives `mstatus.VS`
+  from hardware `misa.V`.  The same Image/config/initramfs passed a
+  `qemu-system-riscv64` virt boot (all compiler-generated RVV test markers
+  pass; prevalidation before RTL).  RTL boot of the `sw1m1u1v1` model with
+  the `build_v.sh` 366,795-word image reports OpenSBI `rv64imafdcvx` and
+  Linux `acdfimv` / `ELF capabilities acdfimv` (no legacy fallback), then
+  runs the compiler-generated RVV suite: `RVV_TESTS_START`, `PROC32_OK`,
+  `THREAD32_OK`, `VFMUL_OK`, `TIMER_OK`, `SIGFRAME_OK`, `FORKEXEC_OK`,
+  `CROSSPAGE_OK`, `RVV_TESTS_ALL_OK`, `RVV_TESTS_RC=0`, `RVV_TESTS_PASS`,
+  `C906_LINUX_READY`, `C906_SHELL_OK`, `LINUX_SHELL_PASS`,
+  `SIM_LINUX: PASS at cyc=23893147`, harness `RC=0` (transcript
+  `smart_run/logical/linux/v_boot_log.txt`; fixed `Vsim_linux` md5
+  `df7ba02e25784b81451ac360b31f4480`).
+* The suite's compiled vector mnemonics are restricted to the implemented
+  subset (`vsetivli`, `vmv.v.i/x`, `vadd.vi`, `vle32/64.v`, `vse32/64.v`,
+  `vfmul.vv`); details of all six tests (proc32, thread32mix+vfmul, timer,
+  sigframe, forkexec, crosspage) and the Linux syscall vector-state discard
+  ABI used to shape the live-register tests are in
+  `smart_run/logical/linux/README.md`.
 
 ## P2g Integration
 
@@ -2229,9 +2321,12 @@ independent IFU tap:
 * CP0 owns VSTART/VXRM/VXSAT/VCSR writes and reads.  Software VSTART writes,
   normal vector completion vstart clear, and RTU resume-point writes share
   one CSR state.  The math engine suppresses its RF/v0 write on flush.
-  `misa.V` is 1; `mstatus.VS` still starts Off.
-* `misa.V` is advertised as 1; `mstatus.VS` still starts Off, so software
-  must enable vector state before issuing vector instructions.
+  `misa.V` is 1 when the capability switch is enabled (hardwired 1 at this
+  historical step; gated by `rvv_misa_vector`, default 0, since 2e21);
+  `mstatus.VS` still starts Off.
+* `misa.V` is advertised as 1 when the capability switch is enabled (default
+  0 since 2e21); `mstatus.VS` still starts Off, so software must enable
+  vector state before issuing vector instructions.
 * IDU vector trap is selected by `RVV_MISA_V_EN=1` in `aq_idu_top`; the
   decoder test keeps the default historical view and additionally checks
   the enabled legal/VS=Off paths.

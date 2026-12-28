@@ -1,0 +1,17 @@
+#!/bin/sh
+export PATH=/bin
+echo
+echo "C906_V_LINUX_INIT_OK"
+uname -a
+/bin/rvvtests
+RC=$?
+echo "RVV_TESTS_RC=$RC"
+if [ "$RC" = "0" ]; then
+  echo "RVV_TESTS_PASS"
+else
+  echo "RVV_TESTS_FAIL"
+fi
+echo "C906_LINUX_READY"
+PS1='C906> '
+export PS1
+exec /bin/sh -i

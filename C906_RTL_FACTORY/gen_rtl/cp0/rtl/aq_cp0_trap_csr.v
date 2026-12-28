@@ -90,6 +90,7 @@ module aq_cp0_trap_csr(
   rtu_yy_xx_expt_int,
   rtu_yy_xx_expt_vec,
   rtu_yy_xx_expt_vld,
+  rvv_misa_vector,
   scause_local_en,
   scause_value,
   sepc_local_en,
@@ -155,6 +156,7 @@ input           rtu_yy_xx_dbgon;
 input           rtu_yy_xx_expt_int;      
 input   [4 :0]  rtu_yy_xx_expt_vec;      
 input           rtu_yy_xx_expt_vld;      
+input           rvv_misa_vector;
 input           scause_local_en;         
 input           sepc_local_en;           
 input           sie_local_en;            
@@ -415,6 +417,7 @@ wire            vs_dirty_upd_gate;
 wire            vxrm_local_en;           
 wire            vxsat_local_en;          
 wire    [1 :0]  xs;                      
+wire    [1 :0]  vs_eff;
 
 
 //==========================================================
@@ -491,7 +494,7 @@ wire    [1 :0]  xs;
 // +----+-----+-----+-----+----+---+----+---+----+---+---+---+---+---+
 // |MPRV| Res | FS  | MPP | VS |SPP|MPIE|Res|SPIE|Res|MIE|Res|SIE|Res|
 // ===================================================================
-assign sd = vs[1:0] == 2'b11 || fs_reg[1:0] == 2'b11 || xs[1:0] == 2'b11;
+assign sd = vs_eff[1:0] == 2'b11 || fs_reg[1:0] == 2'b11 || xs[1:0] == 2'b11;
 
 assign mpv = 1'b0;
 
@@ -505,11 +508,14 @@ reg  [1:0] vs;
 wire        vs_wen;
 wire [1:0]  vs_wdata;
 // mstatus/sstatus.VS aliases bits 10:9; reset Off and dirty on vector retire.
+// When the core does not implement/advertise V, VS is read-only Off.
 assign vs_wen      = mstatus_local_en || sstatus_local_en;
 assign vs_wdata[1:0] = iui_regs_wdata[10:9];
 always @(posedge float_clk or negedge cpurst_b)
 begin
   if(!cpurst_b)
+    vs[1:0] <= 2'b00;
+  else if(!rvv_misa_vector)
     vs[1:0] <= 2'b00;
   else if(vs_wen)
     vs[1:0] <= vs_wdata[1:0];
@@ -518,7 +524,8 @@ begin
   else
     vs[1:0] <= vs[1:0];
 end
-assign vs_dirty_upd_gate = rtu_cp0_vs_dirty_updt &&
+assign vs_eff[1:0] = rvv_misa_vector ? vs[1:0] : 2'b00;
+assign vs_dirty_upd_gate = rtu_cp0_vs_dirty_updt && rvv_misa_vector &&
                            (vs[1:0] == 2'b01 || vs[1:0] == 2'b10);
 assign vxrm_local_en = 1'b0;
 assign vxsat_local_en = 1'b0;
@@ -744,7 +751,7 @@ end
 
 assign mstatus_value[63:0]  = {sd, 23'b0, mpv, 3'b0, sxl[1:0], uxl[1:0], 9'b0,
                                tsr, tw, tvm, mxr, sum, mprv,
-                               xs[1:0], fs_reg[1:0], mpp[1:0], vs[1:0], spp,
+                               xs[1:0], fs_reg[1:0], mpp[1:0], vs_eff[1:0], spp,
                                mpie, 1'b0, spie, 1'b0, mie_bit, 1'b0, sie_bit, 1'b0};
 
 //==========================================================
@@ -757,7 +764,7 @@ assign mstatus_value[63:0]  = {sd, 23'b0, mpv, 3'b0, sxl[1:0], uxl[1:0], 9'b0,
 //==========================================================
 assign sstatus_value[63:0]  = {sd, 29'b0, uxl[1:0], 12'b0,
                                mxr, sum, 1'b0, xs[1:0], fs_reg[1:0],
-                               2'b0, vs[1:0], sstatus_spp, 2'b0, spie, 1'b0,
+                               2'b0, vs_eff[1:0], sstatus_spp, 2'b0, spie, 1'b0,
                                2'b0, sie_bit, 1'b0};
 
 //==========================================================
@@ -1415,7 +1422,7 @@ assign cp0_rtu_trap_pc[39:0] = regs_trap_pc[39:0];
 //                         For IDU
 //----------------------------------------------------------
 assign cp0_idu_fs[1:0] = fs[1:0];
-assign cp0_idu_vs[1:0] = vs[1:0];
+assign cp0_idu_vs[1:0] = vs_eff[1:0];
 
 //----------------------------------------------------------
 //                         For PMP

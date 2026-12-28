@@ -224,6 +224,7 @@ module aq_cp0_top(
   rtu_yy_xx_expt_vld,
   rtu_yy_xx_flush,
   rvv_cp0_unit_wait,
+  rvv_misa_vector,
   sysio_cp0_apb_base,
   vector_fp_en,
   vidu_cp0_vid_fof_vld
@@ -307,6 +308,7 @@ input   [4  :0]  rtu_yy_xx_expt_vec;
 input            rtu_yy_xx_expt_vld;           
 input            rtu_yy_xx_flush;              
 input            rvv_cp0_unit_wait;            
+input            rvv_misa_vector;
 input   [39 :0]  sysio_cp0_apb_base;           
 input            vector_fp_en;
 input            vidu_cp0_vid_fof_vld;         
@@ -868,13 +870,17 @@ aq_cp0_iui  x_aq_cp0_iui (
 // change (software writes, hardware vxsat set, FOF vl update, normal vector
 // completion / RTU resume vstart update) must mark mstatus/sstatus.VS Dirty;
 // the mstatus/sstatus write priority in aq_cp0_trap_csr stays above this.
-assign vstart_sw_we = iui_regs_csr_wen && (iui_regs_imm == 12'h008);
-assign vxrm_we      = iui_regs_csr_wen && (iui_regs_imm == 12'h00A);
-assign vxsat_we     = iui_regs_csr_wen && (iui_regs_imm == 12'h009);
+assign vstart_sw_we = rvv_misa_vector && iui_regs_csr_wen &&
+                      (iui_regs_imm == 12'h008);
+assign vxrm_we      = rvv_misa_vector && iui_regs_csr_wen &&
+                      (iui_regs_imm == 12'h00A);
+assign vxsat_we     = rvv_misa_vector && iui_regs_csr_wen &&
+                      (iui_regs_imm == 12'h009);
 // A saturating vector instruction sets vxsat in hardware.  Until now the only
 // writer was a software csrw, which the CSR legitimacy table rejects for every
 // vector address, so vxsat could not become 1 at all.
-assign vcsr_we      = iui_regs_csr_wen && (iui_regs_imm == 12'h00F);
+assign vcsr_we      = rvv_misa_vector && iui_regs_csr_wen &&
+                      (iui_regs_imm == 12'h00F);
 assign vstart_we    = vstart_sw_we || rtu_cp0_vstart_vld || rvv_vstart_clear;
 assign vstart_wdata = vstart_sw_we      ? iui_regs_wdata[6:0] :
                       rvv_vstart_clear  ? 7'b0 :
@@ -922,6 +928,7 @@ aq_cp0_regs  x_aq_cp0_regs (
   .rvv_vstart_ext                ({57'b0, rvv_vstart}          ),
   .rvv_vxrm_ext                  (rvv_vxrm                    ),
   .rvv_vxsat_ext                 (rvv_vxsat                   ),
+  .rvv_misa_vector               (rvv_misa_vector             ),
   .cp0_ifu_bht_en                (cp0_ifu_bht_en               ),
   .cp0_ifu_btb_clr               (cp0_ifu_btb_clr              ),
   .cp0_ifu_btb_en                (cp0_ifu_btb_en               ),
@@ -1053,7 +1060,7 @@ aq_cp0_regs  x_aq_cp0_regs (
 aq_rvv_cp0_vset_exec x_aq_rvv_cp0_vset_exec (
   .cpurst_b       (cpurst_b        ),
   .rvv_clk        (forever_cpuclk   ),
-  .vset_valid     (iui_rvv_vset     ),
+  .vset_valid     (iui_rvv_vset && rvv_misa_vector),
   .vset_kind      (iui_rvv_vset_kind),
   .rs1_is_x0      (iui_rvv_rs1_x0   ),
   .rd_is_x0       (iui_rvv_rd_x0    ),

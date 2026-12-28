@@ -26,7 +26,8 @@ module aq_cp0_info_csr(
   misa_value,
   mvendorid_value,
   regs_clk,
-  regs_mxl
+  regs_mxl,
+  rvv_misa_vector
 );
 
 
@@ -36,6 +37,7 @@ input           cpurst_b;
 input           iui_regs_csr_en;        
 input           mcpuid_local_en;        
 input           regs_clk;               
+input           rvv_misa_vector;
 output  [63:0]  marchid_value;          
 output  [63:0]  mcpuid_value;           
 output  [63:0]  mhartid_value;          
@@ -147,7 +149,10 @@ assign mxl[1:0] = 2'b10;
 //  + Vector (Configurable)
 // [23] [21] [20] [18] [12] [8] [7] [5] [3] [2] [0]
 //  X    V    U    S    M    I   H   F   D   C   A
-assign misa_vector = 1'b1;
+// The capability switch in aq_core drives misa.V, so the advertised ISA
+// matches what the IDU/CP0 will actually execute.  A partial RVV subset
+// behind the experimental switch does not claim default misa.V.
+assign misa_vector = rvv_misa_vector;
 assign misa_fd     = 1'b1;
 assign extensions[25:0] = {2'b0, 2'b10, misa_vector, 1'b1, 4'b0100,
                                 4'b0001, 4'b0001, 1'b0, 1'b0, 

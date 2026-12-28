@@ -2,8 +2,11 @@
 // VS is a single architectural field shared by mstatus/sstatus. Exercise
 // software aliases, reset-Off and retirement dirty updates with clock gating,
 // including vsetvli/vsetivli completion without the register-vsetvl DP strobe.
+// Also checks that when misa.V capability is off, VS is read-only Off and
+// dirty updates are masked.
 module tb_aq_cp0_trap_csr;
 reg clk=0, cpurst_b=1, mwe=0, swe=0, dirty=0, dirty_dp=0;
+reg misa_v=1'b1;
 reg [63:0] wdata=0;
 wire [63:0] mstatus, sstatus;
 wire [1:0] vs;
@@ -18,7 +21,7 @@ aq_cp0_trap_csr dut(
  .mstatus_local_en(mwe), .sstatus_local_en(swe), .iui_regs_wdata(wdata),
  .rtu_cp0_vs_dirty_updt(dirty), .rtu_cp0_vs_dirty_updt_dp(dirty_dp),
  .mstatus_value(mstatus), .sstatus_value(sstatus), .cp0_idu_vs(vs),
- .vs_dirty_upd_gate(dirty_gate),
+ .vs_dirty_upd_gate(dirty_gate), .rvv_misa_vector(misa_v),
  .regs_mxl(2'b10), .regs_clintee(1'b0),
  .biu_cp0_me_int(1'b0), .biu_cp0_ms_int(1'b0), .biu_cp0_mt_int(1'b0),
  .biu_cp0_se_int(1'b0), .biu_cp0_ss_int(1'b0), .biu_cp0_st_int(1'b0),
@@ -77,6 +80,23 @@ initial begin
  write_vs(1,2'b00); retire_vector(2'b00,1);
  write_vs(0,2'b01); retire_vector(2'b11,0);
  write_vs(1,2'b10); retire_vector(2'b11,0);
+ // Without misa.V, VS is read-only Off: writes and dirty updates are masked.
+ misa_v = 1'b0;
+ @(negedge clk);
+ check(2'b00);
+ @(negedge clk); mwe=1; swe=0; wdata={53'b0,2'b11,9'b0};
+ @(negedge clk); mwe=0; swe=0;
+ check(2'b00);
+ @(negedge clk); mwe=0; swe=1; wdata={53'b0,2'b01,9'b0};
+ @(negedge clk); mwe=0; swe=0;
+ check(2'b00);
+ @(negedge clk); dirty=1; dirty_dp=1;
+ #1; if(dirty_gate !== 1'b0) $fatal(1,"VS dirty gate with misa.V=0");
+ @(negedge clk); dirty=0; dirty_dp=0;
+ check(2'b00);
+ misa_v = 1'b1;
+ #1;
+ check(2'b00);
  $display("PASS: aq_cp0_trap_csr VS aliases, Off reset and retire Dirty");
  $finish;
 end

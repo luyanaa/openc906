@@ -52,6 +52,7 @@ module aq_cp0_regs(
   rvv_vstart_ext,
   rvv_vxrm_ext,
   rvv_vxsat_ext,
+  rvv_misa_vector,
   cp0_ifu_bht_en,
   cp0_ifu_btb_clr,
   cp0_ifu_btb_en,
@@ -216,6 +217,7 @@ input   [63 :0]  rvv_vl_ext;
 input   [63 :0]  rvv_vstart_ext;                 
 input   [1  :0]  rvv_vxrm_ext;                   
 input            rvv_vxsat_ext;                  
+input            rvv_misa_vector;
 input            iui_vsetvl_bypass;            
 input   [4  :0]  iui_vsetvl_data;              
 input   [127:0]  lsu_cp0_dcache_read_data;     
@@ -971,8 +973,9 @@ assign regs_csr_imm[11:0]   = iui_regs_imm[11:0];
 assign regs_iui_trigger_mro   = regs_csr_imm[11:0] == TINFO;
 assign regs_iui_trigger_smode = regs_csr_imm[11:0] == SCONTEXT;
 
-// RVV 1.0: the vector CSRs are illegal while mstatus.VS is Off.
-assign regs_vs_off = (cp0_idu_vs[1:0] == 2'b00);
+// RVV 1.0: the vector CSRs are illegal while mstatus.VS is Off or when the
+// core does not advertise/execute the V extension.
+assign regs_vs_off = (cp0_idu_vs[1:0] == 2'b00) || !rvv_misa_vector;
 
 // &CombBeg; @364
 always @( regs_ext_imm_inv
@@ -1896,7 +1899,8 @@ aq_cp0_info_csr  x_aq_cp0_info_csr (
   .misa_value      (misa_value     ),
   .mvendorid_value (mvendorid_value),
   .regs_clk        (regs_clk       ),
-  .regs_mxl        (regs_mxl       )
+  .regs_mxl        (regs_mxl       ),
+  .rvv_misa_vector (rvv_misa_vector)
 );
 
 
@@ -1966,6 +1970,7 @@ aq_cp0_trap_csr  x_aq_cp0_trap_csr (
   .regs_mxl                 (regs_mxl                ),
   .regs_pm                  (regs_pm                 ),
   .regs_tvm                 (regs_tvm                ),
+  .rvv_misa_vector          (rvv_misa_vector         ),
   .rtu_cp0_epc              (rtu_cp0_epc             ),
   .rtu_cp0_exit_debug       (rtu_cp0_exit_debug      ),
   .rtu_cp0_fs_dirty_updt    (rtu_cp0_fs_dirty_updt   ),

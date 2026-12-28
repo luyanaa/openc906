@@ -48,7 +48,7 @@ Domain0 SysSuspend        : yes
 Boot HART ID              : 0
 Boot HART Domain          : root
 Boot HART Priv Version    : v1.11
-Boot HART Base ISA        : rv64imafdcvx
+Boot HART Base ISA        : rv64imafdcx
 Boot HART ISA Extensions  : zicntr,zihpm,sdtrig
 Boot HART PMP Count       : 8
 Boot HART PMP Granularity : 12 bits

@@ -132,6 +132,7 @@ module aq_idu_top(
   lsu_idu_global_full,
   pad_yy_icg_scan_en,
   rvv_mem_via_lsu,
+  rvv_misa_vector,
   idu_rvv_lsu_owns_ex1,
   rtu_idu_commit,
   rtu_idu_commit_for_bju,
@@ -200,6 +201,7 @@ input            lsu_idu_full;
 input            lsu_idu_global_full;             
 input            pad_yy_icg_scan_en;              
 input            rvv_mem_via_lsu;                
+input            rvv_misa_vector;
 output           idu_rvv_lsu_owns_ex1;           
 input            rtu_idu_commit;                  
 input            rtu_idu_commit_for_bju;          
@@ -473,6 +475,7 @@ wire             lsu_idu_full;
 wire             lsu_idu_global_full;             
 wire             pad_yy_icg_scan_en;              
 wire             rvv_mem_via_lsu;                
+wire             rvv_misa_vector;
 wire             idu_rvv_lsu_owns_ex1;           
 wire             rtu_idu_commit;                  
 wire             rtu_idu_commit_for_bju;          
@@ -529,7 +532,8 @@ aq_idu_id_decd #(.RVV_MISA_V_EN(1'b1)) x_aq_idu_id_decd (
   .dp_decd_inst      (dp_decd_inst     ),
   .dp_decd_vlmul     (dp_decd_vlmul    ),
   .dp_decd_vsew      (dp_decd_vsew     ),
-  .rtu_yy_xx_dbgon   (rtu_yy_xx_dbgon  )
+  .rtu_yy_xx_dbgon   (rtu_yy_xx_dbgon  ),
+  .rvv_misa_vector   (rvv_misa_vector  )
 );
 
 // &Instance("aq_idu_id_split", "x_aq_idu_id_split"); @33

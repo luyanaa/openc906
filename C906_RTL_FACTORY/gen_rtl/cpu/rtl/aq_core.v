@@ -998,6 +998,7 @@ assign lsu_idu_full = lsu_idu_full_lsu
                       | (rvv_mem_via_lsu & idu_rvv_lsu_owns_ex1
                          && rvv_mem_inst && !rvv_vec_score_ok);
 wire             lsu_idu_global_full;             
+wire             rvv_arith_freeze;
 wire    [63 :0]  lsu_iu_ex2_data;                 
 wire             lsu_iu_ex2_data_vld;             
 wire    [4  :0]  lsu_iu_ex2_dest_reg;             
@@ -1582,9 +1583,10 @@ aq_idu_top  x_aq_idu_top (
   // op exactly as before; with it high the LSU takes the EX1 slot instead
   // (address, DTLB, PMP, cache, store buffer) and the vector unit is not issued.
   .rvv_mem_via_lsu              (rvv_mem_via_lsu             ),
+  .rvv_misa_vector              (rvv_misa_vector             ),
   .idu_rvv_lsu_owns_ex1         (idu_rvv_lsu_owns_ex1        ),
   .lsu_idu_full                 (lsu_idu_full                ),
-  .lsu_idu_global_full          (lsu_idu_global_full | rvv_lsu_freeze),
+  .lsu_idu_global_full          (lsu_idu_global_full | rvv_lsu_freeze | rvv_arith_freeze),
   .pad_yy_icg_scan_en           (pad_yy_icg_scan_en          ),
   .rtu_idu_commit               (rtu_idu_commit              ),
   .rtu_idu_commit_for_bju       (rtu_idu_commit_for_bju      ),
@@ -2382,6 +2384,7 @@ aq_cp0_top  x_aq_cp0_top (
   .rtu_yy_xx_expt_vld           (rtu_yy_xx_expt_vld          ),
   .rtu_yy_xx_flush              (rtu_yy_xx_flush             ),
   .rvv_cp0_unit_wait            (rvv_cp0_unit_wait           ),
+  .rvv_misa_vector              (rvv_misa_vector             ),
   .vector_fp_en                 (rvv_vector_fp_ufma          ),
   .sysio_cp0_apb_base           (sysio_cp0_apb_base          ),
   .vidu_cp0_vid_fof_vld         (vidu_cp0_vid_fof_vld        )
@@ -2934,6 +2937,13 @@ assign rvv_scalar_fp_ufma = 1'b0;
 wire                 rvv_vector_fp_ufma;
 assign rvv_vector_fp_ufma = 1'b0;
 
+// ISA capability switch: 0 makes misa.V read 0, traps every vector opcode
+// and every vector CSR, and keeps mstatus/sstatus.VS read-only Off so the
+// advertised ISA matches the scalar core.  1 enables the experimental RVV
+// subset and advertises misa.V for V-enabled bring-up builds.
+wire                 rvv_misa_vector;
+assign rvv_misa_vector = 1'b0;
+
 // kernel client-1 handshake between the shared product kernel
 // (aq_rvv_shared_mdu) and the scalar FP unit inside the VPU
 wire         ufma_fp_req_valid;
@@ -3096,6 +3106,19 @@ wire rvv_owns_lsu_wdata = rvv_mem_via_lsu & (idu_rvv_lsu_owns_ex1 | rvv_lsu_seq_
 assign rvv_lsu_freeze = rvv_mem_via_lsu && (rvv_lsu_seq_pend || rvv_lsu_seq_busy
                          || rvv_lsu_seq_trap || rvv_lsu_trap_hold
                          || rvv_lsu_seq_fof_vl_we);
+// Experimental RVV arithmetic/vector-CSR ops complete asynchronously from the
+// p2g engine, while the scalar RTU retires one instruction per EX1 completion
+// pulse and advances the BJU PC counter using that pulse's instruction length.
+// Letting the next scalar issue while p2g is busy makes its early completion
+// pulse steal the vector op's retire slot/PC and mixes 16/32-bit lengths on a
+// trap; on an interrupt the vector op is also flushed at the wrong EPC.
+// Hold the younger EX1 instruction (and hence dispatch) until the p2g
+// completion or trap pulse has retired the vector instruction.  The pulse
+// cycle itself is included so the scalar cannot collide with it.  Gated by
+// rvv_misa_vector so the committed OFF build is unchanged.
+assign rvv_arith_freeze = rvv_misa_vector &&
+                         (rvv_unit_busy || rvv_unit_inst_done
+                          || rvv_unit_trap_valid);
 always @(posedge forever_cpuclk or negedge cpurst_b)
 begin
     if (!cpurst_b)

@@ -12,6 +12,7 @@
 module tb_aq_idu_id_decd;
 
 reg             cskyee, ucme, vill, vl_zero, dbgon;
+reg             misa_v;
 reg  [1:0]      fs, vs, priv;
 reg  [2:0]      frm;
 reg  [6:0]      vstart;
@@ -27,7 +28,8 @@ aq_idu_id_decd dut (
     .cp0_idu_ucme(ucme), .cp0_idu_vill(vill), .cp0_idu_vl_zero(vl_zero),
     .cp0_idu_vs(vs), .cp0_idu_vstart(vstart), .cp0_yy_priv_mode(priv),
     .dp_decd_inst(inst), .dp_decd_vlmul(vlmul), .dp_decd_vsew(vsew),
-    .rtu_yy_xx_dbgon(dbgon), .decd_dp_inst_data(decd)
+    .rtu_yy_xx_dbgon(dbgon), .rvv_misa_vector(misa_v),
+    .decd_dp_inst_data(decd)
 );
 
 // Architectural cut-over view: the core enables RVV_MISA_V_EN=1 and then
@@ -37,7 +39,8 @@ aq_idu_id_decd #(.RVV_MISA_V_EN(1'b1)) dut_en (
     .cp0_idu_ucme(ucme), .cp0_idu_vill(vill), .cp0_idu_vl_zero(vl_zero),
     .cp0_idu_vs(vs), .cp0_idu_vstart(vstart), .cp0_yy_priv_mode(priv),
     .dp_decd_inst(inst), .dp_decd_vlmul(vlmul), .dp_decd_vsew(vsew),
-    .rtu_yy_xx_dbgon(dbgon), .decd_dp_inst_data(decd_en)
+    .rtu_yy_xx_dbgon(dbgon), .rvv_misa_vector(misa_v),
+    .decd_dp_inst_data(decd_en)
 );
 
 `define F_EU    decd[`IDU_EU:`IDU_EU-9]
@@ -67,6 +70,7 @@ task defaults;
     begin
         cskyee = 1'b0; frm = 3'd0; fs = 2'b11; ucme = 1'b0;
         vill = 1'b0; vl_zero = 1'b0; vs = 2'b11; vstart = 7'd0;
+        misa_v = 1'b1;
         priv = 2'b11; dbgon = 1'b0; vlmul = 3'd0; vsew = 3'd2;
     end
 endtask
@@ -200,6 +204,14 @@ initial begin
         errors = errors + 1;
     end
     vs = 2'b11;
+    // With the runtime capability switch off, V is not advertised and the
+    // decoder traps vector opcodes even when mstatus.VS is written.
+    misa_v = 1'b0; #1;
+    if (decd_en[`IDU_ILLEGAL] !== 1'b1) begin
+        $display("FAIL misa.V=0 vadd.vv: ill=%b", decd_en[`IDU_ILLEGAL]);
+        errors = errors + 1;
+    end
+    misa_v = 1'b1;
 
     if (errors == 0) $display("PASS: aq_idu_id_decd vector dispatch");
     else             $display("FAIL: %0d checks failed", errors);
