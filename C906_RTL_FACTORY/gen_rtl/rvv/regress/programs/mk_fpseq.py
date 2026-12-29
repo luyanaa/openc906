@@ -7409,6 +7409,223 @@ def a3_elemwalk():
     return p
 
 
+def a3_stateful():
+    """Stateful Engine differential: integer reductions (normal + widening),
+    mask-prefix unary, viota and vid across masks, vstart-free masked forms,
+    multiple beats, tails, LMUL groups and fractional LMUL.  Signature words
+    0..1 carry the 64-bit rotate/xor hash of all spilled destination bytes;
+    words 2..3 are zero."""
+    p = []
+    emit = p.append
+    _a3_prologue(p)
+
+    def words_of(bs):
+        return [int.from_bytes(bytes(bs[i:i+4]), "little")
+                for i in range(0, len(bs), 4)]
+
+    def mkmask(bits):
+        b = bytearray(16)
+        for x in bits:
+            b[x // 8] |= 1 << (x % 8)
+        return bytes(b)
+
+    # data memory 0x2400..:
+    #   0x2400 source vs2 data (64 B), 0x2440 old vd (64 B)
+    #   0x2480 seed register bytes (16 B)
+    #   0x24a0 mask0, 0x24b0 mask1, 0x24c0 mask2 (bit70 only), 0x24d0 zeros
+    srcw = _a3_pat(16, 0x25F00001)          # 64 bytes
+    oldw = _a3_pat(16, 0x25F00002)
+    seedw = [0x89abcdef, 0x01234567, 0x0badf00d, 0xdeadbeef]
+    m0w = words_of(mkmask([0, 1, 3, 5, 8, 13, 31, 32, 63, 64, 65, 70, 90, 127]))
+    m1w = words_of(mkmask([2, 4, 7, 16, 33, 40, 62, 66, 80, 100, 126]))
+    m2w = words_of(mkmask([70]))
+    data = []
+    for i, w in enumerate(srcw): data.append((0x000 + 4 * i, w))
+    for i, w in enumerate(oldw): data.append((0x040 + 4 * i, w))
+    for i, w in enumerate(seedw): data.append((0x080 + 4 * i, w))
+    for i, w in enumerate(m0w): data.append((0x0a0 + 4 * i, w))
+    for i, w in enumerate(m1w): data.append((0x0b0 + 4 * i, w))
+    for i, w in enumerate(m2w): data.append((0x0c0 + 4 * i, w))
+    for i in range(4): data.append((0x0d0 + 4 * i, 0))
+    li(p, a0, 0x2400)
+    for off, w in data:
+        li(p, t0, w & 0xffffffff)
+        emit(sw(t0, a0, off))
+    emit(FENCE_IORW)
+
+    # s0=src, s1=old, s2=seed, s3=mask0, s4=mask1, s5=mask2, s6=zero,
+    # s7=spill base 0x2800
+    li(p, s0, 0x2400)
+    emit(addi(s1, s0, 0x40))
+    emit(addi(s2, s0, 0x80))
+    emit(addi(s3, s0, 0xa0))
+    emit(addi(s4, s0, 0xb0))
+    emit(addi(s5, s0, 0xc0))
+    emit(addi(s6, s0, 0xd0))
+    li(p, s7, 0x2800)
+
+    emit(addi(t0, x0, 16))
+    emit(vsetvli(x0, t0, vt(0, 0, ta=0, ma=0)))
+
+    mask_base = {0x24a0: s3, 0x24b0: s4, 0x24c0: s5, 0x24d0: s6}
+    spill_ptr = [0x2800]
+
+    def ld_e8(reg, base_reg, off):
+        if off == 0:
+            emit(vle8(reg, base_reg))
+        else:
+            emit(addi(t1, base_reg, off))
+            emit(vle8(reg, t1))
+
+    def st_e8(reg, off):
+        if off == 0:
+            emit(vse8(reg, s7))
+        else:
+            emit(addi(t1, s7, off))
+            emit(vse8(reg, t1))
+
+    def load_group(dst, nregs, src_base_reg, off0=0):
+        for k in range(nregs):
+            ld_e8(dst + k, src_base_reg, off0 + 16 * k)
+
+    def spill_group(reg, nregs):
+        emit(addi(t0, x0, 16))
+        emit(vsetvli(x0, t0, vt(0, 0, ta=0, ma=0)))
+        for k in range(nregs):
+            st_e8(reg + k, spill_ptr[0] - 0x2800)
+            spill_ptr[0] += 16
+        emit(FENCE_IORW)
+
+    # kind: "red" / "wide" / "maskpfx" / "iota" / "vid"
+    def do_case(name, opword, kind, sew, lm, vl, vm=1, dest_nregs=1,
+                src_nregs=1, seed=False, mask_src=None, mask_v0=None):
+        if kind in ("red", "wide"):
+            load_group(8, dest_nregs, s1, 0)
+            load_group(16, src_nregs, s0, 0)
+            if seed:
+                ld_e8(4, s2, 0)
+        elif kind == "maskpfx" or kind == "iota":
+            load_group(8, dest_nregs, s1, 0)
+            ld_e8(4, mask_base[mask_src], 0)
+        else:  # vid
+            load_group(8, dest_nregs, s1, 0)
+        if vm == 0:
+            ld_e8(0, mask_base[mask_v0], 0)
+        _a3_setvl(p, vl, sew, lm)
+        emit(FENCE_IORW)
+        emit(opword)
+        emit(FENCE_IORW)
+        spill_group(8, dest_nregs)
+
+    def RED(f6, vm, vd, vs2, vs1):
+        return a3_vaop_vm(2, f6, vm, vd, vs2, vs1)
+    def WRED(f6, vm, vd, vs2, vs1):
+        return a3_vaop_vm(0, f6, vm, vd, vs2, vs1)
+    def MASKPFX(sel, vm, vd, vs2):
+        return a3_vaop_vm(2, 0x14, vm, vd, vs2, sel)
+    def IOTA(vm, vd, vs2):
+        return a3_vaop_vm(2, 0x14, vm, vd, vs2, 0x10)
+    def VID(vm, vd):
+        return a3_vaop_vm(2, 0x14, vm, vd, 0, 0x11)
+
+    # ---- integer reductions: OPMVV funct6 0x00..0x07 ----
+    do_case("redsum e8/m1", RED(0x00, 1, 8, 16, 4), "red", 0, 0, 8,
+            dest_nregs=1, src_nregs=1, seed=True)
+    do_case("redsum e16/m1 masked", RED(0x00, 0, 8, 16, 4), "red", 1, 0, 5,
+            vm=0, dest_nregs=1, src_nregs=1, seed=True, mask_v0=0x24b0)
+    do_case("redsum e32/m1", RED(0x00, 1, 8, 16, 4), "red", 2, 0, 4,
+            dest_nregs=1, src_nregs=1, seed=True)
+    do_case("redsum e64/m1", RED(0x00, 1, 8, 16, 4), "red", 3, 0, 2,
+            dest_nregs=1, src_nregs=1, seed=True)
+    do_case("redand e8/m1 masked", RED(0x01, 0, 8, 16, 4), "red", 0, 0, 8,
+            vm=0, dest_nregs=1, src_nregs=1, seed=True, mask_v0=0x24a0)
+    do_case("redor e16/m2", RED(0x02, 1, 8, 16, 4), "red", 1, 1, 8,
+            dest_nregs=1, src_nregs=2, seed=True)
+    do_case("redxor e32/m1 masked", RED(0x03, 0, 8, 16, 4), "red", 2, 0, 4,
+            vm=0, dest_nregs=1, src_nregs=1, seed=True, mask_v0=0x24b0)
+    do_case("redminu e8/m2", RED(0x04, 1, 8, 16, 4), "red", 0, 1, 12,
+            dest_nregs=1, src_nregs=2, seed=True)
+    do_case("redmin e32/m1", RED(0x05, 1, 8, 16, 4), "red", 2, 0, 4,
+            dest_nregs=1, src_nregs=1, seed=True)
+    do_case("redmaxu e16/m1", RED(0x06, 1, 8, 16, 4), "red", 1, 0, 5,
+            dest_nregs=1, src_nregs=1, seed=True)
+    do_case("redmax e64/m1", RED(0x07, 1, 8, 16, 4), "red", 3, 0, 2,
+            dest_nregs=1, src_nregs=1, seed=True)
+    do_case("redsum vl0", RED(0x00, 1, 8, 16, 4), "red", 2, 0, 0,
+            dest_nregs=1, src_nregs=1, seed=True)
+    # ---- widening reductions: OPIVV funct6 0x30/0x31 ----
+    do_case("vwredsumu e8/m2", WRED(0x30, 1, 8, 16, 4), "wide", 0, 1, 12,
+            dest_nregs=1, src_nregs=2, seed=True)
+    do_case("vwredsum e8/m2 masked", WRED(0x31, 0, 8, 16, 4), "wide", 0, 1, 12,
+            vm=0, dest_nregs=1, src_nregs=2, seed=True, mask_v0=0x24a0)
+    do_case("vwredsumu e16/m1", WRED(0x30, 1, 8, 16, 4), "wide", 1, 0, 4,
+            dest_nregs=1, src_nregs=1, seed=True)
+    do_case("vwredsum e16/m2 masked", WRED(0x31, 0, 8, 16, 4), "wide", 1, 1, 8,
+            vm=0, dest_nregs=1, src_nregs=2, seed=True, mask_v0=0x24b0)
+    do_case("vwredsum e32/m1", WRED(0x31, 1, 8, 16, 4), "wide", 2, 0, 2,
+            dest_nregs=1, src_nregs=1, seed=True)
+
+    # ---- mask-prefix unary: OPMVV funct6 0x14, selectors 1/2/3 ----
+    do_case("vmsbf vl80", MASKPFX(1, 1, 8, 4), "maskpfx", 0, 3, 80,
+            dest_nregs=1, mask_src=0x24a0)
+    do_case("vmsif vl80 masked", MASKPFX(3, 0, 8, 4), "maskpfx", 0, 3, 80,
+            vm=0, dest_nregs=1, mask_src=0x24a0, mask_v0=0x24b0)
+    do_case("vmsof vl80", MASKPFX(2, 1, 8, 4), "maskpfx", 0, 3, 80,
+            dest_nregs=1, mask_src=0x24a0)
+    do_case("vmsbf vl8 beyond-src", MASKPFX(1, 1, 8, 4), "maskpfx", 0, 0, 8,
+            dest_nregs=1, mask_src=0x24c0)
+    do_case("vmsif vl8 masked beyond", MASKPFX(3, 0, 8, 4), "maskpfx", 0, 0, 8,
+            vm=0, dest_nregs=1, mask_src=0x24c0, mask_v0=0x24b0)
+    do_case("vmsof vl8 masked", MASKPFX(2, 0, 8, 4), "maskpfx", 0, 0, 8,
+            vm=0, dest_nregs=1, mask_src=0x24a0, mask_v0=0x24b0)
+
+    # ---- viota.m ----
+    do_case("viota e8/m2", IOTA(1, 8, 4), "iota", 0, 1, 12,
+            dest_nregs=2, mask_src=0x24a0)
+    do_case("viota e8/m2 masked", IOTA(0, 8, 4), "iota", 0, 1, 12,
+            vm=0, dest_nregs=2, mask_src=0x24a0, mask_v0=0x24b0)
+    do_case("viota e32/m1", IOTA(1, 8, 4), "iota", 2, 0, 3,
+            dest_nregs=1, mask_src=0x24a0)
+    do_case("viota e64/m2 masked", IOTA(0, 8, 4), "iota", 3, 1, 3,
+            vm=0, dest_nregs=2, mask_src=0x24a0, mask_v0=0x24b0)
+    do_case("viota frac e8/mf2", IOTA(0, 8, 4), "iota", 0, 7, 4,
+            vm=0, dest_nregs=1, mask_src=0x24a0, mask_v0=0x24b0)
+
+    # ---- vid.v ----
+    do_case("vid e8/m2", VID(1, 8), "vid", 0, 1, 12, dest_nregs=2)
+    do_case("vid e8/m2 masked", VID(0, 8), "vid", 0, 1, 12,
+            vm=0, dest_nregs=2, mask_v0=0x24b0)
+    do_case("vid e32/m1", VID(1, 8), "vid", 2, 0, 3, dest_nregs=1)
+    do_case("vid e64/m1 masked", VID(0, 8), "vid", 3, 0, 2,
+            vm=0, dest_nregs=1, mask_v0=0x24a0)
+    do_case("vid e16/m1 masked", VID(0, 8), "vid", 1, 0, 5,
+            vm=0, dest_nregs=1, mask_v0=0x24b0)
+    do_case("vid vl0", VID(1, 8), "vid", 2, 0, 0, dest_nregs=1)
+
+    total_bytes = spill_ptr[0] - 0x2800
+    if total_bytes > 0x800:
+        raise SystemExit("a3_stateful spill overflow: %d bytes" % total_bytes)
+    li(p, a0, 0x2800)
+    li(p, a1, total_bytes)
+    emit(addi(t4, x0, 0))
+    loop_start = len(p)
+    emit(ld(t5, a0, 0))
+    emit(slli(t3, t4, 7))
+    emit(srli(t2, t4, 57))
+    emit(or_(t3, t3, t2))
+    emit(xor_(t4, t3, t5))
+    emit(addi(a0, a0, 8))
+    emit(addi(a1, a1, -8))
+    loop_end = len(p)
+    emit(bne(a1, x0, (loop_start - loop_end) * 4))
+    emit(sw(t4, a2, 0))
+    emit(srli(t3, t4, 32))
+    emit(sw(t3, a2, 4))
+    emit(sw(x0, a2, 8))
+    emit(sw(x0, a2, 12))
+    emit(jal(x0, 0))
+    return p
+
 A3_MODES = ("a3vwadd", "a3vwaddw", "a3vwaddx", "a3vwaddwx", "a3vwsll",
             "a3ext", "a3ext8", "a3narrow", "a3narrowx", "a3narrowni",
             "a3frac", "a3vsmul", "a3vsmulx", "a3wmul", "a3wmulx",
@@ -7416,7 +7633,7 @@ A3_MODES = ("a3vwadd", "a3vwaddw", "a3vwaddx", "a3vwaddwx", "a3vwsll",
             "a3lmul8", "a3vsmul64", "a3irq", "a3flush",
             "a3masklog", "a3merge", "a3move", "a3fpmove",
             "a3carry", "a3zvbb", "a3vmvnr", "a3scalarmove", "a3maskcnt",
-            "a3elemwalk",
+            "a3elemwalk", "a3stateful",
             "a3freeze", "a3freeze_start", "a3freeze_wb",
             "a3freeze_last", "a3freeze_done", "a3freezec", "a3vtrap")
 
@@ -8325,7 +8542,7 @@ elif mode in A3_MODES:
         "a3fpmove": a3_fpmove,
         "a3carry": a3_carry, "a3zvbb": a3_zvbb, "a3vmvnr": a3_vmvnr,
         "a3scalarmove": a3_scalarmove, "a3maskcnt": a3_maskcnt,
-        "a3elemwalk": a3_elemwalk,
+        "a3elemwalk": a3_elemwalk, "a3stateful": a3_stateful,
         "a3freeze": lambda: a3_retire(1),
         "a3freeze_start": lambda: a3_retire(2),
         "a3freeze_wb": lambda: a3_retire(3),

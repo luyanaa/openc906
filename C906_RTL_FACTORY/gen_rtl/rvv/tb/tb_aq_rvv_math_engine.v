@@ -2182,6 +2182,77 @@ initial begin
   chk_beat_at("vcompress beat1", 5'd8, 2'd1, 64'h000000a3_000000a2);
   wait_idle();
 
+
+  //------------------------------------------------------------------
+  // 2e25 Stateful Engine checks: reductions, mask prefix, iota, vid.
+  //------------------------------------------------------------------
+  $display("SE: vredsum.vs e32/m1");
+  int_set_regs(64'h000000a1_000000a0, 64'h000000a3_000000a2,
+               64'hfffffffe_00000005, 64'h00000007_80000000,
+               64'h00000000_0000000a, 64'h0);
+  a3_launch(`RVV_ALU_VREDSUM, 3'd2, 3'd0,
+            3'd2, 3'd2, 3'd2, 3'd0, 3'd0, 3'd0,
+            8'd4, 7'd0, 1'b1, 5'd8, 5'd12, 5'd4,
+            2'd0, 1'b0, 64'd0);
+  a3_wait();
+  chk_beat_at("vredsum beat0", 5'd8, 2'd0, 64'h000000a1_80000014);
+  chk_beat_at("vredsum beat1", 5'd8, 2'd1, 64'h000000a3_000000a2);
+  wait_idle();
+
+  $display("SE: vwredsumu.vs e16->e32");
+  int_set_regs(64'h000000a1_000000a0, 64'h000000a3_000000a2,
+               64'h00017fff_8000ffff, 64'h0,
+               64'h00000000_00010000, 64'h0);
+  a3_launch(`RVV_ALU_VWREDSUMU, 3'd1, 3'd0,
+            3'd2, 3'd1, 3'd2, 3'd0, 3'd0, 3'd0,
+            8'd4, 7'd0, 1'b1, 5'd8, 5'd12, 5'd4,
+            2'd0, 1'b0, 64'd0);
+  a3_wait();
+  chk_beat_at("vwredsumu beat0", 5'd8, 2'd0, 64'h000000a1_0002ffff);
+  chk_beat_at("vwredsumu beat1", 5'd8, 2'd1, 64'h000000a3_000000a2);
+  wait_idle();
+
+  $display("SE: vmsbf.m e8/m8 vl8");
+  int_set_regs(64'ha5a5_a5a5_a5a5_a5a5, 64'h5a5a_5a5a_5a5a_5a5a,
+               64'h0000_0000_0000_0024, 64'h0,
+               64'h0, 64'h0);
+  a3_launch(`RVV_ALU_VMSBF, 3'd0, 3'd3,
+            3'd0, 3'd0, 3'd0, 3'd0, 3'd0, 3'd0,
+            8'd8, 7'd0, 1'b1, 5'd8, 5'd12, 5'd4,
+            2'd0, 1'b0, 64'd0);
+  a3_wait();
+  chk_beat_at("vmsbf beat0", 5'd8, 2'd0, 64'ha5a5_a5a5_a5a5_a503);
+  chk_beat_at("vmsbf beat1", 5'd8, 2'd1, 64'h5a5a_5a5a_5a5a_5a5a);
+  wait_idle();
+
+  $display("SE: viota.m e8/m2 vl12");
+  int_set_regs(64'ha0a0_a0a0_a0a0_a0a0, 64'ha0a0_a0a0_a0a0_a0a0,
+               64'h0000_0000_0000_0435, 64'h0,
+               64'h0, 64'h0);
+  ext_write(5'd9, 2'd0, 64'hb0b0_b0b0_b0b0_b0b0);
+  ext_write(5'd9, 2'd1, 64'hb0b0_b0b0_b0b0_b0b0);
+  a3_launch(`RVV_ALU_VIOTA, 3'd0, 3'd1,
+            3'd0, 3'd0, 3'd0, 3'd1, 3'd0, 3'd0,
+            8'd12, 7'd0, 1'b1, 5'd8, 5'd12, 5'd4,
+            2'd0, 1'b0, 64'd0);
+  a3_wait();
+  chk_beat_at("viota v8 beat0", 5'd8, 2'd0, 64'h0404_0302_0201_0100);
+  chk_beat_at("viota v8 beat1", 5'd8, 2'd1, 64'ha0a0_a0a0_0504_0404);
+  chk_beat_at("viota v9 beat0", 5'd9, 2'd0, 64'hb0b0_b0b0_b0b0_b0b0);
+  wait_idle();
+
+  $display("SE: vid.v e16/m1 vl6");
+  int_set_regs(64'haaaa_bbbb_cccc_dddd, 64'h7777_6666_5555_4444,
+               64'h0, 64'h0, 64'h0, 64'h0);
+  a3_launch(`RVV_ALU_VID, 3'd1, 3'd0,
+            3'd1, 3'd1, 3'd1, 3'd0, 3'd0, 3'd0,
+            8'd6, 7'd0, 1'b1, 5'd8, 5'd0, 5'd4,
+            2'd0, 1'b0, 64'd0);
+  a3_wait();
+  chk_beat_at("vid beat0", 5'd8, 2'd0, 64'h0003_0002_0001_0000);
+  chk_beat_at("vid beat1", 5'd8, 2'd1, 64'h7777_6666_0005_0004);
+  wait_idle();
+
   if (errors==0) $display("PASS: aq_rvv_math_engine (P2g-2c)");
   else $display("FAIL: aq_rvv_math_engine %0d errors", errors);
   $finish;

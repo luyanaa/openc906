@@ -23,10 +23,10 @@
 `endif
 
 `ifndef AQ_RVV_ISA_N
-`define AQ_RVV_ISA_N 249        // rows in the table below
+`define AQ_RVV_ISA_N 264        // rows in the table below
 `endif
 
-// 249 executable encodings
+// 264 executable encodings
 //   vadd.vv       OPIVV funct6=0x00 vm=any guard=none  -> RVV_ALU_ADD
 //   vandn.vv      OPIVV funct6=0x01 vm=any guard=none  -> RVV_ALU_ANDN
 //   vsub.vv       OPIVV funct6=0x02 vm=any guard=none  -> RVV_ALU_SUB
@@ -69,7 +69,17 @@
 //   vnsra.wv      OPIVV funct6=0x2d vm=any guard=none  -> RVV_ALU_VNSRA
 //   vnclipu.wv    OPIVV funct6=0x2e vm=any guard=none  -> RVV_ALU_VNCLIPU
 //   vnclip.wv     OPIVV funct6=0x2f vm=any guard=none  -> RVV_ALU_VNCLIP
+//   vwredsumu.vs  OPIVV funct6=0x30 vm=any guard=none  -> RVV_ALU_VWREDSUMU
+//   vwredsum.vs   OPIVV funct6=0x31 vm=any guard=none  -> RVV_ALU_VWREDSUM
 //   vwsll.vv      OPIVV funct6=0x35 vm=any guard=none  -> RVV_ALU_VWSLL
+//   vredsum.vs    OPMVV funct6=0x00 vm=any guard=none  -> RVV_ALU_VREDSUM
+//   vredand.vs    OPMVV funct6=0x01 vm=any guard=none  -> RVV_ALU_VREDAND
+//   vredor.vs     OPMVV funct6=0x02 vm=any guard=none  -> RVV_ALU_VREDOR
+//   vredxor.vs    OPMVV funct6=0x03 vm=any guard=none  -> RVV_ALU_VREDXOR
+//   vredminu.vs   OPMVV funct6=0x04 vm=any guard=none  -> RVV_ALU_VREDMINU
+//   vredmin.vs    OPMVV funct6=0x05 vm=any guard=none  -> RVV_ALU_VREDMIN
+//   vredmaxu.vs   OPMVV funct6=0x06 vm=any guard=none  -> RVV_ALU_VREDMAXU
+//   vredmax.vs    OPMVV funct6=0x07 vm=any guard=none  -> RVV_ALU_VREDMAX
 //   vaaddu.vv     OPMVV funct6=0x08 vm=any guard=none  -> RVV_ALU_VAADDU
 //   vaadd.vv      OPMVV funct6=0x09 vm=any guard=none  -> RVV_ALU_VAADD
 //   vasubu.vv     OPMVV funct6=0x0a vm=any guard=none  -> RVV_ALU_VASUBU
@@ -89,6 +99,11 @@
 //   vclz.v        OPMVV funct6=0x12 vm=any vs1=12      -> RVV_ALU_VCLZ
 //   vctz.v        OPMVV funct6=0x12 vm=any vs1=13      -> RVV_ALU_VCTZ
 //   vcpop.v       OPMVV funct6=0x12 vm=any vs1=14      -> RVV_ALU_VCPOPV
+//   vmsbf.m       OPMVV funct6=0x14 vm=any vs1=1       -> RVV_ALU_VMSBF
+//   vmsof.m       OPMVV funct6=0x14 vm=any vs1=2       -> RVV_ALU_VMSOF
+//   vmsif.m       OPMVV funct6=0x14 vm=any vs1=3       -> RVV_ALU_VMSIF
+//   viota.m       OPMVV funct6=0x14 vm=any vs1=16      -> RVV_ALU_VIOTA
+//   vid.v         OPMVV funct6=0x14 vm=any vs1=17      -> RVV_ALU_VID
 //   vcompress.vm  OPMVV funct6=0x17 vm=1   guard=none  -> RVV_ALU_VCOMPRESS
 //   vmandn.mm     OPMVV funct6=0x18 vm=1   guard=none  -> RVV_ALU_VMANDN
 //   vmand.mm      OPMVV funct6=0x19 vm=1   guard=none  -> RVV_ALU_VMAND
@@ -350,12 +365,22 @@ module aq_rvv_isa_tbl (
             6'h2d: sel = {1'b1, {1{1'b0}}, `RVV_ALU_VNSRA};  // vnsra.wv
             6'h2e: sel = {1'b1, {1{1'b0}}, `RVV_ALU_VNCLIPU};  // vnclipu.wv
             6'h2f: sel = {1'b1, {1{1'b0}}, `RVV_ALU_VNCLIP};  // vnclip.wv
+            6'h30: sel = {1'b1, `RVV_ALU_VWREDSUMU}  ;  // vwredsumu.vs
+            6'h31: sel = {1'b1, `RVV_ALU_VWREDSUM}   ;  // vwredsum.vs
             6'h35: sel = {1'b1, {1{1'b0}}, `RVV_ALU_VWSLL};  // vwsll.vv
             default: ;
             endcase
         end
         3'b010: begin                   // OPMVV
             case (funct6)
+            6'h00: sel = {1'b1, `RVV_ALU_VREDSUM}    ;  // vredsum.vs
+            6'h01: sel = {1'b1, `RVV_ALU_VREDAND}    ;  // vredand.vs
+            6'h02: sel = {1'b1, `RVV_ALU_VREDOR}     ;  // vredor.vs
+            6'h03: sel = {1'b1, `RVV_ALU_VREDXOR}    ;  // vredxor.vs
+            6'h04: sel = {1'b1, `RVV_ALU_VREDMINU}   ;  // vredminu.vs
+            6'h05: sel = {1'b1, `RVV_ALU_VREDMIN}    ;  // vredmin.vs
+            6'h06: sel = {1'b1, `RVV_ALU_VREDMAXU}   ;  // vredmaxu.vs
+            6'h07: sel = {1'b1, `RVV_ALU_VREDMAX}    ;  // vredmax.vs
             6'h08: sel = {1'b1, {2{1'b0}}, `RVV_ALU_VAADDU};  // vaaddu.vv
             6'h09: sel = {1'b1, {2{1'b0}}, `RVV_ALU_VAADD};  // vaadd.vv
             6'h0a: sel = {1'b1, {2{1'b0}}, `RVV_ALU_VASUBU};  // vasubu.vv
@@ -393,6 +418,18 @@ module aq_rvv_isa_tbl (
                     sel = {1'b1, {1{1'b0}}, `RVV_ALU_VCTZ}; // vctz.v
                 else if ((vs1 == 5'd14))
                     sel = {1'b1, {1{1'b0}}, `RVV_ALU_VCPOPV}; // vcpop.v
+            end
+            6'h14: begin
+                if ((vs1 == 5'd1))
+                    sel = {1'b1, `RVV_ALU_VMSBF}      ; // vmsbf.m
+                else if ((vs1 == 5'd2))
+                    sel = {1'b1, `RVV_ALU_VMSOF}      ; // vmsof.m
+                else if ((vs1 == 5'd3))
+                    sel = {1'b1, `RVV_ALU_VMSIF}      ; // vmsif.m
+                else if ((vs1 == 5'd16))
+                    sel = {1'b1, `RVV_ALU_VIOTA}      ; // viota.m
+                else if ((vs1 == 5'd17))
+                    sel = {1'b1, `RVV_ALU_VID}        ; // vid.v
             end
             6'h17: begin
                 if (vm)
@@ -697,7 +734,7 @@ endmodule
 // A test that needs to know whether an encoding is executable asks this
 // array rather than keeping another list.
 module aq_rvv_isa_golden (
-    input  [7:0]  i,
+    input  [8:0]  i,
     output reg [23:0] g
 );
     always @(*) begin
@@ -745,213 +782,228 @@ module aq_rvv_isa_golden (
         39: g = {3'b000, 6'h2d, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_VNSRA   }; // vnsra.wv
         40: g = {3'b000, 6'h2e, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_VNCLIPU }; // vnclipu.wv
         41: g = {3'b000, 6'h2f, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_VNCLIP  }; // vnclip.wv
-        42: g = {3'b000, 6'h35, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_VWSLL   }; // vwsll.vv
-        43: g = {3'b010, 6'h08, 2'd0, 5'd2 , {2{1'b0}}, `RVV_ALU_VAADDU  }; // vaaddu.vv
-        44: g = {3'b010, 6'h09, 2'd0, 5'd2 , {2{1'b0}}, `RVV_ALU_VAADD   }; // vaadd.vv
-        45: g = {3'b010, 6'h0a, 2'd0, 5'd2 , {2{1'b0}}, `RVV_ALU_VASUBU  }; // vasubu.vv
-        46: g = {3'b010, 6'h0b, 2'd0, 5'd2 , {2{1'b0}}, `RVV_ALU_VASUB   }; // vasub.vv
-        47: g = {3'b010, 6'h10, 2'd1, 5'd0 , {1{1'b0}}, `RVV_ALU_VMVXS   }; // vmv.x.s
-        48: g = {3'b010, 6'h10, 2'd0, 5'd16, {1{1'b0}}, `RVV_ALU_VCPOPM  }; // vcpop.m
-        49: g = {3'b010, 6'h10, 2'd0, 5'd17, {1{1'b0}}, `RVV_ALU_VFIRSTM }; // vfirst.m
-        50: g = {3'b010, 6'h12, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_VZEXT   }; // vzext.vf8
-        51: g = {3'b010, 6'h12, 2'd0, 5'd3 , {1{1'b0}}, `RVV_ALU_VSEXT   }; // vsext.vf8
-        52: g = {3'b010, 6'h12, 2'd0, 5'd4 , {1{1'b0}}, `RVV_ALU_VZEXT   }; // vzext.vf4
-        53: g = {3'b010, 6'h12, 2'd0, 5'd5 , {1{1'b0}}, `RVV_ALU_VSEXT   }; // vsext.vf4
-        54: g = {3'b010, 6'h12, 2'd0, 5'd6 , {1{1'b0}}, `RVV_ALU_VZEXT   }; // vzext.vf2
-        55: g = {3'b010, 6'h12, 2'd0, 5'd7 , {1{1'b0}}, `RVV_ALU_VSEXT   }; // vsext.vf2
-        56: g = {3'b010, 6'h12, 2'd0, 5'd8 , {1{1'b0}}, `RVV_ALU_VBREV8  }; // vbrev8.v
-        57: g = {3'b010, 6'h12, 2'd0, 5'd9 , {1{1'b0}}, `RVV_ALU_VREV8   }; // vrev8.v
-        58: g = {3'b010, 6'h12, 2'd0, 5'd10, {1{1'b0}}, `RVV_ALU_VBREV   }; // vbrev.v
-        59: g = {3'b010, 6'h12, 2'd0, 5'd12, {1{1'b0}}, `RVV_ALU_VCLZ    }; // vclz.v
-        60: g = {3'b010, 6'h12, 2'd0, 5'd13, {1{1'b0}}, `RVV_ALU_VCTZ    }; // vctz.v
-        61: g = {3'b010, 6'h12, 2'd0, 5'd14, {1{1'b0}}, `RVV_ALU_VCPOPV  }; // vcpop.v
-        62: g = {3'b010, 6'h17, 2'd1, 5'd2 , `RVV_ALU_VCOMPRESS          }; // vcompress.vm
-        63: g = {3'b010, 6'h18, 2'd1, 5'd2 , {1{1'b0}}, `RVV_ALU_VMANDN  }; // vmandn.mm
-        64: g = {3'b010, 6'h19, 2'd1, 5'd2 , {1{1'b0}}, `RVV_ALU_VMAND   }; // vmand.mm
-        65: g = {3'b010, 6'h1a, 2'd1, 5'd2 , {1{1'b0}}, `RVV_ALU_VMOR    }; // vmor.mm
-        66: g = {3'b010, 6'h1b, 2'd1, 5'd2 , {1{1'b0}}, `RVV_ALU_VMXOR   }; // vmxor.mm
-        67: g = {3'b010, 6'h1c, 2'd1, 5'd2 , {1{1'b0}}, `RVV_ALU_VMORN   }; // vmorn.mm
-        68: g = {3'b010, 6'h1d, 2'd1, 5'd2 , {1{1'b0}}, `RVV_ALU_VMNAND  }; // vmnand.mm
-        69: g = {3'b010, 6'h1e, 2'd1, 5'd2 , {1{1'b0}}, `RVV_ALU_VMNOR   }; // vmnor.mm
-        70: g = {3'b010, 6'h1f, 2'd1, 5'd2 , {1{1'b0}}, `RVV_ALU_VMXNOR  }; // vmxnor.mm
-        71: g = {3'b010, 6'h20, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_DIVU    }; // vdivu.vv
-        72: g = {3'b010, 6'h21, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_DIV     }; // vdiv.vv
-        73: g = {3'b010, 6'h22, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_REMU    }; // vremu.vv
-        74: g = {3'b010, 6'h23, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_REM     }; // vrem.vv
-        75: g = {3'b010, 6'h24, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_MULHU   }; // vmulhu.vv
-        76: g = {3'b010, 6'h25, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_MUL     }; // vmul.vv
-        77: g = {3'b010, 6'h26, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_MULHSU  }; // vmulhsu.vv
-        78: g = {3'b010, 6'h27, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_MULH    }; // vmulh.vv
-        79: g = {3'b010, 6'h29, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_MADD    }; // vmadd.vv
-        80: g = {3'b010, 6'h2b, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_NMSUB   }; // vnmsub.vv
-        81: g = {3'b010, 6'h2d, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_MAC     }; // vmacc.vv
-        82: g = {3'b010, 6'h2f, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_NMSAC   }; // vnmsac.vv
-        83: g = {3'b010, 6'h30, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_WADDU   }; // vwaddu.vv
-        84: g = {3'b010, 6'h31, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_WADD    }; // vwadd.vv
-        85: g = {3'b010, 6'h32, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_WSUBU   }; // vwsubu.vv
-        86: g = {3'b010, 6'h33, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_WSUB    }; // vwsub.vv
-        87: g = {3'b010, 6'h34, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_WADDUW  }; // vwaddu.wv
-        88: g = {3'b010, 6'h35, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_WADDW   }; // vwadd.wv
-        89: g = {3'b010, 6'h36, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_WSUBUW  }; // vwsubu.wv
-        90: g = {3'b010, 6'h37, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_WSUBW   }; // vwsub.wv
-        91: g = {3'b010, 6'h38, 2'd0, 5'd2 , {1{1'b0}}, `RVV_MDU_WMULU   }; // vwmulu.vv
-        92: g = {3'b010, 6'h3a, 2'd0, 5'd2 , {1{1'b0}}, `RVV_MDU_WMULSU  }; // vwmulsu.vv
-        93: g = {3'b010, 6'h3b, 2'd0, 5'd2 , {1{1'b0}}, `RVV_MDU_WMUL    }; // vwmul.vv
-        94: g = {3'b010, 6'h3c, 2'd0, 5'd2 , {1{1'b0}}, `RVV_MDU_WMACCU  }; // vwmaccu.vv
-        95: g = {3'b010, 6'h3d, 2'd0, 5'd2 , {1{1'b0}}, `RVV_MDU_WMACC   }; // vwmacc.vv
-        96: g = {3'b010, 6'h3f, 2'd0, 5'd2 , {1{1'b0}}, `RVV_MDU_WMACCSU }; // vwmaccsu.vv
-        97: g = {3'b110, 6'h08, 2'd0, 5'd2 , {2{1'b0}}, `RVV_ALU_VAADDU  }; // vaaddu.vv
-        98: g = {3'b110, 6'h09, 2'd0, 5'd2 , {2{1'b0}}, `RVV_ALU_VAADD   }; // vaadd.vv
-        99: g = {3'b110, 6'h0a, 2'd0, 5'd2 , {2{1'b0}}, `RVV_ALU_VASUBU  }; // vasubu.vv
-        100: g = {3'b110, 6'h0b, 2'd0, 5'd2 , {2{1'b0}}, `RVV_ALU_VASUB   }; // vasub.vv
-        101: g = {3'b110, 6'h0e, 2'd0, 5'd2 , `RVV_ALU_VSLIDE1UP          }; // vslide1up.vx
-        102: g = {3'b110, 6'h0f, 2'd0, 5'd2 , `RVV_ALU_VSLIDE1DOWN        }; // vslide1down.vx
-        103: g = {3'b110, 6'h10, 2'd1, 5'd0 , {1{1'b0}}, `RVV_ALU_VMVSX   }; // vmv.s.x
-        104: g = {3'b110, 6'h20, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_DIVU    }; // vdivu.vv
-        105: g = {3'b110, 6'h21, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_DIV     }; // vdiv.vv
-        106: g = {3'b110, 6'h22, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_REMU    }; // vremu.vv
-        107: g = {3'b110, 6'h23, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_REM     }; // vrem.vv
-        108: g = {3'b110, 6'h24, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_MULHU   }; // vmulhu.vv
-        109: g = {3'b110, 6'h25, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_MUL     }; // vmul.vv
-        110: g = {3'b110, 6'h26, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_MULHSU  }; // vmulhsu.vv
-        111: g = {3'b110, 6'h27, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_MULH    }; // vmulh.vv
-        112: g = {3'b110, 6'h29, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_MADD    }; // vmadd.vv
-        113: g = {3'b110, 6'h2b, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_NMSUB   }; // vnmsub.vv
-        114: g = {3'b110, 6'h2d, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_MAC     }; // vmacc.vv
-        115: g = {3'b110, 6'h2f, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_NMSAC   }; // vnmsac.vv
-        116: g = {3'b110, 6'h30, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_WADDU   }; // vwaddu.vv
-        117: g = {3'b110, 6'h31, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_WADD    }; // vwadd.vv
-        118: g = {3'b110, 6'h32, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_WSUBU   }; // vwsubu.vv
-        119: g = {3'b110, 6'h33, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_WSUB    }; // vwsub.vv
-        120: g = {3'b110, 6'h34, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_WADDUW  }; // vwaddu.wv
-        121: g = {3'b110, 6'h35, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_WADDW   }; // vwadd.wv
-        122: g = {3'b110, 6'h36, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_WSUBUW  }; // vwsubu.wv
-        123: g = {3'b110, 6'h37, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_WSUBW   }; // vwsub.wv
-        124: g = {3'b110, 6'h38, 2'd0, 5'd2 , {1{1'b0}}, `RVV_MDU_WMULU   }; // vwmulu.vv
-        125: g = {3'b110, 6'h3a, 2'd0, 5'd2 , {1{1'b0}}, `RVV_MDU_WMULSU  }; // vwmulsu.vv
-        126: g = {3'b110, 6'h3b, 2'd0, 5'd2 , {1{1'b0}}, `RVV_MDU_WMUL    }; // vwmul.vv
-        127: g = {3'b110, 6'h3c, 2'd0, 5'd2 , {1{1'b0}}, `RVV_MDU_WMACCU  }; // vwmaccu.vv
-        128: g = {3'b110, 6'h3d, 2'd0, 5'd2 , {1{1'b0}}, `RVV_MDU_WMACC   }; // vwmacc.vv
-        129: g = {3'b110, 6'h3e, 2'd0, 5'd2 , {1{1'b0}}, `RVV_MDU_WMACCUS }; // vwmaccus.vx
-        130: g = {3'b110, 6'h3f, 2'd0, 5'd2 , {1{1'b0}}, `RVV_MDU_WMACCSU }; // vwmaccsu.vv
-        131: g = {3'b100, 6'h00, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_ADD     }; // vadd.vv
-        132: g = {3'b100, 6'h01, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_ANDN    }; // vandn.vv
-        133: g = {3'b100, 6'h02, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SUB     }; // vsub.vv
-        134: g = {3'b100, 6'h03, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_RSUB    }; // vrsub.vx
-        135: g = {3'b100, 6'h04, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_MINU    }; // vminu.vv
-        136: g = {3'b100, 6'h05, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_MIN     }; // vmin.vv
-        137: g = {3'b100, 6'h06, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_MAXU    }; // vmaxu.vv
-        138: g = {3'b100, 6'h07, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_MAX     }; // vmax.vv
-        139: g = {3'b100, 6'h09, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_AND     }; // vand.vv
-        140: g = {3'b100, 6'h0a, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_OR      }; // vor.vv
-        141: g = {3'b100, 6'h0b, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_XOR     }; // vxor.vv
-        142: g = {3'b100, 6'h0c, 2'd0, 5'd2 , `RVV_ALU_VRGATHER           }; // vrgather.vx
-        143: g = {3'b100, 6'h0e, 2'd0, 5'd2 , `RVV_ALU_VSLIDEUP           }; // vslideup.vx
-        144: g = {3'b100, 6'h0f, 2'd0, 5'd2 , `RVV_ALU_VSLIDEDOWN         }; // vslidedown.vx
-        145: g = {3'b100, 6'h10, 2'd2, 5'd2 , {1{1'b0}}, `RVV_ALU_VADC    }; // vadc.vxm
-        146: g = {3'b100, 6'h11, 2'd2, 5'd2 , {1{1'b0}}, `RVV_ALU_VMADC   }; // vmadc.vxm
-        147: g = {3'b100, 6'h11, 2'd1, 5'd2 , {1{1'b0}}, `RVV_ALU_VMADC   }; // vmadc.vx
-        148: g = {3'b100, 6'h12, 2'd2, 5'd2 , {1{1'b0}}, `RVV_ALU_VSBC    }; // vsbc.vxm
-        149: g = {3'b100, 6'h13, 2'd2, 5'd2 , {1{1'b0}}, `RVV_ALU_VMSBC   }; // vmsbc.vxm
-        150: g = {3'b100, 6'h13, 2'd1, 5'd2 , {1{1'b0}}, `RVV_ALU_VMSBC   }; // vmsbc.vx
-        151: g = {3'b100, 6'h14, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_ROR     }; // vror.vv
-        152: g = {3'b100, 6'h15, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_ROL     }; // vrol.vv
-        153: g = {3'b100, 6'h17, 2'd2, 5'd2 , {3{1'b0}}, `RVV_ALU_MERGE   }; // vmerge.vxm
-        154: g = {3'b100, 6'h17, 2'd1, 5'd0 , {3{1'b0}}, `RVV_ALU_MV      }; // vmv.v.x
-        155: g = {3'b100, 6'h18, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SEQ     }; // vmseq.vv
-        156: g = {3'b100, 6'h19, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SNE     }; // vmsne.vv
-        157: g = {3'b100, 6'h1a, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SLTU    }; // vmsltu.vv
-        158: g = {3'b100, 6'h1b, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SLT     }; // vmslt.vv
-        159: g = {3'b100, 6'h1c, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SLEU    }; // vmsleu.vv
-        160: g = {3'b100, 6'h1d, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SLE     }; // vmsle.vv
-        161: g = {3'b100, 6'h1e, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SGTU    }; // vmsgtu.vx
-        162: g = {3'b100, 6'h1f, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SGT     }; // vmsgt.vx
-        163: g = {3'b100, 6'h20, 2'd0, 5'd2 , {2{1'b0}}, `RVV_ALU_SADDU   }; // vsaddu.vv
-        164: g = {3'b100, 6'h21, 2'd0, 5'd2 , {2{1'b0}}, `RVV_ALU_SADD    }; // vsadd.vv
-        165: g = {3'b100, 6'h22, 2'd0, 5'd2 , {2{1'b0}}, `RVV_ALU_SSUBU   }; // vssubu.vv
-        166: g = {3'b100, 6'h23, 2'd0, 5'd2 , {2{1'b0}}, `RVV_ALU_SSUB    }; // vssub.vv
-        167: g = {3'b100, 6'h25, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SLL     }; // vsll.vv
-        168: g = {3'b100, 6'h27, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_VSMUL   }; // vsmul.vv
-        169: g = {3'b100, 6'h28, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SRL     }; // vsrl.vv
-        170: g = {3'b100, 6'h29, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SRA     }; // vsra.vv
-        171: g = {3'b100, 6'h2a, 2'd0, 5'd2 , {2{1'b0}}, `RVV_ALU_SSRL    }; // vssrl.vv
-        172: g = {3'b100, 6'h2b, 2'd0, 5'd2 , {2{1'b0}}, `RVV_ALU_SSRA    }; // vssra.vv
-        173: g = {3'b100, 6'h2c, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_VNSRL   }; // vnsrl.wv
-        174: g = {3'b100, 6'h2d, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_VNSRA   }; // vnsra.wv
-        175: g = {3'b100, 6'h2e, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_VNCLIPU }; // vnclipu.wv
-        176: g = {3'b100, 6'h2f, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_VNCLIP  }; // vnclip.wv
-        177: g = {3'b100, 6'h35, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_VWSLL   }; // vwsll.vv
-        178: g = {3'b011, 6'h00, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_ADD     }; // vadd.vv
-        179: g = {3'b011, 6'h03, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_RSUB    }; // vrsub.vx
-        180: g = {3'b011, 6'h09, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_AND     }; // vand.vv
-        181: g = {3'b011, 6'h0a, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_OR      }; // vor.vv
-        182: g = {3'b011, 6'h0b, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_XOR     }; // vxor.vv
-        183: g = {3'b011, 6'h0c, 2'd0, 5'd2 , `RVV_ALU_VRGATHER           }; // vrgather.vi
-        184: g = {3'b011, 6'h0e, 2'd0, 5'd2 , `RVV_ALU_VSLIDEUP           }; // vslideup.vi
-        185: g = {3'b011, 6'h0f, 2'd0, 5'd2 , `RVV_ALU_VSLIDEDOWN         }; // vslidedown.vi
-        186: g = {3'b011, 6'h10, 2'd2, 5'd2 , {1{1'b0}}, `RVV_ALU_VADC    }; // vadc.vim
-        187: g = {3'b011, 6'h11, 2'd2, 5'd2 , {1{1'b0}}, `RVV_ALU_VMADC   }; // vmadc.vim
-        188: g = {3'b011, 6'h11, 2'd1, 5'd2 , {1{1'b0}}, `RVV_ALU_VMADC   }; // vmadc.vi
-        189: g = {3'b011, 6'h14, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_ROR     }; // vror.vv
-        190: g = {3'b011, 6'h15, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_ROR     }; // vror.vv
-        191: g = {3'b011, 6'h17, 2'd2, 5'd2 , {3{1'b0}}, `RVV_ALU_MERGE   }; // vmerge.vim
-        192: g = {3'b011, 6'h17, 2'd1, 5'd0 , {3{1'b0}}, `RVV_ALU_MV      }; // vmv.v.i
-        193: g = {3'b011, 6'h18, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SEQ     }; // vmseq.vv
-        194: g = {3'b011, 6'h19, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SNE     }; // vmsne.vv
-        195: g = {3'b011, 6'h1c, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SLEU    }; // vmsleu.vv
-        196: g = {3'b011, 6'h1d, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SLE     }; // vmsle.vv
-        197: g = {3'b011, 6'h1e, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SGTU    }; // vmsgtu.vx
-        198: g = {3'b011, 6'h1f, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SGT     }; // vmsgt.vx
-        199: g = {3'b011, 6'h20, 2'd0, 5'd2 , {2{1'b0}}, `RVV_ALU_SADDU   }; // vsaddu.vv
-        200: g = {3'b011, 6'h21, 2'd0, 5'd2 , {2{1'b0}}, `RVV_ALU_SADD    }; // vsadd.vv
-        201: g = {3'b011, 6'h25, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SLL     }; // vsll.vv
-        202: g = {3'b011, 6'h27, 2'd1, 5'd0 , {1{1'b0}}, `RVV_ALU_VMV1R   }; // vmv1r.v
-        203: g = {3'b011, 6'h27, 2'd1, 5'd1 , {1{1'b0}}, `RVV_ALU_VMV2R   }; // vmv2r.v
-        204: g = {3'b011, 6'h27, 2'd1, 5'd3 , {1{1'b0}}, `RVV_ALU_VMV4R   }; // vmv4r.v
-        205: g = {3'b011, 6'h27, 2'd1, 5'd7 , {1{1'b0}}, `RVV_ALU_VMV8R   }; // vmv8r.v
-        206: g = {3'b011, 6'h28, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SRL     }; // vsrl.vv
-        207: g = {3'b011, 6'h29, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SRA     }; // vsra.vv
-        208: g = {3'b011, 6'h2a, 2'd0, 5'd2 , {2{1'b0}}, `RVV_ALU_SSRL    }; // vssrl.vv
-        209: g = {3'b011, 6'h2b, 2'd0, 5'd2 , {2{1'b0}}, `RVV_ALU_SSRA    }; // vssra.vv
-        210: g = {3'b011, 6'h2c, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_VNSRL   }; // vnsrl.wv
-        211: g = {3'b011, 6'h2d, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_VNSRA   }; // vnsra.wv
-        212: g = {3'b011, 6'h2e, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_VNCLIPU }; // vnclipu.wv
-        213: g = {3'b011, 6'h2f, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_VNCLIP  }; // vnclip.wv
-        214: g = {3'b011, 6'h35, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_VWSLL   }; // vwsll.vv
-        215: g = {3'b001, 6'h10, 2'd1, 5'd0 , {1{1'b0}}, `RVV_FPU_VFMVFS  }; // vfmv.f.s
-        216: g = {3'b001, 6'h24, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_MUL     }; // vfmul.vv
-        217: g = {3'b001, 6'h28, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_MADD    }; // vfmadd.vv
-        218: g = {3'b001, 6'h29, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_NMADD   }; // vfnmadd.vv
-        219: g = {3'b001, 6'h2a, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_MSUB    }; // vfmsub.vv
-        220: g = {3'b001, 6'h2b, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_NMSUB   }; // vfnmsub.vv
-        221: g = {3'b001, 6'h2c, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_MACC    }; // vfmacc.vv
-        222: g = {3'b001, 6'h2d, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_NMACC   }; // vfnmacc.vv
-        223: g = {3'b001, 6'h2e, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_MSAC    }; // vfmsac.vv
-        224: g = {3'b001, 6'h2f, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_NMSAC   }; // vfnmsac.vv
-        225: g = {3'b001, 6'h38, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_WMUL    }; // vfwmul.vv
-        226: g = {3'b001, 6'h3c, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_WMACC   }; // vfwmacc.vv
-        227: g = {3'b001, 6'h3d, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_WNMACC  }; // vfwnmacc.vv
-        228: g = {3'b001, 6'h3e, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_WMSAC   }; // vfwmsac.vv
-        229: g = {3'b001, 6'h3f, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_WNMSAC  }; // vfwnmsac.vv
-        230: g = {3'b101, 6'h0e, 2'd0, 5'd2 , `RVV_FPU_VFSLIDE1UP         }; // vfslide1up.vf
-        231: g = {3'b101, 6'h0f, 2'd0, 5'd2 , `RVV_FPU_VFSLIDE1DOWN       }; // vfslide1down.vf
-        232: g = {3'b101, 6'h10, 2'd1, 5'd0 , {1{1'b0}}, `RVV_FPU_VFMVSF  }; // vfmv.s.f
-        233: g = {3'b101, 6'h17, 2'd2, 5'd2 , {1{1'b0}}, `RVV_FPU_VFMERGE }; // vfmerge.vfm
-        234: g = {3'b101, 6'h17, 2'd1, 5'd0 , {1{1'b0}}, `RVV_FPU_VFMV    }; // vfmv.v.f
-        235: g = {3'b101, 6'h24, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_MUL     }; // vfmul.vv
-        236: g = {3'b101, 6'h28, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_MADD    }; // vfmadd.vv
-        237: g = {3'b101, 6'h29, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_NMADD   }; // vfnmadd.vv
-        238: g = {3'b101, 6'h2a, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_MSUB    }; // vfmsub.vv
-        239: g = {3'b101, 6'h2b, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_NMSUB   }; // vfnmsub.vv
-        240: g = {3'b101, 6'h2c, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_MACC    }; // vfmacc.vv
-        241: g = {3'b101, 6'h2d, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_NMACC   }; // vfnmacc.vv
-        242: g = {3'b101, 6'h2e, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_MSAC    }; // vfmsac.vv
-        243: g = {3'b101, 6'h2f, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_NMSAC   }; // vfnmsac.vv
-        244: g = {3'b101, 6'h38, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_WMUL    }; // vfwmul.vv
-        245: g = {3'b101, 6'h3c, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_WMACC   }; // vfwmacc.vv
-        246: g = {3'b101, 6'h3d, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_WNMACC  }; // vfwnmacc.vv
-        247: g = {3'b101, 6'h3e, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_WMSAC   }; // vfwmsac.vv
-        248: g = {3'b101, 6'h3f, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_WNMSAC  }; // vfwnmsac.vv
+        42: g = {3'b000, 6'h30, 2'd0, 5'd2 , `RVV_ALU_VWREDSUMU          }; // vwredsumu.vs
+        43: g = {3'b000, 6'h31, 2'd0, 5'd2 , `RVV_ALU_VWREDSUM           }; // vwredsum.vs
+        44: g = {3'b000, 6'h35, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_VWSLL   }; // vwsll.vv
+        45: g = {3'b010, 6'h00, 2'd0, 5'd2 , `RVV_ALU_VREDSUM            }; // vredsum.vs
+        46: g = {3'b010, 6'h01, 2'd0, 5'd2 , `RVV_ALU_VREDAND            }; // vredand.vs
+        47: g = {3'b010, 6'h02, 2'd0, 5'd2 , `RVV_ALU_VREDOR             }; // vredor.vs
+        48: g = {3'b010, 6'h03, 2'd0, 5'd2 , `RVV_ALU_VREDXOR            }; // vredxor.vs
+        49: g = {3'b010, 6'h04, 2'd0, 5'd2 , `RVV_ALU_VREDMINU           }; // vredminu.vs
+        50: g = {3'b010, 6'h05, 2'd0, 5'd2 , `RVV_ALU_VREDMIN            }; // vredmin.vs
+        51: g = {3'b010, 6'h06, 2'd0, 5'd2 , `RVV_ALU_VREDMAXU           }; // vredmaxu.vs
+        52: g = {3'b010, 6'h07, 2'd0, 5'd2 , `RVV_ALU_VREDMAX            }; // vredmax.vs
+        53: g = {3'b010, 6'h08, 2'd0, 5'd2 , {2{1'b0}}, `RVV_ALU_VAADDU  }; // vaaddu.vv
+        54: g = {3'b010, 6'h09, 2'd0, 5'd2 , {2{1'b0}}, `RVV_ALU_VAADD   }; // vaadd.vv
+        55: g = {3'b010, 6'h0a, 2'd0, 5'd2 , {2{1'b0}}, `RVV_ALU_VASUBU  }; // vasubu.vv
+        56: g = {3'b010, 6'h0b, 2'd0, 5'd2 , {2{1'b0}}, `RVV_ALU_VASUB   }; // vasub.vv
+        57: g = {3'b010, 6'h10, 2'd1, 5'd0 , {1{1'b0}}, `RVV_ALU_VMVXS   }; // vmv.x.s
+        58: g = {3'b010, 6'h10, 2'd0, 5'd16, {1{1'b0}}, `RVV_ALU_VCPOPM  }; // vcpop.m
+        59: g = {3'b010, 6'h10, 2'd0, 5'd17, {1{1'b0}}, `RVV_ALU_VFIRSTM }; // vfirst.m
+        60: g = {3'b010, 6'h12, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_VZEXT   }; // vzext.vf8
+        61: g = {3'b010, 6'h12, 2'd0, 5'd3 , {1{1'b0}}, `RVV_ALU_VSEXT   }; // vsext.vf8
+        62: g = {3'b010, 6'h12, 2'd0, 5'd4 , {1{1'b0}}, `RVV_ALU_VZEXT   }; // vzext.vf4
+        63: g = {3'b010, 6'h12, 2'd0, 5'd5 , {1{1'b0}}, `RVV_ALU_VSEXT   }; // vsext.vf4
+        64: g = {3'b010, 6'h12, 2'd0, 5'd6 , {1{1'b0}}, `RVV_ALU_VZEXT   }; // vzext.vf2
+        65: g = {3'b010, 6'h12, 2'd0, 5'd7 , {1{1'b0}}, `RVV_ALU_VSEXT   }; // vsext.vf2
+        66: g = {3'b010, 6'h12, 2'd0, 5'd8 , {1{1'b0}}, `RVV_ALU_VBREV8  }; // vbrev8.v
+        67: g = {3'b010, 6'h12, 2'd0, 5'd9 , {1{1'b0}}, `RVV_ALU_VREV8   }; // vrev8.v
+        68: g = {3'b010, 6'h12, 2'd0, 5'd10, {1{1'b0}}, `RVV_ALU_VBREV   }; // vbrev.v
+        69: g = {3'b010, 6'h12, 2'd0, 5'd12, {1{1'b0}}, `RVV_ALU_VCLZ    }; // vclz.v
+        70: g = {3'b010, 6'h12, 2'd0, 5'd13, {1{1'b0}}, `RVV_ALU_VCTZ    }; // vctz.v
+        71: g = {3'b010, 6'h12, 2'd0, 5'd14, {1{1'b0}}, `RVV_ALU_VCPOPV  }; // vcpop.v
+        72: g = {3'b010, 6'h14, 2'd0, 5'd1 , `RVV_ALU_VMSBF              }; // vmsbf.m
+        73: g = {3'b010, 6'h14, 2'd0, 5'd2 , `RVV_ALU_VMSOF              }; // vmsof.m
+        74: g = {3'b010, 6'h14, 2'd0, 5'd3 , `RVV_ALU_VMSIF              }; // vmsif.m
+        75: g = {3'b010, 6'h14, 2'd0, 5'd16, `RVV_ALU_VIOTA              }; // viota.m
+        76: g = {3'b010, 6'h14, 2'd0, 5'd17, `RVV_ALU_VID                }; // vid.v
+        77: g = {3'b010, 6'h17, 2'd1, 5'd2 , `RVV_ALU_VCOMPRESS          }; // vcompress.vm
+        78: g = {3'b010, 6'h18, 2'd1, 5'd2 , {1{1'b0}}, `RVV_ALU_VMANDN  }; // vmandn.mm
+        79: g = {3'b010, 6'h19, 2'd1, 5'd2 , {1{1'b0}}, `RVV_ALU_VMAND   }; // vmand.mm
+        80: g = {3'b010, 6'h1a, 2'd1, 5'd2 , {1{1'b0}}, `RVV_ALU_VMOR    }; // vmor.mm
+        81: g = {3'b010, 6'h1b, 2'd1, 5'd2 , {1{1'b0}}, `RVV_ALU_VMXOR   }; // vmxor.mm
+        82: g = {3'b010, 6'h1c, 2'd1, 5'd2 , {1{1'b0}}, `RVV_ALU_VMORN   }; // vmorn.mm
+        83: g = {3'b010, 6'h1d, 2'd1, 5'd2 , {1{1'b0}}, `RVV_ALU_VMNAND  }; // vmnand.mm
+        84: g = {3'b010, 6'h1e, 2'd1, 5'd2 , {1{1'b0}}, `RVV_ALU_VMNOR   }; // vmnor.mm
+        85: g = {3'b010, 6'h1f, 2'd1, 5'd2 , {1{1'b0}}, `RVV_ALU_VMXNOR  }; // vmxnor.mm
+        86: g = {3'b010, 6'h20, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_DIVU    }; // vdivu.vv
+        87: g = {3'b010, 6'h21, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_DIV     }; // vdiv.vv
+        88: g = {3'b010, 6'h22, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_REMU    }; // vremu.vv
+        89: g = {3'b010, 6'h23, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_REM     }; // vrem.vv
+        90: g = {3'b010, 6'h24, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_MULHU   }; // vmulhu.vv
+        91: g = {3'b010, 6'h25, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_MUL     }; // vmul.vv
+        92: g = {3'b010, 6'h26, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_MULHSU  }; // vmulhsu.vv
+        93: g = {3'b010, 6'h27, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_MULH    }; // vmulh.vv
+        94: g = {3'b010, 6'h29, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_MADD    }; // vmadd.vv
+        95: g = {3'b010, 6'h2b, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_NMSUB   }; // vnmsub.vv
+        96: g = {3'b010, 6'h2d, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_MAC     }; // vmacc.vv
+        97: g = {3'b010, 6'h2f, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_NMSAC   }; // vnmsac.vv
+        98: g = {3'b010, 6'h30, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_WADDU   }; // vwaddu.vv
+        99: g = {3'b010, 6'h31, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_WADD    }; // vwadd.vv
+        100: g = {3'b010, 6'h32, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_WSUBU   }; // vwsubu.vv
+        101: g = {3'b010, 6'h33, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_WSUB    }; // vwsub.vv
+        102: g = {3'b010, 6'h34, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_WADDUW  }; // vwaddu.wv
+        103: g = {3'b010, 6'h35, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_WADDW   }; // vwadd.wv
+        104: g = {3'b010, 6'h36, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_WSUBUW  }; // vwsubu.wv
+        105: g = {3'b010, 6'h37, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_WSUBW   }; // vwsub.wv
+        106: g = {3'b010, 6'h38, 2'd0, 5'd2 , {1{1'b0}}, `RVV_MDU_WMULU   }; // vwmulu.vv
+        107: g = {3'b010, 6'h3a, 2'd0, 5'd2 , {1{1'b0}}, `RVV_MDU_WMULSU  }; // vwmulsu.vv
+        108: g = {3'b010, 6'h3b, 2'd0, 5'd2 , {1{1'b0}}, `RVV_MDU_WMUL    }; // vwmul.vv
+        109: g = {3'b010, 6'h3c, 2'd0, 5'd2 , {1{1'b0}}, `RVV_MDU_WMACCU  }; // vwmaccu.vv
+        110: g = {3'b010, 6'h3d, 2'd0, 5'd2 , {1{1'b0}}, `RVV_MDU_WMACC   }; // vwmacc.vv
+        111: g = {3'b010, 6'h3f, 2'd0, 5'd2 , {1{1'b0}}, `RVV_MDU_WMACCSU }; // vwmaccsu.vv
+        112: g = {3'b110, 6'h08, 2'd0, 5'd2 , {2{1'b0}}, `RVV_ALU_VAADDU  }; // vaaddu.vv
+        113: g = {3'b110, 6'h09, 2'd0, 5'd2 , {2{1'b0}}, `RVV_ALU_VAADD   }; // vaadd.vv
+        114: g = {3'b110, 6'h0a, 2'd0, 5'd2 , {2{1'b0}}, `RVV_ALU_VASUBU  }; // vasubu.vv
+        115: g = {3'b110, 6'h0b, 2'd0, 5'd2 , {2{1'b0}}, `RVV_ALU_VASUB   }; // vasub.vv
+        116: g = {3'b110, 6'h0e, 2'd0, 5'd2 , `RVV_ALU_VSLIDE1UP          }; // vslide1up.vx
+        117: g = {3'b110, 6'h0f, 2'd0, 5'd2 , `RVV_ALU_VSLIDE1DOWN        }; // vslide1down.vx
+        118: g = {3'b110, 6'h10, 2'd1, 5'd0 , {1{1'b0}}, `RVV_ALU_VMVSX   }; // vmv.s.x
+        119: g = {3'b110, 6'h20, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_DIVU    }; // vdivu.vv
+        120: g = {3'b110, 6'h21, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_DIV     }; // vdiv.vv
+        121: g = {3'b110, 6'h22, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_REMU    }; // vremu.vv
+        122: g = {3'b110, 6'h23, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_REM     }; // vrem.vv
+        123: g = {3'b110, 6'h24, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_MULHU   }; // vmulhu.vv
+        124: g = {3'b110, 6'h25, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_MUL     }; // vmul.vv
+        125: g = {3'b110, 6'h26, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_MULHSU  }; // vmulhsu.vv
+        126: g = {3'b110, 6'h27, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_MULH    }; // vmulh.vv
+        127: g = {3'b110, 6'h29, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_MADD    }; // vmadd.vv
+        128: g = {3'b110, 6'h2b, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_NMSUB   }; // vnmsub.vv
+        129: g = {3'b110, 6'h2d, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_MAC     }; // vmacc.vv
+        130: g = {3'b110, 6'h2f, 2'd0, 5'd2 , {2{1'b0}}, `RVV_MDU_NMSAC   }; // vnmsac.vv
+        131: g = {3'b110, 6'h30, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_WADDU   }; // vwaddu.vv
+        132: g = {3'b110, 6'h31, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_WADD    }; // vwadd.vv
+        133: g = {3'b110, 6'h32, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_WSUBU   }; // vwsubu.vv
+        134: g = {3'b110, 6'h33, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_WSUB    }; // vwsub.vv
+        135: g = {3'b110, 6'h34, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_WADDUW  }; // vwaddu.wv
+        136: g = {3'b110, 6'h35, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_WADDW   }; // vwadd.wv
+        137: g = {3'b110, 6'h36, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_WSUBUW  }; // vwsubu.wv
+        138: g = {3'b110, 6'h37, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_WSUBW   }; // vwsub.wv
+        139: g = {3'b110, 6'h38, 2'd0, 5'd2 , {1{1'b0}}, `RVV_MDU_WMULU   }; // vwmulu.vv
+        140: g = {3'b110, 6'h3a, 2'd0, 5'd2 , {1{1'b0}}, `RVV_MDU_WMULSU  }; // vwmulsu.vv
+        141: g = {3'b110, 6'h3b, 2'd0, 5'd2 , {1{1'b0}}, `RVV_MDU_WMUL    }; // vwmul.vv
+        142: g = {3'b110, 6'h3c, 2'd0, 5'd2 , {1{1'b0}}, `RVV_MDU_WMACCU  }; // vwmaccu.vv
+        143: g = {3'b110, 6'h3d, 2'd0, 5'd2 , {1{1'b0}}, `RVV_MDU_WMACC   }; // vwmacc.vv
+        144: g = {3'b110, 6'h3e, 2'd0, 5'd2 , {1{1'b0}}, `RVV_MDU_WMACCUS }; // vwmaccus.vx
+        145: g = {3'b110, 6'h3f, 2'd0, 5'd2 , {1{1'b0}}, `RVV_MDU_WMACCSU }; // vwmaccsu.vv
+        146: g = {3'b100, 6'h00, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_ADD     }; // vadd.vv
+        147: g = {3'b100, 6'h01, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_ANDN    }; // vandn.vv
+        148: g = {3'b100, 6'h02, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SUB     }; // vsub.vv
+        149: g = {3'b100, 6'h03, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_RSUB    }; // vrsub.vx
+        150: g = {3'b100, 6'h04, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_MINU    }; // vminu.vv
+        151: g = {3'b100, 6'h05, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_MIN     }; // vmin.vv
+        152: g = {3'b100, 6'h06, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_MAXU    }; // vmaxu.vv
+        153: g = {3'b100, 6'h07, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_MAX     }; // vmax.vv
+        154: g = {3'b100, 6'h09, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_AND     }; // vand.vv
+        155: g = {3'b100, 6'h0a, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_OR      }; // vor.vv
+        156: g = {3'b100, 6'h0b, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_XOR     }; // vxor.vv
+        157: g = {3'b100, 6'h0c, 2'd0, 5'd2 , `RVV_ALU_VRGATHER           }; // vrgather.vx
+        158: g = {3'b100, 6'h0e, 2'd0, 5'd2 , `RVV_ALU_VSLIDEUP           }; // vslideup.vx
+        159: g = {3'b100, 6'h0f, 2'd0, 5'd2 , `RVV_ALU_VSLIDEDOWN         }; // vslidedown.vx
+        160: g = {3'b100, 6'h10, 2'd2, 5'd2 , {1{1'b0}}, `RVV_ALU_VADC    }; // vadc.vxm
+        161: g = {3'b100, 6'h11, 2'd2, 5'd2 , {1{1'b0}}, `RVV_ALU_VMADC   }; // vmadc.vxm
+        162: g = {3'b100, 6'h11, 2'd1, 5'd2 , {1{1'b0}}, `RVV_ALU_VMADC   }; // vmadc.vx
+        163: g = {3'b100, 6'h12, 2'd2, 5'd2 , {1{1'b0}}, `RVV_ALU_VSBC    }; // vsbc.vxm
+        164: g = {3'b100, 6'h13, 2'd2, 5'd2 , {1{1'b0}}, `RVV_ALU_VMSBC   }; // vmsbc.vxm
+        165: g = {3'b100, 6'h13, 2'd1, 5'd2 , {1{1'b0}}, `RVV_ALU_VMSBC   }; // vmsbc.vx
+        166: g = {3'b100, 6'h14, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_ROR     }; // vror.vv
+        167: g = {3'b100, 6'h15, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_ROL     }; // vrol.vv
+        168: g = {3'b100, 6'h17, 2'd2, 5'd2 , {3{1'b0}}, `RVV_ALU_MERGE   }; // vmerge.vxm
+        169: g = {3'b100, 6'h17, 2'd1, 5'd0 , {3{1'b0}}, `RVV_ALU_MV      }; // vmv.v.x
+        170: g = {3'b100, 6'h18, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SEQ     }; // vmseq.vv
+        171: g = {3'b100, 6'h19, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SNE     }; // vmsne.vv
+        172: g = {3'b100, 6'h1a, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SLTU    }; // vmsltu.vv
+        173: g = {3'b100, 6'h1b, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SLT     }; // vmslt.vv
+        174: g = {3'b100, 6'h1c, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SLEU    }; // vmsleu.vv
+        175: g = {3'b100, 6'h1d, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SLE     }; // vmsle.vv
+        176: g = {3'b100, 6'h1e, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SGTU    }; // vmsgtu.vx
+        177: g = {3'b100, 6'h1f, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SGT     }; // vmsgt.vx
+        178: g = {3'b100, 6'h20, 2'd0, 5'd2 , {2{1'b0}}, `RVV_ALU_SADDU   }; // vsaddu.vv
+        179: g = {3'b100, 6'h21, 2'd0, 5'd2 , {2{1'b0}}, `RVV_ALU_SADD    }; // vsadd.vv
+        180: g = {3'b100, 6'h22, 2'd0, 5'd2 , {2{1'b0}}, `RVV_ALU_SSUBU   }; // vssubu.vv
+        181: g = {3'b100, 6'h23, 2'd0, 5'd2 , {2{1'b0}}, `RVV_ALU_SSUB    }; // vssub.vv
+        182: g = {3'b100, 6'h25, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SLL     }; // vsll.vv
+        183: g = {3'b100, 6'h27, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_VSMUL   }; // vsmul.vv
+        184: g = {3'b100, 6'h28, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SRL     }; // vsrl.vv
+        185: g = {3'b100, 6'h29, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SRA     }; // vsra.vv
+        186: g = {3'b100, 6'h2a, 2'd0, 5'd2 , {2{1'b0}}, `RVV_ALU_SSRL    }; // vssrl.vv
+        187: g = {3'b100, 6'h2b, 2'd0, 5'd2 , {2{1'b0}}, `RVV_ALU_SSRA    }; // vssra.vv
+        188: g = {3'b100, 6'h2c, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_VNSRL   }; // vnsrl.wv
+        189: g = {3'b100, 6'h2d, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_VNSRA   }; // vnsra.wv
+        190: g = {3'b100, 6'h2e, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_VNCLIPU }; // vnclipu.wv
+        191: g = {3'b100, 6'h2f, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_VNCLIP  }; // vnclip.wv
+        192: g = {3'b100, 6'h35, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_VWSLL   }; // vwsll.vv
+        193: g = {3'b011, 6'h00, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_ADD     }; // vadd.vv
+        194: g = {3'b011, 6'h03, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_RSUB    }; // vrsub.vx
+        195: g = {3'b011, 6'h09, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_AND     }; // vand.vv
+        196: g = {3'b011, 6'h0a, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_OR      }; // vor.vv
+        197: g = {3'b011, 6'h0b, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_XOR     }; // vxor.vv
+        198: g = {3'b011, 6'h0c, 2'd0, 5'd2 , `RVV_ALU_VRGATHER           }; // vrgather.vi
+        199: g = {3'b011, 6'h0e, 2'd0, 5'd2 , `RVV_ALU_VSLIDEUP           }; // vslideup.vi
+        200: g = {3'b011, 6'h0f, 2'd0, 5'd2 , `RVV_ALU_VSLIDEDOWN         }; // vslidedown.vi
+        201: g = {3'b011, 6'h10, 2'd2, 5'd2 , {1{1'b0}}, `RVV_ALU_VADC    }; // vadc.vim
+        202: g = {3'b011, 6'h11, 2'd2, 5'd2 , {1{1'b0}}, `RVV_ALU_VMADC   }; // vmadc.vim
+        203: g = {3'b011, 6'h11, 2'd1, 5'd2 , {1{1'b0}}, `RVV_ALU_VMADC   }; // vmadc.vi
+        204: g = {3'b011, 6'h14, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_ROR     }; // vror.vv
+        205: g = {3'b011, 6'h15, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_ROR     }; // vror.vv
+        206: g = {3'b011, 6'h17, 2'd2, 5'd2 , {3{1'b0}}, `RVV_ALU_MERGE   }; // vmerge.vim
+        207: g = {3'b011, 6'h17, 2'd1, 5'd0 , {3{1'b0}}, `RVV_ALU_MV      }; // vmv.v.i
+        208: g = {3'b011, 6'h18, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SEQ     }; // vmseq.vv
+        209: g = {3'b011, 6'h19, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SNE     }; // vmsne.vv
+        210: g = {3'b011, 6'h1c, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SLEU    }; // vmsleu.vv
+        211: g = {3'b011, 6'h1d, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SLE     }; // vmsle.vv
+        212: g = {3'b011, 6'h1e, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SGTU    }; // vmsgtu.vx
+        213: g = {3'b011, 6'h1f, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SGT     }; // vmsgt.vx
+        214: g = {3'b011, 6'h20, 2'd0, 5'd2 , {2{1'b0}}, `RVV_ALU_SADDU   }; // vsaddu.vv
+        215: g = {3'b011, 6'h21, 2'd0, 5'd2 , {2{1'b0}}, `RVV_ALU_SADD    }; // vsadd.vv
+        216: g = {3'b011, 6'h25, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SLL     }; // vsll.vv
+        217: g = {3'b011, 6'h27, 2'd1, 5'd0 , {1{1'b0}}, `RVV_ALU_VMV1R   }; // vmv1r.v
+        218: g = {3'b011, 6'h27, 2'd1, 5'd1 , {1{1'b0}}, `RVV_ALU_VMV2R   }; // vmv2r.v
+        219: g = {3'b011, 6'h27, 2'd1, 5'd3 , {1{1'b0}}, `RVV_ALU_VMV4R   }; // vmv4r.v
+        220: g = {3'b011, 6'h27, 2'd1, 5'd7 , {1{1'b0}}, `RVV_ALU_VMV8R   }; // vmv8r.v
+        221: g = {3'b011, 6'h28, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SRL     }; // vsrl.vv
+        222: g = {3'b011, 6'h29, 2'd0, 5'd2 , {3{1'b0}}, `RVV_ALU_SRA     }; // vsra.vv
+        223: g = {3'b011, 6'h2a, 2'd0, 5'd2 , {2{1'b0}}, `RVV_ALU_SSRL    }; // vssrl.vv
+        224: g = {3'b011, 6'h2b, 2'd0, 5'd2 , {2{1'b0}}, `RVV_ALU_SSRA    }; // vssra.vv
+        225: g = {3'b011, 6'h2c, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_VNSRL   }; // vnsrl.wv
+        226: g = {3'b011, 6'h2d, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_VNSRA   }; // vnsra.wv
+        227: g = {3'b011, 6'h2e, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_VNCLIPU }; // vnclipu.wv
+        228: g = {3'b011, 6'h2f, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_VNCLIP  }; // vnclip.wv
+        229: g = {3'b011, 6'h35, 2'd0, 5'd2 , {1{1'b0}}, `RVV_ALU_VWSLL   }; // vwsll.vv
+        230: g = {3'b001, 6'h10, 2'd1, 5'd0 , {1{1'b0}}, `RVV_FPU_VFMVFS  }; // vfmv.f.s
+        231: g = {3'b001, 6'h24, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_MUL     }; // vfmul.vv
+        232: g = {3'b001, 6'h28, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_MADD    }; // vfmadd.vv
+        233: g = {3'b001, 6'h29, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_NMADD   }; // vfnmadd.vv
+        234: g = {3'b001, 6'h2a, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_MSUB    }; // vfmsub.vv
+        235: g = {3'b001, 6'h2b, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_NMSUB   }; // vfnmsub.vv
+        236: g = {3'b001, 6'h2c, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_MACC    }; // vfmacc.vv
+        237: g = {3'b001, 6'h2d, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_NMACC   }; // vfnmacc.vv
+        238: g = {3'b001, 6'h2e, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_MSAC    }; // vfmsac.vv
+        239: g = {3'b001, 6'h2f, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_NMSAC   }; // vfnmsac.vv
+        240: g = {3'b001, 6'h38, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_WMUL    }; // vfwmul.vv
+        241: g = {3'b001, 6'h3c, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_WMACC   }; // vfwmacc.vv
+        242: g = {3'b001, 6'h3d, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_WNMACC  }; // vfwnmacc.vv
+        243: g = {3'b001, 6'h3e, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_WMSAC   }; // vfwmsac.vv
+        244: g = {3'b001, 6'h3f, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_WNMSAC  }; // vfwnmsac.vv
+        245: g = {3'b101, 6'h0e, 2'd0, 5'd2 , `RVV_FPU_VFSLIDE1UP         }; // vfslide1up.vf
+        246: g = {3'b101, 6'h0f, 2'd0, 5'd2 , `RVV_FPU_VFSLIDE1DOWN       }; // vfslide1down.vf
+        247: g = {3'b101, 6'h10, 2'd1, 5'd0 , {1{1'b0}}, `RVV_FPU_VFMVSF  }; // vfmv.s.f
+        248: g = {3'b101, 6'h17, 2'd2, 5'd2 , {1{1'b0}}, `RVV_FPU_VFMERGE }; // vfmerge.vfm
+        249: g = {3'b101, 6'h17, 2'd1, 5'd0 , {1{1'b0}}, `RVV_FPU_VFMV    }; // vfmv.v.f
+        250: g = {3'b101, 6'h24, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_MUL     }; // vfmul.vv
+        251: g = {3'b101, 6'h28, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_MADD    }; // vfmadd.vv
+        252: g = {3'b101, 6'h29, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_NMADD   }; // vfnmadd.vv
+        253: g = {3'b101, 6'h2a, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_MSUB    }; // vfmsub.vv
+        254: g = {3'b101, 6'h2b, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_NMSUB   }; // vfnmsub.vv
+        255: g = {3'b101, 6'h2c, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_MACC    }; // vfmacc.vv
+        256: g = {3'b101, 6'h2d, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_NMACC   }; // vfnmacc.vv
+        257: g = {3'b101, 6'h2e, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_MSAC    }; // vfmsac.vv
+        258: g = {3'b101, 6'h2f, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_NMSAC   }; // vfnmsac.vv
+        259: g = {3'b101, 6'h38, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_WMUL    }; // vfwmul.vv
+        260: g = {3'b101, 6'h3c, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_WMACC   }; // vfwmacc.vv
+        261: g = {3'b101, 6'h3d, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_WNMACC  }; // vfwnmacc.vv
+        262: g = {3'b101, 6'h3e, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_WMSAC   }; // vfwmsac.vv
+        263: g = {3'b101, 6'h3f, 2'd0, 5'd2 , {1{1'b0}}, `RVV_FPU_WNMSAC  }; // vfwnmsac.vv
         default: ;
         endcase
     end

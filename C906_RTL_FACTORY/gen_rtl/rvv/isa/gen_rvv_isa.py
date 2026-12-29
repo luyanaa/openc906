@@ -129,6 +129,8 @@ def operand_candidates(form, row):
         return ["a1, v2"]
     if mn == "vfmv.f.s":
         return ["ft2, v2"]
+    if mn == "vid.v":
+        return ["v8"]
     # The assembler enforces whole-register group alignment on the operands;
     # pick aligned pairs for the 4/8-register forms.
     if mn == "vmv4r.v":

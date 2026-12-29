@@ -178,6 +178,21 @@ initial begin
     chk("vfmv.s.f", 6'h10,1,5'd0,5'd3,5'd1,3'b101,1,`RVV_FPU_VFMVSF);
     chk("vcpop.m",  6'h10,1,5'd2,5'd16,5'd1,3'b010,1,`RVV_ALU_VCPOPM);
     chk("vfirst.m", 6'h10,1,5'd2,5'd17,5'd1,3'b010,1,`RVV_ALU_VFIRSTM);
+    chk("vredsum.vs",6'h00,1,5'd2,5'd3,5'd1,3'b010,1,`RVV_ALU_VREDSUM);
+    chk("vredand.vs",6'h01,1,5'd2,5'd3,5'd1,3'b010,1,`RVV_ALU_VREDAND);
+    chk("vredor.vs", 6'h02,1,5'd2,5'd3,5'd1,3'b010,1,`RVV_ALU_VREDOR);
+    chk("vredxor.vs",6'h03,1,5'd2,5'd3,5'd1,3'b010,1,`RVV_ALU_VREDXOR);
+    chk("vredminu.vs",6'h04,1,5'd2,5'd3,5'd1,3'b010,1,`RVV_ALU_VREDMINU);
+    chk("vredmin.vs",6'h05,1,5'd2,5'd3,5'd1,3'b010,1,`RVV_ALU_VREDMIN);
+    chk("vredmaxu.vs",6'h06,1,5'd2,5'd3,5'd1,3'b010,1,`RVV_ALU_VREDMAXU);
+    chk("vredmax.vs",6'h07,1,5'd2,5'd3,5'd1,3'b010,1,`RVV_ALU_VREDMAX);
+    chk("vwredsumu.vs",6'h30,1,5'd2,5'd3,5'd1,3'b000,1,`RVV_ALU_VWREDSUMU);
+    chk("vwredsum.vs",6'h31,1,5'd2,5'd3,5'd1,3'b000,1,`RVV_ALU_VWREDSUM);
+    chk("vmsbf.m",  6'h14,1,5'd2,5'd1,5'd3,3'b010,1,`RVV_ALU_VMSBF);
+    chk("vmsof.m",  6'h14,1,5'd2,5'd2,5'd3,3'b010,1,`RVV_ALU_VMSOF);
+    chk("vmsif.m",  6'h14,1,5'd2,5'd3,5'd3,3'b010,1,`RVV_ALU_VMSIF);
+    chk("viota.m",  6'h14,1,5'd2,5'd16,5'd3,3'b010,1,`RVV_ALU_VIOTA);
+    chk("vid.v",    6'h14,1,5'd0,5'd17,5'd3,3'b010,1,`RVV_ALU_VID);
     chk("vmv.v.v vs2!=0",6'h17,1,5'd2,5'd3,5'd1,3'b000,0,5'd0);
     chk("vmand vm=0",   6'h19,0,5'd2,5'd3,5'd1,3'b010,0,5'd0);
     // the mask compares are implemented now, so they resolve to their own uops

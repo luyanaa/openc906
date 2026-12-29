@@ -257,6 +257,27 @@ vfslide1up.vf    OPFVF         RVV_FPU_VFSLIDE1UP     any  none
 vfslide1down.vf  OPFVF         RVV_FPU_VFSLIDE1DOWN   any  none
 vcompress.vm     OPMVV         RVV_ALU_VCOMPRESS      1    none
 
+# --- Stateful Engine (2e25): reductions / mask prefix / iota / vid ----------
+# Reductions accumulate across source beats into element 0 of vd (seed is
+# vs1[0]); widening forms take 2*SEW source/destination width.  The mask
+# prefix and iota/vid selectors occupy the OPMVV VMUNARY0 selector space and
+# the assembler is the encoding oracle for each selector.
+vredsum.vs       OPMVV    RVV_ALU_VREDSUM      any  none
+vredand.vs       OPMVV    RVV_ALU_VREDAND      any  none
+vredor.vs        OPMVV    RVV_ALU_VREDOR       any  none
+vredxor.vs       OPMVV    RVV_ALU_VREDXOR      any  none
+vredminu.vs      OPMVV    RVV_ALU_VREDMINU     any  none
+vredmin.vs       OPMVV    RVV_ALU_VREDMIN      any  none
+vredmaxu.vs      OPMVV    RVV_ALU_VREDMAXU     any  none
+vredmax.vs       OPMVV    RVV_ALU_VREDMAX      any  none
+vwredsumu.vs     OPIVV    RVV_ALU_VWREDSUMU    any  none
+vwredsum.vs      OPIVV    RVV_ALU_VWREDSUM     any  none
+vmsbf.m          OPMVV    RVV_ALU_VMSBF        any  vs1
+vmsif.m          OPMVV    RVV_ALU_VMSIF        any  vs1
+vmsof.m          OPMVV    RVV_ALU_VMSOF        any  vs1
+viota.m          OPMVV    RVV_ALU_VIOTA        any  vs1
+vid.v            OPMVV    RVV_ALU_VID          any  vs1
+
 # --- deliberately absent -----------------------------------------------------
 # vwadd/vredsum/vrgather and the rest of the legal-but-unexecutable
 # encodings the decode harness counts are legal RVV 1.0 instructions with no

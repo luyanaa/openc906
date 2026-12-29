@@ -8481,3 +8481,18 @@ for the vector configuration.
   above baseline; ON `vtb_sw1m1u1v1_464fc760` (md5
   `464fc760335ff7188b8fdbd2c2a76176`) passes A3 41/41, A4 7/7, A5 10/10;
   OFF `vtb_sw1m0u0v0_a49c53fe` (md5 `a49c53feb020821c52671b05d453fa0f`) passes `run_cap_gate.py`.
+
+### 2e25 -- Stateful Engine: reductions, mask prefix, iota and vid
+
+* **Shared engine:** new `aq_rvv_stateful_engine.v` keeps cross-beat
+  accumulator, first-hit and prefix-count state while sharing the Element
+  Walker's direct VRF read mux and tagged writeback path.
+* **Instructions:** all integer reductions (`vredsum/and/or/xor/minu/min/
+  maxu/max.vs`, `vwredsumu/vwredsum.vs`), mask-prefix unary (`vmsbf.m/vmsif.m/
+  vmsof.m`), `viota.m` and `vid.v`; 15 new rows, 264 encodings.  Masked
+  forms fold v0 into the effective source mask; reductions write element 0
+  only and preserve the rest; widening reductions walk source SEW beats while
+  writing the 2*SEW destination element 0.
+* **Validation:** unit 78/0/0; lint PASS; ON ``vtb_sw1m1u1v1_e10df73e` (md5 `e10df73e1722edcdb86ad8358d584dd1`)` passes
+  `a3stateful` QEMU+RTL plus full A3 (42/42), A4 7/7, A5 10/10; OFF
+  ``vtb_sw1m0u0v0_b1b44a05` (md5 `b1b44a052de450c1686371e1f64009a3`)` passes `run_cap_gate.py`.

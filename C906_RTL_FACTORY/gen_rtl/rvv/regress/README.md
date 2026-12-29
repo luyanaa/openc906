@@ -2792,3 +2792,63 @@ above baseline.  Full-core ON `vtb_sw1m1u1v1_464fc760` (md5
 `vtb_sw1m0u0v0_a49c53fe` (md5 `a49c53feb020821c52671b05d453fa0f`) passes `run_cap_gate.py`.  Source defaults remain
 `RVV_MEM_VIA_LSU=1`, `RVV_MISA_VECTOR=0`, `RVV_SCALAR_FP_UFMA=0`,
 `RVV_VECTOR_FP_UFMA=0`.
+
+## Stateful Engine: reductions, mask prefix, iota and vid (2e25)
+
+The second cross-element mechanism is the **Stateful Engine**
+(`aq_rvv_stateful_engine.v`), which keeps the small cross-beat state that does
+not fit a single lane beat:
+
+* **Integer reductions.** `vredsum/and/or/xor/minu/min/maxu/max.vs` and the
+  widening `vwredsumu/vwredsum.vs` instructions consume source beats at the
+  source SEW/LMUL geometry while holding the accumulator seed from `vs1[0]`
+  (widened accumulator for `vwred*`).  Only element 0 of `vd` is written,
+  merged into the old destination beat 0 so the remaining elements and the
+  rest of the register stay undisturbed; body/mask/vstart act on source
+  elements.  `vl=0`/empty body is a no-op.
+* **Mask-prefix unary.** `vmsbf.m`, `vmsif.m` and `vmsof.m` preload the raw
+  two-beat source mask in `vs2`, stream the beat sequencer's 64-bit active
+  mask words (`body & (vm ? all : v0)`), and keep a single cross-beat
+  first-hit flag.  Active bits before/at/after the first effective source bit
+  produce the prefix result; inactive/tail bits keep the old destination word.
+  Source bits outside the active/body mask and beyond `vl` do not seed the
+  prefix, matching QEMU.
+* **Iota and vid.** `viota.m` carries a running population count across
+  beats; the effective source mask is `vs2 & active` when masked (matching
+  QEMU's masked-prefix rule), and active destination elements receive the
+  prefix count at their element index.  `vid.v` writes the zero-extended
+  element index into active elements.  Both use the shared beat sequencer's
+  SEW/LMUL geometry and preserve inactive/tail elements (including partial
+  fractional-LMUL beats).
+
+Instruction rows: `vred*.vs` (OPMVV funct6 0x00..0x07), `vwredsum[u].vs`
+(OPIVV 0x30/0x31), `vmsbf/vmsif/vmsof/viota/vid` (OPMVV VMUNARY0 selectors
+1/2/3/0x10/0x11).  The generated table now has `264` encodings after this
+batch and its 8-bit high-page uops.
+
+Engine plumbing reuses the Element Walker's shared `sp_rd_*` direct VRF read
+mux and `sp_wr_*` writeback record: the engine latches the decoded
+destination EEW/EMUL for the write descriptor and overrides only the beat
+sequencer iteration geometry for reductions (`sew`/m1 destination walk) so
+widening reductions still iterate source SEW beats.  The shared completion,
+tag increment, v0-shadow snoop and flush behavior are unchanged; the normal
+Beat Engine queue/collector is idle while a stateful instruction runs.
+
+Differential mode `a3stateful` in `mk_fpseq.py` / `run_a3_qemu.py` covers 34
+cases: all eight normal reductions and both widening reductions across SEWs,
+LMUL groups, masks, seed values and tails, `vmsbf/vmsif/vmsof` across both
+64-bit mask beats and masked/unmasked forms including beyond-`vl` source bits,
+`viota` across beats/masks/fractional LMUL, and `vid` across SEWs/masks/tails
+plus `vl=0`.  Its signature is the same 64-bit rotate/xor hash of spilled
+destination bytes as `a3elemwalk`.
+
+Unit additions in `tb_aq_rvv_math_engine` cover `vredsum`, `vwredsumu`,
+`vmsbf`, `viota` and `vid` through the engine; `tb_aq_rvv_isa_tbl` and
+`tb_aq_rvv_uop_map` include the new rows.
+
+Evidence (2e25): 78 passed / 0 failed / 0 skipped (including all five `gen_rvv_* --check` gates). Core lint PASS, 0 errors, 174 warnings,
+none above baseline.  Full-core ON `vtb_sw1m1u1v1_e10df73e` (md5 `e10df73e1722edcdb86ad8358d584dd1`): `run_a3_qemu.py --modes
+a3stateful --bin ...` PASS (QEMU + RTL); full A3 42/42 (QEMU+RTL, including `a3elemwalk` and `a3stateful`), A4 7/7, A5 10/10.
+Full-core OFF `vtb_sw1m0u0v0_b1b44a05` (md5 `b1b44a052de450c1686371e1f64009a3`) passes `run_cap_gate.py`.  Source defaults remain
+`RVV_MEM_VIA_LSU=1`, `RVV_MISA_VECTOR=0`, `RVV_SCALAR_FP_UFMA=0`,
+`RVV_VECTOR_FP_UFMA=0`.

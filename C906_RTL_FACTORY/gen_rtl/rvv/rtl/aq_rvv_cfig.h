@@ -246,6 +246,21 @@
 `define RVV_FPU_VFSLIDE1UP    8'd133
 `define RVV_FPU_VFSLIDE1DOWN  8'd134
 `define RVV_ALU_VCOMPRESS     8'd135
+`define RVV_ALU_VREDSUM       8'd136
+`define RVV_ALU_VREDAND       8'd137
+`define RVV_ALU_VREDOR        8'd138
+`define RVV_ALU_VREDXOR       8'd139
+`define RVV_ALU_VREDMINU      8'd140
+`define RVV_ALU_VREDMIN       8'd141
+`define RVV_ALU_VREDMAXU      8'd142
+`define RVV_ALU_VREDMAX       8'd143
+`define RVV_ALU_VWREDSUMU     8'd144
+`define RVV_ALU_VWREDSUM      8'd145
+`define RVV_ALU_VMSBF         8'd146
+`define RVV_ALU_VMSIF         8'd147
+`define RVV_ALU_VMSOF         8'd148
+`define RVV_ALU_VIOTA         8'd149
+`define RVV_ALU_VID           8'd150
 
 /* Integer MDU uops; low four bits match aq_rvv_int_mdu operations. */
 `define RVV_MDU_MUL     6'd32

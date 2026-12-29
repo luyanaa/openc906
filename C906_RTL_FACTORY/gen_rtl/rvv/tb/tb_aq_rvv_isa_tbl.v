@@ -30,7 +30,7 @@ module tb_aq_rvv_isa_tbl;
     reg         xvm;
     wire [8:0]  sel;
 
-    reg  [7:0]  gidx;          // must span the row count, not 64
+    reg  [8:0]  gidx;          // must span the row count, not 64
     wire [23:0] gold;
     reg  [23:0] gr [0:`AQ_RVV_ISA_N-1];
 
@@ -132,7 +132,10 @@ module tb_aq_rvv_isa_tbl;
                 (o == `RVV_ALU_VMV1R) || (o == `RVV_ALU_VMV2R) ||
                 (o == `RVV_ALU_VMV4R) || (o == `RVV_ALU_VMV8R) ||
                 (o == `RVV_ALU_VMVXS) || (o == `RVV_FPU_VFMVFS) ||
-                (o == `RVV_ALU_VCPOPM) || (o == `RVV_ALU_VFIRSTM);
+                (o == `RVV_ALU_VCPOPM) || (o == `RVV_ALU_VFIRSTM) ||
+                (o == `RVV_ALU_VMSBF) || (o == `RVV_ALU_VMSIF) ||
+                (o == `RVV_ALU_VMSOF) || (o == `RVV_ALU_VIOTA) ||
+                (o == `RVV_ALU_VID);
         end
     endfunction
 
@@ -269,7 +272,8 @@ module tb_aq_rvv_isa_tbl;
                   (g_op >= `RVV_ALU_VMAND && g_op <= `RVV_ALU_VMXNOR) ||
                   (g_op >= `RVV_ALU_ANDN && g_op <= `RVV_ALU_VCTZ) ||
                   (g_op >= `RVV_ALU_VCPOPV && g_op <= `RVV_ALU_VFIRSTM) ||
-                  (g_op >= `RVV_ALU_VRGATHER && g_op <= `RVV_ALU_VCOMPRESS))) begin
+                  (g_op >= `RVV_ALU_VRGATHER && g_op <= `RVV_ALU_VCOMPRESS) ||
+                  (g_op >= `RVV_ALU_VREDSUM && g_op <= `RVV_ALU_VID))) begin
                 $display("FAIL entry %0d: funct6=%02h yields op %0d, outside the ALU, MDU, FPU and masklog ranges",
                          i, gr[i][20:15], g_op);
                 errors = errors + 1;
