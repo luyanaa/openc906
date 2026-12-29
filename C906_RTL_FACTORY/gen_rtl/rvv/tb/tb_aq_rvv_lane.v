@@ -3,13 +3,13 @@
 
 module tb_aq_rvv_lane;
 reg [2:0] sew; reg [6:0] op;
-reg [63:0] a,b,c,slide; reg [7:0] mask;
+reg [63:0] a,b,c,slide; reg [7:0] mask,cin;
 reg [7:0] s0v,s1v,s2v,ben; reg [1:0] vxrm; reg rnd;
 wire [63:0] r; wire [7:0] cm,cy,ov,sv; wire sat;
 integer errors;
 
 aq_rvv_lane dut(
- .sew(sew),.op(op),.src0(a),.src1(b),.src2(c),.slide_src(slide),.mask(mask),
+ .sew(sew),.op(op),.src0(a),.src1(b),.src2(c),.slide_src(slide),.carry_in(cin),.mask(mask),
  .src0_vld(s0v),.src1_vld(s1v),.src2_vld(s2v),.byte_en(ben),
  .vxrm(vxrm),.round_en(rnd),.result(r),.cmp_mask(cm),.carry(cy),.ovf(ov),
  .sat_v(sv),.sat(sat));
@@ -24,7 +24,7 @@ task check; input [255:0] nm; input [63:0] er; input [7:0] ec;
 endtask
 
 initial begin
-  errors=0; sew=0; op=0; a=0;b=0;c=0;slide=0;mask=0;
+  errors=0; sew=0; op=0; a=0;b=0;c=0;slide=0;mask=0;cin=0;
   s0v=8'hff;s1v=8'hff;s2v=8'hff;ben=8'hff;vxrm=0;rnd=0;
 
   // e8 add: every byte carries, no cross-byte result
@@ -409,6 +409,59 @@ initial begin
   check("merge e64 mask1", 64'h12345678_9ABCDEF0, 8'h0);
   mask=8'h00;
   check("merge e64 mask0", 64'h0FEDCBA9_87654321, 8'h0);
+
+  //------------------------------------------------------------------
+  // Carry-in add/subtract and mask-result carry
+  //------------------------------------------------------------------
+  sew=0; b=64'h0101_0101_0101_0101; a=64'hffff_ffff_ffff_ffff;
+  c=0; cin=8'h0f; op=`RVV_ALU_VADC;
+  check("adc e8 carry-in",64'h0000_0000_0101_0101,8'h00);
+  cin=8'h05; a=64'hffff_ffff_ffff_ffff; b=64'h0000_0000_0000_0000;
+  op=`RVV_ALU_VMADC;
+  check("vmadc e8 carry mask",64'h0,8'h05);
+  a=64'h0000_0000_0000_0000; b=64'h0101_0101_0101_0101;
+  op=`RVV_ALU_VMSBC;
+  check("vmsbc e8 borrow mask",64'h0,8'hff);
+  cin=8'h05; op=`RVV_ALU_VSBC;
+  a=64'h0505_0505_0505_0505; b=64'h0202_0202_0202_0202;
+  check("sbc e8 borrow-in",64'h0303_0303_0302_0302,8'h00);
+  sew=2; op=`RVV_ALU_VADC; cin=8'h03;
+  a=64'hffffffff_00000000; b=64'h00000000_00000001;
+  check("adc e32 seeds",64'h00000000_00000002,8'h00);
+  sew=0; op=`RVV_ALU_ADD; cin=0;
+
+  //------------------------------------------------------------------
+  // Zvbb lane primitives
+  //------------------------------------------------------------------
+  ben=8'hff; s0v=8'hff; s1v=8'hff; s2v=8'hff; c=0; vxrm=0;
+  sew=0; op=`RVV_ALU_ANDN;
+  a=64'hF0F0_0F0F_AAAA_5555; b=64'h0FF0_FF00_FFFF_00FF;
+  check("vandn e8",64'hF000_000F_0000_5500,8'h0);
+  sew=2; op=`RVV_ALU_ANDN;
+  check("vandn e32",64'hF000_000F_0000_5500,8'h0);
+  sew=0; op=`RVV_ALU_VBREV8;
+  a=64'h0102_0304_0506_0708;
+  check("vbrev8 e8",64'h8040_C020_A060_E010,8'h0);
+  sew=1; op=`RVV_ALU_VREV8;
+  a=64'h1122_3344_5566_7788;
+  check("vrev8 e16",64'h2211_4433_6655_8877,8'h0);
+  sew=2; op=`RVV_ALU_VBREV;
+  a=64'h0000_0001_8000_0000;
+  check("vbrev e32",64'h8000_0000_0000_0001,8'h0);
+  sew=0; op=`RVV_ALU_VCLZ;
+  a=64'h0001_8001_7F80_FFFF;
+  check("vclz e8",64'h0807_0007_0100_0000,8'h0);
+  op=`RVV_ALU_VCTZ;
+  a=64'h0010_8000_7F80_FFFF;
+  check("vctz e8",64'h0804_0708_0007_0000,8'h0);
+  op=`RVV_ALU_VCPOPV;
+  a=64'hFF0F_AAAA_0001_8000;
+  check("vcpop e8",64'h0804_0404_0001_0100,8'h0);
+  sew=1; op=`RVV_ALU_VCLZ;
+  a=64'h0000_8000_0100_FFFF;
+  check("vclz e16",64'h0010_0000_0007_0000,8'h0);
+  sew=0; op=`RVV_ALU_VCPOPV; a=0;
+  check("vcpop e8 zero",64'h0,8'h0);
 
   // move envelope: inactive bytes keep the architectural merge value (src2)
   sew=0; op=`RVV_ALU_MV; ben=8'h0f;

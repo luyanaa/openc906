@@ -156,7 +156,28 @@ initial begin
     chk("vadd.vi",  6'h00,1,5'd2,5'd3,5'd1,3'b011,1,5'd0);
     chk("vrsub.vx", 6'h03,1,5'd2,5'd3,5'd1,3'b100,1,5'd22);
     // non-engine forms / encodings
-    chk("vandn.vv", 6'h01,1,5'd2,5'd3,5'd1,3'b000,0,5'd0);
+    // 2e23 beat-engine expansions: Zvbb, carry, whole-register/scalar moves,
+    // and scalar-destination mask reductions.
+    chk("vandn.vv", 6'h01,1,5'd2,5'd3,5'd1,3'b000,1,`RVV_ALU_ANDN);
+    chk("vandn.vx", 6'h01,1,5'd2,5'd3,5'd1,3'b100,1,`RVV_ALU_ANDN);
+    chk("vadc.vvm", 6'h10,0,5'd2,5'd3,5'd1,3'b000,1,`RVV_ALU_VADC);
+    chk("vsbc.vxm", 6'h12,0,5'd2,5'd3,5'd1,3'b100,1,`RVV_ALU_VSBC);
+    chk("vmadc.vvm",6'h11,0,5'd2,5'd3,5'd1,3'b000,1,`RVV_ALU_VMADC);
+    chk("vmadc.vv", 6'h11,1,5'd2,5'd3,5'd1,3'b000,1,`RVV_ALU_VMADC);
+    chk("vmsbc.vx", 6'h13,1,5'd2,5'd3,5'd1,3'b100,1,`RVV_ALU_VMSBC);
+    chk("vbrev8.v", 6'h12,1,5'd2,5'd8,5'd1,3'b010,1,`RVV_ALU_VBREV8);
+    chk("vrev8.v",  6'h12,1,5'd2,5'd9,5'd1,3'b010,1,`RVV_ALU_VREV8);
+    chk("vbrev.v",  6'h12,1,5'd2,5'd10,5'd1,3'b010,1,`RVV_ALU_VBREV);
+    chk("vclz.v",   6'h12,1,5'd2,5'd12,5'd1,3'b010,1,`RVV_ALU_VCLZ);
+    chk("vctz.v",   6'h12,1,5'd2,5'd13,5'd1,3'b010,1,`RVV_ALU_VCTZ);
+    chk("vcpop.v",  6'h12,1,5'd2,5'd14,5'd1,3'b010,1,`RVV_ALU_VCPOPV);
+    chk("vmv2r.v",  6'h27,1,5'd2,5'd1,5'd1,3'b011,1,`RVV_ALU_VMV2R);
+    chk("vmv.x.s",  6'h10,1,5'd2,5'd0,5'd1,3'b010,1,`RVV_ALU_VMVXS);
+    chk("vmv.s.x",  6'h10,1,5'd0,5'd3,5'd1,3'b110,1,`RVV_ALU_VMVSX);
+    chk("vfmv.f.s", 6'h10,1,5'd2,5'd0,5'd1,3'b001,1,`RVV_FPU_VFMVFS);
+    chk("vfmv.s.f", 6'h10,1,5'd0,5'd3,5'd1,3'b101,1,`RVV_FPU_VFMVSF);
+    chk("vcpop.m",  6'h10,1,5'd2,5'd16,5'd1,3'b010,1,`RVV_ALU_VCPOPM);
+    chk("vfirst.m", 6'h10,1,5'd2,5'd17,5'd1,3'b010,1,`RVV_ALU_VFIRSTM);
     chk("vmv.v.v vs2!=0",6'h17,1,5'd2,5'd3,5'd1,3'b000,0,5'd0);
     chk("vmand vm=0",   6'h19,0,5'd2,5'd3,5'd1,3'b010,0,5'd0);
     // the mask compares are implemented now, so they resolve to their own uops

@@ -91,6 +91,53 @@ vmerge.vvm  OPIVV   RVV_ALU_MERGE  0     none
 vmerge.vxm  OPIVX   RVV_ALU_MERGE  0     none
 vmerge.vim  OPIVI   RVV_ALU_MERGE  0     none
 
+# --- carry-in add/subtract and mask-result carry (Beat Engine 2e23) --------
+# vadc/vsbc always take v0 as their carry/borrow input (the .vvm/.vxm/.vim
+# spellings encode vm=0); vmadc/vmsbc also have vm=1 forms with no carry-in.
+# The assembler spelling carries the operand shape so the generator's
+# vv/vx/vi suffix rewriting does not invent non-existent forms.
+vadc.vvm    OPIVV   RVV_ALU_VADC   0     none
+vadc.vxm    OPIVX   RVV_ALU_VADC   0     none
+vadc.vim    OPIVI   RVV_ALU_VADC   0     none
+vsbc.vvm    OPIVV   RVV_ALU_VSBC   0     none
+vsbc.vxm    OPIVX   RVV_ALU_VSBC   0     none
+vmadc.vvm   OPIVV   RVV_ALU_VMADC  0     none
+vmadc.vxm   OPIVX   RVV_ALU_VMADC  0     none
+vmadc.vim   OPIVI   RVV_ALU_VMADC  0     none
+vmadc.vv    OPIVV   RVV_ALU_VMADC  1     none
+vmadc.vx    OPIVX   RVV_ALU_VMADC  1     none
+vmadc.vi    OPIVI   RVV_ALU_VMADC  1     none
+vmsbc.vvm   OPIVV   RVV_ALU_VMSBC  0     none
+vmsbc.vxm   OPIVX   RVV_ALU_VMSBC  0     none
+vmsbc.vv    OPIVV   RVV_ALU_VMSBC  1     none
+vmsbc.vx    OPIVX   RVV_ALU_VMSBC  1     none
+
+# --- Zvbb unary and bitwise operations ------------------------------------
+# The six unary operations share OPMVV funct6 0x12 with the extension
+# instructions; guard=vs1 records which selector in the encoding is this
+# operation.  vandn is a plain binary add-not operation in the OPIV space.
+vandn.vv    OPIVV+OPIVX  RVV_ALU_ANDN   any   none
+vbrev8.v    OPMVV        RVV_ALU_VBREV8 any   vs1
+vrev8.v     OPMVV        RVV_ALU_VREV8  any   vs1
+vbrev.v     OPMVV        RVV_ALU_VBREV  any   vs1
+vclz.v      OPMVV        RVV_ALU_VCLZ   any   vs1
+vctz.v      OPMVV        RVV_ALU_VCTZ   any   vs1
+vcpop.v     OPMVV        RVV_ALU_VCPOPV any   vs1
+
+# --- whole-register move and scalar vector move ----------------------------
+# vmv<n>r.v ignores vtype and vm=1; its four register-count encodings share
+# OPIVI funct6 0x27, distinguished by the vs1 selector (0/1/3/7).
+vmv1r.v     OPIVI       RVV_ALU_VMV1R 1     vs1
+vmv2r.v     OPIVI       RVV_ALU_VMV2R 1     vs1
+vmv4r.v     OPIVI       RVV_ALU_VMV4R 1     vs1
+vmv8r.v     OPIVI       RVV_ALU_VMV8R 1     vs1
+vmv.x.s     OPMVV       RVV_ALU_VMVXS 1     vs1
+vmv.s.x     OPMVX       RVV_ALU_VMVSX 1     vs2=0
+vfmv.f.s    OPFVV       RVV_FPU_VFMVFS 1    vs1
+vfmv.s.f    OPFVF       RVV_FPU_VFMVSF 1    vs2=0
+vcpop.m     OPMVV       RVV_ALU_VCPOPM  any  vs1
+vfirst.m    OPMVV       RVV_ALU_VFIRSTM any  vs1
+
 # --- mask logical (OPMVV funct6 0x18..0x1f, vm=1) ----------------------------
 # Bitwise operations on whole mask registers, independent of SEW/LMUL.  The
 # .mm spelling is the whole mnemonic; it is not a .vv form and is preserved.

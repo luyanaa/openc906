@@ -24,6 +24,7 @@ module aq_rvv_lane(
     input  [63:0] src1,
     input  [63:0] src2,         // vd: merge/accumulator input
     input  [63:0] slide_src,    // neighbor element for slide1up/down
+    input  [7:0]  carry_in,     // per-element carry/borrow-in (ADC/SBC)
     input  [7:0]  mask,         // one active bit per element
     input  [7:0]  src0_vld,
     input  [7:0]  src1_vld,
@@ -101,12 +102,109 @@ module aq_rvv_lane(
     localparam [6:0] OP_ALU_VMNOR       = `RVV_ALU_VMNOR;
     localparam [6:0] OP_ALU_VMORN       = `RVV_ALU_VMORN;
     localparam [6:0] OP_ALU_VMXNOR      = `RVV_ALU_VMXNOR;
+    localparam [6:0] OP_ALU_ANDN        = `RVV_ALU_ANDN;
+    localparam [6:0] OP_ALU_VADC        = `RVV_ALU_VADC;
+    localparam [6:0] OP_ALU_VSBC        = `RVV_ALU_VSBC;
+    localparam [6:0] OP_ALU_VMADC       = `RVV_ALU_VMADC;
+    localparam [6:0] OP_ALU_VMSBC       = `RVV_ALU_VMSBC;
+    localparam [6:0] OP_ALU_VBREV8      = `RVV_ALU_VBREV8;
+    localparam [6:0] OP_ALU_VREV8       = `RVV_ALU_VREV8;
+    localparam [6:0] OP_ALU_VBREV       = `RVV_ALU_VBREV;
+    localparam [6:0] OP_ALU_VCLZ        = `RVV_ALU_VCLZ;
+    localparam [6:0] OP_ALU_VCTZ        = `RVV_ALU_VCTZ;
+    localparam [6:0] OP_ALU_VCPOPV      = `RVV_ALU_VCPOPV;
+    localparam [6:0] OP_ALU_VMV1R       = `RVV_ALU_VMV1R;
+    localparam [6:0] OP_ALU_VMV2R       = `RVV_ALU_VMV2R;
+    localparam [6:0] OP_ALU_VMV4R       = `RVV_ALU_VMV4R;
+    localparam [6:0] OP_ALU_VMV8R       = `RVV_ALU_VMV8R;
+    localparam [6:0] OP_ALU_VMVXS       = `RVV_ALU_VMVXS;
+    localparam [6:0] OP_ALU_VMVSX       = `RVV_ALU_VMVSX;
+
+    // Zvbb bit-manipulation helpers.  These are purely combinational and
+    // unrolled per element by the case below; keeping them as functions
+    // avoids repeating the width decode four times.
+    function [7:0] rev8_byte;
+        input [7:0] v;
+        integer k;
+        begin
+            for (k = 0; k < 8; k = k + 1) rev8_byte[k] = v[7-k];
+        end
+    endfunction
+    function [63:0] bitrev_elem;
+        input [63:0] v;
+        input [2:0] s;
+        integer k;
+        begin
+            bitrev_elem = 64'b0;
+            case (s)
+            3'd0: for (k = 0; k < 8;  k = k + 1) bitrev_elem[k] = v[7-k];
+            3'd1: for (k = 0; k < 16; k = k + 1) bitrev_elem[k] = v[15-k];
+            3'd2: for (k = 0; k < 32; k = k + 1) bitrev_elem[k] = v[31-k];
+            default: for (k = 0; k < 64; k = k + 1) bitrev_elem[k] = v[63-k];
+            endcase
+        end
+    endfunction
+    function [6:0] clz_elem;
+        input [63:0] v;
+        input [2:0] s;
+        integer k;
+        reg found;
+        begin
+            clz_elem = 7'd0;
+            found = 1'b0;
+            case (s)
+            3'd0: for (k = 7; k >= 0; k = k - 1)
+                if (!found) begin if (v[k]) found = 1'b1; else clz_elem = clz_elem + 7'd1; end
+            3'd1: for (k = 15; k >= 0; k = k - 1)
+                if (!found) begin if (v[k]) found = 1'b1; else clz_elem = clz_elem + 7'd1; end
+            3'd2: for (k = 31; k >= 0; k = k - 1)
+                if (!found) begin if (v[k]) found = 1'b1; else clz_elem = clz_elem + 7'd1; end
+            default: for (k = 63; k >= 0; k = k - 1)
+                if (!found) begin if (v[k]) found = 1'b1; else clz_elem = clz_elem + 7'd1; end
+            endcase
+        end
+    endfunction
+    function [6:0] ctz_elem;
+        input [63:0] v;
+        input [2:0] s;
+        integer k;
+        reg found;
+        begin
+            ctz_elem = 7'd0;
+            found = 1'b0;
+            case (s)
+            3'd0: for (k = 0; k < 8; k = k + 1)
+                if (!found) begin if (v[k]) found = 1'b1; else ctz_elem = ctz_elem + 7'd1; end
+            3'd1: for (k = 0; k < 16; k = k + 1)
+                if (!found) begin if (v[k]) found = 1'b1; else ctz_elem = ctz_elem + 7'd1; end
+            3'd2: for (k = 0; k < 32; k = k + 1)
+                if (!found) begin if (v[k]) found = 1'b1; else ctz_elem = ctz_elem + 7'd1; end
+            default: for (k = 0; k < 64; k = k + 1)
+                if (!found) begin if (v[k]) found = 1'b1; else ctz_elem = ctz_elem + 7'd1; end
+            endcase
+        end
+    endfunction
+    function [6:0] cpop_elem;
+        input [63:0] v;
+        input [2:0] s;
+        integer k;
+        begin
+            cpop_elem = 7'd0;
+            case (s)
+            3'd0: for (k = 0; k < 8; k = k + 1)  cpop_elem = cpop_elem + v[k];
+            3'd1: for (k = 0; k < 16; k = k + 1) cpop_elem = cpop_elem + v[k];
+            3'd2: for (k = 0; k < 32; k = k + 1) cpop_elem = cpop_elem + v[k];
+            default: for (k = 0; k < 64; k = k + 1) cpop_elem = cpop_elem + v[k];
+            endcase
+        end
+    endfunction
 
     integer e, b, k;
     reg [7:0]  q0_e;            // Q[0] per element, for RNE and ROD
     reg [7:0]  inc_e;           // decide +1 per element, not a 64-bit vector
     reg        lt_e;
     reg        sat_e;           // this element left its range
+    reg [63:0] br_tmp;
 
     wire [63:0] shift_result;
     wire [63:0] shift_src;
@@ -115,6 +213,8 @@ module aq_rvv_lane(
     wire [7:0]  elem_lsb = (sew == 3'd0) ? 8'hff :
                            (sew == 3'd1) ? 8'h0f :
                            (sew == 3'd2) ? 8'h03 : 8'h01;
+    wire        is_adc  = (op == OP_ALU_VADC) || (op == OP_ALU_VMADC);
+    wire        is_sbc  = (op == OP_ALU_VSBC) || (op == OP_ALU_VMSBC);
     wire        is_sub  = (op == OP_ALU_SUB) ||
                           (op == OP_ALU_WSUBU) || (op == OP_ALU_WSUB) ||
                           (op == OP_ALU_WSUBUW) || (op == OP_ALU_WSUBW);
@@ -169,8 +269,11 @@ module aq_rvv_lane(
     // statement per case instead of a second copy with the operands exchanged.
     wire        is_rsub  = (op == OP_ALU_RSUB);
     wire        add_sub  = is_sub || is_cmp || is_rsub || is_avg_sub ||
-                           (op == OP_ALU_SSUBU) || (op == OP_ALU_SSUB);
-    wire [7:0]  add_seed = add_sub ? elem_lsb : 8'b0;
+                           (op == OP_ALU_SSUBU) || (op == OP_ALU_SSUB) ||
+                           is_sbc;
+    wire [7:0]  add_seed = is_adc ? carry_in :
+                           is_sbc ? ~carry_in :
+                           (add_sub ? elem_lsb : 8'b0);
     wire [63:0] add_a    = is_rsub ? src1 : src0;
     wire [63:0] add_b    = is_rsub ? src0 : src1;
 
@@ -810,6 +913,106 @@ module aq_rvv_lane(
             endcase
         end
         //--------------------------------------------------------------
+        // carry-in add/subtract and mask-result carry forms
+        //--------------------------------------------------------------
+        OP_ALU_VADC, OP_ALU_VSBC: begin
+            result = add_sum;
+        end
+        OP_ALU_VMADC: begin
+            result = 64'b0;
+            case (sew)
+            3'd0: for (e = 0; e < 8; e = e + 1) cmp_mask[e] = add_cout[e];
+            3'd1: for (e = 0; e < 4; e = e + 1) cmp_mask[e] = add_cout[e];
+            3'd2: for (e = 0; e < 2; e = e + 1) cmp_mask[e] = add_cout[e];
+            default: cmp_mask[0] = add_cout[0];
+            endcase
+        end
+        OP_ALU_VMSBC: begin
+            result = 64'b0;
+            case (sew)
+            3'd0: for (e = 0; e < 8; e = e + 1) cmp_mask[e] = ~add_cout[e];
+            3'd1: for (e = 0; e < 4; e = e + 1) cmp_mask[e] = ~add_cout[e];
+            3'd2: for (e = 0; e < 2; e = e + 1) cmp_mask[e] = ~add_cout[e];
+            default: cmp_mask[0] = ~add_cout[0];
+            endcase
+        end
+        //--------------------------------------------------------------
+        // Zvbb bit manipulation
+        //--------------------------------------------------------------
+        OP_ALU_ANDN: result = src0 & ~src1;
+        OP_ALU_VBREV8: begin
+            for (b = 0; b < 8; b = b + 1)
+                result[b*8 +: 8] = rev8_byte(src0[b*8 +: 8]);
+        end
+        OP_ALU_VREV8: begin
+            case (sew)
+            3'd0: result = src0;
+            3'd1: for (e = 0; e < 4; e = e + 1)
+                result[e*16 +: 16] = {src0[e*16 +: 8], src0[e*16+8 +: 8]};
+            3'd2: for (e = 0; e < 2; e = e + 1)
+                result[e*32 +: 32] = {src0[e*32 +: 8], src0[e*32+8 +: 8],
+                                      src0[e*32+16 +: 8], src0[e*32+24 +: 8]};
+            default: result = {src0[7:0],   src0[15:8],  src0[23:16], src0[31:24],
+                               src0[39:32], src0[47:40], src0[55:48], src0[63:56]};
+            endcase
+        end
+        OP_ALU_VBREV: begin
+            case (sew)
+            3'd0: for (e = 0; e < 8; e = e + 1) begin
+                br_tmp = bitrev_elem(src0[e*8 +: 8], sew);
+                result[e*8 +: 8] = br_tmp[7:0];
+            end
+            3'd1: for (e = 0; e < 4; e = e + 1) begin
+                br_tmp = bitrev_elem(src0[e*16 +: 16], sew);
+                result[e*16 +: 16] = br_tmp[15:0];
+            end
+            3'd2: for (e = 0; e < 2; e = e + 1) begin
+                br_tmp = bitrev_elem(src0[e*32 +: 32], sew);
+                result[e*32 +: 32] = br_tmp[31:0];
+            end
+            default: begin
+                br_tmp = bitrev_elem(src0, sew);
+                result = br_tmp;
+            end
+            endcase
+        end
+        OP_ALU_VCLZ: begin
+            case (sew)
+            3'd0: for (e = 0; e < 8; e = e + 1)
+                result[e*8 +: 8] = {1'b0, clz_elem(src0[e*8 +: 8], sew)};
+            3'd1: for (e = 0; e < 4; e = e + 1)
+                result[e*16 +: 16] = {9'b0, clz_elem(src0[e*16 +: 16], sew)};
+            3'd2: for (e = 0; e < 2; e = e + 1)
+                result[e*32 +: 32] = {25'b0, clz_elem(src0[e*32 +: 32], sew)};
+            default: result = {57'b0, clz_elem(src0, sew)};
+            endcase
+        end
+        OP_ALU_VCTZ: begin
+            case (sew)
+            3'd0: for (e = 0; e < 8; e = e + 1)
+                result[e*8 +: 8] = {1'b0, ctz_elem(src0[e*8 +: 8], sew)};
+            3'd1: for (e = 0; e < 4; e = e + 1)
+                result[e*16 +: 16] = {9'b0, ctz_elem(src0[e*16 +: 16], sew)};
+            3'd2: for (e = 0; e < 2; e = e + 1)
+                result[e*32 +: 32] = {25'b0, ctz_elem(src0[e*32 +: 32], sew)};
+            default: result = {57'b0, ctz_elem(src0, sew)};
+            endcase
+        end
+        OP_ALU_VCPOPV: begin
+            case (sew)
+            3'd0: for (e = 0; e < 8; e = e + 1)
+                result[e*8 +: 8] = {1'b0, cpop_elem(src0[e*8 +: 8], sew)};
+            3'd1: for (e = 0; e < 4; e = e + 1)
+                result[e*16 +: 16] = {9'b0, cpop_elem(src0[e*16 +: 16], sew)};
+            3'd2: for (e = 0; e < 2; e = e + 1)
+                result[e*32 +: 32] = {25'b0, cpop_elem(src0[e*32 +: 32], sew)};
+            default: result = {57'b0, cpop_elem(src0, sew)};
+            endcase
+        end
+        // A whole-register copy transports vs2 unchanged beat by beat.
+        OP_ALU_VMV1R, OP_ALU_VMV2R, OP_ALU_VMV4R, OP_ALU_VMV8R:
+            result = src0;
+        //--------------------------------------------------------------
         // merge / move
         //--------------------------------------------------------------
         OP_ALU_MERGE: begin
@@ -835,7 +1038,7 @@ module aq_rvv_lane(
         // carry/overflow flags for add/sub
         //------------------------------------------------------------------
         if ((op == OP_ALU_ADD) || (op == OP_ALU_SUB) ||
-            (op == OP_ALU_RSUB)) begin
+            (op == OP_ALU_RSUB) || is_adc || is_sbc) begin
             case (sew)
             3'd0: for (e = 0; e < 8; e = e + 1) begin
                 carry[e] = add_cout[e];

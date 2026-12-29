@@ -92,6 +92,14 @@ module aq_rvv_math_engine #(
     output     [TAG_W-1:0] wb_tag,
     output     [`RVV_OP_W-1:0] wb_desc,
     output     [63:0]    wb_data,
+    // Scalar-destination vector moves (vmv.x.s/vfmv.f.s) produce a value
+    // for the integer/FP scalar file instead of a VRF write.  Valid stays
+    // set from the pop that produces the value until the next instruction
+    // starts, so the dispatch shell and core can hold / arbitrate it.
+    output               scalar_wb_vld,
+    output               scalar_wb_fp,
+    output     [4:0]     scalar_wb_reg,
+    output     [63:0]    scalar_wb_data,
     // external RF load/inspect (temporary P4 VLSU stand-in)
     input      [3:0]     ext_we,
     input      [4*ROW_W-1:0] ext_wr_row,
@@ -137,27 +145,43 @@ module aq_rvv_math_engine #(
     localparam [6:0] OP_MDU_WMUL        = `RVV_MDU_WMUL;
     localparam [6:0] OP_MDU_WMULSU      = `RVV_MDU_WMULSU;
     localparam [6:0] OP_MDU_WMULU       = `RVV_MDU_WMULU;
+    localparam [6:0] OP_ALU_VADC        = `RVV_ALU_VADC;
+    localparam [6:0] OP_ALU_VSBC        = `RVV_ALU_VSBC;
+    localparam [6:0] OP_ALU_VMADC       = `RVV_ALU_VMADC;
+    localparam [6:0] OP_ALU_VMSBC       = `RVV_ALU_VMSBC;
+    localparam [6:0] OP_ALU_VMV1R       = `RVV_ALU_VMV1R;
+    localparam [6:0] OP_ALU_VMV2R       = `RVV_ALU_VMV2R;
+    localparam [6:0] OP_ALU_VMV4R       = `RVV_ALU_VMV4R;
+    localparam [6:0] OP_ALU_VMV8R       = `RVV_ALU_VMV8R;
+    localparam [6:0] OP_ALU_VMVXS       = `RVV_ALU_VMVXS;
+    localparam [6:0] OP_ALU_VMVSX       = `RVV_ALU_VMVSX;
+    localparam [6:0] OP_FPU_VFMVFS      = `RVV_FPU_VFMVFS;
+    localparam [6:0] OP_FPU_VFMVSF      = `RVV_FPU_VFMVSF;
+    localparam [6:0] OP_ALU_VCPOPM      = `RVV_ALU_VCPOPM;
+    localparam [6:0] OP_ALU_VFIRSTM     = `RVV_ALU_VFIRSTM;
 
     localparam integer BEAT_W = (NBEATS > 1) ? $clog2(NBEATS) : 1;
     localparam DESC_W = `RVV_OP_W;
     // descriptor queue entry layout:
     //   {m64[63:0], beat_idx[7:0], mshift[5:0], body[7:0], active[7:0],
-    //    wdesc[DESC_W-1:0], desc_c[DESC_W-1:0], desc_b[DESC_W-1:0],
-    //    desc_a[DESC_W-1:0], tag[TAG_W-1:0]}
-    // active/body are the per-element 8-bit masks; m64 holds the whole
-    // 64-bit mask beat for the mask-logical group, whose bit positions are
-    // independent of SEW.
+    //    v0[7:0], wdesc[DESC_W-1:0], desc_c[DESC_W-1:0],
+    //    desc_b[DESC_W-1:0], desc_a[DESC_W-1:0], tag[TAG_W-1:0]}
+    // active/body are the per-element 8-bit masks; v0 is the raw mask beat
+    // for carry-in instructions, which use v0 as data rather than as a
+    // predicate; m64 holds the whole 64-bit mask beat for the mask-logical
+    // group, whose bit positions are independent of SEW.
     localparam integer Q_TAG_LSB     = 0;
     localparam integer Q_DESC_A_LSB  = TAG_W;
     localparam integer Q_DESC_B_LSB  = TAG_W + DESC_W;
     localparam integer Q_DESC_C_LSB  = TAG_W + 2*DESC_W;
     localparam integer Q_WDESC_LSB   = TAG_W + 3*DESC_W;
-    localparam integer Q_ACTIVE_LSB  = TAG_W + 4*DESC_W;
-    localparam integer Q_BODY_LSB    = TAG_W + 4*DESC_W + 8;
-    localparam integer Q_MSHIFT_LSB  = TAG_W + 4*DESC_W + 16;
-    localparam integer Q_BEAT_LSB    = TAG_W + 4*DESC_W + 22;
-    localparam integer Q_M64_LSB     = TAG_W + 4*DESC_W + 30;
-    localparam integer QW            = TAG_W + 4*DESC_W + 94;
+    localparam integer Q_V0_LSB      = TAG_W + 4*DESC_W;
+    localparam integer Q_ACTIVE_LSB  = TAG_W + 4*DESC_W + 8;
+    localparam integer Q_BODY_LSB    = TAG_W + 4*DESC_W + 16;
+    localparam integer Q_MSHIFT_LSB  = TAG_W + 4*DESC_W + 24;
+    localparam integer Q_BEAT_LSB    = TAG_W + 4*DESC_W + 30;
+    localparam integer Q_M64_LSB     = TAG_W + 4*DESC_W + 38;
+    localparam integer QW            = TAG_W + 4*DESC_W + 102;
 
     reg        state;
     reg  [1:0] q_count;
@@ -173,6 +197,14 @@ module aq_rvv_math_engine #(
     reg        is_cmp_r;
     reg        scalar_en_r;
     reg [63:0] scalar_r;
+    reg        vm_r;
+    reg [4:0]  vd_r;
+    reg        scalar_wb_vld_r, scalar_wb_fp_r;
+    reg [4:0]  scalar_wb_reg_r;
+    reg [63:0] scalar_wb_data_r;
+    reg [7:0]  maskcnt_r;
+    reg        first_found_r;
+    reg [6:0]  first_idx_r;
     reg        mdu_pending;
     reg  [1:0] vxrm_r;
     reg  [2:0]  frm_r;
@@ -214,7 +246,51 @@ module aq_rvv_math_engine #(
     wire       is_fpmv_r    = (op_r == `RVV_FPU_VFMV);
     wire       is_fpmerge_r = (op_r == `RVV_FPU_VFMERGE);
     wire       is_merge_r   = (op_r == OP_ALU_MERGE) || is_fpmerge_r;
-    wire       is_move_r    = (op_r == OP_ALU_MV) || is_fpmv_r;
+    // Vector-destination moves whose second source is not vs1 / vs2:
+    // vmv.v.* and vfmv.v.f do not read vs2; vmv.s.x / vfmv.s.f take their
+    // scalar from rs1 / fs1.
+    wire       is_vmvsx_r   = (op_r == OP_ALU_VMVSX);
+    wire       is_fpmvsf_r  = (op_r == OP_FPU_VFMVSF);
+    wire       is_vmvxs_r   = (op_r == OP_ALU_VMVXS);
+    wire       is_fpmvfs_r  = (op_r == OP_FPU_VFMVFS);
+    wire       is_s2v_r     = is_vmvsx_r || is_fpmvsf_r;
+    wire       is_v2s_r     = is_vmvxs_r || is_fpmvfs_r;
+    wire       is_move_r    = (op_r == OP_ALU_MV) || is_fpmv_r ||
+                              is_s2v_r;
+    wire       is_vmvnr_r   = (op_r == OP_ALU_VMV1R) || (op_r == OP_ALU_VMV2R) ||
+                              (op_r == OP_ALU_VMV4R) || (op_r == OP_ALU_VMV8R);
+    wire       is_vcpopm_r  = (op_r == OP_ALU_VCPOPM);
+    wire       is_vfirstm_r = (op_r == OP_ALU_VFIRSTM);
+    wire       is_maskcnt_r = is_vcpopm_r || is_vfirstm_r;
+    wire       is_scalar_dst_r = is_v2s_r || is_maskcnt_r;
+    wire       is_vadc_r    = (op_r == OP_ALU_VADC);
+    wire       is_vsbc_r    = (op_r == OP_ALU_VSBC);
+    wire       is_vmadc_r   = (op_r == OP_ALU_VMADC);
+    wire       is_vmsbc_r   = (op_r == OP_ALU_VMSBC);
+    wire       is_carry_r   = is_vadc_r || is_vsbc_r || is_vmadc_r || is_vmsbc_r;
+    wire       is_zvbb_unary_r = (op_r == `RVV_ALU_VBREV8) ||
+                                 (op_r == `RVV_ALU_VREV8) ||
+                                 (op_r == `RVV_ALU_VBREV) ||
+                                 (op_r == `RVV_ALU_VCLZ) ||
+                                 (op_r == `RVV_ALU_VCTZ) ||
+                                 (op_r == `RVV_ALU_VCPOPV);
+    // Incoming-op classification used only at the start edge, where the
+    // beat sequencer latches its mode and metadata.
+    wire       start_vmvxs  = (op == OP_ALU_VMVXS) || (op == OP_FPU_VFMVFS);
+    wire       start_vmvsx  = (op == OP_ALU_VMVSX) || (op == OP_FPU_VFMVSF);
+    wire       start_smv    = start_vmvxs || start_vmvsx;
+    wire       start_vmvnr  = (op == OP_ALU_VMV1R) || (op == OP_ALU_VMV2R) ||
+                              (op == OP_ALU_VMV4R) || (op == OP_ALU_VMV8R);
+    wire [3:0] start_vmvnr_n = (op == OP_ALU_VMV1R) ? 4'd1 :
+                               (op == OP_ALU_VMV2R) ? 4'd2 :
+                               (op == OP_ALU_VMV4R) ? 4'd4 : 4'd8;
+    wire [2:0] start_vmvnr_e = (op == OP_ALU_VMV1R) ? 3'd0 :
+                               (op == OP_ALU_VMV2R) ? 3'd1 :
+                               (op == OP_ALU_VMV4R) ? 3'd2 : 3'd3;
+    wire       start_carry  = (op == OP_ALU_VADC) || (op == OP_ALU_VSBC) ||
+                              (op == OP_ALU_VMADC) || (op == OP_ALU_VMSBC);
+    wire       start_maskcnt = (op == OP_ALU_VCPOPM) || (op == OP_ALU_VFIRSTM);
+    wire       start_maskmode = start_masklog || start_maskcnt;
     // Vector FP FMUL/FMA family (A5).  The funct6 attributes are folded
     // into the uop: acc forms overwrite vd as the accumulator, add forms
     // multiply vd-old by vs1 and add vs2.  neg flips the product sign,
@@ -265,12 +341,16 @@ module aq_rvv_math_engine #(
                        (op >= OP_MDU_WMULU && op <= OP_MDU_WMACCSU) ||
                        (op >= `RVV_FPU_MUL && op <= `RVV_FPU_WNMSAC) ||
                        (op >= `RVV_FPU_VFMV && op <= `RVV_FPU_VFMERGE) ||
-                       (op >= `RVV_ALU_VMAND && op <= `RVV_ALU_VMXNOR);
+                       (op >= `RVV_ALU_VMAND && op <= `RVV_ALU_VMXNOR) ||
+                       (op >= `RVV_ALU_ANDN && op <= `RVV_ALU_VCTZ) ||
+                       (op >= `RVV_ALU_VCPOPV && op <= `RVV_ALU_VFIRSTM);
     wire op_unsupported = !op_in_range;
-    // every mask-destination compare writes only vd's LSBs, so each of them
-    // selects the mask write port instead of the full-width one
+    // every mask-destination compare (and the carry/borrow mask results)
+    // writes only vd's LSBs, so each selects the mask write port instead of
+    // the full-width one.
     wire is_cmp = (op == OP_ALU_SLT) || (op == OP_ALU_SLTU) ||
-                  (op >= OP_ALU_SEQ && op <= OP_ALU_SGTU);
+                  (op >= OP_ALU_SEQ && op <= OP_ALU_SGTU) ||
+                  (op == OP_ALU_VMADC) || (op == OP_ALU_VMSBC);
 
     // ---------------------------------------------------------------
     // beat sequencer and masks
@@ -303,15 +383,43 @@ module aq_rvv_math_engine #(
         .issue_valid(res_issue), .block(busy_i), .need(res_need),
         .issue_ok(res_issue_ok));
 
+    // Effective beat geometry for the three special families:
+    //  - whole-register copy: 16*nregs bytes, vl ignored.  vstart advances in
+    //    SEW-sized elements (qemu-verified: byte offset = vstart << vsew);
+    //    bytes below that offset stay undisturbed, and an offset at or past
+    //    the group is a no-op.  EWE=e8 beats make every copied/kept byte
+    //    explicit in the body mask.
+    //  - scalar-to-vector move: one element in beat 0 when vl > vstart,
+    //    otherwise the defined no-op (vl=0);
+    //  - vector-to-scalar move: always reads element 0, ignoring vl/vstart.
+    wire [9:0] vmv_start_bytes = {3'b0, vstart} << sew;
+    wire [9:0] vmv_group_bytes = {2'b0, start_vmvnr_n, 4'b0000};
+    wire       vmv_start_oob   = (vmv_start_bytes >= vmv_group_bytes);
+    wire [7:0] bs_vl_in = start_vmvnr ? (vmv_start_oob ? 8'd0 : vmv_group_bytes[7:0]) :
+                          start_vmvxs ? 8'd1 :
+                          start_vmvsx ? ((vl > {1'b0, vstart}) ? 8'd1 : 8'd0) :
+                          vl;
+    wire [6:0] bs_vstart_in = start_vmvnr ? vmv_start_bytes[6:0] :
+                              start_smv ? 7'd0 : vstart;
+    wire       bs_vm_in = (start_vmvnr || start_smv) ? 1'b1 : vm;
+    wire [2:0] bs_vd_eew_in = start_vmvnr ? 3'd0 : vd_eew;
+    wire [2:0] bs_vd_emul_in = start_vmvnr ? start_vmvnr_e : vd_emul;
+    wire [2:0] bs_vs2_eew_in = start_vmvnr ? 3'd0 : vs2_eew;
+    wire [2:0] bs_vs2_emul_in = start_vmvnr ? start_vmvnr_e : vs2_emul;
+    wire [2:0] bs_vs1_eew_in = start_vmvnr ? 3'd0 : vs1_eew;
+    wire [2:0] bs_vs1_emul_in = start_vmvnr ? start_vmvnr_e : vs1_emul;
+
     aq_rvv_beat_seq #(.VLEN(VLEN), .DLEN(64), .VREG_W(5), .BANK_SEL_W(2)) bs(
         .rvv_clk(rvv_clk), .cpurst_b(cpurst_b), .flush(flush),
         .start(start_ok), .beat_ack(beat_ack),
-        .vl(vl), .vstart(vstart), .vsew(sew), .vlmul(vlmul), .vm(vm),
+        .vl(bs_vl_in), .vstart(bs_vstart_in), .vsew(sew), .vlmul(vlmul),
+        .vm(bs_vm_in),
         .vd(vd), .vs2(vs2), .vs1(vs1),
-        .vd_eew(vd_eew), .vd_emul(vd_emul),
-        .vs2_eew(vs2_eew), .vs2_emul(vs2_emul),
-        .vs1_eew(vs1_eew), .vs1_emul(vs1_emul),
-        .mask_mode(start_masklog),
+        .vd_eew(bs_vd_eew_in), .vd_emul(bs_vd_emul_in),
+        .vs2_eew(bs_vs2_eew_in), .vs2_emul(bs_vs2_emul_in),
+        .vs1_eew(bs_vs1_eew_in), .vs1_emul(bs_vs1_emul_in),
+        .mask_mode(start_maskmode), .carry_mode(start_carry),
+        .mask_data_mode(start_maskcnt),
         .v0_rdata(v0_rdata), .v0_rbank(bs_v0_rbank),
         .start_ready(bs_start_ready), .busy(bs_busy), .done(bs_done),
         .beat_vld(bs_beat_vld), .beat_idx(bs_beat_idx), .elem_base(bs_elem_base),
@@ -344,6 +452,8 @@ module aq_rvv_math_engine #(
     // tail merge source, and merge additionally needs vs2 (desc_a) as its
     // merge value.  Move has no vs2 operand at all.
     wire        maskdst_r   = is_cmp_r || is_masklog_r;
+    wire        b_unused_r  = is_unary_r || is_zvbb_unary_r || is_vmvnr_r ||
+                              is_v2s_r || is_maskcnt_r;
     wire [4:0]  new_c_reg   = maskdst_r ? bs_mask_dst_reg : bs_vd_reg;
     wire [1:0]  new_c_beat  = maskdst_r ? bs_mask_dst_bank : bs_vd_beat;
     wire [4:0]  new_wreg    = maskdst_r ? bs_mask_dst_reg : bs_vd_reg;
@@ -357,16 +467,18 @@ module aq_rvv_math_engine #(
     wire [DESC_W-1:0] new_desc_a =
         {(!is_move_r), vs2_eew_r, vs2_emul_r, bs_vs2_beat, 1'b0, bs_vs2_reg};
     wire [DESC_W-1:0] new_desc_b =
-        {(!scalar_en_r && !is_unary_r), vs1_eew_r, vs1_emul_r, bs_vs1_beat,
+        {(!scalar_en_r && !b_unused_r), vs1_eew_r, vs1_emul_r, bs_vs1_beat,
          1'b0, bs_vs1_reg};
+    wire        c_use_needed = is_cmp_r | is_masklog_r | is_merge_r |
+                               mac_needs_c | !(&bs_active);
     wire [DESC_W-1:0] new_desc_c =
-        {(is_cmp_r | is_masklog_r | is_merge_r | mac_needs_c | !(&bs_active)),
+        {(is_scalar_dst_r ? 1'b0 : c_use_needed),
          vd_eew_r, vd_emul_r, new_c_beat, 1'b0, new_c_reg};
     wire [DESC_W-1:0] new_wdesc =
         {1'b1, vd_eew_r, vd_emul_r, new_wbeat, 1'b0, new_wreg};
     wire [TAG_W-1:0] new_tag = tag_r;
     wire [QW-1:0] new_q = {bs_active64, bs_beat_idx, bs_mask_dst_shift,
-                           bs_body, bs_active, new_wdesc,
+                           bs_body, bs_active, bs_v0, new_wdesc,
                            new_desc_c, new_desc_b, new_desc_a, new_tag};
 
     // queue head fields
@@ -382,6 +494,8 @@ module aq_rvv_math_engine #(
     wire [4:0]  q0_wreg  = q0_wdesc[4:0];
     wire [1:0]  q0_wbeat = q0_wdesc[7:6];
     wire        q0_wfp   = q0_wdesc[5];
+    wire [7:0]  q0_v0    = q0[Q_V0_LSB +: 8];
+    wire [7:0]  q1_v0    = q1[Q_V0_LSB +: 8];
     wire [7:0]  q0_active= q0[Q_ACTIVE_LSB +: 8];
     wire [7:0]  q1_active= q1[Q_ACTIVE_LSB +: 8];
     wire [5:0]  q0_mshift= q0[Q_MSHIFT_LSB +: 6];
@@ -572,8 +686,8 @@ module aq_rvv_math_engine #(
     wire [63:0] scalar_b = bcast(sew_r, op_scalar);
     // FP scalar move/merge broadcast the NaN-box-checked scalar; the other
     // scalar-operand forms keep the plain SEW truncation above.
-    wire [63:0] scalar_mv_b = (is_fpmv_r || is_fpmerge_r) ? scalar_fp_b
-                                                          : scalar_b;
+    wire [63:0] scalar_mv_b = (is_fpmv_r || is_fpmerge_r || is_fpmvsf_r)
+                              ? scalar_fp_b : scalar_b;
     wire [63:0] alu_src1 = op_scalar_en ? scalar_mv_b : op_b;
     wire widen_sign_ext = (op_r == OP_ALU_WADD) || (op_r == OP_ALU_WSUB) ||
                           (op_r == OP_ALU_WADDW) || (op_r == OP_ALU_WSUBW) ||
@@ -694,7 +808,7 @@ module aq_rvv_math_engine #(
     wire [2:0] lane_sew = is_narrow_r ? vs2_eew_r :
                           (is_widen_alu_r || is_wmacc_r) ? vd_eew_r : sew_r;
     wire [6:0] lane_op = is_wmacc_r ? OP_ALU_ADD :
-                         is_fpmv_r ? OP_ALU_MV :
+                         (is_fpmv_r || is_s2v_r || is_v2s_r) ? OP_ALU_MV :
                          is_fpmerge_r ? OP_ALU_MERGE : op_r;
     wire [63:0] lane_src0 = is_narrow_r ?
                               ((nf_state == NF_STEPB) ? narrow_b_r : op_a) :
@@ -726,10 +840,11 @@ module aq_rvv_math_engine #(
     wire        alu_sat;
     assign conv_n_src_data = alu_result;
 
+    wire [7:0] alu_carry_in = is_carry_r ? (vm_r ? 8'h00 : q0_v0) : 8'h00;
     aq_rvv_alu #(.LANES(1)) alu(
         .sew(lane_sew), .op(lane_op), .src0(lane_src0), .src1(lane_src1),
         .src2(lane_src2),
-        .slide_src(64'b0), .mask(q0_active),
+        .slide_src(64'b0), .carry_in(alu_carry_in), .mask(q0_active),
         .src0_vld(lane_valid), .src1_vld(lane_valid),
         .src2_vld(lane_valid), .byte_en(lane_valid),
         // vxrm is consumed by the fixed-point group; plain shifts keep
@@ -1119,6 +1234,28 @@ module aq_rvv_math_engine #(
         end
     endgenerate
 
+    function [7:0] cpop64;
+        input [63:0] v;
+        integer k;
+        begin
+            cpop64 = 8'd0;
+            for (k = 0; k < 64; k = k + 1) cpop64 = cpop64 + {7'b0, v[k]};
+        end
+    endfunction
+    function [6:0] ctz64;
+        input [63:0] v;
+        integer k;
+        reg found;
+        begin
+            ctz64 = 7'd0;
+            found = 1'b0;
+            for (k = 0; k < 64; k = k + 1)
+                if (!found && v[k]) begin
+                    ctz64 = k[6:0];
+                    found = 1'b1;
+                end
+        end
+    endfunction
     function [63:0] merge_beat;
         input [2:0] s; input [7:0] act; input [63:0] nv, ov;
         integer i;
@@ -1148,8 +1285,39 @@ module aq_rvv_math_engine #(
                            is_wmul_r ? exec_data :
                            is_narrow_r ? conv_n_dst_data :
                            is_old_mdu_r ? exec_data : alu_result;
-    wire [2:0] merge_eew = (is_a3_r || is_fpu_r || is_fpmv_r || is_fpmerge_r)
+    wire [2:0] merge_eew = (is_a3_r || is_fpu_r || is_fpmv_r || is_fpmerge_r ||
+                            is_vmvnr_r || is_s2v_r)
                            ? vd_eew_r : sew_r;
+
+    // Scalar-destination element extraction (vmv.x.s / vfmv.f.s).  The
+    // source is element 0 of op_a at the instruction SEW; vmv.x.s sign
+    // extends to XLEN, vfmv.f.s copies the raw bits and NaN-boxes to FLEN
+    // for SEW<64 (qemu-verified, same box rule as scalar FP).
+    function [63:0] sext_elem0;
+        input [63:0] v;
+        input [2:0] s;
+        begin
+            case (s)
+            3'd0: sext_elem0 = {{56{v[7]}},  v[7:0]};
+            3'd1: sext_elem0 = {{48{v[15]}}, v[15:0]};
+            3'd2: sext_elem0 = {{32{v[31]}}, v[31:0]};
+            default: sext_elem0 = v;
+            endcase
+        end
+    endfunction
+    function [63:0] box_fp_elem0;
+        input [63:0] v;
+        input [2:0] s;
+        begin
+            case (s)
+            3'd1: box_fp_elem0 = {48'hffff_ffff_ffff, v[15:0]};
+            3'd2: box_fp_elem0 = {32'hffff_ffff, v[31:0]};
+            default: box_fp_elem0 = v;
+            endcase
+        end
+    endfunction
+    wire [63:0] scalar_src_data = is_fpmvfs_r ? box_fp_elem0(op_a, sew_r)
+                                              : sext_elem0(op_a, sew_r);
     // Merge writes every body element (v0=1 selects vs1, v0=0 selects vs2),
     // so its write mask is body, not active; move uses active (== body for
     // its vm=1 encoding).  Mask-logical writes a full 64-bit word with tail
@@ -1168,7 +1336,8 @@ module aq_rvv_math_engine #(
         .is_fp(q0_wfp), .reg_id(q0_wreg), .beat(q0_wbeat),
         .bank(wbank), .row(wrow));
 
-    wire [3:0] eng_we = (pop && !flush) ? (4'b0001 << wbank) : 4'b0000;
+    wire        vrf_we_en = pop && !flush && !is_scalar_dst_r;
+    wire [3:0] eng_we = vrf_we_en ? (4'b0001 << wbank) : 4'b0000;
     wire [4*ROW_W-1:0] eng_wr_row = ({{(4*ROW_W-ROW_W){1'b0}}, wrow} << (wbank*ROW_W));
     wire [255:0] rf_wr_data_mux = (state == 1'b1)
         ? ({192'b0, write_data} << (wbank*64)) : ext_wr_data;
@@ -1183,7 +1352,7 @@ module aq_rvv_math_engine #(
     assign ext_rd_data = rf_rd_data;
 
     assign v0_we = (state == 1'b1)
-        ? (pop && !flush && !q0_wfp && (q0_wreg == 5'd0)) : ext_v0_we;
+        ? (vrf_we_en && !q0_wfp && (q0_wreg == 5'd0)) : ext_v0_we;
     assign v0_wr_beat = (state == 1'b1) ? q0_wbeat[BEAT_W-1:0] : ext_v0_beat[BEAT_W-1:0];
     assign v0_wr_data = (state == 1'b1) ? write_data : ext_v0_data;
 
@@ -1205,7 +1374,7 @@ module aq_rvv_math_engine #(
     // Unified tagged writeback record: the destination descriptor and beat
     // tag travel together with the result.  The collector receives the same
     // record and forwards it into any operand that has not read this row yet.
-    assign wb_valid = pop && !flush;
+    assign wb_valid = pop && !flush && !is_scalar_dst_r;
     assign wb_tag   = col_op_tag;
     assign wb_desc  = q0_wdesc;
     assign wb_data  = write_data;
@@ -1261,6 +1430,20 @@ module aq_rvv_math_engine #(
 
     wire finish = (state == 1'b1) && all_issued && ((q_count - pop) == 2'd0) && !push;
 
+    // vcpop.m / vfirst.m reduce the whole mask register as two 64-bit mask
+    // words.  q0_m64 is the beat's active 64-bit mask (body bits [0,vl) and,
+    // when vm=0, the v0 mask word); op_a is the raw vs2 mask word.
+    wire [63:0] mask_bits = op_a & q0_m64;
+    wire [7:0]  mask_pop  = cpop64(mask_bits);
+    wire [6:0]  mask_ctz  = ctz64(mask_bits);
+    wire        first_hit_now = pop && is_vfirstm_r && !first_found_r &&
+                                (|mask_bits);
+    wire [7:0]  maskcnt_final = maskcnt_r +
+                                ((pop && is_vcpopm_r) ? mask_pop : 8'd0);
+    wire        first_final_found = first_found_r || first_hit_now;
+    wire [6:0]  first_final_idx = first_found_r ? first_idx_r :
+                                  {q0_bidx[0], mask_ctz[5:0]};
+
     // vxsat is a sticky architectural bit: the instruction contributes one
     // event, not one per saturating element and not one per beat.  The
     // accumulator is cleared when the instruction starts and reported with
@@ -1293,6 +1476,10 @@ module aq_rvv_math_engine #(
     assign start_ready = (state == 1'b0) && bs_start_ready && res_issue_ok;
     assign busy = (state == 1'b1) || bs_busy;
     assign done = done_r;
+    assign scalar_wb_vld  = scalar_wb_vld_r;
+    assign scalar_wb_fp   = scalar_wb_fp_r;
+    assign scalar_wb_reg  = scalar_wb_reg_r;
+    assign scalar_wb_data = scalar_wb_data_r;
     assign exc = exc_r;
     assign exc_code = exc_code_r;
 
@@ -1306,7 +1493,11 @@ module aq_rvv_math_engine #(
             vd_eew_r <= 3'd0; vd_emul_r <= 3'd0;
             vs2_eew_r <= 3'd0; vs2_emul_r <= 3'd0;
             vs1_eew_r <= 3'd0; vs1_emul_r <= 3'd0;
-            scalar_en_r <= 1'b0; scalar_r <= 64'b0; mdu_pending <= 1'b0;
+            scalar_en_r <= 1'b0; scalar_r <= 64'b0; vm_r <= 1'b1; vd_r <= 5'd0;
+            scalar_wb_vld_r <= 1'b0; scalar_wb_fp_r <= 1'b0;
+            scalar_wb_reg_r <= 5'd0; scalar_wb_data_r <= 64'b0;
+            maskcnt_r <= 8'd0; first_found_r <= 1'b0; first_idx_r <= 7'd0;
+            mdu_pending <= 1'b0;
             tag_r <= {TAG_W{1'b0}};
             npref_done <= 1'b0; pref_sent <= 1'b0; narrow_b_r <= 64'b0;
             ca_cnt <= 4'd0; cb_cnt <= 4'd0; ca_phase <= 3'd0; cb_phase <= 3'd0;
@@ -1321,6 +1512,7 @@ module aq_rvv_math_engine #(
             done_r <= 1'b0; exc_r <= 1'b0; exc_code_r <= 2'd0;
             sat_seen <= 1'b0;
             mdu_pending <= 1'b0;
+            maskcnt_r <= 8'd0; first_found_r <= 1'b0; first_idx_r <= 7'd0;
             tag_r <= {TAG_W{1'b0}};
             npref_done <= 1'b0; pref_sent <= 1'b0; narrow_b_r <= 64'b0;
             ca_cnt <= 4'd0; cb_cnt <= 4'd0; ca_phase <= 3'd0; cb_phase <= 3'd0;
@@ -1340,18 +1532,26 @@ module aq_rvv_math_engine #(
                         exc_r <= 1'b1; exc_code_r <= 2'd1;
                     end else if (res_issue_ok) begin
                         state <= 1'b1;
-                        op_r <= op; sew_r <= sew; is_cmp_r <= is_cmp;
+                        op_r <= op;
+                        sew_r <= start_vmvnr ? 3'd0 : sew;
+                        is_cmp_r <= is_cmp;
+                        vm_r <= bs_vm_in;
+                        vd_r <= vd;
                         vxrm_r <= vxrm;
-                        vd_eew_r <= vd_eew; vd_emul_r <= vd_emul;
-                        vs2_eew_r <= vs2_eew; vs2_emul_r <= vs2_emul;
-                        vs1_eew_r <= vs1_eew; vs1_emul_r <= vs1_emul;
+                        vd_eew_r <= bs_vd_eew_in; vd_emul_r <= bs_vd_emul_in;
+                        vs2_eew_r <= bs_vs2_eew_in; vs2_emul_r <= bs_vs2_emul_in;
+                        vs1_eew_r <= bs_vs1_eew_in; vs1_emul_r <= bs_vs1_emul_in;
                         scalar_en_r <= scalar_en; scalar_r <= scalar;
+                        scalar_wb_vld_r <= 1'b0;
+                        maskcnt_r <= 8'd0; first_found_r <= 1'b0;
+                        first_idx_r <= 7'd0;
                         frm_r <= frm;
                         fp_state <= FP_IDLE; fp_prod_r <= 128'b0;
                         fp_res01_r <= 64'b0; fp_fl01_r <= 10'b0;
                         fp_flags_acc <= 5'b0;
                         fp_inst_r <= ((op >= `RVV_FPU_MUL) && (op <= `RVV_FPU_WNMSAC)) ||
-                                     (op == `RVV_FPU_VFMV) || (op == `RVV_FPU_VFMERGE);
+                                     (op == `RVV_FPU_VFMV) || (op == `RVV_FPU_VFMERGE) ||
+                                     (op == OP_FPU_VFMVFS) || (op == OP_FPU_VFMVSF);
                         q_count <= 2'd0; q0 <= {QW{1'b0}}; q1 <= {QW{1'b0}};
                         q0_issued <= 1'b0; q1_issued <= 1'b0;
                         all_issued <= 1'b0;
@@ -1369,6 +1569,27 @@ module aq_rvv_math_engine #(
                 if (start) begin exc_r <= 1'b1; exc_code_r <= 2'd2; end
                 if (bs_done) all_issued <= 1'b1;
                 if (pop && !flush && sat_commit) sat_seen <= 1'b1;
+                if (pop && !flush && is_v2s_r) begin
+                    scalar_wb_vld_r  <= 1'b1;
+                    scalar_wb_fp_r   <= is_fpmvfs_r;
+                    scalar_wb_reg_r  <= vd_r;
+                    scalar_wb_data_r <= scalar_src_data;
+                end
+                if (pop && !flush && is_maskcnt_r) begin
+                    if (is_vcpopm_r) maskcnt_r <= maskcnt_r + mask_pop;
+                    if (first_hit_now) begin
+                        first_found_r <= 1'b1;
+                        first_idx_r   <= {q0_bidx[0], mask_ctz[5:0]};
+                    end
+                end
+                if (finish && !flush && is_maskcnt_r) begin
+                    scalar_wb_vld_r  <= 1'b1;
+                    scalar_wb_fp_r   <= 1'b0;
+                    scalar_wb_reg_r  <= vd_r;
+                    scalar_wb_data_r <= is_vcpopm_r ? {56'b0, maskcnt_final} :
+                        (first_final_found ? {57'b0, first_final_idx} :
+                                             64'hffff_ffff_ffff_ffff);
+                end
                 q0 <= n0; q1 <= n1; q0_issued <= n0i; q1_issued <= n1i;
                 q_count <= ncount;
 

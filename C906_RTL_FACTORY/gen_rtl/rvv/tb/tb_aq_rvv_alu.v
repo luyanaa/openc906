@@ -32,14 +32,14 @@ wire [1:0]   sat128;
 integer errors;
 
 aq_rvv_alu #(.LANES(1)) u1 (
-    .sew(sew), .op(op), .src0(a64), .src1(b64), .src2(c64), .slide_src(s64), .mask(m64),
+    .sew(sew), .op(op), .src0(a64), .src1(b64), .src2(c64), .slide_src(s64), .carry_in(8'b0), .mask(m64),
     .src0_vld(sv064), .src1_vld(sv164), .src2_vld(sv264), .byte_en(be64),
     .vxrm(vxrm64), .round_en(round_en64),
     .result(r64), .cmp_mask(cm64), .carry(cy64), .ovf(ov64), .sat_v(sv64), .sat(sat64)
 );
 
 aq_rvv_alu #(.LANES(2)) u2 (
-    .sew(sew), .op(op), .src0(a128), .src1(b128), .src2(c128), .slide_src(s128), .mask(m128),
+    .sew(sew), .op(op), .src0(a128), .src1(b128), .src2(c128), .slide_src(s128), .carry_in(16'b0), .mask(m128),
     .src0_vld(sv0128), .src1_vld(sv1128), .src2_vld(sv2128), .byte_en(be128),
     .vxrm(vxrm128), .round_en(round_en128),
     .result(r128), .cmp_mask(cm128), .carry(cy128), .ovf(ov128), .sat_v(svv128), .sat(sat128)

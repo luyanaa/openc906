@@ -122,6 +122,19 @@ def operand_candidates(form, row):
     never corrupt the table.
     """
     mn = row["mnemonic"]
+    # Scalar-destination vector moves write an integer or floating-point
+    # register, so their rd field is not a vector register; the two guarded
+    # rows below would otherwise try to assemble v8 as the destination.
+    if mn in ("vmv.x.s", "vcpop.m", "vfirst.m"):
+        return ["a1, v2"]
+    if mn == "vfmv.f.s":
+        return ["ft2, v2"]
+    # The assembler enforces whole-register group alignment on the operands;
+    # pick aligned pairs for the 4/8-register forms.
+    if mn == "vmv4r.v":
+        return ["v8, v12"]
+    if mn == "vmv8r.v":
+        return ["v8, v16"]
     # Merge spellings name the form in the mnemonic (vmerge.vvm/vxm/vim) and
     # take the v0 mask as a fourth operand.
     if mn.endswith(".vvm"):
@@ -352,7 +365,7 @@ def check_semantics(rows):
             if op.startswith(pre):
                 op = op[len(pre):]
                 break
-        haystack = "".join(c for c in row["mnemonic"].lower() if c.isalpha())
+        haystack = "".join(c for c in row["mnemonic"].lower() if c.isalnum())
         if op.lower() not in haystack:
             problems.append(
                 "line %d: %s is mapped to %s, but %r does not look like %r;"

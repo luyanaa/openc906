@@ -14,6 +14,7 @@
 #
 # mnemonic      form   funct6  vs1    vm
 vadd.vv       OPIVV  0x00   any    any
+vandn.vv      OPIVV  0x01   any    any
 vsub.vv       OPIVV  0x02   any    any
 vminu.vv      OPIVV  0x04   any    any
 vmin.vv       OPIVV  0x05   any    any
@@ -22,6 +23,12 @@ vmax.vv       OPIVV  0x07   any    any
 vand.vv       OPIVV  0x09   any    any
 vor.vv        OPIVV  0x0a   any    any
 vxor.vv       OPIVV  0x0b   any    any
+vadc.vvm      OPIVV  0x10   any    0
+vmadc.vvm     OPIVV  0x11   any    0
+vmadc.vv      OPIVV  0x11   any    1
+vsbc.vvm      OPIVV  0x12   any    0
+vmsbc.vvm     OPIVV  0x13   any    0
+vmsbc.vv      OPIVV  0x13   any    1
 vror.vv       OPIVV  0x14   any    any
 vrol.vv       OPIVV  0x15   any    any
 vmerge.vvm    OPIVV  0x17   any    0
@@ -51,12 +58,21 @@ vaaddu.vv     OPMVV  0x08   any    any
 vaadd.vv      OPMVV  0x09   any    any
 vasubu.vv     OPMVV  0x0a   any    any
 vasub.vv      OPMVV  0x0b   any    any
+vmv.x.s       OPMVV  0x10   0x00   1
+vcpop.m       OPMVV  0x10   0x10   any
+vfirst.m      OPMVV  0x10   0x11   any
 vzext.vf8     OPMVV  0x12   0x02   any
 vsext.vf8     OPMVV  0x12   0x03   any
 vzext.vf4     OPMVV  0x12   0x04   any
 vsext.vf4     OPMVV  0x12   0x05   any
 vzext.vf2     OPMVV  0x12   0x06   any
 vsext.vf2     OPMVV  0x12   0x07   any
+vbrev8.v      OPMVV  0x12   0x08   any
+vrev8.v       OPMVV  0x12   0x09   any
+vbrev.v       OPMVV  0x12   0x0a   any
+vclz.v        OPMVV  0x12   0x0c   any
+vctz.v        OPMVV  0x12   0x0d   any
+vcpop.v       OPMVV  0x12   0x0e   any
 vmandn.mm     OPMVV  0x18   any    1
 vmand.mm      OPMVV  0x19   any    1
 vmor.mm       OPMVV  0x1a   any    1
@@ -95,6 +111,7 @@ vaaddu.vv     OPMVX  0x08   any    any
 vaadd.vv      OPMVX  0x09   any    any
 vasubu.vv     OPMVX  0x0a   any    any
 vasub.vv      OPMVX  0x0b   any    any
+vmv.s.x       OPMVX  0x10   any    1
 vdivu.vv      OPMVX  0x20   any    any
 vdiv.vv       OPMVX  0x21   any    any
 vremu.vv      OPMVX  0x22   any    any
@@ -123,6 +140,7 @@ vwmacc.vv     OPMVX  0x3d   any    any
 vwmaccus.vx   OPMVX  0x3e   any    any
 vwmaccsu.vv   OPMVX  0x3f   any    any
 vadd.vv       OPIVX  0x00   any    any
+vandn.vv      OPIVX  0x01   any    any
 vsub.vv       OPIVX  0x02   any    any
 vrsub.vx      OPIVX  0x03   any    any
 vminu.vv      OPIVX  0x04   any    any
@@ -132,6 +150,12 @@ vmax.vv       OPIVX  0x07   any    any
 vand.vv       OPIVX  0x09   any    any
 vor.vv        OPIVX  0x0a   any    any
 vxor.vv       OPIVX  0x0b   any    any
+vadc.vxm      OPIVX  0x10   any    0
+vmadc.vxm     OPIVX  0x11   any    0
+vmadc.vx      OPIVX  0x11   any    1
+vsbc.vxm      OPIVX  0x12   any    0
+vmsbc.vxm     OPIVX  0x13   any    0
+vmsbc.vx      OPIVX  0x13   any    1
 vror.vv       OPIVX  0x14   any    any
 vrol.vv       OPIVX  0x15   any    any
 vmerge.vxm    OPIVX  0x17   any    0
@@ -164,6 +188,9 @@ vrsub.vx      OPIVI  0x03   any    any
 vand.vv       OPIVI  0x09   any    any
 vor.vv        OPIVI  0x0a   any    any
 vxor.vv       OPIVI  0x0b   any    any
+vadc.vim      OPIVI  0x10   any    0
+vmadc.vim     OPIVI  0x11   any    0
+vmadc.vi      OPIVI  0x11   any    1
 vror.vv       OPIVI  0x14   any    any
 vror.vv       OPIVI  0x15   any    any
 vmerge.vim    OPIVI  0x17   any    0
@@ -177,6 +204,10 @@ vmsgt.vx      OPIVI  0x1f   any    any
 vsaddu.vv     OPIVI  0x20   any    any
 vsadd.vv      OPIVI  0x21   any    any
 vsll.vv       OPIVI  0x25   any    any
+vmv1r.v       OPIVI  0x27   0x00   1
+vmv2r.v       OPIVI  0x27   0x01   1
+vmv4r.v       OPIVI  0x27   0x03   1
+vmv8r.v       OPIVI  0x27   0x07   1
 vsrl.vv       OPIVI  0x28   any    any
 vsra.vv       OPIVI  0x29   any    any
 vssrl.vv      OPIVI  0x2a   any    any
@@ -186,6 +217,7 @@ vnsra.wv      OPIVI  0x2d   any    any
 vnclipu.wv    OPIVI  0x2e   any    any
 vnclip.wv     OPIVI  0x2f   any    any
 vwsll.vv      OPIVI  0x35   any    any
+vfmv.f.s      OPFVV  0x10   0x00   1
 vfmul.vv      OPFVV  0x24   any    any
 vfmadd.vv     OPFVV  0x28   any    any
 vfnmadd.vv    OPFVV  0x29   any    any
@@ -200,6 +232,7 @@ vfwmacc.vv    OPFVV  0x3c   any    any
 vfwnmacc.vv   OPFVV  0x3d   any    any
 vfwmsac.vv    OPFVV  0x3e   any    any
 vfwnmsac.vv   OPFVV  0x3f   any    any
+vfmv.s.f      OPFVF  0x10   any    1
 vfmerge.vfm   OPFVF  0x17   any    0
 vfmv.v.f      OPFVF  0x17   any    1
 vfmul.vv      OPFVF  0x24   any    any

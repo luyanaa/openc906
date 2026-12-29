@@ -2726,7 +2726,13 @@ wire [63:0]          rvv_unit_mtval;
 wire                 rvv_unit_busy;
 wire                 rvv_cp0_unit_wait;   // 2dn: iui's wait for a VPU straggler
 wire [255:0]         rvv_unit_ext_rd_data;
-
+// Scalar-destination vector moves (vmv.x.s/vfmv.f.s): p2g holds the result
+// request until the integer or FP writeback port accepts it.
+wire                 rvv_swb_req, rvv_swb_fp;
+wire [4:0]           rvv_swb_reg;
+wire [63:0]          rvv_swb_data;
+wire                 rvv_swb_ready;
+wire                 rvv_swb_gpr_active, rvv_swb_fp_active;
 wire scalar_mdu_valid, scalar_mdu_ready;
 wire [3:0] scalar_mdu_op;
 wire [2:0] scalar_mdu_sew;
@@ -2867,6 +2873,11 @@ aq_rvv_p2g_core_if #(.VLEN(128), .NBEATS(2), .ROW_W(6), .TAG_W(8),
     .p2g_frm              (                    ),
     .p2g_rtu_fflag_vld    (p2g_rtu_fflag_vld   ),
     .p2g_rtu_fflag        (p2g_rtu_fflag       ),
+    .scalar_wb_req        (rvv_swb_req         ),
+    .scalar_wb_fp         (rvv_swb_fp          ),
+    .scalar_wb_reg        (rvv_swb_reg         ),
+    .scalar_wb_data       (rvv_swb_data        ),
+    .scalar_wb_ready      (rvv_swb_ready       ),
     .trap_valid           (rvv_unit_trap_valid ),
     .mcause               (rvv_unit_mcause     ),
     .mepc                 (rvv_unit_mepc       ),
@@ -2958,6 +2969,21 @@ assign rvv_scalar_fp_ufma = (`RVV_SCALAR_FP_UFMA != 0);
 // Build with -DRVV_VECTOR_FP_UFMA=1 for experiment builds.
 wire                 rvv_vector_fp_ufma;
 assign rvv_vector_fp_ufma = (`RVV_VECTOR_FP_UFMA != 0);
+
+// p2g_rtu_fflag_vld pulses one cycle before p2g inst_done (and several cycles
+// before a scalar-writeback S_WB completion), while the RTU's FS-dirty update
+// is gated by that completion pulse.  Hold the FP-in-flight indication from
+// the fflag pulse through the instruction's done pulse so the architectural
+// FS state still goes Dirty for A5/vfmv scalar FP moves.
+reg                  rvv_fp_dirty_hold;
+always @(posedge forever_cpuclk or negedge cpurst_b) begin
+    if (!cpurst_b)
+        rvv_fp_dirty_hold <= 1'b0;
+    else if (rtu_yy_xx_flush || rvv_unit_inst_done)
+        rvv_fp_dirty_hold <= 1'b0;
+    else if (p2g_rtu_fflag_vld && rvv_vector_fp_ufma)
+        rvv_fp_dirty_hold <= 1'b1;
+end
 
 // ISA capability switch: 0 makes misa.V read 0, traps every vector opcode
 // and every vector CSR, and keeps mstatus/sstatus.VS read-only Off so the
@@ -3316,9 +3342,21 @@ aq_fp_ld_wb_arb x_aq_fp_ld_wb_arb (
 assign vpu_vidu_fp_fwd_data    = fp_ld_arb_fwd_vld ? fp_ld_arb_fwd_data : legacy_fp_fwd_data;
 assign vpu_vidu_fp_fwd_reg     = fp_ld_arb_fwd_vld ? fp_ld_arb_fwd_reg  : legacy_fp_fwd_reg;
 assign vpu_vidu_fp_fwd_vld     = legacy_fp_fwd_vld | fp_ld_arb_fwd_vld;
-assign vpu_vidu_fp_wb_data     = fp_ld_arb_wb_vld  ? fp_ld_arb_wb_data  : legacy_fp_wb_data;
-assign vpu_vidu_fp_wb_reg      = fp_ld_arb_wb_vld  ? fp_ld_arb_wb_reg   : legacy_fp_wb_reg;
-assign vpu_vidu_fp_wb_vld      = legacy_fp_wb_vld  | fp_ld_arb_wb_vld;
+// RVV scalar-FPR destinations (vfmv.f.s) join the single FPR write port only
+// when no scalar FP presentation/write or pending FP WBT entry can collide.
+assign rvv_swb_gpr_active      = rvv_swb_req && !rvv_swb_fp &&
+                                 !legacy_fp_gpr_wb_req && rtu_vpu_gpr_wb_grnt;
+assign rvv_swb_fp_active       = rvv_swb_req && rvv_swb_fp &&
+                                 !legacy_fp_wb_vld && !fp_ld_arb_wb_vld &&
+                                 !vpu_vidu_fp_fwd_vld && !vidu_vec_fp_wb_hazard;
+assign rvv_swb_ready           = rvv_swb_fp ? (rvv_swb_req && rvv_swb_fp_active)
+                                            : (rvv_swb_req && rvv_swb_gpr_active);
+assign vpu_vidu_fp_wb_data     = rvv_swb_fp_active ? rvv_swb_data :
+                                 fp_ld_arb_wb_vld  ? fp_ld_arb_wb_data  : legacy_fp_wb_data;
+assign vpu_vidu_fp_wb_reg      = rvv_swb_fp_active ? rvv_swb_reg :
+                                 fp_ld_arb_wb_vld  ? fp_ld_arb_wb_reg   : legacy_fp_wb_reg;
+assign vpu_vidu_fp_wb_vld      = legacy_fp_wb_vld  | fp_ld_arb_wb_vld |
+                                 rvv_swb_fp_active;
 // the WBT's VLSU slot clears on the presentation cycle, on the presented
 // register -- the wb1 the rbus used to derive from its own forward
 assign vpu_vidu_wbt_fp_wb1_reg = fp_ld_arb_fwd_vld ? fp_ld_arb_fwd_reg  : legacy_fp_wb1_reg;
@@ -3616,12 +3654,13 @@ aq_rvv_vpu_rtu_bridge x_aq_rvv_vpu_rtu_bridge (
     // The bit is a function of the completed instruction, so it rides
     // the same completion pulse as vec_dirty.  Gated by the switch so
     // the OFF state is bit-identical.
-    .fp_dirty             (rvv_vector_fp_ufma && p2g_rtu_fflag_vld),
+    .fp_dirty             (rvv_vector_fp_ufma &&
+                           (p2g_rtu_fflag_vld || rvv_fp_dirty_hold)),
     .fflag_vld            (p2g_rtu_fflag_vld   ),
     .fflag                (p2g_rtu_fflag       ),
-    .gpr_wb_req           (1'b0                ),
-    .gpr_wb_index         (6'b0                ),
-    .gpr_wb_data          (64'b0               ),
+    .gpr_wb_req           (rvv_swb_gpr_active  ),
+    .gpr_wb_index         ({1'b0, rvv_swb_reg} ),
+    .gpr_wb_data          (rvv_swb_data        ),
     .no_op                (!(rvv_unit_busy || rvv_mem_busy)),
     .vpu_rtu_ex1_cmplt    (rvv_rtu_cmplt       ),
     .vpu_rtu_ex1_cmplt_dp (rvv_rtu_cmplt_dp    ),

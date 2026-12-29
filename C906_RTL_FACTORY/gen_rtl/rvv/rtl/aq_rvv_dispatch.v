@@ -65,6 +65,10 @@ module aq_rvv_dispatch #(
     output               vf_resp_ready,
     input      [127:0]   vf_resp_prod,
     output               uop_done,
+    output               uop_scalar_vld,
+    output               uop_scalar_fp,
+    output     [4:0]     uop_scalar_reg,
+    output     [63:0]    uop_scalar_data,
     output               uop_exc,
     output     [1:0]     uop_exc_code,
     output     [3:0]     exc_cause,
@@ -84,6 +88,9 @@ module aq_rvv_dispatch #(
 );
     reg        run, issued;
     reg        done_r, exc_r;
+    reg        scalar_vld_r, scalar_fp_r;
+    reg [4:0]  scalar_reg_r;
+    reg [63:0] scalar_data_r;
     reg        vxsat_r;
     reg        fflags_vld_r;
     reg  [4:0] fflags_r;
@@ -111,6 +118,9 @@ module aq_rvv_dispatch #(
     wire eng_fflags_set;
     wire [4:0] eng_fflags_data;
     wire [1:0] eng_exc_code;
+    wire        eng_scalar_vld, eng_scalar_fp;
+    wire [4:0]  eng_scalar_reg;
+    wire [63:0] eng_scalar_data;
 
     assign uop_ready = !run;
     assign uop_done = done_r;
@@ -126,6 +136,10 @@ module aq_rvv_dispatch #(
     assign uop_vxsat_set = done_r && vxsat_r;
     assign uop_fflags_set  = done_r && fflags_vld_r;
     assign uop_fflags_data = fflags_r;
+    assign uop_scalar_vld  = done_r && scalar_vld_r;
+    assign uop_scalar_fp   = scalar_fp_r;
+    assign uop_scalar_reg  = scalar_reg_r;
+    assign uop_scalar_data = scalar_data_r;
     assign uop_exc = exc_r;
     assign uop_exc_code = exc_code_r;
     assign exc_cause = cause_r;
@@ -157,6 +171,8 @@ module aq_rvv_dispatch #(
         .vxsat_set(eng_vxsat_set),
         .fflags_set(eng_fflags_set), .fflags_data(eng_fflags_data),
         .wb_valid(), .wb_tag(), .wb_desc(), .wb_data(),
+        .scalar_wb_vld(eng_scalar_vld), .scalar_wb_fp(eng_scalar_fp),
+        .scalar_wb_reg(eng_scalar_reg), .scalar_wb_data(eng_scalar_data),
         .exc(eng_exc), .exc_code(eng_exc_code),
         .ext_we(ext_we), .ext_wr_row(ext_wr_row), .ext_wr_data(ext_wr_data),
         .ext_rd_en(ext_rd_en), .ext_rd_row(ext_rd_row), .ext_rd_data(ext_rd_data),
@@ -165,6 +181,8 @@ module aq_rvv_dispatch #(
     always @(posedge rvv_clk or negedge cpurst_b) begin
         if (!cpurst_b) begin
             run <= 1'b0; issued <= 1'b0; done_r <= 1'b0; exc_r <= 1'b0;
+            scalar_vld_r <= 1'b0; scalar_fp_r <= 1'b0;
+            scalar_reg_r <= 5'd0; scalar_data_r <= 64'd0;
             vxsat_r <= 1'b0;
             fflags_vld_r <= 1'b0;
             fflags_r <= 5'b0;
@@ -175,6 +193,8 @@ module aq_rvv_dispatch #(
             vs1_eew_r <= 3'd0; vs1_emul_r <= 3'd0;
         end else if (flush) begin
             run <= 1'b0; issued <= 1'b0; done_r <= 1'b0; exc_r <= 1'b0;
+            scalar_vld_r <= 1'b0; scalar_fp_r <= 1'b0;
+            scalar_reg_r <= 5'd0; scalar_data_r <= 64'd0;
             vxsat_r <= 1'b0;
             fflags_vld_r <= 1'b0;
             fflags_r <= 5'b0;
@@ -196,6 +216,8 @@ module aq_rvv_dispatch #(
             if (!run) begin
                 if (uop_valid) begin
                     run <= 1'b1; issued <= 1'b0;
+                    scalar_vld_r <= 1'b0; scalar_fp_r <= 1'b0;
+                    scalar_reg_r <= 5'd0; scalar_data_r <= 64'd0;
                     op_r <= uop_op; sew_r <= uop_sew; vl_r <= uop_vl;
                     vstart_r <= uop_vstart; vlmul_r <= uop_vlmul; vm_r <= uop_vm;
                     scalar_en_r <= uop_scalar_en; scalar_r <= uop_scalar;
@@ -211,6 +233,10 @@ module aq_rvv_dispatch #(
                 if (!issued && eng_start_ready) issued <= 1'b1;
                 if (eng_done) begin
                     run <= 1'b0; issued <= 1'b0; done_r <= 1'b1;
+                    scalar_vld_r <= eng_scalar_vld;
+                    scalar_fp_r <= eng_scalar_fp;
+                    scalar_reg_r <= eng_scalar_reg;
+                    scalar_data_r <= eng_scalar_data;
                 end else if (eng_exc) begin
                     run <= 1'b0; issued <= 1'b0; exc_r <= 1'b1;
                     exc_code_r <= eng_exc_code;

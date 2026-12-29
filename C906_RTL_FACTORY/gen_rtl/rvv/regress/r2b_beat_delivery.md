@@ -8443,3 +8443,20 @@ A3 35/35 (including the seven new rows), A4 7/7 and A5 10/10; OFF
 `RVV_VECTOR_FP_UFMA=0`.  Full Linux boot not rerun in 2e22 (see 2e21 artifact
 at `db06c76`); PPA measurements must explicitly enable `RVV_MISA_VECTOR=1`
 for the vector configuration.
+
+### 2e23 -- Beat Engine first batch (carry, Zvbb, register/scalar moves)
+
+* **Carry / Zvbb:** `vadc/vsbc` and both carry and zero-carry `vmadc/vmsbc`
+  forms now execute with raw v0 carry beats, per-element ADC/SBC seeds, and
+  mask-destination carry/borrow output; `vandn.vv/vx` and
+  `vbrev8/vrev8/vbrev/vclz/vctz/vcpop.v` execute across all SEWs/masks.
+* **Whole-register and scalar moves:** `vmv1r/2r/4r/8r.v` copy 16*nregs bytes
+  as byte-granular beats with SEW-scaled vstart and v0 shadow updates;
+  `vmv.s.x/vfmv.s.f` write element 0 only when `vl > vstart`; `vmv.x.s/vfmv.f.s`
+  read element 0 with sign-extension/NaN-boxing; `vcpop.m/vfirst.m` reduce the
+  one/two mask beats with optional v0 masking.  Scalar results use a held
+  p2g `S_WB` handshake into the RTU GPR grant or shared FPR write port.
+* **Validation:** 236-row ISA table regenerated (`RVV_LLVM_MC=llvm-mc-19`);
+  unit 78/0/0; core lint PASS (0 errors, 180 warnings, none above baseline);
+  ON `vtb_sw1m1u1v1_ec76dc84` passes A3 40/40, A4 7/7, A5 10/10; OFF default
+  `vtb_sw1m0u0v0_d9b2abaf` passes `run_cap_gate.py`.

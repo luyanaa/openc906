@@ -54,6 +54,11 @@ module aq_rvv_p2g_top #(
     output     [2:0]     p2g_frm,
     output               p2g_rtu_fflag_vld,
     output     [5:0]     p2g_rtu_fflag,
+    output               scalar_wb_req,
+    output               scalar_wb_fp,
+    output     [4:0]     scalar_wb_reg,
+    output     [63:0]    scalar_wb_data,
+    input                scalar_wb_ready,
     output               inst_exc,
     output     [3:0]     exc_cause,
     output     [63:0]    exc_tval,
@@ -90,10 +95,13 @@ module aq_rvv_p2g_top #(
     input      [63:0]    ext_v0_data
 );
     localparam [2:0] S_IDLE=3'd0, S_DECIDE=3'd1, S_VSET=3'd2,
-                     S_ARITH=3'd3;
+                     S_ARITH=3'd3, S_WB=3'd4;
     reg [2:0] state;
     reg       arith_issued;
     reg       done_r, exc_r;
+    reg       scalar_wb_req_r, scalar_wb_fp_r;
+    reg [4:0] scalar_wb_reg_r;
+    reg [63:0] scalar_wb_data_r;
     reg [3:0] cause_r;
     reg [63:0] tval_r, epc_r;
     reg [31:0] inst_r;
@@ -133,8 +141,13 @@ module aq_rvv_p2g_top #(
     wire [6:0]  uop_op;
     wire        uop_is_fp = ((uop_op >= `RVV_FPU_MUL) && (uop_op <= `RVV_FPU_WNMSAC)) ||
                             (uop_op == `RVV_FPU_VFMV) ||
-                            (uop_op == `RVV_FPU_VFMERGE);
+                            (uop_op == `RVV_FPU_VFMERGE) ||
+                            (uop_op == `RVV_FPU_VFMVFS) ||
+                            (uop_op == `RVV_FPU_VFMVSF);
     wire        uop_scalar_en;
+    wire        disp_scalar_vld, disp_scalar_fp;
+    wire [4:0]  disp_scalar_reg;
+    wire [63:0] disp_scalar_data;
     wire        is_opivi = (vec_form == 3'b011);
     // The .vi forms carry the immediate in the rs1 field, so there is no
     // register to read -- but that field is not always signed.  The shifts and
@@ -251,6 +264,8 @@ module aq_rvv_p2g_top #(
         .vxrm(cp0_vxrm),
         .frm(cp0_frm), .eng_frm(p2g_frm),
         .uop_pc(pc_r), .uop_inst(inst_r), .uop_done(disp_done),
+        .uop_scalar_vld(disp_scalar_vld), .uop_scalar_fp(disp_scalar_fp),
+        .uop_scalar_reg(disp_scalar_reg), .uop_scalar_data(disp_scalar_data),
         .uop_vxsat_set(vxsat_set),
         .uop_fflags_set(uop_fflags_set), .uop_fflags_data(uop_fflags_data),
         .uop_scalar_en(uop_scalar_en), .uop_scalar(scalar_src),
@@ -280,6 +295,10 @@ module aq_rvv_p2g_top #(
     wire [4:0] uop_fflags_data;
     assign p2g_rtu_fflag_vld = uop_fflags_set;
     assign p2g_rtu_fflag     = {1'b0, uop_fflags_data};
+    assign scalar_wb_req     = scalar_wb_req_r;
+    assign scalar_wb_fp      = scalar_wb_fp_r;
+    assign scalar_wb_reg     = scalar_wb_reg_r;
+    assign scalar_wb_data    = scalar_wb_data_r;
     assign inst_exc = exc_r;
     assign exc_cause = cause_r;
     assign exc_tval = tval_r;
@@ -290,9 +309,13 @@ module aq_rvv_p2g_top #(
         if (!cpurst_b) begin
             state <= S_IDLE; arith_issued <= 1'b0; done_r <= 1'b0;
             exc_r <= 1'b0; cause_r <= 4'd0; tval_r <= 64'b0; epc_r <= 64'b0;
+            scalar_wb_req_r <= 1'b0; scalar_wb_fp_r <= 1'b0;
+            scalar_wb_reg_r <= 5'd0; scalar_wb_data_r <= 64'b0;
         end else if (flush) begin
             state <= S_IDLE; arith_issued <= 1'b0; done_r <= 1'b0;
             exc_r <= 1'b0; cause_r <= 4'd0; tval_r <= 64'b0; epc_r <= 64'b0;
+            scalar_wb_req_r <= 1'b0; scalar_wb_fp_r <= 1'b0;
+            scalar_wb_reg_r <= 5'd0; scalar_wb_data_r <= 64'b0;
         end else begin
             done_r <= 1'b0; exc_r <= 1'b0;
             case (state)
@@ -322,10 +345,25 @@ module aq_rvv_p2g_top #(
             S_ARITH: begin
                 if (!arith_issued && disp_ready) arith_issued <= 1'b1;
                 if (disp_done) begin
-                    done_r <= 1'b1; state <= S_IDLE;
+                    if (disp_scalar_vld) begin
+                        scalar_wb_req_r <= 1'b1;
+                        scalar_wb_fp_r <= disp_scalar_fp;
+                        scalar_wb_reg_r <= disp_scalar_reg;
+                        scalar_wb_data_r <= disp_scalar_data;
+                        state <= S_WB;
+                    end else begin
+                        done_r <= 1'b1; state <= S_IDLE;
+                    end
                 end else if (disp_exc) begin
                     exc_r <= 1'b1; cause_r <= disp_cause;
                     tval_r <= disp_tval; epc_r <= disp_epc;
+                    state <= S_IDLE;
+                end
+            end
+            S_WB: begin
+                if (scalar_wb_ready) begin
+                    scalar_wb_req_r <= 1'b0;
+                    done_r <= 1'b1;
                     state <= S_IDLE;
                 end
             end

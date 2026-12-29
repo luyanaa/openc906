@@ -40,7 +40,7 @@ aq_rvv_beat_seq dut (
     .vd_eew(vd_eew), .vd_emul(vd_emul),
     .vs2_eew(vs2_eew), .vs2_emul(vs2_emul),
     .vs1_eew(vs1_eew), .vs1_emul(vs1_emul),
-    .mask_mode(mask_mode),
+    .mask_mode(mask_mode), .carry_mode(1'b0), .mask_data_mode(1'b0),
     .v0_rdata(v0_rdata), .v0_rbank(v0_rbank),
     .start_ready(start_ready), .busy(busy), .done(done),
     .beat_vld(beat_vld), .beat_idx(beat_idx), .elem_base(elem_base),

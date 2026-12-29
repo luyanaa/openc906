@@ -2655,3 +2655,76 @@ Evidence (2e22):
   not rerun the hour-long Linux boot.  The 2e22 PPA follow-up must set
   `RVV_MISA_VECTOR=1` (and the intended A4/A5 flags) so synthesis does not
   constant-fold the vector logic away.
+
+## Beat Engine first batch: carry, Zvbb, whole-register and scalar moves (2e23)
+
+The cross-element execution framework starts with the low-cost Beat Engine
+expansion.  All instructions below were already classified by `aq_rvv_decd`;
+2e23 adds their executable mappings, datapath behaviour, and scalar writeback
+plumbing.
+
+* **Carry-in and mask-result forms.** `vadc`/`vsbc` and both carry-in and
+  zero-carry forms of `vmadc`/`vmsbc` map to dedicated uops in
+  `rvv_int_isa.tbl` (encoding vm=0/1 and the `.vvm/.vxm/.vim` vs `.vv/.vx/.vi`
+  spellings come from the assembler).  The beat sequencer gains a carry mode
+  so v0 is the per-element carry/borrow input, not an execution predicate:
+  active elements are the whole body `[vstart, vl)`.  The raw v0 mask beat is
+  queued with each beat and the shared `aq_rvv_adder64` gets per-element seed
+  `v0[e]` for ADC and `~v0[e]` for SBC (or zero when `vmadc`/`vmsbc` is
+  unmasked).  `vmadc`/`vmsbc` write carry/borrow into the mask destination
+  through the same read-modify-write mask path as compares.
+* **Zvbb.** `vandn.vv/vx` and the six selector operations
+  (`vbrev8/vrev8/vbrev/vclz/vctz/vcpop.v`) execute in `aq_rvv_lane`: bit and
+  byte reversal, leading/trailing zero count, and per-element population
+  count at SEW 8/16/32/64.  The unary rows use the existing vs1-selector guard
+  and suppress the unused vs1 operand read.
+* **Whole-register copies.** `vmv1r/2r/4r/8r.v` are decoded by the existing
+  `C_VMVNR` class and mapped to four selector-guarded uops.  The engine runs
+  the copy as byte-granular e8 beats over 16*nregs bytes, ignoring `vl` and
+  `vtype`; `vstart` advances by SEW-sized elements (`byte offset = vstart <<
+  vsew`, qemu-verified), bytes below it stay undisturbed, and an offset at or
+  past the group is a no-op.  Writes to v0 update the v0 shadow beat by beat.
+* **Scalar vector moves with real scalar writeback.** `vmv.s.x` and
+  `vfmv.s.f` force a one-element beat at element 0 when `vl > vstart` (the
+  defined no-op otherwise), merging into old vd.  `vmv.x.s` and `vfmv.f.s`
+  read element 0 irrespective of `vl`/`vstart`, sign-extend to XLEN (integer)
+  or copy and NaN-box to FLEN (FP), suppress the VRF write, and hand the value
+  to a new scalar-writeback handshake: `aq_rvv_math_engine` -> dispatch ->
+  `aq_rvv_p2g_top` (`S_WB`) -> `aq_rvv_p2g_core_if`.  In `aq_core`, GPR results
+  wait for the RTU VPU writeback grant, and FPR results wait for the shared
+  FPR write port and VIDU FP hazard to be clear.  The shell holds the request
+  until accepted and only then raises `inst_done`.
+* **Mask reductions.** `vcpop.m` and `vfirst.m` are scalar-destination
+  selector rows; the beat sequencer emits the one/two 64-bit mask beats of
+  the whole mask register, uses `mask_data_mode` to apply the v0 mask word
+  when vm=0, and the engine accumulates count/first-hit across beats.  The
+  result returns through the same scalar-writeback path (`-1` for an empty
+  `vfirst.m`).
+* **FS dirty alignment.** `aq_core` holds the FP-in-flight flag from the p2g
+  fflag pulse through the instruction completion pulse, so the RTU's
+  completion-gated FS-dirty update lands for A5 and scalar FP moves even
+  though the p2g fflags sideband is presented one cycle before `inst_done`.
+
+Differential mode additions in `mk_fpseq.py` / `run_a3_qemu.py`:
+`a3carry`, `a3zvbb`, `a3vmvnr`, `a3scalarmove`, `a3maskcnt` (40 A3 modes total).
+Unit additions cover the new lane arithmetic/bit ops in `tb_aq_rvv_lane`, and
+engine carry/Zvbb/vmvNR/scalar/mask-reduction checks in
+`tb_aq_rvv_math_engine`, plus uop-map and ISA-table cases.
+
+Evidence (2e23):
+
+* `run_unit.sh`: 78 passed / 0 failed / 0 skipped (including all five `gen_rvv_* --check` gates).
+* `run_core_lint.sh`: PASS, 0 errors, 180 warnings, none above baseline.
+* Full-core ON `vtb_sw1m1u1v1_ec76dc84` (md5
+  `ec76dc84c0cf54d7a2e310f32f32f360`): `run_a3_qemu.py --bin ...` 40/40
+  (QEMU+RTL), including the five new rows; `run_a4_qemu.py` 7/7;
+  `run_a5_qemu.py` 10/10.
+* Full-core OFF `vtb_sw1m0u0v0_d9b2abaf` (md5
+  `d9b2abafb8f81abfa8e64c9ed5fbc36a`): `run_cap_gate.py` PASS (misa.V=0,
+  VS=Off, traps=63, cause_sum=126, vs=00).
+* Source defaults remain `RVV_MEM_VIA_LSU=1`, `RVV_MISA_VECTOR=0`,
+  `RVV_SCALAR_FP_UFMA=0`, `RVV_VECTOR_FP_UFMA=0`; no source switch edits are
+  required for the parameterised builds.  The 2e21 Linux RTL boot evidence
+  remains at commit `db06c76`; 2e23 did not rerun the hour-long Linux boot.
+  The next PPA measurement must set `RVV_MISA_VECTOR=1` (and the intended
+  A4/A5 flags) so synthesis does not constant-fold the vector logic away.

@@ -187,6 +187,33 @@
 `define RVV_FPU_VFMV    7'd112
 `define RVV_FPU_VFMERGE 7'd113
 
+// Beat-engine expansion (2e23): 7-bit uops in the free 54..63 and 114..125
+// holes.  Carry-in instructions use the segmented adder's per-element seed;
+// the mask-destination forms report the adder carry/borrow through cmp_mask.
+// Whole-register copies keep their four legal register counts as distinct
+// uops so the decode table's selector guard captures the assembler encoding.
+`define RVV_ALU_ANDN    7'd54
+`define RVV_ALU_VADC    7'd55
+`define RVV_ALU_VSBC    7'd56
+`define RVV_ALU_VMADC   7'd57
+`define RVV_ALU_VMSBC   7'd58
+`define RVV_ALU_VBREV8  7'd59
+`define RVV_ALU_VREV8   7'd60
+`define RVV_ALU_VBREV   7'd61
+`define RVV_ALU_VCLZ    7'd62
+`define RVV_ALU_VCTZ    7'd63
+`define RVV_ALU_VCPOPV  7'd114
+`define RVV_ALU_VMV1R   7'd115
+`define RVV_ALU_VMV2R   7'd116
+`define RVV_ALU_VMV4R   7'd117
+`define RVV_ALU_VMV8R   7'd118
+`define RVV_ALU_VMVXS   7'd119
+`define RVV_ALU_VMVSX   7'd120
+`define RVV_FPU_VFMVFS  7'd121
+`define RVV_FPU_VFMVSF  7'd122
+`define RVV_ALU_VCPOPM  7'd123
+`define RVV_ALU_VFIRSTM 7'd124
+
 // Integer mask-logical group (vmand/vmnand/vmandn/vmxor/vmor/vmnor/vmorn/
 // vmxnor .mm).  These operate bitwise on full 64-bit beats independently of
 // SEW/LMUL, so they are separate lane ops rather than element-wise ALU codes.

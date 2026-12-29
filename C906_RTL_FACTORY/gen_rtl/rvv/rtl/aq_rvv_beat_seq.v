@@ -64,6 +64,12 @@ module aq_rvv_beat_seq #(
     // mask-logical mode: whole mask register is VLEN (2) 64-bit beats,
     // bit positions [vstart, vl) independent of SEW/LMUL; no v0 mask
     input                       mask_mode,
+    // carry-in mode (vadc/vsbc/vmadc/vmsbc): v0 supplies the per-element
+    // carry/borrow input, not an execution mask, so every body element runs
+    input                       carry_mode,
+    // mask-count mode (vcpop.m/vfirst.m): mask-data beats use the raw mask
+    // words of vs2 and, when vm=0, mask the active bits with v0's word.
+    input                       mask_data_mode,
 
     // dedicated v0 mask read (one 64-bit bank)
     input  [DLEN-1:0]           v0_rdata,
@@ -114,6 +120,8 @@ module aq_rvv_beat_seq #(
     reg [6:0]  vstart_r;
     reg        vm_r;
     reg        mask_mode_r;
+    reg        carry_mode_r;
+    reg        mask_data_mode_r;
     reg [VREG_W-1:0] vd_r, vs2_r, vs1_r;
     reg [2:0]  vd_eew_r, vd_emul_r;
     reg [2:0]  vs2_eew_r, vs2_emul_r;
@@ -218,7 +226,7 @@ module aq_rvv_beat_seq #(
             // scaling, no v0 mask.  The destination mask word is the whole
             // beat (bank = beat[0], shift = 0).
             elem_base_c  = {1'b0, beat_r[0], 6'b0};
-            v0_rbank     = 2'd0;
+            v0_rbank     = mask_data_mode_r ? {1'b0, beat_r[0]} : 2'd0;
             vd_reg_c     = {1'b0, vd_r};
             vs2_reg_c    = {1'b0, vs2_r};
             vs1_reg_c    = {1'b0, vs1_r};
@@ -233,7 +241,12 @@ module aq_rvv_beat_seq #(
                 if ((bit_pos >= {1'b0, vstart_r}) && (bit_pos < vl_r))
                     body64_c[mb] = 1'b1;
             end
-            active64_c = vm_r ? body64_c : 64'b0;
+            if (mask_data_mode_r) begin
+                active64_c = body64_c &
+                             (vm_r ? 64'hffff_ffff_ffff_ffff : v0_rdata[63:0]);
+            end else begin
+                active64_c = vm_r ? body64_c : 64'b0;
+            end
         end else begin
             // body = [vstart, vl) inside this beat
             for (i = 0; i < EMAX; i = i + 1) begin
@@ -257,7 +270,8 @@ module aq_rvv_beat_seq #(
     assign elem_base     = elem_base_c;
     assign body_mask     = body_c;
     assign v0_mask       = v0m_c;
-    assign active_mask   = body_c & (vm_r ? 8'hFF : v0m_c);
+    assign active_mask   = carry_mode_r ? body_c
+                                        : (body_c & (vm_r ? 8'hFF : v0m_c));
     assign body_mask64   = body64_c;
     assign active_mask64 = active64_c;
 
@@ -287,6 +301,8 @@ module aq_rvv_beat_seq #(
             vstart_r<= 7'd0;
             vm_r    <= 1'b0;
             mask_mode_r <= 1'b0;
+            carry_mode_r <= 1'b0;
+            mask_data_mode_r <= 1'b0;
             vd_r    <= {VREG_W{1'b0}};
             vs2_r   <= {VREG_W{1'b0}};
             vs1_r   <= {VREG_W{1'b0}};
@@ -308,6 +324,8 @@ module aq_rvv_beat_seq #(
                     vstart_r <= vstart;
                     vm_r     <= vm;
                     mask_mode_r <= mask_mode;
+                    carry_mode_r <= carry_mode;
+                    mask_data_mode_r <= mask_data_mode;
                     vd_r     <= vd;
                     vs2_r    <= vs2;
                     vs1_r    <= vs1;

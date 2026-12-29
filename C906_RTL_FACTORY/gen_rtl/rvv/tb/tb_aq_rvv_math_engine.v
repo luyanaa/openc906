@@ -20,6 +20,7 @@ reg ext_v0_we; reg [1:0] ext_v0_beat; reg [63:0] ext_v0_data;
 wire vxsat_set; wire fflags_set; wire [4:0] fflags_data;
 wire wb_valid; wire [TAG_W-1:0] wb_tag;
 wire [`RVV_OP_W-1:0] wb_desc; wire [63:0] wb_data;
+wire scalar_wb_vld, scalar_wb_fp; wire [4:0] scalar_wb_reg; wire [63:0] scalar_wb_data;
 
 aq_rvv_math_engine #(.VLEN(VLEN),.NBEATS(NBEATS),.ROW_W(ROW_W),.TAG_W(TAG_W)) dut(
     .rvv_clk(clk), .cpurst_b(cpurst_b), .flush(flush), .start(start),
@@ -38,6 +39,8 @@ aq_rvv_math_engine #(.VLEN(VLEN),.NBEATS(NBEATS),.ROW_W(ROW_W),.TAG_W(TAG_W)) du
     .vxsat_set(vxsat_set), .fflags_set(fflags_set), .fflags_data(fflags_data),
     .exc(exc), .exc_code(exc_code),
     .wb_valid(wb_valid), .wb_tag(wb_tag), .wb_desc(wb_desc), .wb_data(wb_data),
+    .scalar_wb_vld(scalar_wb_vld), .scalar_wb_fp(scalar_wb_fp),
+    .scalar_wb_reg(scalar_wb_reg), .scalar_wb_data(scalar_wb_data),
     .ext_we(ext_we), .ext_wr_row(ext_wr_row), .ext_wr_data(ext_wr_data),
     .ext_rd_en(ext_rd_en), .ext_rd_row(ext_rd_row), .ext_rd_data(ext_rd_data),
     .ext_v0_we(ext_v0_we), .ext_v0_beat(ext_v0_beat), .ext_v0_data(ext_v0_data));
@@ -2014,6 +2017,87 @@ initial begin
   check_vfpw("vfwmul e32 post-flush", `RVV_FPU_WMUL, 3'd2,
              64'h4010000040100000, 64'h3fc000003fc00000, 64'h0,
              64'h400b000000000000, 5'h00);
+
+  //------------------------------------------------------------------
+  // 2e23 beat-engine extensions: whole-register copy, scalar-destination
+  // moves, carry mask destination and mask-bit reductions.
+  //------------------------------------------------------------------
+  $display("EXT: vmv2r byte-granular vstart");
+  ext_write(5'd16,2'd0,64'h0706050403020100);
+  ext_write(5'd16,2'd1,64'h0F0E0D0C0B0A0908);
+  ext_write(5'd17,2'd0,64'h1716151413121110);
+  ext_write(5'd17,2'd1,64'h1F1E1D1C1B1A1918);
+  ext_write(5'd8,2'd0,64'hAAAAAAAAAAAAAAAA);
+  ext_write(5'd8,2'd1,64'hAAAAAAAAAAAAAAAA);
+  ext_write(5'd9,2'd0,64'hBBBBBBBBBBBBBBBB);
+  ext_write(5'd9,2'd1,64'hBBBBBBBBBBBBBBBB);
+  a3_launch(`RVV_ALU_VMV2R, 3'd0, 3'd0,
+            3'd0, 3'd0, 3'd0, 3'd0, 3'd0, 3'd0,
+            8'd0, 7'd3, 1'b1, 5'd8, 5'd16, 5'd1,
+            2'd0, 1'b0, 64'd0);
+  a3_wait();
+  chk_beat_at("vmv2r byte3 beat0", 5'd8, 2'd0, 64'h07060504_03AAAAAA);
+  chk_beat_at("vmv2r byte3 beat1", 5'd8, 2'd1, 64'h0F0E0D0C_0B0A0908);
+  chk_beat_at("vmv2r reg9 beat0", 5'd9, 2'd0, 64'h17161514_13121110);
+  chk_beat_at("vmv2r reg9 beat1", 5'd9, 2'd1, 64'h1F1E1D1C_1B1A1918);
+  wait_idle();
+
+  $display("EXT: vmv.x.s scalar destination");
+  ext_write(5'd12,2'd0,64'h00000000_00000080);
+  a3_launch(`RVV_ALU_VMVXS, 3'd0, 3'd0,
+            3'd0, 3'd0, 3'd0, 3'd0, 3'd0, 3'd0,
+            8'd0, 7'd5, 1'b1, 5'd10, 5'd12, 5'd0,
+            2'd0, 1'b0, 64'd0);
+  a3_wait();
+  if (!scalar_wb_vld || scalar_wb_fp || scalar_wb_reg !== 5'd10 ||
+      scalar_wb_data !== 64'hffff_ffff_ffff_ff80) begin
+    $display("FAIL vmvxs scalar vld=%b fp=%b reg=%0d data=%h",
+             scalar_wb_vld, scalar_wb_fp, scalar_wb_reg, scalar_wb_data);
+    errors=errors+1;
+  end
+  wait_idle();
+
+  $display("EXT: vmadc mask destination with v0 carry");
+  ext_write(5'd4,2'd0,64'h0);
+  ext_write(5'd8,2'd0,64'hffff_ffff_ffff_ffff);
+  ext_write(5'd12,2'd0,64'h0101_0101_0101_0101);
+  int_load_v0(64'h5, 64'h0);
+  a3_launch(`RVV_ALU_VMADC, 3'd0, 3'd0,
+            3'd0, 3'd0, 3'd0, 3'd0, 3'd0, 3'd0,
+            8'd4, 7'd1, 1'b0, 5'd4, 5'd8, 5'd12,
+            2'd0, 1'b0, 64'd0);
+  a3_wait();
+  chk_beat_at("vmadc mask beat0", 5'd4, 2'd0, 64'h0000_0000_0000_000E);
+  wait_idle();
+
+  $display("EXT: vcpop.m/vfirst.m across two mask beats");
+  ext_write(5'd12,2'd0,64'h0);
+  ext_write(5'd12,2'd1,64'h0000_0000_0000_0040);
+  int_load_v0(64'hffff_ffff_ffff_ffff, 64'hffff_ffff_ffff_ffff);
+  a3_launch(`RVV_ALU_VCPOPM, 3'd0, 3'd0,
+            3'd0, 3'd0, 3'd0, 3'd0, 3'd0, 3'd0,
+            8'd80, 7'd0, 1'b1, 5'd10, 5'd12, 5'd16,
+            2'd0, 1'b0, 64'd0);
+  a3_wait();
+  if (!scalar_wb_vld || scalar_wb_fp || scalar_wb_reg !== 5'd10 ||
+      scalar_wb_data !== 64'd1) begin
+    $display("FAIL vcpopm scalar vld=%b fp=%b reg=%0d data=%h",
+             scalar_wb_vld, scalar_wb_fp, scalar_wb_reg, scalar_wb_data);
+    errors=errors+1;
+  end
+  wait_idle();
+  a3_launch(`RVV_ALU_VFIRSTM, 3'd0, 3'd0,
+            3'd0, 3'd0, 3'd0, 3'd0, 3'd0, 3'd0,
+            8'd80, 7'd0, 1'b1, 5'd11, 5'd12, 5'd17,
+            2'd0, 1'b0, 64'd0);
+  a3_wait();
+  if (!scalar_wb_vld || scalar_wb_fp || scalar_wb_reg !== 5'd11 ||
+      scalar_wb_data !== 64'd70) begin
+    $display("FAIL vfirstm scalar vld=%b fp=%b reg=%0d data=%h",
+             scalar_wb_vld, scalar_wb_fp, scalar_wb_reg, scalar_wb_data);
+    errors=errors+1;
+  end
+  wait_idle();
 
   if (errors==0) $display("PASS: aq_rvv_math_engine (P2g-2c)");
   else $display("FAIL: aq_rvv_math_engine %0d errors", errors);

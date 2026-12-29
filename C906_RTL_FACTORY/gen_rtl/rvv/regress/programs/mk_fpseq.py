@@ -165,6 +165,15 @@ instruction stream under qemu-riscv64 as an independent reference:
   a3move     vmv.v.v/.v.x/.v.i at e8/e32, vd=0 move and vl=0 no-op
   a3fpmove   vfmv.v.f / vfmerge.vfm at e16/e32/e64 with NaN-boxed and
              misboxed scalars, masked merge, old-vd tails and vl=0 no-op
+  a3carry    vadc/vsbc/vmadc/vmsbc .vvm/.vxm/.vim and unmasked vmadc/vmsbc
+             at e8/m2 and e16/e32/e64, carry v0 bits, vstart tails, mask dest
+  a3zvbb     vandn.vv/vx and vbrev8/vrev8/vbrev/vclz/vctz/vcpop.v across
+             SEWs with masked forms and vstart tails
+  a3vmvnr    vmv1r/2r/4r/8r.v with SEW-scaled vstart, vl ignored, group
+             boundary offset and v0 destination shadow
+  a3scalarmove  vmv.s.x/vmv.x.s/vfmv.s.f/vfmv.f.s at all SEWs, NaN-boxing,
+             misboxed scalar, vl=0/vstart==vl no-ops and dependent consumes
+  a3maskcnt  vcpop.m/vfirst.m across vl 0/1/63/64/65/80/127/128, masked by v0
 
 usage: mk_fpseq.py <out.pat> <mode>
 """
@@ -6792,12 +6801,366 @@ def a3_fpmove():
     return p
 
 
+# ============================================================================
+# 2e23 A3 modes: carry engine, Zvbb, whole-register copies, scalar moves
+# ============================================================================
+
+def a3_carry():
+    """Carry-in add/subtract and mask-result carry forms (vadc/vsbc/vmadc/
+    vmsbc) at e8/m2 and e16/e32/e64/m1, with v0 carry bits, vstart/vl tails
+    and initialized old destinations/masks."""
+    p = []; emit = p.append; _a3_prologue(p)
+    src_words = _a3_pat(16, 0x23C00001)
+    old_words = _a3_pat(16, 0x23C00002)
+    mask_words = _a3_pat(16, 0x23C00003)
+    _a3_write_words(p, 0x2400, src_words)
+    _a3_write_words(p, 0x2480, old_words)
+    _a3_write_words(p, 0x24C0, [0xA5C3F00F, 0x12345678, 0xDEADBEEF, 0xCAFEBABE])
+    _a3_write_words(p, 0x2580, mask_words)
+    for idx, reg in enumerate((12, 13, 16, 17)):
+        _a3_load_reg_e8(p, reg, 0x2400 + 16 * idx)
+
+    def seed_old(dst, addr):
+        _a3_load_reg_e8(p, dst, addr)
+
+    def run(sew, lm, vd, vs2, vs1, vm, vl, vs, funct3, funct6, scalar=None,
+            spill=(0,), spill_addr=0x2800, old_off=0):
+        if scalar is not None:
+            li(p, a5, scalar & 0xffffffffffffffff)
+        for r in (range(2) if lm > 0 else range(1)):
+            seed_old(vd + r, 0x2480 + old_off + 16 * r)
+        _a3_load_reg_e8(p, 0, 0x24C0)
+        _a3_setvl(p, vl, sew, lm)
+        if vs:
+            li(p, t1, vs); emit(csrw(VSTART, t1))
+        emit(FENCE_IORW)
+        emit(a3_vaop_vm(funct3, funct6, vm, vd, vs2, vs1))
+        emit(FENCE_IORW)
+        for idx, r in enumerate(spill):
+            _a3_store_reg_e8(p, r, spill_addr + 16 * idx)
+
+    # slot 0: vadc vvm/vxm/vim
+    run(0, 1, 8, 12, 16, 0, 20, 3, 0, 0x10, spill=(8, 9),
+        spill_addr=0x2800, old_off=0)
+    run(1, 0, 8, 12, 15, 0, 5, 1, 4, 0x10, scalar=0x7C001234,
+        spill=(8,), spill_addr=0x2820, old_off=16)
+    run(0, 0, 8, 12, 15, 0, 7, 2, 3, 0x10,
+        spill=(8,), spill_addr=0x2830, old_off=32)
+    _a3_hash_mem(p, 0x2800, 64, 0)
+
+    # slot 1: vsbc vvm/vxm at e16 and e64
+    run(0, 1, 8, 12, 16, 0, 20, 3, 0, 0x12, spill=(8, 9),
+        spill_addr=0x2840, old_off=0)
+    run(1, 0, 8, 12, 15, 0, 5, 1, 4, 0x12, scalar=0x00018000,
+        spill=(8,), spill_addr=0x2860, old_off=16)
+    run(3, 0, 8, 12, 15, 0, 2, 1, 4, 0x12, scalar=0x8001000000000000,
+        spill=(8,), spill_addr=0x2870, old_off=32)
+    _a3_hash_mem(p, 0x2840, 64, 1)
+
+    # slot 2: vmadc vvm/vv/vx/vi
+    def run_mask(sew, lm, vd, vs2, vs1, vm, vl, vs, funct3, funct6,
+                 scalar=None, spill_addr=0x2880, old_off=0):
+        if scalar is not None:
+            li(p, a5, scalar & 0xffffffffffffffff)
+        seed_old(vd, 0x2580 + old_off)
+        _a3_load_reg_e8(p, 0, 0x24C0)
+        _a3_setvl(p, vl, sew, lm)
+        if vs:
+            li(p, t1, vs); emit(csrw(VSTART, t1))
+        emit(FENCE_IORW)
+        emit(a3_vaop_vm(funct3, funct6, vm, vd, vs2, vs1))
+        emit(FENCE_IORW)
+        _a3_store_reg_e8(p, vd, spill_addr)
+
+    run_mask(0, 1, 4, 12, 16, 0, 20, 3, 0, 0x11,
+             spill_addr=0x2880, old_off=0)
+    run_mask(1, 0, 4, 12, 16, 1, 5, 1, 0, 0x11,
+             spill_addr=0x2890, old_off=0x10)
+    run_mask(2, 0, 4, 12, 15, 1, 3, 1, 4, 0x11,
+             scalar=0x0000000000008001, spill_addr=0x28A0, old_off=0x20)
+    run_mask(3, 0, 4, 12, 15, 1, 2, 1, 3, 0x11,
+             spill_addr=0x28B0, old_off=0x30)
+    _a3_hash_mem(p, 0x2880, 64, 2)
+
+    # slot 3: vmsbc vvm/vv/vx/vxm
+    run_mask(0, 1, 4, 12, 16, 0, 20, 3, 0, 0x13,
+             spill_addr=0x28C0, old_off=0)
+    run_mask(1, 0, 4, 12, 16, 1, 5, 1, 0, 0x13,
+             spill_addr=0x28D0, old_off=0x10)
+    run_mask(2, 0, 4, 12, 15, 1, 3, 1, 4, 0x13,
+             scalar=0x0000000000008001, spill_addr=0x28E0, old_off=0x20)
+    run_mask(3, 0, 4, 12, 15, 0, 2, 1, 4, 0x13,
+             scalar=0x8001000000000000, spill_addr=0x28F0, old_off=0x30)
+    _a3_hash_mem(p, 0x28C0, 64, 3)
+    emit(jal(x0, 0))
+    return p
+
+
+def a3_zvbb():
+    """vandn.vv/vx and the six Zvbb unary selectors across e8/e16/e32/e64,
+    including masked forms, vstart tails and boundary patterns."""
+    p = []; emit = p.append; _a3_prologue(p)
+    src_words = [0x00000000, 0xFFFFFFFF, 0x80000001, 0x7FFFFFFE,
+                 0x01234567, 0x89ABCDEF, 0xF0F00F0F, 0x55AAAA55,
+                 0x00000001, 0x80000000, 0x7F807F80, 0xFF00FF00,
+                 0x12345678, 0x9ABCDEF0, 0xAAAAAAAA, 0x55555555]
+    old_words = _a3_pat(4, 0x23D00001)
+    _a3_write_words(p, 0x2400, src_words)
+    _a3_write_words(p, 0x2480, old_words)
+    _a3_write_words(p, 0x2540, [0xA5C3F00F, 0x12345678, 0xDEADBEEF, 0xCAFEBABE])
+    for k, reg in enumerate((12, 13, 14, 15)):
+        _a3_load_reg_e8(p, reg, 0x2400 + 16 * k)
+
+    tests = [
+        (0, 0, 0x01, 0, 1, 10, 2, False, 0, 0x01),
+        (0, 4, 0x01, 0, 1, 10, 2, True, 0x5A, 0x02),
+        (2, 0, 0x01, 0, 0, 3, 1, False, 0, 0x01),
+        (1, 4, 0x01, 0, 0, 6, 1, True, 0x03A5, 0x01),
+        (0, 2, 0x12, 8, 1, 16, 0, False, 0, 0x03),
+        (2, 2, 0x12, 8, 1, 3, 1, False, 0, 0x03),
+        (1, 2, 0x12, 9, 1, 5, 1, False, 0, 0x04),
+        (3, 2, 0x12, 9, 1, 2, 1, False, 0, 0x04),
+        (0, 2, 0x12, 10, 1, 10, 2, False, 0, 0x05),
+        (3, 2, 0x12, 10, 0, 2, 0, False, 0, 0x06),
+        (0, 2, 0x12, 12, 1, 12, 3, False, 0, 0x07),
+        (3, 2, 0x12, 12, 1, 2, 0, False, 0, 0x08),
+        (1, 2, 0x12, 13, 1, 7, 1, False, 0, 0x09),
+        (2, 2, 0x12, 13, 1, 4, 0, False, 0, 0x0A),
+        (0, 2, 0x12, 14, 1, 16, 0, False, 0, 0x0B),
+        (2, 2, 0x12, 14, 0, 4, 0, False, 0, 0x0C),
+    ]
+    for i, (sew, f3, f6, sel, vm, vl, vs, is_vx, sc, vs1_sel) in enumerate(tests):
+        _a3_load_reg_e8(p, 8, 0x2480)
+        if not vm:
+            _a3_load_reg_e8(p, 0, 0x2540)
+        if is_vx:
+            li(p, a5, sc & 0xffffffffffffffff)
+        _a3_setvl(p, vl, sew, 0)
+        if vs:
+            li(p, t1, vs); emit(csrw(VSTART, t1))
+        emit(FENCE_IORW)
+        if sel != 0:
+            emit(a3_vaop_vm(2, 0x12, vm, 8, 12, sel))
+        elif is_vx:
+            emit(a3_vaop_vm(4, 0x01, vm, 8, 12, 15))
+        else:
+            emit(a3_vaop_vm(0, 0x01, vm, 8, 12, 13))
+        emit(FENCE_IORW)
+        _a3_store_reg_e8(p, 8, 0x2800 + 16 * i)
+    _a3_hash_slots(p, [(0x2800, 64), (0x2840, 64), (0x2880, 64), (0x28C0, 64)])
+    emit(jal(x0, 0))
+    return p
+
+
+def a3_vmvnr():
+    """vmv1r/2r/4r/8r.v with nonzero vstart, vl=0 and vtype that differ from
+    the copy geometry, plus a copy into v0 (shadow update)."""
+    p = []; emit = p.append; _a3_prologue(p)
+    src_words = _a3_pat(64, 0x23E00001)
+    old_words = _a3_pat(64, 0x23E00002)
+    _a3_write_words(p, 0x2400, src_words)
+    _a3_write_words(p, 0x2600, old_words)
+
+    def load_group(base_reg, base_addr, nregs):
+        for k in range(nregs):
+            _a3_load_reg_e8(p, base_reg + k, base_addr + 16 * k)
+
+    def spill_group(base_reg, base_addr, nregs):
+        for k in range(nregs):
+            _a3_store_reg_e8(p, base_reg + k, base_addr + 16 * k)
+
+    # slot 0: vmv1r v8<-v16, vmv1r v0<-v16 (v0 shadow), vmv2r v8<-v16
+    load_group(16, 0x2400, 8)
+    load_group(8, 0x2600, 8)
+    _a3_load_reg_e8(p, 0, 0x2600)       # deterministic bytes below vstart
+    for nregs, sel, vd, vs2, dst_addr in ((1, 0, 8, 16, 0x2800),
+                                           (1, 0, 0, 16, 0x2810),
+                                           (2, 1, 8, 16, 0x2820)):
+        _a3_setvl(p, 0, 2, 1)
+        li(p, t1, 7); emit(csrw(VSTART, t1))
+        emit(FENCE_IORW)
+        emit(a3_vaop_vm(3, 0x27, 1, vd, vs2, sel))
+        emit(FENCE_IORW)
+        _a3_store_reg_e8(p, vd, dst_addr)
+        if nregs == 2:
+            _a3_store_reg_e8(p, vd + 1, dst_addr + 16)
+    _a3_hash_mem(p, 0x2800, 64, 0)
+
+    # slot 1: vmv2r.v v8<-v16 with vstart=3, vl=1, e8/m1
+    load_group(8, 0x2600, 2)
+    _a3_setvl(p, 1, 0, 0)
+    li(p, t1, 3); emit(csrw(VSTART, t1))
+    emit(FENCE_IORW)
+    emit(a3_vaop_vm(3, 0x27, 1, 8, 16, 1))
+    emit(FENCE_IORW)
+    spill_group(8, 0x2840, 2)
+    _a3_hash_mem(p, 0x2840, 32, 1)
+
+    # slot 2: vmv4r.v v8<-v16
+    load_group(8, 0x2600, 4)
+    _a3_setvl(p, 0, 0, 3)
+    emit(FENCE_IORW)
+    emit(a3_vaop_vm(3, 0x27, 1, 8, 16, 3))
+    emit(FENCE_IORW)
+    spill_group(8, 0x2860, 4)
+    _a3_hash_mem(p, 0x2860, 64, 2)
+
+    # slot 3: vmv8r.v v8<-v16
+    load_group(8, 0x2600, 8)
+    _a3_setvl(p, 16, 1, 2)
+    emit(FENCE_IORW)
+    emit(a3_vaop_vm(3, 0x27, 1, 8, 16, 7))
+    emit(FENCE_IORW)
+    spill_group(8, 0x28A0, 8)
+    _a3_hash_mem(p, 0x28A0, 128, 3)
+    emit(jal(x0, 0))
+    return p
+
+
+def a3_scalarmove():
+    """vmv.s.x / vmv.x.s / vfmv.s.f / vfmv.f.s with SEW widths, NaN-boxing
+    and misboxing, vl/vstart edge semantics, and dependent scalar consumes."""
+    p = []; emit = p.append; _a3_prologue(p)
+    vwords = [0x89ABCDEF, 0x01234567, 0x55667788, 0x11223344,
+              0x809FC0FF, 0x7F0001FE, 0xAAAAAAAA, 0xBBBBBBBB,
+              0xCCCCCCCC, 0xDDDDDDDD, 0xEEEEEEEE, 0xFFFFFFFF,
+              0x12345678, 0x9ABCDEF0, 0x0F1E2D3C, 0x4B5A6978]
+    old_words = [0xAAAAAAAA, 0xAAAAAAAA, 0xBBBBBBBB, 0xBBBBBBBB,
+                 0xCCCCCCCC, 0xCCCCCCCC, 0xDDDDDDDD, 0xDDDDDDDD,
+                 0x11111111, 0x22222222, 0x33333333, 0x44444444,
+                 0x55555555, 0x66666666, 0x77777777, 0x88888888]
+    _a3_write_words(p, 0x2400, vwords)
+    _a3_write_words(p, 0x2480, old_words)
+    # scalar FP sources: boxed f32 (flw at 0x2500), misboxed f32 raw u64
+    # (fld at 0x2508: low=3fc00000 high=0), boxed f16 word (0x2510),
+    # raw f64 3.0 (0x2518).
+    _a3_write_words(p, 0x2500, [0x3FC00000, 0, 0x3FC00000, 0,
+                                0xFFFF3C00, 0xFFFFFFFF, 0x00000000,
+                                0x40080000])
+    for k in range(4):
+        _a3_load_reg_e8(p, 12 + k, 0x2400 + 16 * k)
+
+    # slot 0: vmv.s.x at e8/e16/e32/e64 with old vd
+    for idx, (sew, sc) in enumerate(((0, 0x123456789ABCDEF0),
+                                      (1, 0x123456789ABCDEF0),
+                                      (2, 0xCAFEBABE12345678),
+                                      (3, 0x0123456789ABCDEF))):
+        _a3_load_reg_e8(p, 8, 0x2480)
+        li(p, a5, sc & 0xffffffffffffffff)
+        _a3_setvl(p, 4, sew, 0)
+        emit(FENCE_IORW)
+        emit(a3_vaop_vm(6, 0x10, 1, 8, 0, 15))
+        emit(FENCE_IORW)
+        _a3_store_reg_e8(p, 8, 0x2800 + 16 * idx)
+    _a3_hash_mem(p, 0x2800, 64, 0)
+
+    # slot 1: vmv.s.x no-ops (vl=0, vstart==vl), write with vstart<vl, and
+    # f16 boxed vfmv.s.f
+    _a3_load_reg_e8(p, 8, 0x2480); _a3_setvl(p, 0, 2, 0); li(p, a5, 0xCAFEBABE)
+    emit(FENCE_IORW); emit(a3_vaop_vm(6, 0x10, 1, 8, 0, 15)); emit(FENCE_IORW)
+    _a3_store_reg_e8(p, 8, 0x2840)
+    _a3_load_reg_e8(p, 8, 0x2480); _a3_setvl(p, 4, 2, 0)
+    li(p, t1, 4); emit(csrw(VSTART, t1)); li(p, a5, 0xCAFEBABE)
+    emit(FENCE_IORW); emit(a3_vaop_vm(6, 0x10, 1, 8, 0, 15)); emit(FENCE_IORW)
+    _a3_store_reg_e8(p, 8, 0x2850)
+    _a3_load_reg_e8(p, 8, 0x2480); _a3_setvl(p, 4, 2, 0)
+    li(p, t1, 2); emit(csrw(VSTART, t1)); li(p, a5, 0xCAFEBABE)
+    emit(FENCE_IORW); emit(a3_vaop_vm(6, 0x10, 1, 8, 0, 15)); emit(FENCE_IORW)
+    _a3_store_reg_e8(p, 8, 0x2860)
+    _a3_load_reg_e8(p, 8, 0x2480)
+    li(p, t1, 0x2510); emit(flw(1, t1, 0))
+    _a3_setvl(p, 8, 1, 0); emit(FENCE_IORW)
+    emit(a3_vaop_vm(5, 0x10, 1, 8, 0, 1)); emit(FENCE_IORW)
+    _a3_store_reg_e8(p, 8, 0x2870)
+    _a3_hash_mem(p, 0x2840, 64, 1)
+
+    # slot 2: vfmv.s.f e32 boxed, e32 misboxed, e64 raw, e16 vl=0 no-op
+    for idx, (sew, src_kind, addr, vl) in enumerate((
+            (2, "flw", 0x2500, 4),
+            (2, "fld", 0x2508, 4),
+            (3, "fld", 0x2518, 2),
+            (1, "flw", 0x2510, 0))):
+        _a3_load_reg_e8(p, 8, 0x2480)
+        if src_kind == "flw":
+            li(p, t1, addr); emit(flw(1, t1, 0))
+        else:
+            li(p, t1, addr); emit(fld(1, t1, 0))
+        _a3_setvl(p, vl, sew, 0)
+        emit(FENCE_IORW)
+        emit(a3_vaop_vm(5, 0x10, 1, 8, 0, 1))
+        emit(FENCE_IORW)
+        _a3_store_reg_e8(p, 8, 0x2880 + 16 * idx)
+    _a3_hash_mem(p, 0x2880, 64, 2)
+
+    # slot 3: vector-to-scalar results.  vmv.x.s e8/e16/e32/e64 (element0
+    # 0xef/cdef/89abcdef/0123456789abcdef) with vl=0/vstart=2 (must still
+    # read element0), then e16 with vl=4; vfmv.f.s e16/e32/e64 boxed.
+    for idx, sew in enumerate((0, 1, 2, 3)):
+        _a3_load_reg_e8(p, 12, 0x2400)
+        _a3_setvl(p, 0, sew, 0)
+        li(p, t1, 2); emit(csrw(VSTART, t1))
+        emit(FENCE_IORW)
+        emit(a3_vaop_vm(2, 0x10, 1, a0, 12, 0))
+        emit(FENCE_IORW)
+        li(p, t0, 0x28C0 + 8 * idx); emit(sd(a0, t0, 0))
+    _a3_setvl(p, 4, 1, 0)
+    emit(FENCE_IORW)
+    emit(a3_vaop_vm(2, 0x10, 1, a0, 12, 0)); emit(FENCE_IORW)
+    li(p, t0, 0x28C0 + 32); emit(sd(a0, t0, 0))
+    _a3_load_reg_e8(p, 12, 0x2400)
+    for idx, sew in enumerate((1, 2, 3)):
+        _a3_setvl(p, 0, sew, 0)
+        emit(FENCE_IORW)
+        emit(a3_vaop_vm(1, 0x10, 1, 2, 12, 0))
+        emit(FENCE_IORW)
+        li(p, t0, 0x28C0 + 40 + 8 * idx)
+        emit(fsd(2, t0, 0))
+    _a3_hash_mem(p, 0x28C0, 64, 3)
+    emit(jal(x0, 0))
+    return p
+
+
+def a3_maskcnt():
+    """vcpop.m/vfirst.m scalar-destination mask reductions across vl 0/1/
+    63/64/65/80/127/128, with and without v0 masking."""
+    p = []; emit = p.append; _a3_prologue(p)
+    src_words = [0x80000800, 0x55AAF00F, 0x00800100, 0x000000FF]
+    v0_words  = [0xFFFF0000, 0xF00F0000, 0xFFFFFFFF, 0x00000000]
+    _a3_write_words(p, 0x2400, src_words)
+    _a3_write_words(p, 0x2410, v0_words)
+    # Alternate mask with the first 64 bits clear and the upper 64 bits set,
+    # so masked vfirst returns a beat-1 index (>63) and vl65 sees no active bit.
+    _a3_write_words(p, 0x2420, [0, 0, 0xFFFFFFFF, 0xFFFFFFFF])
+    _a3_load_reg_e8(p, 12, 0x2400)
+    _a3_load_reg_e8(p, 0, 0x2410)
+
+    cases = []
+    for vl in (80, 0, 64, 1, 127, 128, 65, 63):
+        for opname in ("vcpop", "vfirst"):
+            for vm in (1, 0):
+                cases.append((vl, opname, vm))
+    for i, (vl, nm, vm) in enumerate(cases):
+        if i == 16:
+            _a3_load_reg_e8(p, 0, 0x2420)
+        _a3_setvl(p, vl, 0, 3)
+        emit(FENCE_IORW)
+        sel = 16 if nm == "vcpop" else 17
+        emit(a3_vaop_vm(2, 0x10, vm, a0, 12, sel))
+        emit(FENCE_IORW)
+        li(p, t0, 0x2800 + 8 * i)
+        emit(sd(a0, t0, 0))
+    _a3_hash_slots(p, [(0x2800, 64), (0x2840, 64), (0x2880, 64), (0x28C0, 64)])
+    emit(jal(x0, 0))
+    return p
+
+
 A3_MODES = ("a3vwadd", "a3vwaddw", "a3vwaddx", "a3vwaddwx", "a3vwsll",
             "a3ext", "a3ext8", "a3narrow", "a3narrowx", "a3narrowni",
             "a3frac", "a3vsmul", "a3vsmulx", "a3wmul", "a3wmulx",
             "a3wmacc", "a3wmaccx", "a3ctx", "a3interleave", "a3maxgrp",
             "a3lmul8", "a3vsmul64", "a3irq", "a3flush",
             "a3masklog", "a3merge", "a3move", "a3fpmove",
+            "a3carry", "a3zvbb", "a3vmvnr", "a3scalarmove", "a3maskcnt",
             "a3freeze", "a3freeze_start", "a3freeze_wb",
             "a3freeze_last", "a3freeze_done", "a3freezec", "a3vtrap")
 
@@ -7704,6 +8067,8 @@ elif mode in A3_MODES:
         "a3vsmul64": a3_vsmul64, "a3irq": a3_irq, "a3flush": a3_flush,
         "a3masklog": a3_masklog, "a3merge": a3_merge, "a3move": a3_move,
         "a3fpmove": a3_fpmove,
+        "a3carry": a3_carry, "a3zvbb": a3_zvbb, "a3vmvnr": a3_vmvnr,
+        "a3scalarmove": a3_scalarmove, "a3maskcnt": a3_maskcnt,
         "a3freeze": lambda: a3_retire(1),
         "a3freeze_start": lambda: a3_retire(2),
         "a3freeze_wb": lambda: a3_retire(3),
