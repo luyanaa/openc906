@@ -22,7 +22,7 @@ VTEST="$WORK/rootfs_v/bin/rvvtests"
 mkdir -p "$WORK/rootfs_v/bin"
 "${CROSS_COMPILE}gcc" -march=rv64gcv -mabi=lp64d -O2 -static -nostdlib -no-pie \
     -Wl,-e,_start -fno-stack-protector -fno-builtin -mno-relax \
-    -fno-tree-vectorize -fno-strict-aliasing \
+    -ftree-vectorize -fno-strict-aliasing \
     "$HERE/vtests/rvvtests.c" -o "$VTEST"
 "${CROSS_COMPILE}objdump" -d "$VTEST" > "$WORK/rvvtests.dis"
 python3 "$HERE/check_vtest_isa.py" "$WORK/rvvtests.dis"

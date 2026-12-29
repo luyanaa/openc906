@@ -211,6 +211,14 @@ vnsra.wv    OPIVV+OPIVX+OPIVI RVV_ALU_VNSRA   any none
 vnclipu.wv  OPIVV+OPIVX+OPIVI RVV_ALU_VNCLIPU any none
 vnclip.wv   OPIVV+OPIVX+OPIVI RVV_ALU_VNCLIP  any none
 
+# --- vector FP ADD/SUB (2e26) ------------------------------------------------
+# Basic vector floating-point add/subtract on the unified math engine:
+# vfadd.vv/.vf and vfsub.vv/.vf are vs2 +/- vs1 (or the NaN-boxed fp scalar);
+# vfrsub.vf reverses the operands of the scalar form (rs1 - vs2).
+vfadd.vv     OPFVV+OPFVF  RVV_FPU_ADD    any  none
+vfsub.vv     OPFVV+OPFVF  RVV_FPU_SUB    any  none
+vfrsub.vf    OPFVF        RVV_FPU_RSUB   any  none
+
 # --- vector FP FMUL/FMA (A5) -------------------------------------------------
 # OPFVV/OPFVF forms.  The madd/msub family is non-destructive (product uses
 # vd-old); the macc/msac family overwrites vd as the accumulator.  Widening

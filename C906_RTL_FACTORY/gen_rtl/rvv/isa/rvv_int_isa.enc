@@ -243,6 +243,8 @@ vnsra.wv      OPIVI  0x2d   any    any
 vnclipu.wv    OPIVI  0x2e   any    any
 vnclip.wv     OPIVI  0x2f   any    any
 vwsll.vv      OPIVI  0x35   any    any
+vfadd.vv      OPFVV  0x00   any    any
+vfsub.vv      OPFVV  0x02   any    any
 vfmv.f.s      OPFVV  0x10   0x00   1
 vfmul.vv      OPFVV  0x24   any    any
 vfmadd.vv     OPFVV  0x28   any    any
@@ -258,12 +260,15 @@ vfwmacc.vv    OPFVV  0x3c   any    any
 vfwnmacc.vv   OPFVV  0x3d   any    any
 vfwmsac.vv    OPFVV  0x3e   any    any
 vfwnmsac.vv   OPFVV  0x3f   any    any
+vfadd.vv      OPFVF  0x00   any    any
+vfsub.vv      OPFVF  0x02   any    any
 vfslide1up.vf OPFVF  0x0e   any    any
 vfslide1down.vf OPFVF  0x0f   any    any
 vfmv.s.f      OPFVF  0x10   any    1
 vfmerge.vfm   OPFVF  0x17   any    0
 vfmv.v.f      OPFVF  0x17   any    1
 vfmul.vv      OPFVF  0x24   any    any
+vfrsub.vf     OPFVF  0x27   any    any
 vfmadd.vv     OPFVF  0x28   any    any
 vfnmadd.vv    OPFVF  0x29   any    any
 vfmsub.vv     OPFVF  0x2a   any    any

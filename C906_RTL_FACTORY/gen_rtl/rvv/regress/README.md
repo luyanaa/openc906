@@ -2852,3 +2852,160 @@ a3stateful --bin ...` PASS (QEMU + RTL); full A3 42/42 (QEMU+RTL, including `a3e
 Full-core OFF `vtb_sw1m0u0v0_b1b44a05` (md5 `b1b44a052de450c1686371e1f64009a3`) passes `run_cap_gate.py`.  Source defaults remain
 `RVV_MEM_VIA_LSU=1`, `RVV_MISA_VECTOR=0`, `RVV_SCALAR_FP_UFMA=0`,
 `RVV_VECTOR_FP_UFMA=0`.
+
+## Review remediation: vstart legality, ISA coverage manifest, Unified FP ADD/SUB (2e26)
+
+This step closes the two P0 review items from the 2e25 review and lands the
+first P1 Unified-FP instruction group.
+
+### P0: stateful/walker vstart legality, overlap and flush verification
+
+* `aq_rvv_decd.v` now sets `f_vstart0_r` on every reduction class row:
+  normal and widening integer reductions (`OPMVV` 0x00..0x07, `OPIVV`
+  0x30/0x31) and normal/widening FP reductions (`OPFVV` 0x01/03/05/07 and
+  0x31/0x33).  `C_VID` no longer requires `vstart == 0`, matching the ISA
+  restart semantics measured against QEMU.  Existing guards for
+  `vcompress`, `viota`, `vmsbf/vmsif/vmsof`, `vcpop/vfirst` remain.
+* `tb_aq_rvv_decd` now pins every affected class at nonzero vstart:
+  integer/widening/FP/widening-FP reductions, `vcompress`, `viota`,
+  `vmsbf/vmsof/vmsif` trap; `vid.v`, gather and slide stay legal; reduction
+  destination overlap with `vs2`/`vs1` and `vcompress` overlap with either
+  source are pinned explicitly.
+* `tb_aq_rvv_math_engine` adds nonzero-vstart walker tests (`vrgather`,
+  `vslideup`, `vslidedown` with `vd == vs2` overlap, pre-vstart destination
+  preservation), a `vid.v` nonzero-vstart restart test, and mid-operation
+  flush tests for both the Element Walker (`vrgather`) and Stateful Engine
+  (`vmsbf`), checking `busy`/`done`/writeback suppression and clean recovery.
+* Differential rows: `a3elemwalk` is now 31 cases (adds vslidedown overlap
+  with nonzero vstart), and `a3stateful` is now 36 cases (adds `vid.v` with
+  nonzero vstart, including masked m2 and e16 cases).  Pins updated from
+  QEMU (`a3elemwalk 35668e3b6e0c253b...`, `a3stateful 51502ba4d81b7d3a...`).
+
+### P0: complete integer RVV ISA coverage manifest
+
+`rvv/isa/gen_rvv_coverage.py` generates `rvv/isa/rvv_isa_coverage.md` from the
+committed artifacts (no assembler) and is enforced by `gen_rvv_coverage.py
+--check` in `run_unit.sh` (six `gen_rvv_* --check` gates total).  Every legal
+`(form, funct6, vm, vs1)` key in `rvv_vec_sem.enc` is matched against
+`rvv_int_isa.enc`; aliases count as covered only when every legal key matches
+an executable row.  The manifest also expands `rvv_mem_legal.enc` to all 310
+vector load/store mnemonics (the LSU path) and lists the three vset forms.
+
+Current verdict: integer arithmetic 236 total = 229 direct + 7 alias-covered
+(`vmmv.m`, `vmnot.m`, `vncvt.x.x.w`, `vneg.v`, `vnot.v`, `vwcvt.x.x.v`,
+`vwcvtu.x.x.v`), 0 partial, 0 missing; integer memory 310/310; vset 3/3;
+integer total 542 direct + 7 alias-covered = 549/549.  Floating-point
+arithmetic is 39/103 implemented after this step (64 detailed gaps remain).
+
+### P1: Unified FP ADD/SUB on the shared FMA core
+
+`vfadd.vv/.vf`, `vfsub.vv/.vf` and `vfrsub.vf` are now implemented by the
+shared Unified Math FMA top (`aq_rvv_fp_fma_top`), not a new datapath:
+
+* three new 7-bit uops (`RVV_FPU_ADD` 125, `RVV_FPU_SUB` 126, `RVV_FPU_RSUB`
+  127) and five executable encodings in `rvv_int_isa.tbl` (264 -> 269);
+* product operand = vs1 (or the NaN-boxed FP scalar), constant 1.0 on the
+  FMA b port, addend = vs2; raw `sig(a) * 1.0` is formed locally from the
+  significand (`sig << (P-1)`), so no multiplier-kernel request is issued;
+* `vfsub` flips the product sign, `vfrsub.vf` flips the addend sign; special
+  cases (sNaN/qNaN, Inf-Inf, signed zero, subnormals), dynamic `frm`,
+  per-element flags, masks, undisturbed tails and nonzero vstart all flow
+  through the existing FMA special/pack/flag path;
+* engine/table/uop/decoder tests updated, and `a3vtrap` now uses `vfmax.vv`
+  as its legal-but-unimplemented trap target because `vfadd.vv` executes;
+* new `a5add` full-core differential mode covers e16/e32/e64 `.vv/.vf`,
+  `vfrsub`, NaNs, infinity, overflow/RTZ, masked and nonzero-vstart cases
+  (A5 modes 10 -> 11), pinned as
+  `a5add 0000a04000000000b49d016083dc16c0` / RTL-OK.
+
+Remaining work recorded for follow-up: P1 FP MIN/MAX/CMP and sign/classify,
+P2 FP conversions, DIV/SQRT/reciprocal and FP reductions/widening audit,
+stateful segmented-ALU reuse, staged mask-prefix/popcount network, VLEN256
+parameterization, A6 Unified RF, and RVA23 audit.  Full-core PPA is rerun in
+this step with the vector path enabled (`RVV_MISA_VECTOR=1`, A4/A5 on) rather
+than the constant-folded default; see below.
+
+### Full-core PPA measurement (2e26, vector path enabled)
+
+Measured with `FLOW=both RVV_MEM_VIA_LSU=1 RVV_MISA_VECTOR=1
+RVV_SCALAR_FP_UFMA=1 RVV_VECTOR_FP_UFMA=1 run_core_ppa.sh HEAD` on the 2e26
+RTL snapshot (the later documentation/manifest amend does not touch any
+synthesized source).  The vector front-end is retained in this measurement
+rather than constant-folded away.
+
+| flat-flow metric | 2e26 |
+|---|---:|
+| LUT sites (LUT1..LUT4) | 196,773 (106 / 35,684 / 64,121 / 96,862) |
+| DFF registers | 37,179 |
+| MULT18X18 / MULT9X9 | 12 / 10 |
+| RAM16SDP4 (LUTRAM) | 144 |
+| SRAM blackboxes / bits | 17 / 583,552 |
+| total mapped cells | 237,786 |
+| timing proxy worst arrival | 479,756 ps |
+| timing proxy Fmax | 2.08 MHz |
+| timing path LUTs | 369 |
+| cyclic SCCs | 8 (`[3,3,3,3,3,3,3,3]`) |
+
+No-flatten hierarchical totals are 287,038 LUT / 40,460 DFF / 330,090
+cells.  Key module attribution (recursive, nested): `aq_rvv_p2g_core_if`
+84,712 LUT / 5,245 DFF, `aq_rvv_math_engine` 82,263 / 4,369,
+`aq_rvv_dispatch` 82,462 / 4,779, `aq_rvv_op_collector` 5,639 / 628,
+`aq_rvv_element_walker` 2,793 / 634, `aq_rvv_stateful_engine` 3,380 / 468,
+`aq_rvv_shared_mdu` 16,366 / 1,120, `aq_rvv_scalar_fma` 15,370 / 283; the
+three `aq_rvv_fp_fma_top` parameterizations contribute 2,687 + 9,862 + 4,809
+LUT (combinational).
+
+The vector-enabled timing proxy now reports an internal 369-LUT path from
+`eng.ste.mask_buf_DFFCE_Q_63` to `eng.fp_flags_acc_DFFCE_Q_3` (2.08 MHz
+proxy) and eight 3-LUT SCCs; this is a synthesis-only, pre-placement proxy
+with no P&R/clock/macro claim and replaces the previous scalar-dominated
+baseline path as the follow-up optimization target.
+
+### Linux RVV rerun and expanded user-mode suite
+
+The V-enabled Linux image was rebuilt from Linux 6.6.120 + OpenSBI v1.5 +
+BusyBox 1.37.0 with the new `rvvtests.c`; `build_v.sh` now compiles the test
+binary with `-ftree-vectorize` (the old `-fno-tree-vectorize` was removed).
+The suite expands from 6 to 8 tests and 467 compiler-emitted vector
+instructions over 28 mnemonics (314 allowed spellings from the ISA artifacts):
+
+* `intmix`: timer-worker preemption during a loop issuing `vrgather.vv`,
+  `vredsum.vs`, `vid.v`, `vmseq` and `vcompress.vm` with a loop-carried
+  accumulator; verifies all four lanes equal `5*n*(n+1)/2 (mod 2^32)` after
+  preemption.
+* `autovec`: a noinline scalar `c[i]=a[i]+b[i]` loop compiled with
+  `-ftree-vectorize`, verified to emit `vle32.v`/`vadd.vv`/`vse32.v` and
+  return the exact results.  `test_crosspage` keeps its hand-written
+  intrinsic form via a per-function no-tree-vectorize attribute.
+
+QEMU system prevalidation (`-cpu rv64,v=true,zvbb=true,vlen=128,elen=64,
+vext_spec=v1.0,zvfh=true`) passes all markers: `PROC32_OK`, `THREAD32_OK`,
+`VFMUL_OK`, `TIMER_OK`, `INTMIX_OK`, `AUTOVEC_OK`, `SIGFRAME_OK`,
+`FORKEXEC_OK`, `CROSSPAGE_OK`, `RVV_TESTS_ALL_OK`, `RVV_TESTS_RC=0`,
+`RVV_TESTS_PASS`.
+
+* Linux RTL boot (final 2e26 image): `Vsim_linux` md5
+  `eb1591990b0861587dc9e9d4da00bb33`, 366,795-word `linux_boot.hex` md5
+  `1709ce5c79c461933144077d85e1dcf6`, `rvvtests` md5
+  `6bb0818ff87f9a3b6ffd0b0312ef1f54`, transcript `v_boot_log.txt` md5
+  `c671e87fffceee3b933a916feb446537`.  OpenSBI reports `rv64imafdcvx`,
+  Linux `acdfimv` / `ELF capabilities acdfimv`; UART log shows all markers
+  (`PROC32_OK`, `THREAD32_OK`, `VFMUL_OK`, `TIMER_OK`, `INTMIX_OK`,
+  `AUTOVEC_OK`, `SIGFRAME_OK`, `FORKEXEC_OK`, `CROSSPAGE_OK`,
+  `RVV_TESTS_ALL_OK`, `RVV_TESTS_RC=0`, `RVV_TESTS_PASS`, `C906_LINUX_READY`,
+  `C906_SHELL_OK`), harness `LINUX_SHELL_PASS` and
+  `SIM_LINUX: PASS at cyc=24498615`.
+
+Evidence (2e26):
+* `run_unit.sh`: 79 passed / 0 failed / 0 skipped (six `gen_rvv_* --check`
+  gates: `gen_rvv_isa/legal/mem/sem/mem_sem/coverage`).
+* Core lint: PASS, 0 errors, 176 warnings, none above baseline.
+* Full-core ON `vtb_sw1m1u1v1_6f1aac4b` (md5
+  `6f1aac4bc681ce3a79a4763b39704218`): A3 42/42 (QEMU+RTL, including the
+  expanded `a3elemwalk`/`a3stateful` and updated `a3vtrap`), A4 7/7,
+  A5 11/11 (including new `a5add`).
+* Full-core OFF `vtb_sw1m0u0v0_9ee384eb` (md5
+  `9ee384ebe720cee2349bd91d5caeec91`): `run_cap_gate.py` PASS (`misa.V=0`,
+  `mstatus=0x6000`, `traps=63`, `cause_sum=126`, `vs=00`).
+* Source defaults remain `RVV_MEM_VIA_LSU=1`, `RVV_MISA_VECTOR=0`,
+  `RVV_SCALAR_FP_UFMA=0`, `RVV_VECTOR_FP_UFMA=0`.

@@ -268,6 +268,7 @@ module tb_aq_rvv_isa_tbl;
                   (g_op >= `RVV_ALU_WADDU && g_op <= `RVV_ALU_VNCLIP) ||
                   (g_op >= `RVV_MDU_WMULU && g_op <= `RVV_MDU_WMACCSU) ||
                   (g_op >= `RVV_FPU_MUL && g_op <= `RVV_FPU_WNMSAC) ||
+                  (g_op >= `RVV_FPU_ADD && g_op <= `RVV_FPU_RSUB) ||
                   (g_op >= `RVV_FPU_VFMV && g_op <= `RVV_FPU_VFMERGE) ||
                   (g_op >= `RVV_ALU_VMAND && g_op <= `RVV_ALU_VMXNOR) ||
                   (g_op >= `RVV_ALU_ANDN && g_op <= `RVV_ALU_VCTZ) ||

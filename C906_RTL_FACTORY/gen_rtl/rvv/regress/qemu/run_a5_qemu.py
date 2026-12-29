@@ -41,7 +41,7 @@ DATA_PAT = os.path.join(ROOT, "smart_run", "tests", "cases", "ISA",
 PINS_DEFAULT = os.path.join(HERE, "a5_ref_pins.txt")
 
 A5_MODES = ("a5mule16", "a5mule32", "a5mule64", "a5fmae32", "a5fmae64",
-            "a5wide16", "a5wide32", "a5rm", "a5mask", "a5chain")
+            "a5wide16", "a5wide32", "a5rm", "a5mask", "a5chain", "a5add")
 QEMU_CPU = "rv64,v=true,zvbb=true,vlen=128,elen=64,vext_spec=v1.0,zvfh=true"
 PARK = 0x0000006f
 CSRW_MSTATUS_T0 = 0x30029073

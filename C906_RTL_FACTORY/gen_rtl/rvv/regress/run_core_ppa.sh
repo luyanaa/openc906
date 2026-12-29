@@ -30,7 +30,10 @@
 #
 # Requires yosys 0.70+ on PATH (OSS CAD Suite: /opt/oss-cad-suite/bin/yosys).
 # Full run is ~22 min/rev (flat) + ~8 min/rev (hier); logs and JSON are under
-# regress/out/core_ppa/<rev>/ (git-ignored).
+# regress/out/core_ppa/<rev>/ (git-ignored).  The exported tree honours the
+# aq_core compile-time switches from the environment (0/1):
+#   RVV_MEM_VIA_LSU RVV_MISA_VECTOR RVV_SCALAR_FP_UFMA RVV_VECTOR_FP_UFMA
+# Set RVV_MISA_VECTOR=1 for a measurement that keeps the vector datapath.
 #------------------------------------------------------------------------------
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -53,6 +56,18 @@ export_tree() {
     python3 - "$tree" <<'PY'
 import glob, os, re, sys
 tree = sys.argv[1]
+core = tree + '/C906_RTL_FACTORY/gen_rtl/cpu/rtl/aq_core.v'
+if os.path.exists(core):
+    cs = open(core).read()
+    for key in ('RVV_MEM_VIA_LSU', 'RVV_MISA_VECTOR',
+                'RVV_SCALAR_FP_UFMA', 'RVV_VECTOR_FP_UFMA'):
+        val = os.environ.get(key)
+        if val in ('0', '1'):
+            cs2 = re.sub(r'(`define\s+%s\s+)[0-9]+' % key, r'\g<1>' + val, cs)
+            if cs2 == cs and not re.search(r'`define\s+%s\s+%s\b' % (key, val), cs):
+                raise SystemExit('failed to set %s=%s in exported aq_core.v' % (key, val))
+            cs = cs2
+    open(core, 'w').write(cs)
 for f in glob.glob(tree + '/C906_RTL_FACTORY/gen_rtl/**/*.v', recursive=True):
     if '/tb/' in f: continue
     s = open(f).read(); o = s

@@ -141,6 +141,7 @@ module aq_rvv_p2g_top #(
     wire [7:0]  uop_op;
     wire [6:0]  uop_op7 = uop_op[6:0];
     wire        uop_is_fp = ((uop_op7 >= `RVV_FPU_MUL) && (uop_op7 <= `RVV_FPU_WNMSAC)) ||
+                            (uop_op >= `RVV_FPU_ADD && uop_op <= `RVV_FPU_RSUB) ||
                             (uop_op7 == `RVV_FPU_VFMV) ||
                             (uop_op7 == `RVV_FPU_VFMERGE) ||
                             (uop_op7 == `RVV_FPU_VFMVFS) ||

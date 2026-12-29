@@ -5988,7 +5988,7 @@ def a3_vtrap():
     emit(vsetivli(x0, 4, vt(2, 0, 1, 1)))
     emit(a3_vaop_vm(3, 0x17, 1, 1, 0, 0))          # vmv.v.i v1,0
     trap_pc = len(p)
-    emit(a3_vaop_vm(1, 0x00, 1, 1, 2, 3))          # vfadd.vv v1,v2,v3
+    emit(a3_vaop_vm(1, 0x04, 1, 1, 2, 3))          # vfmax.vv v1,v2,v3 (unimplemented)
     emit(addi(s0, x0, 0x2a))                       # younger scalar
     emit(vsetivli(x0, 4, vt(2, 0, 1, 1)))
     emit(a3_vaop_vm(3, 0x17, 1, 1, 0, 0x0a))       # vmv.v.i v1,10
@@ -7354,6 +7354,8 @@ def a3_elemwalk():
           nregs=2, scalar=2)
     do_op("down overlap vd=vs2", DN_X(8, 8, a5), 2, 0, 4, 0, 1,
           overlap=True, scalar=1)
+    do_op("down overlap vd=vs2 vstart2", DN_X(8, 8, a5), 2, 0, 4, 2, 1,
+          overlap=True, scalar=1)
 
     # ---- slide1 up/down ----
     do_op("s1up e32/m1", S1UP(8, 16, a5), 2, 0, 4, 0, 1, scalar=0x99)
@@ -7498,7 +7500,7 @@ def a3_stateful():
 
     # kind: "red" / "wide" / "maskpfx" / "iota" / "vid"
     def do_case(name, opword, kind, sew, lm, vl, vm=1, dest_nregs=1,
-                src_nregs=1, seed=False, mask_src=None, mask_v0=None):
+                src_nregs=1, seed=False, mask_src=None, mask_v0=None, vs=0):
         if kind in ("red", "wide"):
             load_group(8, dest_nregs, s1, 0)
             load_group(16, src_nregs, s0, 0)
@@ -7512,6 +7514,9 @@ def a3_stateful():
         if vm == 0:
             ld_e8(0, mask_base[mask_v0], 0)
         _a3_setvl(p, vl, sew, lm)
+        if vs:
+            emit(addi(t1, x0, vs))
+            emit(csrw(VSTART, t1))
         emit(FENCE_IORW)
         emit(opword)
         emit(FENCE_IORW)
@@ -7601,6 +7606,10 @@ def a3_stateful():
     do_case("vid e16/m1 masked", VID(0, 8), "vid", 1, 0, 5,
             vm=0, dest_nregs=1, mask_v0=0x24b0)
     do_case("vid vl0", VID(1, 8), "vid", 2, 0, 0, dest_nregs=1)
+    do_case("vid e16/m1 vstart3", VID(1, 8), "vid", 1, 0, 6, vs=3,
+            dest_nregs=1)
+    do_case("vid e8/m2 masked vstart5", VID(0, 8), "vid", 0, 1, 12,
+            vm=0, dest_nregs=2, mask_v0=0x24b0, vs=5)
 
     total_bytes = spill_ptr[0] - 0x2800
     if total_bytes > 0x800:
@@ -7653,6 +7662,7 @@ A4_MODES = ("a4muls", "a4muld", "a4fmas", "a4fmad", "a4rms", "a4chains", "a4chai
 # ---------------------------------------------------------------------------
 
 A5_OPC = {
+    "vfadd": 0x00, "vfsub": 0x02, "vfrsub": 0x27,
     "vfmul": 0x24,
     "vfmadd": 0x28, "vfnmadd": 0x29, "vfmsub": 0x2a, "vfnmsub": 0x2b,
     "vfmacc": 0x2c, "vfnmacc": 0x2d, "vfmsac": 0x2e, "vfnmsac": 0x2f,
@@ -8089,6 +8099,99 @@ def a5_wide32():
     return a5_wide(32)
 
 
+def a5_add():
+    """Vector FP ADD/SUB differential (2e26): vfadd/vfsub .vv/.vf and
+    vfrsub.vf at e16/e32/e64, special values, masks and nonzero vstart.
+    Signature layout follows the other A5 modes."""
+    p = []
+    _a5_init(p)
+    first = True
+    for width, sew_l2 in ((16, 1), (32, 2), (64, 3)):
+        if width == 16:
+            vals, wrap = _A5_F16, _a5_words16
+        elif width == 32:
+            vals, wrap = _A5_F32, _a5_words32
+        else:
+            vals, wrap = _A5_F64, _a5_words64
+        names = [n for n in ("one", "three", "maxnorm", "inf", "ninf",
+                             "qnan", "snan") if n in vals]
+        addr = _a5_table(p, [(n, wrap([vals[n]])) for n in names])
+        rows = [
+            ("vfadd", "vv", "one", "three"),
+            ("vfsub", "vv", "one", "three"),
+            ("vfadd", "vv", "maxnorm", "maxnorm"),
+            ("vfadd", "vv", "inf", "ninf"),
+            ("vfadd", "vv", "qnan", "one"),
+            ("vfadd", "vv", "snan", "one"),
+            ("vfadd", "vf", "three", "one"),
+            ("vfsub", "vf", "three", "one"),
+            ("vfrsub", "vf", "three", "one"),
+        ]
+        for op, form, an, bn in rows:
+            _a5_row(p, width, sew_l2, op, form, 0, addr[an], addr[bn],
+                    2, False, first=first)
+            first = False
+    # One directed rounding row through fsrmi: overflow must clamp to
+    # maxnorm under RTZ instead of becoming infinity.
+    p.append(fsrmi(x0, 1))
+    vals = _A5_F32
+    addr = _a5_table(p, [(n, _a5_words32([vals[n]]))
+                         for n in ("maxnorm", "one")])
+    _a5_row(p, 32, 2, "vfadd", "vv", 0, addr["maxnorm"],
+            addr["maxnorm"], 2, False, first=first)
+    _a5_row(p, 32, 2, "vfadd", "vf", 0, addr["maxnorm"],
+            addr["one"], 2, False, first=False)
+    p.append(fsrmi(x0, 0))
+
+    # Masked vfadd and nonzero-vstart vfsub with sentinel destination
+    # prefill, proving masked-off/pre-vstart elements stay undisturbed.
+    sent32 = [0xdeadbeef, 0xfeedface, 0xcafebabe, 0x13572468]
+    sent_addr = _a5_table(p, [
+        ("sent32", _a5_words32(sent32)),
+        ("two32", _a5_words32([_A5_F32["two"]])),
+        ("three32", _a5_words32([_A5_F32["three"]])),
+    ], base=0x2400)
+    mask_addr = 0x25d0
+    emit = p.append
+    li(p, a3, mask_addr)
+    for off in (0, 4, 8, 12):
+        emit(sw(x0, a3, off))
+    emit(addi(t0, x0, 16))
+    emit(vsetvli(x0, t0, vt(0, 0, ta=1, ma=1)))
+    emit(addi(t0, x0, 0x05))  # elements 0 and 2 active
+    emit(sw(t0, a3, 0))
+    emit(vle8(0, a3))
+    for i, w in enumerate(sent32):
+        li(p, t0, w)
+        emit(sw(t0, a4, 4 * i))
+    _a5_setvl(p, 4, 2)
+    _a5_vle(p, 32, 8, sent_addr["sent32"])
+    _a5_vle(p, 32, 10, sent_addr["two32"])
+    _a5_vle(p, 32, 12, sent_addr["three32"])
+    _a5_fload(p, 32, 0, sent_addr["three32"])
+    _a5_emit_op(p, "vfadd", "vf", vm=0)
+    _a5_vse(p, 32, 8)
+    _a5_capture(p, 32)
+    _a5_hash(p, 16)  # includes the untouched sentinel words
+    _a5_flags(p)
+    # vfsub.vv with vstart=2: elements 0..1 stay sentinel, 2..3 compute.
+    for i, w in enumerate(sent32):
+        li(p, t0, w)
+        emit(sw(t0, a4, 4 * i))
+    _a5_setvl(p, 4, 2)
+    emit(addi(t0, x0, 2))
+    emit(csrw(VSTART, t0))
+    _a5_vle(p, 32, 8, sent_addr["sent32"])
+    _a5_vle(p, 32, 10, sent_addr["sent32"])
+    _a5_vle(p, 32, 12, sent_addr["two32"])
+    _a5_emit_op(p, "vfsub", "vv")
+    _a5_vse(p, 32, 8)
+    _a5_hash(p, 16)
+    _a5_flags(p)
+    _a5_finish(p)
+    return p
+
+
 def a5_rm():
     """Fixed rounding-sensitive cases swept across frm 0..4 (rne/rtz/rdn/
     rup/rmm) via fsrmi; vector FP reads dynamic frm."""
@@ -8276,12 +8379,13 @@ def a5_vector_fp(mode):
         "a5wide32": a5_wide32,
         "a5rm": a5_rm,
         "a5mask": a5_mask,
+        "a5add": a5_add,
         "a5chain": a5_chain,
     }[mode]()
 
 
 A5_MODES = ("a5mule16", "a5mule32", "a5mule64", "a5fmae32", "a5fmae64",
-            "a5wide16", "a5wide32", "a5rm", "a5mask", "a5chain")
+            "a5wide16", "a5wide32", "a5rm", "a5mask", "a5chain", "a5add")
 
 
 M4_MODES = ("faultldfirst", "faultstr", "faultstrst", "faultmask",

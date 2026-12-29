@@ -214,6 +214,13 @@
 `define RVV_ALU_VCPOPM  7'd123
 `define RVV_ALU_VFIRSTM 7'd124
 
+// Vector FP ADD/SUB (2e26): the three 7-bit holes after VFIRSTM.  These reuse
+// the existing unified FP FMA top by feeding a exact product with 1.0; they
+// do not issue a multiplier-kernel request.  vfrsub.vf reverses the operands.
+`define RVV_FPU_ADD     7'd125
+`define RVV_FPU_SUB     7'd126
+`define RVV_FPU_RSUB    7'd127
+
 // Integer mask-logical group (vmand/vmnand/vmandn/vmxor/vmor/vmnor/vmorn/
 // vmxnor .mm).  These operate bitwise on full 64-bit beats independently of
 // SEW/LMUL, so they are separate lane ops rather than element-wise ALU codes.

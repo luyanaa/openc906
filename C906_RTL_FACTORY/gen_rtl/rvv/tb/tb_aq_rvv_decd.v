@@ -384,6 +384,67 @@ initial begin
     chk_val("vredsum.vs", 0,1,0,0,0, 1,0,1,0, 0,0,0,0, 0,0);
     chk_regs("vredsum.vs", 5'd2, 5'd3, 5'd3);
 
+    // Stateful reductions and walker/stateful vstart legality (2e26):
+    // reductions (integer, widening integer, FP and widening FP), vcompress,
+    // viota and mask-prefix unary must trap on nonzero vstart; vid.v restarts
+    // from vstart and must stay legal.  Reduction destination overlap with
+    // both source operands is permitted because the result writes only vd[0]
+    // after the source walk.
+    setv(3'd2, 3'd0, 7'd0);
+    vstart = 7'd1;
+    inst = opv(3'b010, 6'h00, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vredsum vstart!=0 illegal", 1, EU_VREDU, {3'b010,6'h00,1'b1,5'd3,5'b0});
+    inst = opv(3'b010, 6'h07, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vredmax vstart!=0 illegal", 1, EU_VREDU, {3'b010,6'h07,1'b1,5'd3,5'b0});
+    inst = opv(3'b000, 6'h30, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vwredsumu vstart!=0 illegal", 1, EU_VREDU, {3'b000,6'h30,1'b1,5'd3,5'b0});
+    inst = opv(3'b001, 6'h01, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vfredosum vstart!=0 illegal", 1, EU_VFALU, {3'b001,6'h01,1'b1,5'd3,5'b0});
+    inst = opv(3'b001, 6'h31, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vfwredosum vstart!=0 illegal", 1, EU_VFALU, {3'b001,6'h31,1'b1,5'd3,5'b0});
+    vstart = 7'd0;
+    inst = opv(3'b010, 6'h00, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vredsum vstart0 legal", 0, EU_VREDU, {3'b010,6'h00,1'b1,5'd3,5'b0});
+    inst = opv(3'b000, 6'h30, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vwredsumu vstart0 legal", 0, EU_VREDU, {3'b000,6'h30,1'b1,5'd3,5'b0});
+    inst = opv(3'b001, 6'h01, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vfredosum vstart0 legal", 0, EU_VFALU, {3'b001,6'h01,1'b1,5'd3,5'b0});
+    inst = opv(3'b001, 6'h31, 1'b1, 5'd2, 5'd3, 5'd1);
+    chk_ef("vfwredosum vstart0 legal", 0, EU_VFALU, {3'b001,6'h31,1'b1,5'd3,5'b0});
+    inst = opv(3'b010, 6'h00, 1'b1, 5'd2, 5'd3, 5'd2);
+    chk_ef("vredsum vd==vs2 legal", 0, EU_VREDU, {3'b010,6'h00,1'b1,5'd3,5'b0});
+    inst = opv(3'b010, 6'h00, 1'b1, 5'd3, 5'd2, 5'd2);
+    chk_ef("vredsum vd==vs1 legal", 0, EU_VREDU, {3'b010,6'h00,1'b1,5'd2,5'b0});
+
+    // Walker/stateful nonzero-vstart legality and overlap constraints.
+    setv(3'd2, 3'd0, 7'd0);
+    vstart = 7'd1;
+    inst = opv(3'b010, 6'h17, 1'b1, 5'd2, 5'd3, 5'd4);
+    chk_ef("vcompress vstart!=0 illegal", 1, EU_VPERMU, {3'b010,6'h17,1'b1,5'd3,5'b0});
+    inst = opv(3'b010, 6'h14, 1'b1, 5'd2, 5'h10, 5'd4);
+    chk_ef("viota vstart!=0 illegal", 1, EU_VMISC, {3'b010,6'h14,1'b1,5'h10,5'b0});
+    inst = opv(3'b010, 6'h14, 1'b1, 5'd2, 5'h01, 5'd4);
+    chk_ef("vmsbf vstart!=0 illegal", 1, EU_VMISC, {3'b010,6'h14,1'b1,5'd1,5'b0});
+    inst = opv(3'b010, 6'h14, 1'b1, 5'd2, 5'h02, 5'd4);
+    chk_ef("vmsof vstart!=0 illegal", 1, EU_VMISC, {3'b010,6'h14,1'b1,5'd2,5'b0});
+    inst = opv(3'b010, 6'h14, 1'b1, 5'd2, 5'h03, 5'd4);
+    chk_ef("vmsif vstart!=0 illegal", 1, EU_VMISC, {3'b010,6'h14,1'b1,5'd3,5'b0});
+    inst = opv(3'b010, 6'h14, 1'b1, 5'd0, 5'h11, 5'd4);
+    chk_ef("vid vstart!=0 legal", 0, EU_VMISC, {3'b010,6'h14,1'b1,5'h11,5'b0});
+    inst = opv(3'b000, 6'h0c, 1'b1, 5'd2, 5'd3, 5'd4);
+    chk_ef("vrgather vstart!=0 legal", 0, EU_VPERMU, {3'b000,6'h0c,1'b1,5'd3,5'b0});
+    inst = opv(3'b100, 6'h0e, 1'b1, 5'd2, 5'd3, 5'd4);
+    chk_ef("vslideup vstart!=0 legal", 0, EU_VPERMU, {3'b100,6'h0e,1'b1,5'd3,5'b0});
+    inst = opv(3'b100, 6'h0f, 1'b1, 5'd2, 5'd3, 5'd4);
+    chk_ef("vslidedown vstart!=0 legal", 0, EU_VPERMU, {3'b100,6'h0f,1'b1,5'd3,5'b0});
+    vstart = 7'd0;
+    // vcompress also forbids destination overlap with either source: vs2 is
+    // the data group, vs1 is the raw mask register.
+    inst = opv(3'b010, 6'h17, 1'b1, 5'd4, 5'd2, 5'd2);
+    chk_ef("vcompress dest==mask illegal", 1, EU_VPERMU, {3'b010,6'h17,1'b1,5'd2,5'b0});
+    inst = opv(3'b010, 6'h17, 1'b1, 5'd2, 5'd3, 5'd2);
+    chk_ef("vcompress dest==data illegal", 1, EU_VPERMU, {3'b010,6'h17,1'b1,5'd3,5'b0});
+
     //--------------------------------------------------------------
     // widening / narrowing
     //--------------------------------------------------------------

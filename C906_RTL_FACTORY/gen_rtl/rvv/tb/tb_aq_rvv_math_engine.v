@@ -1940,6 +1940,49 @@ initial begin
             64'h3e99999a3e99999a, 64'h3dcccccd3dcccccd, 64'h0,
             64'h3cf5c2903cf5c290, 5'h01);
 
+  // 2e26 vfadd/vfsub/vfrsub reuse the unified FMA core for a product with
+  // constant 1.0 and the other operand as addend (no kernel request).
+  $display("A5: vfadd e32 2+3");
+  check_vfp("vfadd e32 2+3", `RVV_FPU_ADD, 3'd2,
+            64'h4000000040000000, 64'h4040000040400000, 64'h0,
+            64'h40a0000040a00000, 5'h00);
+  $display("A5: vfsub e32 2-5");
+  check_vfp("vfsub e32 2-5", `RVV_FPU_SUB, 3'd2,
+            64'h4000000040000000, 64'h40a0000040a00000, 64'h0,
+            64'hc0400000c0400000, 5'h00);
+  $display("A5: vfadd e64 1.5+2.25");
+  check_vfp("vfadd e64 1.5+2.25", `RVV_FPU_ADD, 3'd3,
+            64'h3ff8000000000000, 64'h4002000000000000, 64'h0,
+            64'h400e000000000000, 5'h00);
+  $display("A5: vfsub e64 1.5-2.25");
+  check_vfp("vfsub e64 1.5-2.25", `RVV_FPU_SUB, 3'd3,
+            64'h3ff8000000000000, 64'h4002000000000000, 64'h0,
+            64'hbfe8000000000000, 5'h00);
+  $display("A5: vfadd e16 1+1");
+  check_vfp("vfadd e16 1+1", `RVV_FPU_ADD, 3'd1,
+            64'h3c003c003c003c00, 64'h3c003c003c003c00, 64'h0,
+            64'h4000400040004000, 5'h00);
+  $display("A5: vfadd e32 inf + -inf invalid");
+  check_vfp("vfadd e32 inf+-inf", `RVV_FPU_ADD, 3'd2,
+            64'h7f8000007f800000, 64'hff800000ff800000, 64'h0,
+            64'h7fc000007fc00000, 5'b10000);
+  $display("A5: vfadd.vf e32 boxed scalar");
+  check_vfpvf("vfadd.vf e32 boxed", `RVV_FPU_ADD, 3'd2,
+             64'h4000000040000000, 64'hffffffff40400000, 64'h0,
+             64'h40a0000040a00000, 5'h00);
+  $display("A5: vfadd.vf e32 misboxed scalar");
+  check_vfpvf("vfadd.vf e32 misbox", `RVV_FPU_ADD, 3'd2,
+             64'h4000000040000000, 64'h0000000040400000, 64'h0,
+             64'h7fc000007fc00000, 5'h00);
+  $display("A5: vfrsub.vf e32 5-2");
+  check_vfpvf("vfrsub.vf e32", `RVV_FPU_RSUB, 3'd2,
+             64'h4000000040000000, 64'hffffffff40a00000, 64'h0,
+             64'h4040000040400000, 5'h00);
+  $display("A5: vfsub.vf e64 boxed scalar");
+  check_vfpvf("vfsub.vf e64", `RVV_FPU_SUB, 3'd3,
+             64'h3ff8000000000000, 64'h4002000000000000, 64'h0,
+             64'hbfe8000000000000, 5'h00);
+
   //------------------------------------------------------------------
   // A5 widening: vfwmul/vfwmacc through the exact widen-prepare stage.
   // 1.5h x 2.0h = 3.0f exactly; 1.5f x 2.25f = 3.375d exactly.
@@ -2182,6 +2225,82 @@ initial begin
   chk_beat_at("vcompress beat1", 5'd8, 2'd1, 64'h000000a3_000000a2);
   wait_idle();
 
+  // Nonzero vstart on legal walker/stateful restart instructions.  The first
+  // destination beat is wholly pre-vstart and must keep the old register
+  // contents; active elements still read the unchanged source operands.
+  $display("EW: vrgather.vv e32/m1 vstart2");
+  int_set_regs(64'h000000a1_000000a0, 64'h000000a3_000000a2,
+               64'h00000022_00000011, 64'h00000044_00000033,
+               64'h00000001_00000003, 64'h00000002_00000004);
+  a3_launch(`RVV_ALU_VRGATHER, 3'd2, 3'd0,
+            3'd2, 3'd2, 3'd2, 3'd0, 3'd0, 3'd0,
+            8'd4, 7'd2, 1'b1, 5'd8, 5'd12, 5'd4,
+            2'd0, 1'b0, 64'd0);
+  a3_wait();
+  chk_beat_at("vrgather vstart2 beat0", 5'd8, 2'd0, 64'h000000a1_000000a0);
+  chk_beat_at("vrgather vstart2 beat1", 5'd8, 2'd1, 64'h00000033_00000000);
+  wait_idle();
+
+  $display("EW: vslideup.vx e32/m1 vstart2");
+  int_set_regs(64'h000000a1_000000a0, 64'h000000a3_000000a2,
+               64'h00000022_00000011, 64'h00000044_00000033,
+               64'h0, 64'h0);
+  a3_launch(`RVV_ALU_VSLIDEUP, 3'd2, 3'd0,
+            3'd2, 3'd2, 3'd2, 3'd0, 3'd0, 3'd0,
+            8'd4, 7'd2, 1'b1, 5'd8, 5'd12, 5'd4,
+            2'd0, 1'b1, 64'd1);
+  a3_wait();
+  chk_beat_at("vslideup vstart2 beat0", 5'd8, 2'd0, 64'h000000a1_000000a0);
+  chk_beat_at("vslideup vstart2 beat1", 5'd8, 2'd1, 64'h00000033_00000022);
+  wait_idle();
+
+  $display("EW: vslidedown.vx e32/m1 vstart2 vd==vs2");
+  int_set_regs(64'h000000a1_000000a0, 64'h000000a3_000000a2,
+               64'h0, 64'h0, 64'h0, 64'h0);
+  a3_launch(`RVV_ALU_VSLIDEDOWN, 3'd2, 3'd0,
+            3'd2, 3'd2, 3'd2, 3'd0, 3'd0, 3'd0,
+            8'd4, 7'd2, 1'b1, 5'd8, 5'd8, 5'd4,
+            2'd0, 1'b1, 64'd1);
+  a3_wait();
+  chk_beat_at("vslidedown overlap vstart2 b0", 5'd8, 2'd0, 64'h000000a1_000000a0);
+  chk_beat_at("vslidedown overlap vstart2 b1", 5'd8, 2'd1, 64'h00000000_000000a3);
+  wait_idle();
+
+  // Flush mid gather: clears the walker and beat sequencer, suppresses done
+  // and writeback, and a fresh gather after flush produces the full result.
+  $display("EW: flush mid vrgather and recover");
+  int_set_regs(64'h000000a1_000000a0, 64'h000000a3_000000a2,
+               64'h00000022_00000011, 64'h00000044_00000033,
+               64'h00000001_00000003, 64'h00000002_00000004);
+  while (!start_ready) @(negedge clk);
+  @(negedge clk);
+  start=1; op=`RVV_ALU_VRGATHER; sew=3'd2; vl=8'd4; vstart=7'd0;
+  vlmul=3'd0; vm=1'b1; vd=5'd8; vs2=5'd12; vs1=5'd4;
+  scalar_en=1'b0; scalar=64'd0;
+  vd_eew=3'd2; vd_emul=3'd0; vs2_eew=3'd2; vs2_emul=3'd0;
+  vs1_eew=3'd2; vs1_emul=3'd0;
+  @(posedge clk); #1; start=0;
+  repeat (2) @(posedge clk); #1;
+  flush=1; @(posedge clk); #1; flush=0;
+  if (busy || done || wb_valid) begin
+    $display("FAIL ew flush busy=%b done=%b wb=%b", busy, done, wb_valid);
+    errors=errors+1;
+  end
+  for (n = 0; n < 12; n = n + 1) begin
+    @(posedge clk); #1;
+    if (done || wb_valid) begin
+      $display("FAIL ew flush done/wb at %0d", n); errors=errors+1; n=12;
+    end
+  end
+  a3_launch(`RVV_ALU_VRGATHER, 3'd2, 3'd0,
+            3'd2, 3'd2, 3'd2, 3'd0, 3'd0, 3'd0,
+            8'd4, 7'd0, 1'b1, 5'd8, 5'd12, 5'd4,
+            2'd0, 1'b0, 64'd0);
+  a3_wait();
+  chk_beat_at("vrgather post-flush beat0", 5'd8, 2'd0, 64'h00000022_00000044);
+  chk_beat_at("vrgather post-flush beat1", 5'd8, 2'd1, 64'h00000033_00000000);
+  wait_idle();
+
 
   //------------------------------------------------------------------
   // 2e25 Stateful Engine checks: reductions, mask prefix, iota, vid.
@@ -2251,6 +2370,55 @@ initial begin
   a3_wait();
   chk_beat_at("vid beat0", 5'd8, 2'd0, 64'h0003_0002_0001_0000);
   chk_beat_at("vid beat1", 5'd8, 2'd1, 64'h7777_6666_0005_0004);
+  wait_idle();
+
+  $display("SE: vid.v e16/m1 vl6 vstart2");
+  int_set_regs(64'haaaa_bbbb_cccc_dddd, 64'h7777_6666_5555_4444,
+               64'h0, 64'h0, 64'h0, 64'h0);
+  a3_launch(`RVV_ALU_VID, 3'd1, 3'd0,
+            3'd1, 3'd1, 3'd1, 3'd0, 3'd0, 3'd0,
+            8'd6, 7'd2, 1'b1, 5'd8, 5'd0, 5'd4,
+            2'd0, 1'b0, 64'd0);
+  a3_wait();
+  chk_beat_at("vid vstart2 beat0", 5'd8, 2'd0, 64'h0003_0002_cccc_dddd);
+  chk_beat_at("vid vstart2 beat1", 5'd8, 2'd1, 64'h7777_6666_0005_0004);
+  wait_idle();
+
+  // Flush mid stateful mask prefix: state/prefix history is discarded, no
+  // completion or writeback is emitted, and the next stateful op is clean.
+  $display("SE: flush mid vmsbf and recover");
+  int_set_regs(64'ha5a5_a5a5_a5a5_a5a5, 64'h5a5a_5a5a_5a5a_5a5a,
+               64'h0000_0000_0000_0024, 64'h0, 64'h0, 64'h0);
+  while (!start_ready) @(negedge clk);
+  @(negedge clk);
+  start=1; op=`RVV_ALU_VMSBF; sew=3'd0; vl=8'd8; vstart=7'd0;
+  vlmul=3'd3; vm=1'b1; vd=5'd8; vs2=5'd12; vs1=5'd4;
+  scalar_en=1'b0; scalar=64'd0;
+  vd_eew=3'd0; vd_emul=3'd0; vs2_eew=3'd0; vs2_emul=3'd0;
+  vs1_eew=3'd0; vs1_emul=3'd0;
+  @(posedge clk); #1; start=0;
+  repeat (2) @(posedge clk); #1;
+  flush=1; @(posedge clk); #1; flush=0;
+  if (busy || done || wb_valid) begin
+    $display("FAIL se flush busy=%b done=%b wb=%b", busy, done, wb_valid);
+    errors=errors+1;
+  end
+  for (n = 0; n < 12; n = n + 1) begin
+    @(posedge clk); #1;
+    if (done || wb_valid) begin
+      $display("FAIL se flush done/wb at %0d", n); errors=errors+1; n=12;
+    end
+  end
+  int_set_regs(64'h000000a1_000000a0, 64'h000000a3_000000a2,
+               64'hfffffffe_00000005, 64'h00000007_80000000,
+               64'h00000000_0000000a, 64'h0);
+  a3_launch(`RVV_ALU_VREDSUM, 3'd2, 3'd0,
+            3'd2, 3'd2, 3'd2, 3'd0, 3'd0, 3'd0,
+            8'd4, 7'd0, 1'b1, 5'd8, 5'd12, 5'd4,
+            2'd0, 1'b0, 64'd0);
+  a3_wait();
+  chk_beat_at("vredsum post-flush beat0", 5'd8, 2'd0, 64'h000000a1_80000014);
+  chk_beat_at("vredsum post-flush beat1", 5'd8, 2'd1, 64'h000000a3_000000a2);
   wait_idle();
 
   if (errors==0) $display("PASS: aq_rvv_math_engine (P2g-2c)");

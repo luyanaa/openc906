@@ -12,14 +12,15 @@ less-than while `vmsltu.vv` trapped.
 |---|---|---|---|
 | `rvv_int_isa.tbl` | source | **a human** | mnemonic → operation. No encodings. |
 | `rvv_int_isa.enc` | generated, committed | `gen_rvv_isa.py --encode` | mnemonic → form, funct6. Read from a RISC-V assembler. |
-| `../rtl/aq_rvv_isa_tbl.vh` | generated, committed | `gen_rvv_isa.py` | the Verilog table `rvv_isa_lookup()`. |
+| `../rtl/aq_rvv_isa_tbl.v` | generated, committed | `gen_rvv_isa.py` | the Verilog execution table. |
+| `rvv_isa_coverage.md` | generated, committed | `gen_rvv_coverage.py` | complete RVV 1.0 + Zvbb coverage manifest (integer arithmetic, vector memory, vset, FP arithmetic), with per-encoding alias/implemented/missing verdicts. |
 
 ```
 rvv_int_isa.tbl ──[--encode, needs llvm-mc]──> rvv_int_isa.enc
                                                       │
                                     [default, python only]
                                                       ▼
-                                        ../rtl/aq_rvv_isa_tbl.vh
+                                        ../rtl/aq_rvv_isa_tbl.v
 ```
 
 The split exists so the drift check runs on machines without a RISC-V
@@ -45,12 +46,25 @@ no second list that has to agree.
 `vmsgtu.vv` is a pseudoinstruction that expands to `vmsltu.vv` with swapped
 operands; that distinction is not something to remember, so it is looked up.
 
-`llvm-mc` 23.1 with `+v,+zvbb` is the reference used to produce the committed
-`.enc`. Any assembler that accepts the mnemonics works:
+The committed `.enc` was regenerated with `llvm-mc-19` (`+v,+zvbb`, the same
+assembler used by the coverage manifest).  Any assembler that accepts the
+mnemonics works:
 
 ```sh
-RVV_LLVM_MC=/path/to/llvm-mc python3 gen_rvv_isa.py --encode
+RVV_LLVM_MC=llvm-mc-19 python3 gen_rvv_isa.py --encode
 ```
+
+The manifest is rebuilt from committed artifacts only (no assembler needed):
+
+```sh
+python3 gen_rvv_coverage.py          # rewrite rvv_isa_coverage.md
+python3 gen_rvv_coverage.py --check  # drift gate run by run_unit.sh
+```
+
+It matches every legal `(form, funct6, vm, vs1)` key from `rvv_vec_sem.enc`
+against `rvv_int_isa.enc`, so a spelling whose keys all execute another row
+is reported as `ALIAS` rather than a gap.  `run_unit.sh` runs all six
+`gen_rvv_* --check` gates before the unit testbench sweep.
 
 ## What this does not cover yet
 

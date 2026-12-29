@@ -93,12 +93,16 @@ V-enabled experiment lives in separate files beside the scalar configs:
   before the shell handshake and prints `RVV_TESTS_RC=0`, `RVV_TESTS_PASS`
   or `RVV_TESTS_FAIL` around the test markers.
 - `vtests/rvvtests.c`: freestanding static compiler-generated RVV suite
-  (`riscv64-linux-gnu-gcc -march=rv64gcv -mabi=lp64d -O2 -static -nostdlib`),
-  using GCC `<riscv_vector.h>` intrinsics and raw Linux syscalls.
+  (`riscv64-linux-gnu-gcc -march=rv64gcv -mabi=lp64d -O2 -static -nostdlib
+  -ftree-vectorize`), using GCC `<riscv_vector.h>` intrinsics, scalar loops
+  for autovectorization, and raw Linux syscalls.
 - `check_vtest_isa.py`: derives the accepted vector mnemonic set from
   `rvv/isa/rvv_int_isa.tbl`/`.enc`, `rvv_mem_legal.enc` and the three vset
   encodings, then audits the compiler-generated instructions; adding an
-  implemented ISA row widens the Linux audit automatically.
+  implemented ISA row widens the Linux audit automatically.  The 2e26 suite
+  emits 467 vector instructions across 28 mnemonics from 314 allowed
+  spellings (including `vredsum.vs`, `vrgather.vv`, `vcompress.vm`, `vid.v`
+  and compiler-autovectorized `vle32.v`/`vadd.vv`/`vse32.v`).
 - `build_v.sh`: builds `rvvtests`, runs `check_vtest_isa.py`, builds BusyBox +
   initramfs, Linux Image, `c906_v.dtb`, OpenSBI `fw_payload` and
   `work_v/linux_boot.hex`.  OpenSBI patches are applied only after a
@@ -158,22 +162,26 @@ V state:
    touched; e32 store/load and e64 store/load cross into untouched page 1,
    take a demand page fault, and are retried by the kernel; final memory/data
    are checked.
+7. `intmix`: timer preemption during a live loop of `vrgather.vv`,
+   `vredsum.vs`, `vid.v`, `vmseq` and `vcompress.vm`; a worker thread proves
+   timer preemption while the loop-carried accumulator must equal
+   `5*n*(n+1)/2 (mod 2^32)` in all lanes.
+8. `autovec`: a noinline scalar add loop compiled with `-ftree-vectorize`
+   (emits `vle32.v`/`vadd.vv`/`vse32.v`) checks exact results across 64
+   elements; `test_crosspage` alone keeps `optimize(no-tree-vectorize)` so
+   its page-crossing intrinsic probes stay in hand-written form.
 
 The same Linux Image/config/initramfs was prevalidated under
 `qemu-system-riscv64 -machine virt -cpu rv64,v=true,zvbb=true,vlen=128,elen=64,vext_spec=v1.0,zvfh=true -m 128M -bios default -kernel <Image> -append "console=ttyS0 earlycon=sbi rdinit=/init initramfs_async=0"`:
 all markers and `RVV_TESTS_ALL_OK` passed, including `PROC32_OK`,
-`THREAD32_OK`, `VFMUL_OK`, `TIMER_OK`, `SIGFRAME_OK`, `FORKEXEC_OK` and
-`CROSSPAGE_OK`.  The RTL run uses the C906 `c906_v.dtb` + OpenSBI payload
-built by `build_v.sh` (fixed `Vsim_linux` md5
-`df7ba02e25784b81451ac360b31f4480`, 366,795-word image md5
-`031f0346d1b2a4ae66e6a6ca2b52a4a4`); its UART transcript is
-`v_boot_log.txt`.  OpenSBI reports `rv64imafdcvx`, Linux reports
-`riscv: base ISA extensions acdfimv` / `ELF capabilities acdfimv` (no
-legacy-string fallback), and all markers pass (`PROC32_OK`,
-`THREAD32_OK`, `VFMUL_OK`, `TIMER_OK`, `SIGFRAME_OK`, `FORKEXEC_OK`,
-`CROSSPAGE_OK`, `RVV_TESTS_ALL_OK`, `RVV_TESTS_RC=0`, `RVV_TESTS_PASS`,
-`C906_LINUX_READY`, `C906_SHELL_OK`, `LINUX_SHELL_PASS`,
-`SIM_LINUX: PASS at cyc=23893147`).
+`THREAD32_OK`, `VFMUL_OK`, `TIMER_OK`, `INTMIX_OK`, `AUTOVEC_OK`,
+`SIGFRAME_OK`, `FORKEXEC_OK` and `CROSSPAGE_OK`.  The 2e21 RTL run used the C906 `c906_v.dtb` + OpenSBI payload
+built by `build_v.sh` (`Vsim_linux` md5 `df7ba02e25784b81451ac360b31f4480`,
+366,795-word image md5 `031f0346d1b2a4ae66e6a6ca2b52a4a4`, then-passing at
+cyc=23893147 with the six-test suite; the final 2e26 rerun with the expanded
+eight-test suite is recorded below and in `v_boot_log.txt`).  OpenSBI reports
+`rv64imafdcvx`, Linux reports `riscv: base ISA extensions acdfimv` /
+`ELF capabilities acdfimv` (no legacy-string fallback).
 
 The RTL run also validates the `rvv_arith_freeze` hold in `aq_core.v`
 (active only when `rvv_misa_vector=1`): it keeps the instruction after an
@@ -182,7 +190,7 @@ timer preemption and signal delivery preserve architecturally ordered PCs
 and register writes.  Before the fix the RTL run failed `timer` (lane count
 vs iteration count) and hung in `sigframe`.
 
-## Captured boot transcripts (2e13, current HEAD and experimental V 2e21)
+## Captured boot transcripts (2e13 scalar and 2e26 V rerun)
 
 `boot_log.txt` is the captured UART console output from a complete RTL run
 on current HEAD with A4/A5 ON and the committed capability default
@@ -201,12 +209,39 @@ boot at commit 2e13 (before A4/A5) passed the same shell check at
 cyc=20068537 with Linux #5, proving Linux bring-up did not wait for the
 later math work.
 
-`v_boot_log.txt` is the full UART transcript of the experimental V-enabled
-Linux RTL boot (`sw1m1u1v1`, fixed `Vsim_linux` md5
-`df7ba02e25784b81451ac360b31f4480`, 366,795-word image md5
-`031f0346d1b2a4ae66e6a6ca2b52a4a4`): OpenSBI `rv64imafdcvx`, Linux
-`acdfimv` / `ELF capabilities acdfimv`, all compiler-generated RVV test
-markers through `RVV_TESTS_ALL_OK` / `RVV_TESTS_RC=0` / `RVV_TESTS_PASS`,
-then `C906_LINUX_READY`, `C906> echo C906_''SHELL_OK`, and
-`C906_SHELL_OK`; the harness gate printed `LINUX_SHELL_PASS` and
-`SIM_LINUX: PASS at cyc=23893147`.
+`v_boot_log.txt` is the full UART transcript of the 2e26 V-enabled Linux RTL
+rerun (`sw1m1u1v1`, `Vsim_linux` md5
+`eb1591990b0861587dc9e9d4da00bb33`, 366,795-word image md5
+`1709ce5c79c461933144077d85e1dcf6`, transcript md5
+`c671e87fffceee3b933a916feb446537`): OpenSBI `rv64imafdcvx`, Linux
+`acdfimv` / `ELF capabilities acdfimv`, all eight tests through
+`RVV_TESTS_ALL_OK` / `RVV_TESTS_RC=0` / `RVV_TESTS_PASS`, then
+`C906_LINUX_READY`, `C906> echo C906_''SHELL_OK`, and `C906_SHELL_OK`; the
+harness gate printed `LINUX_SHELL_PASS` and `SIM_LINUX: PASS at
+cyc=24498615`.  The prior 2e21 run (six tests, `Vsim_linux` md5
+`df7ba02e25784b81451ac360b31f4480`, image md5
+`031f0346d1b2a4ae66e6a6ca2b52a4a4`) passed at cyc=23893147.
+
+
+## 2e26 rerun: expanded RVV tests and autovectorization
+
+The final 2e26 build uses the expanded `rvvtests.c` (eight tests:
+`PROC32`, `THREAD32`, `VFMUL`, `TIMER`, `INTMIX`, `AUTOVEC`, `SIGFRAME`,
+`FORKEXEC`, `CROSSPAGE`) and `build_v.sh` now removes
+`-fno-tree-vectorize` and enables `-ftree-vectorize`.  The test binary has
+md5 `6bb0818ff87f9a3b6ffd0b0312ef1f54` and emits 467 vector instructions over
+28 mnemonics (314 spellings allowed by `check_vtest_isa.py`).  The final
+V-enabled RTL model `Vsim_linux` has md5
+`eb1591990b0861587dc9e9d4da00bb33`; the 366,795-word image
+`final_build/linux_boot.hex` has md5
+`1709ce5c79c461933144077d85e1dcf6`.  The QEMU system prevalidation passes
+all markers through `RVV_TESTS_ALL_OK` / `RVV_TESTS_RC=0` / `RVV_TESTS_PASS`.
+
+Final RTL boot result: OpenSBI `rv64imafdcvx`, Linux `acdfimv` / `ELF
+capabilities acdfimv`; all markers pass in order:
+`PROC32_OK`, `THREAD32_OK`, `VFMUL_OK`, `TIMER_OK`, `INTMIX_OK`,
+`AUTOVEC_OK`, `SIGFRAME_OK`, `FORKEXEC_OK`, `CROSSPAGE_OK`,
+`RVV_TESTS_ALL_OK`, `RVV_TESTS_RC=0`, `RVV_TESTS_PASS`,
+`C906_LINUX_READY`, `C906_SHELL_OK`.  The testbench printed
+`LINUX_SHELL_PASS` and `SIM_LINUX: PASS at cyc=24498615`; the full UART
+transcript is `v_boot_log.txt` (md5 `c671e87fffceee3b933a916feb446537`).

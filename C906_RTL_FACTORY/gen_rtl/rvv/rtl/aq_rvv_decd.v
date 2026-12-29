@@ -431,7 +431,8 @@ always @(*) begin
         // widening integer reductions (OPIVV 0x30/0x31)
         {F_OPIVV, 6'h30}, {F_OPIVV, 6'h31}:
             begin cls_r = C_RED; eu_r = EU_VREDU; op_legal_r = 1'b1;
-                  f_reduce_r = 1'b1; f_red_widen_r = 1'b1; end
+                  f_reduce_r = 1'b1; f_red_widen_r = 1'b1;
+                  f_vstart0_r = 1'b1; end
 
         // narrowing shifts / clip (vnclip saturates -> vxsat)
         {F_OPIVV, 6'h2c}, {F_OPIVX, 6'h2c}, {F_OPIVI, 6'h2c},
@@ -460,7 +461,7 @@ always @(*) begin
         {F_OPMVV, 6'h03}, {F_OPMVV, 6'h04}, {F_OPMVV, 6'h05},
         {F_OPMVV, 6'h06}, {F_OPMVV, 6'h07}:
             begin cls_r = C_RED; eu_r = EU_VREDU; op_legal_r = 1'b1;
-                  f_reduce_r = 1'b1; end
+                  f_reduce_r = 1'b1; f_vstart0_r = 1'b1; end
 
         {F_OPMVV, 6'h08}, {F_OPMVX, 6'h08},
         {F_OPMVV, 6'h09}, {F_OPMVX, 6'h09},
@@ -535,7 +536,6 @@ always @(*) begin
                 end
                 else if (vs1 == 5'h11 && vs2 == 5'b0) begin
                     cls_r = C_VID; eu_r = EU_VMISC; op_legal_r = 1'b1;
-                    f_vstart0_r = 1'b1;
                 end
             end
 
@@ -740,11 +740,11 @@ always @(*) begin
         {F_OPFVV, 6'h05}, {F_OPFVV, 6'h07}:
             begin cls_r = C_RED; eu_r = EU_VFALU; op_legal_r = 1'b1;
                   f_reduce_r = 1'b1; f_dste_r = 1'b1;
-                  f_fp_red_r = 1'b1; end
+                  f_fp_red_r = 1'b1; f_vstart0_r = 1'b1; end
         {F_OPFVV, 6'h31}, {F_OPFVV, 6'h33}:
             begin cls_r = C_RED; eu_r = EU_VFALU; op_legal_r = 1'b1;
                   f_reduce_r = 1'b1; f_dste_r = 1'b1;
-                  f_fp_redw_r = 1'b1; end
+                  f_fp_redw_r = 1'b1; f_vstart0_r = 1'b1; end
 
         //--------------------------------------------------------------
         // OPCFG  vsetvli / vsetvl / vsetivli

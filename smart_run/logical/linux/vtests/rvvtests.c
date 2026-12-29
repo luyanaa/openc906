@@ -476,6 +476,85 @@ static int test_timer(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* 3b. timer preemption during reduction/gather/compress loop          */
+/* ------------------------------------------------------------------ */
+static int test_intmix_preempt(void)
+{
+    tp_ticks = 0; tp_stop = 0; tp_done = 0; tp_go = 0;
+    long tid = clone_thread_asm(tp_worker_entry, 0, &tp_stack[sizeof(tp_stack)]);
+    if (tid < 0) return 1;
+    tp_go = 1;
+
+    static const u32 idx[4] __attribute__((aligned(16))) = { 3, 1, 0, 2 };
+    static const u32 idx0[4] __attribute__((aligned(16))) = { 0, 0, 0, 0 };
+    vuint32m1_t vi = __riscv_vle32_v_u32m1(idx, 4);
+    vuint32m1_t vi0 = __riscv_vle32_v_u32m1(idx0, 4);
+    vuint32m1_t v = __riscv_vmv_v_x_u32m1(0, 4);
+    vuint32m1_t acc = __riscv_vmv_v_x_u32m1(0, 4);
+    u32 iters = 0;
+    const u32 max_iters = 200000u;
+    while (iters < max_iters && tp_ticks == 0) {
+        v = __riscv_vadd_vx_u32m1(v, 1, 4);
+        vuint32m1_t g = __riscv_vrgather_vv_u32m1(v, vi, 4);
+        vuint32m1_t z = __riscv_vmv_v_x_u32m1(0, 4);
+        vuint32m1_t r = __riscv_vredsum_vs_u32m1_u32m1(g, z, 4);
+        vuint32m1_t vid = __riscv_vid_v_u32m1(4);
+        vbool32_t m = __riscv_vmseq_vx_u32m1_b32(vid, 0, 4);
+        vuint32m1_t c = __riscv_vcompress_vm_u32m1(g, m, 4);
+        vuint32m1_t rb = __riscv_vrgather_vv_u32m1(r, vi0, 4);
+        vuint32m1_t cb = __riscv_vrgather_vv_u32m1(c, vi0, 4);
+        acc = __riscv_vadd_vv_u32m1(acc, rb, 4);
+        acc = __riscv_vadd_vv_u32m1(acc, cb, 4);
+        asm volatile("" : "+vr"(acc));
+        iters++;
+    }
+    int preempted = (tp_ticks != 0);
+    u32 out[4] __attribute__((aligned(16)));
+    __riscv_vse32_v_u32m1(out, acc, 4);
+    tp_stop = 1;
+    unsigned long guard = 0;
+    while (!tp_done) {
+        if (++guard > SPIN_LIMIT) return 2;
+    }
+    if (!preempted) return 3;
+    if (iters == 0) return 4;
+    /* Each iteration adds 4*k (reduction broadcast) + k (compress lane0),
+     * k = 1..iters, so the per-lane total is 5*iters*(iters+1)/2 modulo
+     * 2^32. */
+    u32 exp = (u32)(((u64)5 * (u64)iters * (u64)(iters + 1)) >> 1);
+    for (int i = 0; i < 4; i++)
+        if (out[i] != exp) return 10 + i;
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* 3c. autovectorized scalar loop (build with -ftree-vectorize)        */
+/* ------------------------------------------------------------------ */
+static void __attribute__((noinline))
+add_arrays(const u32 *a, const u32 *b, u32 *c, unsigned n)
+{
+    for (unsigned i = 0; i < n; i++)
+        c[i] = a[i] + b[i];
+}
+
+static int test_autovec(void)
+{
+    enum { N = 64 };
+    u32 a[N] __attribute__((aligned(16)));
+    u32 b[N] __attribute__((aligned(16)));
+    u32 c[N] __attribute__((aligned(16)));
+    for (unsigned i = 0; i < N; i++) {
+        a[i] = i * 3u + 1u;
+        b[i] = i * 5u + 2u;
+        c[i] = 0;
+    }
+    add_arrays(a, b, c, N);
+    for (unsigned i = 0; i < N; i++)
+        if (c[i] != i * 8u + 3u) return 1 + (int)i;
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* 4. signal frame / sigreturn preserving all 32 vector registers      */
 /* ------------------------------------------------------------------ */
 struct ksigaction {
@@ -617,7 +696,9 @@ static void *map_two_pages(void)
     return (void *)p;
 }
 
-static int test_crosspage(void)
+/* Keep the page-crossing probes in their hand-written intrinsic form; the
+ * rest of the suite is built with -ftree-vectorize. */
+static int __attribute__((optimize("no-tree-vectorize"))) test_crosspage(void)
 {
     /* E32 vector store crosses from mapped page0 into untouched page1. */
     {
@@ -704,6 +785,16 @@ static int run_named(const char *name, const char *self_path)
         puts_raw(rc == 0 ? "TIMER_OK\n" : "TIMER_FAIL\n");
         return rc;
     }
+    if (str_eq(name, "intmix")) {
+        rc = test_intmix_preempt();
+        puts_raw(rc == 0 ? "INTMIX_OK\n" : "INTMIX_FAIL\n");
+        return rc;
+    }
+    if (str_eq(name, "autovec")) {
+        rc = test_autovec();
+        puts_raw(rc == 0 ? "AUTOVEC_OK\n" : "AUTOVEC_FAIL\n");
+        return rc;
+    }
     if (str_eq(name, "sigframe")) {
         rc = test_sigframe();
         puts_raw(rc == 0 ? "SIGFRAME_OK\n" : "SIGFRAME_FAIL\n");
@@ -735,7 +826,8 @@ long test_main(long argc, char **argv)
         return run_named(argv[1], self_path);
     }
     static const char *const tests[] = {
-        "proc32", "thread32mix", "timer", "sigframe", "forkexec", "crosspage"
+        "proc32", "thread32mix", "timer", "intmix", "autovec",
+        "sigframe", "forkexec", "crosspage"
     };
     int fail = 0;
     for (unsigned i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {

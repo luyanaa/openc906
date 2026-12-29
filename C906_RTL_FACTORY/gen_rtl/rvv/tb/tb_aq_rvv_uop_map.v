@@ -158,6 +158,13 @@ initial begin
     // non-engine forms / encodings
     // 2e23 beat-engine expansions: Zvbb, carry, whole-register/scalar moves,
     // and scalar-destination mask reductions.
+    // 2e26 unified vector FP ADD/SUB: .vv/.vf forms and vfrsub.vf.
+    chk("vfadd.vv",  6'h00,1,5'd2,5'd3,5'd1,3'b001,1,`RVV_FPU_ADD);
+    chk("vfadd.vf",  6'h00,1,5'd2,5'd3,5'd1,3'b101,1,`RVV_FPU_ADD);
+    chk("vfsub.vv",  6'h02,1,5'd2,5'd3,5'd1,3'b001,1,`RVV_FPU_SUB);
+    chk("vfsub.vf",  6'h02,1,5'd2,5'd3,5'd1,3'b101,1,`RVV_FPU_SUB);
+    chk_fp("vfsub.vf scalar",6'h02,1,5'd2,5'd3,5'd1,3'b101,1,`RVV_FPU_SUB);
+    chk_fp("vfrsub.vf",6'h27,1,5'd2,5'd3,5'd1,3'b101,1,`RVV_FPU_RSUB);
     chk("vandn.vv", 6'h01,1,5'd2,5'd3,5'd1,3'b000,1,`RVV_ALU_ANDN);
     chk("vandn.vx", 6'h01,1,5'd2,5'd3,5'd1,3'b100,1,`RVV_ALU_ANDN);
     chk("vadc.vvm", 6'h10,0,5'd2,5'd3,5'd1,3'b000,1,`RVV_ALU_VADC);
@@ -260,7 +267,6 @@ initial begin
     chk("vnsra.wv", 6'h2d,1,5'd2,5'd3,5'd1,3'b000,1,`RVV_ALU_VNSRA);
     chk("vnclipu.wi",6'h2e,1,5'd2,5'd3,5'd1,3'b011,1,`RVV_ALU_VNCLIPU);
     chk("vnclip.wx", 6'h2f,1,5'd2,5'd3,5'd1,3'b100,1,`RVV_ALU_VNCLIP);
-    chk("vfadd.vv", 6'h00,1,5'd2,5'd3,5'd1,3'b001,0,5'd0);
     if (errors==0) $display("PASS: aq_rvv_uop_map (P2g-3b)");
     else $display("FAIL: aq_rvv_uop_map %0d errors", errors);
     $finish;

@@ -57,7 +57,7 @@ Boot HART MHPM Info       : 8 (0x000007f8)
 Boot HART Debug Triggers  : 10 triggers
 Boot HART MIDELEG         : 0x0000000000000222
 Boot HART MEDELEG         : 0x000000000000b109
-Linux version 6.6.120 (yanlu@flunitrazepam) (riscv64-linux-gnu-gcc (Debian 14.2.0-19) 14.2.0, GNU ld (GNU Binutils for Debian) 2.44) #10 Mon Dec 28 22:14:47 HKT 2026
+Linux version 6.6.120 (yanlu@flunitrazepam) (riscv64-linux-gnu-gcc (Debian 14.2.0-19) 14.2.0, GNU ld (GNU Binutils for Debian) 2.44) #2 Tue Dec 29 22:26:17 HKT 2026
 Machine model: OpenC906 V Linux Experiment
 SBI specification v2.0 detected
 SBI implementation ID=0x1 Version=0x10005
@@ -113,12 +113,14 @@ Kernel memory protection not selected by kernel config.
 Run /init as init process
 
 C906_V_LINUX_INIT_OK
-Linux (none) 6.6.120 #10 Mon Dec 28 22:14:47 HKT 2026 riscv64 GNU/Linux
+Linux (none) 6.6.120 #2 Tue Dec 29 22:26:17 HKT 2026 riscv64 GNU/Linux
 RVV_TESTS_START
 PROC32_OK
 THREAD32_OK
 VFMUL_OK
 TIMER_OK
+INTMIX_OK
+AUTOVEC_OK
 SIGFRAME_OK
 FORKEXEC_OK
 CROSSPAGE_OK
