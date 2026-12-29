@@ -5976,18 +5976,19 @@ def _a3_retire_build_uncompressed(stage):
 
 
 def a3_vtrap():
-    """Precise p2g vector trap with a younger scalar in EX1: vrgather.vv is
-    decodable but not implemented by the p2g mapper, so it must trap (cause 2,
-    EPC = its own PC) and the following addi must not commit first.  Slots
-    0/1/2 are QEMU-differential (post-trap v1 value 10, s0=0x2a, marker);
-    slot3 records cause/count/vstart/mepc-offset -> expected 0x00102000."""
+    """Precise p2g vector trap with a younger scalar in EX1: vector FP add
+    (OPFVV funct6 0x00) is a legal encoding with no p2g uop mapping, so it
+    must trap (cause 2, EPC = its own PC) and the following addi must not
+    commit first.  Slots 0/1/2 are QEMU-differential (post-trap v1 value 10,
+    s0=0x2a, marker); slot3 records cause/count/vstart/mepc-offset ->
+    expected 0x00102000."""
     p = []; emit = p.append
     _a3_prologue(p)
     mtvec_slot = len(p); p.extend([0, 0, 0])
     emit(vsetivli(x0, 4, vt(2, 0, 1, 1)))
     emit(a3_vaop_vm(3, 0x17, 1, 1, 0, 0))          # vmv.v.i v1,0
     trap_pc = len(p)
-    emit(a3_vopvv(0x0c, 1, 2, 3))                  # vrgather.vv v1,v2,v3
+    emit(a3_vaop_vm(1, 0x00, 1, 1, 2, 3))          # vfadd.vv v1,v2,v3
     emit(addi(s0, x0, 0x2a))                       # younger scalar
     emit(vsetivli(x0, 4, vt(2, 0, 1, 1)))
     emit(a3_vaop_vm(3, 0x17, 1, 1, 0, 0x0a))       # vmv.v.i v1,10
@@ -7154,6 +7155,260 @@ def a3_maskcnt():
     return p
 
 
+
+def a3_elemwalk():
+    """Element Walker differential: gather/slide/compress with multi-cycle
+    indexed VRF reads, masks, vstart, tails, fractional LMUL and FP slide1
+    NaN-box handling.  Output is a 64-bit rotating/xor hash of the spilled
+    destination bytes in signature words 0..1 (words 2..3 zero)."""
+    p = []
+    emit = p.append
+    _a3_prologue(p)
+
+    def words_of(bs):
+        return [int.from_bytes(bytes(bs[i:i+4]), "little")
+                for i in range(0, len(bs), 4)]
+
+    def mkmask(bits):
+        b = bytearray(16)
+        for x in bits:
+            b[x // 8] |= 1 << (x % 8)
+        return bytes(b)
+
+    # --- input data layout relative to 0x2400 ---
+    srcw = _a3_pat(32, 0x24E00001)          # 0x000..0x07f source data
+    oldw = _a3_pat(32, 0x24E00002)          # 0x080..0x0ff old vd
+    m0w = words_of(mkmask([0, 2, 5, 8, 13, 31, 32, 63, 64, 65, 90, 127]))
+    m1w = words_of(mkmask([1, 3, 4, 9, 16, 33, 40, 62, 66, 80, 100, 126]))
+    idx8 = bytearray()
+    for x in ([3,1,4,15,16,0,7,31, 2,9,8,20,32,17,6,5,
+               23,11,10,12,13,14,28,27, 18,19,21,22,24,25,26,29,
+               30,31,0,1,2,3,4,5, 6,7,8,9,10,11,12,13,
+               14,15,16,17,18,19,20,21, 22,23,24,25,26,27,28,29]):
+        idx8 += bytes([x & 0xff])
+    idx16 = bytearray()
+    for x in ([3,1,4,7, 8,2,0,5, 15,16,9,6, 10,11,12,13,
+               31,32,14,20, 21,22,23,24, 25,26,27,28, 29,30,17,18]):
+        idx16 += x.to_bytes(2, "little")
+    i32w = [3, 1, 4, 2, 0, 7, 6, 5]
+    i64w = [1, 0, 0, 0, 2, 0, 3, 0]
+    fpw = [(0x200, 0x40400000), (0x204, 0x00000000),
+           (0x208, 0x40400000), (0x20c, 0x00000000),
+           (0x210, 0xffff4200), (0x214, 0xffffffff),
+           (0x218, 0x00004200), (0x21c, 0x00000000),
+           (0x220, 0x00000000), (0x224, 0x40080000)]
+
+    # write all constant words through one base register (offsets < 2K)
+    li(p, s0 if False else a0, 0x2400)
+    words = []
+    for i, w in enumerate(srcw):
+        words.append((4 * i, w))
+    for i, w in enumerate(oldw):
+        words.append((0x80 + 4 * i, w))
+    for i, w in enumerate(m0w):
+        words.append((0x100 + 4 * i, w))
+    for i, w in enumerate(m1w):
+        words.append((0x110 + 4 * i, w))
+    for i, w in enumerate(words_of(idx8)):
+        words.append((0x120 + 4 * i, w))
+    for i, w in enumerate(i32w):
+        words.append((0x160 + 4 * i, w))
+    for i, w in enumerate(words_of(idx16)):
+        words.append((0x180 + 4 * i, w))
+    for i, w in enumerate(i64w):
+        words.append((0x1c0 + 4 * i, w))
+    for off, w in fpw:
+        words.append((off, w))
+    for off, w in words:
+        li(p, t0, w & 0xffffffff)
+        emit(sw(t0, a0, off))
+    emit(FENCE_IORW)
+
+    # base registers: s0=src 0x2400, s1=old 0x2480, s2=mask0 0x2500,
+    # s3=mask1 0x2510, s4=idx8 0x2520, s5=idx32 0x2560, s6=idx16 0x2580,
+    # s7=idx64 0x25c0, s8=spill 0x2800; a0=fp scalar base 0x2600.
+    li(p, s0, 0x2400)
+    emit(addi(s1, s0, 0x80))
+    emit(addi(s2, s0, 0x100))
+    emit(addi(s3, s0, 0x110))
+    emit(addi(s4, s0, 0x120))
+    emit(addi(s5, s0, 0x160))
+    emit(addi(s6, s0, 0x180))
+    emit(addi(s7, s0, 0x1c0))
+    li(p, s8, 0x2800)
+    emit(addi(a0, s0, 0x200))
+
+    # vtype e8/m1 vl=16 for register loads/spills
+    emit(addi(t0, x0, 16))
+    emit(vsetvli(x0, t0, vt(0, 0, ta=0, ma=0)))
+
+    spill_ptr = [0x2800]
+    regions = [(0x2400, s0), (0x2480, s1), (0x2500, s2), (0x2510, s3),
+               (0x2520, s4), (0x2560, s5), (0x2580, s6), (0x25c0, s7)]
+
+    def region_base(addr):
+        best = regions[0]
+        for r in regions:
+            if r[0] <= addr:
+                best = r
+        return best[1], addr - best[0]
+
+    def ld_e8(reg, base_reg, off):
+        if off == 0:
+            emit(vle8(reg, base_reg))
+        else:
+            emit(addi(t1, base_reg, off))
+            emit(vle8(reg, t1))
+
+    def st_e8(reg, off):
+        if off == 0:
+            emit(vse8(reg, s8))
+        else:
+            emit(addi(t1, s8, off))
+            emit(vse8(reg, t1))
+
+    def load_group(dst, nregs, addr):
+        br, off0 = region_base(addr)
+        for k in range(nregs):
+            ld_e8(dst + k, br, off0 + 16 * k)
+
+    def do_op(name, opword, sew, lm, vl, vs=0, vm=1, vd=8, nregs=1,
+              mask_addr=None, mask_reg=0, scalar=None, fp=None, idx=None,
+              overlap=False, spill_n=None):
+        if overlap:
+            load_group(vd, nregs, 0x2400)
+        else:
+            load_group(vd, nregs, 0x2480)
+            load_group(16, nregs, 0x2400)
+        if idx is not None:
+            ib, inreg, iaddr = idx
+            load_group(ib, inreg, iaddr)
+        if mask_addr is not None:
+            load_group(mask_reg, 1, mask_addr)
+        _a3_setvl(p, vl, sew, lm)
+        if vs:
+            emit(addi(t1, x0, vs))
+            emit(csrw(VSTART, t1))
+        if scalar is not None:
+            li(p, a5, scalar & 0xffffffffffffffff)
+        if fp is not None:
+            kind, faddr = fp
+            emit(addi(t1, a0, faddr - 0x2600))
+            if kind == "flw":
+                emit(flw(1, t1, 0))
+            else:
+                emit(fld(1, t1, 0))
+        emit(FENCE_IORW)
+        emit(opword)
+        emit(FENCE_IORW)
+        # spill with e8/m1 vl16; this also resets vstart and leaves e8/m1
+        # active for the next case's register loads.
+        emit(addi(t0, x0, 16))
+        emit(vsetvli(x0, t0, vt(0, 0, ta=0, ma=0)))
+        sn = nregs if spill_n is None else spill_n
+        for k in range(sn):
+            st_e8(vd + k, spill_ptr[0] - 0x2800)
+            spill_ptr[0] += 16
+        emit(FENCE_IORW)
+
+    GATHER = lambda vd, vs2, vs1: a3_vopvv(0x0c, vd, vs2, vs1)
+    GATHER_X = lambda vd, vs2, rs1: a3_vopvx(0x0c, vd, vs2, rs1)
+    GATHER_I = lambda vd, vs2, imm: a3_vopvi(0x0c, vd, vs2, imm)
+    GATHER16 = lambda vd, vs2, vs1: a3_vopvv(0x0e, vd, vs2, vs1)
+    UP_X = lambda vd, vs2, rs1: a3_vopvx(0x0e, vd, vs2, rs1)
+    UP_I = lambda vd, vs2, imm: a3_vopvi(0x0e, vd, vs2, imm)
+    DN_X = lambda vd, vs2, rs1: a3_vopvx(0x0f, vd, vs2, rs1)
+    DN_I = lambda vd, vs2, imm: a3_vopvi(0x0f, vd, vs2, imm)
+    S1UP = lambda vd, vs2, rs1: a3_vopmvx(0x0e, vd, vs2, rs1)
+    S1DN = lambda vd, vs2, rs1: a3_vopmvx(0x0f, vd, vs2, rs1)
+    VFS1UP = lambda vd, vs2, vm: a3_vaop_vm(5, 0x0e, vm, vd, vs2, 1)
+    VFS1DN = lambda vd, vs2, vm: a3_vaop_vm(5, 0x0f, vm, vd, vs2, 1)
+    COMP = lambda vd, vs2, vs1: a3_vaop_vm(2, 0x17, 1, vd, vs2, vs1)
+
+    # ---- gather ----
+    do_op("gather vv e8/m2", GATHER(8, 16, 4), 0, 1, 20, 0, 1,
+          nregs=2, idx=(4, 2, 0x2520))
+    do_op("gather vx e16/m1", GATHER_X(8, 16, a5), 1, 0, 5, 1, 1,
+          scalar=7)
+    do_op("gather vi e32/m1", GATHER_I(8, 16, 2), 2, 0, 3, 0, 1)
+    do_op("gather vv e32/m1 masked", GATHER(8, 16, 4), 2, 0, 4, 0, 0,
+          mask_addr=0x2500, idx=(4, 1, 0x2560))
+    do_op("gather vi e64/m1", GATHER_I(8, 16, 1), 3, 0, 2, 0, 1)
+    do_op("gather16 e8/m1", GATHER16(8, 16, 4), 0, 0, 10, 2, 1,
+          idx=(4, 2, 0x2580))
+    do_op("gather16 e8/m2 masked", GATHER16(8, 16, 4), 0, 1, 24, 0, 0,
+          nregs=2, mask_addr=0x2510, idx=(4, 4, 0x2580))
+
+    # ---- slide up/down ----
+    do_op("up vx e32/m1", UP_X(8, 16, a5), 2, 0, 4, 0, 1, scalar=1)
+    do_op("up vi e8/m2", UP_I(8, 16, 3), 0, 1, 20, 5, 1, nregs=2)
+    do_op("up vx e16/m1 masked", UP_X(8, 16, a5), 1, 0, 5, 2, 0,
+          mask_addr=0x2500, scalar=2)
+    do_op("up vx e64/m1 noop", UP_X(8, 16, a5), 3, 0, 2, 0, 1, scalar=3)
+    do_op("up frac e32/mf2", UP_X(8, 16, a5), 2, 7, 2, 0, 1, scalar=1)
+    do_op("down vx e32/m1", DN_X(8, 16, a5), 2, 0, 4, 0, 1, scalar=1)
+    do_op("down vi e8/m2 masked", DN_I(8, 16, 5), 0, 1, 20, 3, 0,
+          nregs=2, mask_addr=0x2510)
+    do_op("down vx e64/m1 out", DN_X(8, 16, a5), 3, 0, 2, 0, 1, scalar=2)
+    do_op("down vx e16/m2 vl<vlmax", DN_X(8, 16, a5), 1, 1, 8, 0, 1,
+          nregs=2, scalar=2)
+    do_op("down overlap vd=vs2", DN_X(8, 8, a5), 2, 0, 4, 0, 1,
+          overlap=True, scalar=1)
+
+    # ---- slide1 up/down ----
+    do_op("s1up e32/m1", S1UP(8, 16, a5), 2, 0, 4, 0, 1, scalar=0x99)
+    do_op("s1up e8/m2 masked", S1UP(8, 16, a5), 0, 1, 20, 6, 0,
+          nregs=2, mask_addr=0x2500, scalar=0xAB)
+    do_op("s1dn e16/m1", S1DN(8, 16, a5), 1, 0, 5, 2, 1, scalar=0x1234)
+    do_op("s1dn e32/m1 vl3", S1DN(8, 16, a5), 2, 0, 3, 0, 1,
+          scalar=0xdeadbeef)
+    do_op("s1dn e64/m1 masked", S1DN(8, 16, a5), 3, 0, 2, 0, 0,
+          mask_addr=0x2510, scalar=0x0123456789abcdef)
+    do_op("vfs1up e32 boxed", VFS1UP(8, 16, 1), 2, 0, 4, 1, 1,
+          fp=("flw", 0x2600))
+    do_op("vfs1up e32 misbox masked", VFS1UP(8, 16, 0), 2, 0, 4, 0, 0,
+          mask_addr=0x2500, fp=("fld", 0x2608))
+    do_op("vfs1dn e16 boxed", VFS1DN(8, 16, 1), 1, 0, 6, 2, 1,
+          fp=("fld", 0x2610))
+    do_op("vfs1dn e16 misbox masked", VFS1DN(8, 16, 0), 1, 0, 8, 0, 0,
+          mask_addr=0x2510, fp=("fld", 0x2618))
+
+    # ---- compress ----
+    do_op("compress e32/m1 vl4", COMP(8, 16, 4), 2, 0, 4, 0, 1,
+          mask_addr=0x2500, mask_reg=4)
+    do_op("compress e8/m2", COMP(8, 16, 4), 0, 1, 20, 0, 1, nregs=2,
+          mask_addr=0x2500, mask_reg=4)
+    do_op("compress e8/m8 crossbeat", COMP(8, 16, 4), 0, 3, 100, 0, 1,
+          nregs=8, spill_n=1, mask_addr=0x2500, mask_reg=4)
+    do_op("compress vl0", COMP(8, 16, 4), 2, 0, 0, 0, 1,
+          mask_addr=0x2500, mask_reg=4)
+
+    # compact hash loop over all spilled bytes: 64-bit rotate-left-7 / xor
+    total_bytes = spill_ptr[0] - 0x2800
+    if total_bytes > 0x800:
+        raise SystemExit("a3_elemwalk spill overflow: %d bytes" % total_bytes)
+    li(p, a0, 0x2800)
+    li(p, a1, total_bytes)
+    emit(addi(t4, x0, 0))
+    loop_start = len(p)
+    emit(ld(t5, a0, 0))
+    emit(slli(t3, t4, 7))
+    emit(srli(t2, t4, 57))
+    emit(or_(t3, t3, t2))
+    emit(xor_(t4, t3, t5))
+    emit(addi(a0, a0, 8))
+    emit(addi(a1, a1, -8))
+    loop_end = len(p)
+    emit(bne(a1, x0, (loop_start - loop_end) * 4))
+    emit(sw(t4, a2, 0))
+    emit(srli(t3, t4, 32))
+    emit(sw(t3, a2, 4))
+    emit(sw(x0, a2, 8))
+    emit(sw(x0, a2, 12))
+    emit(jal(x0, 0))
+    return p
+
+
 A3_MODES = ("a3vwadd", "a3vwaddw", "a3vwaddx", "a3vwaddwx", "a3vwsll",
             "a3ext", "a3ext8", "a3narrow", "a3narrowx", "a3narrowni",
             "a3frac", "a3vsmul", "a3vsmulx", "a3wmul", "a3wmulx",
@@ -7161,6 +7416,7 @@ A3_MODES = ("a3vwadd", "a3vwaddw", "a3vwaddx", "a3vwaddwx", "a3vwsll",
             "a3lmul8", "a3vsmul64", "a3irq", "a3flush",
             "a3masklog", "a3merge", "a3move", "a3fpmove",
             "a3carry", "a3zvbb", "a3vmvnr", "a3scalarmove", "a3maskcnt",
+            "a3elemwalk",
             "a3freeze", "a3freeze_start", "a3freeze_wb",
             "a3freeze_last", "a3freeze_done", "a3freezec", "a3vtrap")
 
@@ -8069,6 +8325,7 @@ elif mode in A3_MODES:
         "a3fpmove": a3_fpmove,
         "a3carry": a3_carry, "a3zvbb": a3_zvbb, "a3vmvnr": a3_vmvnr,
         "a3scalarmove": a3_scalarmove, "a3maskcnt": a3_maskcnt,
+        "a3elemwalk": a3_elemwalk,
         "a3freeze": lambda: a3_retire(1),
         "a3freeze_start": lambda: a3_retire(2),
         "a3freeze_wb": lambda: a3_retire(3),

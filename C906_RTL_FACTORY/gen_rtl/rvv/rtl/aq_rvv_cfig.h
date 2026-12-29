@@ -118,15 +118,15 @@
  *                the sign of the exact result comes from the same test the
  *                compares use.  Rounding is the guard bit alone.
  *
- * A3 adds the mixed-width operations.  The uop field is seven bits wide now
- * (RVV_OP_CFG_W): codes 0..53 keep their existing numeric values and the new
- * group starts at 64 so the old decode table rows remain byte-for-byte
- * compatible.  vsmul is a single-width result formed from the shared MDU
- * product halves; vnclip/vnclipu narrow in the same stream as vnsrl/vnsra.
- * The widening group is below the MDU block because the decode table names
- * one uop per instruction, not one per operand form.
+ * A3 adds the mixed-width operations.  The uop field has grown to eight bits
+ * (RVV_OP_CFG_W): codes 0..53 keep their original numeric values, A3/A5 and
+ * the Beat-Engine batch occupy 54..124, and 128.. are the wider cross-element
+ * operations.  All legacy macros below retain their original declared widths;
+ * gen_rvv_isa.py pads them to RVV_OP_CFG_W.  vsmul is a single-width result
+ * formed from the shared MDU product halves; vnclip/vnclipu narrow in the
+ * same stream as vnsrl/vnsra.
  */
-`define RVV_OP_CFG_W  7
+`define RVV_OP_CFG_W  8
 
 /* Widening add/subtract, 2*SEW = SEW +/- SEW (.vv/.vx). */
 `define RVV_ALU_WADDU   7'd64
@@ -232,6 +232,20 @@
 `define RVV_ALU_VAADD  6'd51
 `define RVV_ALU_VASUBU 6'd52
 `define RVV_ALU_VASUB  6'd53
+
+// Cross-element mechanics (2e24).  The 7-bit range above is full; these
+// 8-bit uops use the high page (bit 7 set) for the Element Walker and the
+// Stateful Engine.  The Element Walker covers gather/slide/compress through
+// multi-cycle indexed VRF reads; the FP slide1 variants sit in the FPU group
+// so the vector-FP enable gate and fflags sideband cover them too.
+`define RVV_ALU_VRGATHER      8'd128
+`define RVV_ALU_VSLIDEUP      8'd129
+`define RVV_ALU_VSLIDEDOWN    8'd130
+`define RVV_ALU_VSLIDE1UP     8'd131
+`define RVV_ALU_VSLIDE1DOWN   8'd132
+`define RVV_FPU_VFSLIDE1UP    8'd133
+`define RVV_FPU_VFSLIDE1DOWN  8'd134
+`define RVV_ALU_VCOMPRESS     8'd135
 
 /* Integer MDU uops; low four bits match aq_rvv_int_mdu operations. */
 `define RVV_MDU_MUL     6'd32

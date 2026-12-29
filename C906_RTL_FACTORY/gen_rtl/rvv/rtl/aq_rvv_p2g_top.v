@@ -138,12 +138,15 @@ module aq_rvv_p2g_top #(
     wire [63:0] vset_avl;
     wire [63:0] vset_vtype;
     wire        uop_supported;
-    wire [6:0]  uop_op;
-    wire        uop_is_fp = ((uop_op >= `RVV_FPU_MUL) && (uop_op <= `RVV_FPU_WNMSAC)) ||
-                            (uop_op == `RVV_FPU_VFMV) ||
-                            (uop_op == `RVV_FPU_VFMERGE) ||
-                            (uop_op == `RVV_FPU_VFMVFS) ||
-                            (uop_op == `RVV_FPU_VFMVSF);
+    wire [7:0]  uop_op;
+    wire [6:0]  uop_op7 = uop_op[6:0];
+    wire        uop_is_fp = ((uop_op7 >= `RVV_FPU_MUL) && (uop_op7 <= `RVV_FPU_WNMSAC)) ||
+                            (uop_op7 == `RVV_FPU_VFMV) ||
+                            (uop_op7 == `RVV_FPU_VFMERGE) ||
+                            (uop_op7 == `RVV_FPU_VFMVFS) ||
+                            (uop_op7 == `RVV_FPU_VFMVSF) ||
+                            (uop_op == `RVV_FPU_VFSLIDE1UP) ||
+                            (uop_op == `RVV_FPU_VFSLIDE1DOWN);
     wire        uop_scalar_en;
     wire        disp_scalar_vld, disp_scalar_fp;
     wire [4:0]  disp_scalar_reg;

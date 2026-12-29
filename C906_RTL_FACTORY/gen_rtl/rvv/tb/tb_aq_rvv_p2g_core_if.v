@@ -114,15 +114,13 @@ send_watch({6'h20,1'b1,5'd12,5'd8,3'b000,5'd4,7'b1010111},64'h8000_0024,1'b0);
 if(!inst_done || trap_valid) begin $display("FAIL core_if vsaddu2 done=%b trap=%b",inst_done,trap_valid); errors=errors+1; end
 for(i=0;i<2;i=i+1) begin ext_read(5'd4,i[1:0],got);
   if(got!==64'h0202_0202_0202_0202) begin $display("FAIL core_if vsaddu2 beat=%0d got=%h",i,got); errors=errors+1; end end
-// an OPIVX form the engine still does not implement must still trap, so the
-// scalar path cannot have widened what is claimed as supported.  vmseq.vx was
-// the example until it was implemented, then vsaddu.vx; both have uops now, so
-// the guard sits on vrgather.vx (funct6 0x0c): a gather that decodes legally at the
-// current e8/m1 (or e64/m1) vtype and has no table entry, which makes the trap
-// below a report of "no uop", not of "bad encoding".
- send({6'h0c,1'b1,5'd12,5'd8,3'b100,5'd4,7'b1010111},64'h8000_0009,64'd5,1'b0,5'd0);
+// an instruction that is still unimplemented must still trap.  vmseq.vx,
+// vsaddu.vx, vrgather.vx and vwsll.vx all have uops now, so the guard sits on
+// vector FP add (OPFVV funct6 0x00); the scalar path cannot have widened what
+// the engine claims to support.
+ send({6'h00,1'b1,5'd12,5'd8,3'b001,5'd4,7'b1010111},64'h8000_0009,64'd5,1'b0,5'd0);
  if(!trap_valid || mcause!==64'd2 || mepc!==64'h8000_0009 ||
-    mtval!=={32'b0,{6'h0c,1'b1,5'd12,5'd8,3'b100,5'd4,7'b1010111}}) begin
+    mtval!=={32'b0,{6'h00,1'b1,5'd12,5'd8,3'b001,5'd4,7'b1010111}}) begin
   $display("FAIL core_if trap=%b cause=%h epc=%h tval=%h",trap_valid,mcause,mepc,mtval); errors=errors+1;
  end
  if(errors==0) $display("PASS: aq_rvv_p2g_core_if (P2g-3d-2a)");

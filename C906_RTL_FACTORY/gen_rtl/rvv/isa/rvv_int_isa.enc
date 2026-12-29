@@ -23,6 +23,8 @@ vmax.vv       OPIVV  0x07   any    any
 vand.vv       OPIVV  0x09   any    any
 vor.vv        OPIVV  0x0a   any    any
 vxor.vv       OPIVV  0x0b   any    any
+vrgather.vv   OPIVV  0x0c   any    any
+vrgatherei16.vv OPIVV  0x0e   any    any
 vadc.vvm      OPIVV  0x10   any    0
 vmadc.vvm     OPIVV  0x11   any    0
 vmadc.vv      OPIVV  0x11   any    1
@@ -73,6 +75,7 @@ vbrev.v       OPMVV  0x12   0x0a   any
 vclz.v        OPMVV  0x12   0x0c   any
 vctz.v        OPMVV  0x12   0x0d   any
 vcpop.v       OPMVV  0x12   0x0e   any
+vcompress.vm  OPMVV  0x17   any    1
 vmandn.mm     OPMVV  0x18   any    1
 vmand.mm      OPMVV  0x19   any    1
 vmor.mm       OPMVV  0x1a   any    1
@@ -111,6 +114,8 @@ vaaddu.vv     OPMVX  0x08   any    any
 vaadd.vv      OPMVX  0x09   any    any
 vasubu.vv     OPMVX  0x0a   any    any
 vasub.vv      OPMVX  0x0b   any    any
+vslide1up.vx  OPMVX  0x0e   any    any
+vslide1down.vx OPMVX  0x0f   any    any
 vmv.s.x       OPMVX  0x10   any    1
 vdivu.vv      OPMVX  0x20   any    any
 vdiv.vv       OPMVX  0x21   any    any
@@ -150,6 +155,9 @@ vmax.vv       OPIVX  0x07   any    any
 vand.vv       OPIVX  0x09   any    any
 vor.vv        OPIVX  0x0a   any    any
 vxor.vv       OPIVX  0x0b   any    any
+vrgather.vx   OPIVX  0x0c   any    any
+vslideup.vx   OPIVX  0x0e   any    any
+vslidedown.vx OPIVX  0x0f   any    any
 vadc.vxm      OPIVX  0x10   any    0
 vmadc.vxm     OPIVX  0x11   any    0
 vmadc.vx      OPIVX  0x11   any    1
@@ -188,6 +196,9 @@ vrsub.vx      OPIVI  0x03   any    any
 vand.vv       OPIVI  0x09   any    any
 vor.vv        OPIVI  0x0a   any    any
 vxor.vv       OPIVI  0x0b   any    any
+vrgather.vi   OPIVI  0x0c   any    any
+vslideup.vi   OPIVI  0x0e   any    any
+vslidedown.vi OPIVI  0x0f   any    any
 vadc.vim      OPIVI  0x10   any    0
 vmadc.vim     OPIVI  0x11   any    0
 vmadc.vi      OPIVI  0x11   any    1
@@ -232,6 +243,8 @@ vfwmacc.vv    OPFVV  0x3c   any    any
 vfwnmacc.vv   OPFVV  0x3d   any    any
 vfwmsac.vv    OPFVV  0x3e   any    any
 vfwnmsac.vv   OPFVV  0x3f   any    any
+vfslide1up.vf OPFVF  0x0e   any    any
+vfslide1down.vf OPFVF  0x0f   any    any
 vfmv.s.f      OPFVF  0x10   any    1
 vfmerge.vfm   OPFVF  0x17   any    0
 vfmv.v.f      OPFVF  0x17   any    1

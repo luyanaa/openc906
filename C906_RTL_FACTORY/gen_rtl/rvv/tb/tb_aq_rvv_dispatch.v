@@ -2,7 +2,7 @@
 module tb_aq_rvv_dispatch;
 localparam VLEN=128, NBEATS=2, ROW_W=6;
 reg clk, cpurst_b, flush, uop_valid;
-reg [6:0] uop_op; reg [2:0] uop_sew; reg [7:0] uop_vl; reg [6:0] uop_vstart; reg [2:0] uop_vlmul; reg uop_vm;
+reg [7:0] uop_op; reg [2:0] uop_sew; reg [7:0] uop_vl; reg [6:0] uop_vstart; reg [2:0] uop_vlmul; reg uop_vm;
 reg [2:0] frm; wire [2:0] eng_frm;
 reg [4:0] uop_vd,uop_vs2,uop_vs1; reg [63:0] uop_pc; reg [31:0] uop_inst;
 reg [2:0] uop_vd_eew,uop_vd_emul,uop_vs2_eew,uop_vs2_emul,uop_vs1_eew,uop_vs1_emul;

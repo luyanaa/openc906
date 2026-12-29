@@ -8460,3 +8460,24 @@ for the vector configuration.
   unit 78/0/0; core lint PASS (0 errors, 180 warnings, none above baseline);
   ON `vtb_sw1m1u1v1_ec76dc84` passes A3 40/40, A4 7/7, A5 10/10; OFF default
   `vtb_sw1m0u0v0_d9b2abaf` passes `run_cap_gate.py`.
+
+
+### 2e24 -- Element Walker: gather / slide / compress
+
+* **Shared engine:** new `aq_rvv_element_walker.v` assembles one 64-bit
+  destination beat at a time through the engine's shared direct VRF read
+  port (no VLEN permutation crossbar), reusing the beat sequencer's body/v0
+  masks and destination coordinates and the ordinary tagged writeback
+  record.  `vcompress.vm` runs its own source-beat meter and packer with
+  partial-beat tail merge.
+* **Instructions:** `vrgather.vv/vx/vi`, `vrgatherei16.vv`, `vslideup/down`
+  `.vx/.vi`, `vslide1up/down.vx`, `vfslide1up/down.vf` (with NaN-box checks)
+  and `vcompress.vm`; 13 new rows in `rvv_int_isa.tbl`, 249 encodings.
+* **uop width:** `RVV_OP_CFG_W` and the generated table grow to 8 bits so
+  the high-page uops fit without changing legacy codes; all generated
+  artifacts and width-aware benches updated.  The p2g trap-guard tests now
+  use vector-FP `vfadd.vv` since `vrgather` executes.
+* **Validation:** unit 78/0/0; core lint PASS, 0 errors, 174 warnings, none
+  above baseline; ON `vtb_sw1m1u1v1_464fc760` (md5
+  `464fc760335ff7188b8fdbd2c2a76176`) passes A3 41/41, A4 7/7, A5 10/10;
+  OFF `vtb_sw1m0u0v0_a49c53fe` (md5 `a49c53feb020821c52671b05d453fa0f`) passes `run_cap_gate.py`.

@@ -35,7 +35,7 @@ module aq_rvv_math_engine #(
     input                cpurst_b,
     input                flush,
     input                start,
-    input      [6:0]     op,
+    input      [7:0]     op,
     input      [2:0]     sew,
     input      [7:0]     vl,
     input      [6:0]     vstart,
@@ -189,7 +189,11 @@ module aq_rvv_math_engine #(
     reg        q0_issued, q1_issued;
     reg        all_issued, done_r;
     reg        exc_r; reg [1:0] exc_code_r;
-    reg  [6:0] op_r;
+    reg  [7:0] op8_r;
+    wire [6:0] op_r = op8_r[6:0];
+    wire [6:0] op7_in = op[6:0];
+    wire       is_walker_r = (op8_r >= `RVV_ALU_VRGATHER) &&
+                             (op8_r <= `RVV_ALU_VCOMPRESS);
     reg  [2:0] sew_r;
     reg  [2:0] vd_eew_r, vd_emul_r;
     reg  [2:0] vs2_eew_r, vs2_emul_r;
@@ -241,8 +245,8 @@ module aq_rvv_math_engine #(
     // Same test on the incoming op, used only at the start edge: the beat
     // sequencer latches its mask-logical mode when it accepts start, which
     // is the same cycle the engine captures op_r.
-    wire       start_masklog = (op >= `RVV_ALU_VMAND) &&
-                               (op <= `RVV_ALU_VMXNOR);
+    wire       start_masklog = (op7_in >= `RVV_ALU_VMAND) &&
+                               (op7_in <= `RVV_ALU_VMXNOR);
     wire       is_fpmv_r    = (op_r == `RVV_FPU_VFMV);
     wire       is_fpmerge_r = (op_r == `RVV_FPU_VFMERGE);
     wire       is_merge_r   = (op_r == OP_ALU_MERGE) || is_fpmerge_r;
@@ -276,21 +280,24 @@ module aq_rvv_math_engine #(
                                  (op_r == `RVV_ALU_VCPOPV);
     // Incoming-op classification used only at the start edge, where the
     // beat sequencer latches its mode and metadata.
-    wire       start_vmvxs  = (op == OP_ALU_VMVXS) || (op == OP_FPU_VFMVFS);
-    wire       start_vmvsx  = (op == OP_ALU_VMVSX) || (op == OP_FPU_VFMVSF);
+    wire       start_vmvxs  = (op7_in == OP_ALU_VMVXS) || (op7_in == OP_FPU_VFMVFS);
+    wire       start_vmvsx  = (op7_in == OP_ALU_VMVSX) || (op7_in == OP_FPU_VFMVSF);
     wire       start_smv    = start_vmvxs || start_vmvsx;
-    wire       start_vmvnr  = (op == OP_ALU_VMV1R) || (op == OP_ALU_VMV2R) ||
-                              (op == OP_ALU_VMV4R) || (op == OP_ALU_VMV8R);
-    wire [3:0] start_vmvnr_n = (op == OP_ALU_VMV1R) ? 4'd1 :
-                               (op == OP_ALU_VMV2R) ? 4'd2 :
-                               (op == OP_ALU_VMV4R) ? 4'd4 : 4'd8;
-    wire [2:0] start_vmvnr_e = (op == OP_ALU_VMV1R) ? 3'd0 :
-                               (op == OP_ALU_VMV2R) ? 3'd1 :
-                               (op == OP_ALU_VMV4R) ? 3'd2 : 3'd3;
-    wire       start_carry  = (op == OP_ALU_VADC) || (op == OP_ALU_VSBC) ||
-                              (op == OP_ALU_VMADC) || (op == OP_ALU_VMSBC);
-    wire       start_maskcnt = (op == OP_ALU_VCPOPM) || (op == OP_ALU_VFIRSTM);
+    wire       start_vmvnr  = (op7_in == OP_ALU_VMV1R) || (op7_in == OP_ALU_VMV2R) ||
+                              (op7_in == OP_ALU_VMV4R) || (op7_in == OP_ALU_VMV8R);
+    wire [3:0] start_vmvnr_n = (op7_in == OP_ALU_VMV1R) ? 4'd1 :
+                               (op7_in == OP_ALU_VMV2R) ? 4'd2 :
+                               (op7_in == OP_ALU_VMV4R) ? 4'd4 : 4'd8;
+    wire [2:0] start_vmvnr_e = (op7_in == OP_ALU_VMV1R) ? 3'd0 :
+                               (op7_in == OP_ALU_VMV2R) ? 3'd1 :
+                               (op7_in == OP_ALU_VMV4R) ? 3'd2 : 3'd3;
+    wire       start_carry  = (op7_in == OP_ALU_VADC) || (op7_in == OP_ALU_VSBC) ||
+                              (op7_in == OP_ALU_VMADC) || (op7_in == OP_ALU_VMSBC);
+    wire       start_maskcnt = (op7_in == OP_ALU_VCPOPM) || (op7_in == OP_ALU_VFIRSTM);
     wire       start_maskmode = start_masklog || start_maskcnt;
+    wire       start_walker  = (op >= `RVV_ALU_VRGATHER) &&
+                               (op <= `RVV_ALU_VCOMPRESS);
+    wire       start_compress = (op == `RVV_ALU_VCOMPRESS);
     // Vector FP FMUL/FMA family (A5).  The funct6 attributes are folded
     // into the uop: acc forms overwrite vd as the accumulator, add forms
     // multiply vd-old by vs1 and add vs2.  neg flips the product sign,
@@ -332,25 +339,28 @@ module aq_rvv_math_engine #(
     // purpose: the lane can shift a neighbour in, but the engine drives
     // slide_src to zero and the element sequencer never crosses a beat
     // boundary, so slide1 must trap until it does.
-    wire op_in_range = (op <= OP_ALU_BSRL) || (op == OP_ALU_RSUB) ||
-                       (op >= OP_ALU_SEQ && op <= OP_ALU_SGTU) ||
-                       (op >= OP_ALU_SADDU && op <= OP_ALU_SSUB) ||
-                       (op >= OP_ALU_SSRL && op <= OP_ALU_VASUB) ||
-                       (op >= OP_MDU_MUL && op <= OP_MDU_REM) ||
-                       (op >= OP_ALU_WADDU && op <= OP_ALU_VNCLIP) ||
-                       (op >= OP_MDU_WMULU && op <= OP_MDU_WMACCSU) ||
-                       (op >= `RVV_FPU_MUL && op <= `RVV_FPU_WNMSAC) ||
-                       (op >= `RVV_FPU_VFMV && op <= `RVV_FPU_VFMERGE) ||
-                       (op >= `RVV_ALU_VMAND && op <= `RVV_ALU_VMXNOR) ||
-                       (op >= `RVV_ALU_ANDN && op <= `RVV_ALU_VCTZ) ||
-                       (op >= `RVV_ALU_VCPOPV && op <= `RVV_ALU_VFIRSTM);
+    wire op_in_old_range = (op7_in <= OP_ALU_BSRL) || (op7_in == OP_ALU_RSUB) ||
+                       (op7_in >= OP_ALU_SEQ && op7_in <= OP_ALU_SGTU) ||
+                       (op7_in >= OP_ALU_SADDU && op7_in <= OP_ALU_SSUB) ||
+                       (op7_in >= OP_ALU_SSRL && op7_in <= OP_ALU_VASUB) ||
+                       (op7_in >= OP_MDU_MUL && op7_in <= OP_MDU_REM) ||
+                       (op7_in >= OP_ALU_WADDU && op7_in <= OP_ALU_VNCLIP) ||
+                       (op7_in >= OP_MDU_WMULU && op7_in <= OP_MDU_WMACCSU) ||
+                       (op7_in >= `RVV_FPU_MUL && op7_in <= `RVV_FPU_WNMSAC) ||
+                       (op7_in >= `RVV_FPU_VFMV && op7_in <= `RVV_FPU_VFMERGE) ||
+                       (op7_in >= `RVV_ALU_VMAND && op7_in <= `RVV_ALU_VMXNOR) ||
+                       (op7_in >= `RVV_ALU_ANDN && op7_in <= `RVV_ALU_VCTZ) ||
+                       (op7_in >= `RVV_ALU_VCPOPV && op7_in <= `RVV_ALU_VFIRSTM);
+    wire op_in_new_range = (op >= `RVV_ALU_VRGATHER) &&
+                           (op <= `RVV_ALU_VCOMPRESS);
+    wire op_in_range = op_in_old_range || op_in_new_range;
     wire op_unsupported = !op_in_range;
     // every mask-destination compare (and the carry/borrow mask results)
     // writes only vd's LSBs, so each selects the mask write port instead of
     // the full-width one.
-    wire is_cmp = (op == OP_ALU_SLT) || (op == OP_ALU_SLTU) ||
-                  (op >= OP_ALU_SEQ && op <= OP_ALU_SGTU) ||
-                  (op == OP_ALU_VMADC) || (op == OP_ALU_VMSBC);
+    wire is_cmp = (op7_in == OP_ALU_SLT) || (op7_in == OP_ALU_SLTU) ||
+                  (op7_in >= OP_ALU_SEQ && op7_in <= OP_ALU_SGTU) ||
+                  (op7_in == OP_ALU_VMADC) || (op7_in == OP_ALU_VMSBC);
 
     // ---------------------------------------------------------------
     // beat sequencer and masks
@@ -365,13 +375,15 @@ module aq_rvv_math_engine #(
     wire [1:0]  bs_mask_dst_bank;
     wire [5:0]  bs_mask_dst_shift;
     wire [1:0]  bs_v0_rbank;
+    wire        bs_last_beat;
     wire [63:0] v0_rdata;
 
     // P2v fixed-latency resource interlock.  Integer ALU operations use
     // the adder/shifter + writeback profile; the table gates start_ready.
-    wire [3:0]  res_class = ((op == 5'd5) || (op == 5'd6) || (op == 5'd7) ||
-                             (op == 5'd16) || (op == 5'd17) ||
-                             (op == 5'd18) || (op == 5'd19)) ? 4'd1 : 4'd0;
+    wire [3:0]  res_class = ((op7_in == 7'd5) || (op7_in == 7'd6) ||
+                             (op7_in == 7'd7) || (op7_in == 7'd16) ||
+                             (op7_in == 7'd17) || (op7_in == 7'd18) ||
+                             (op7_in == 7'd19)) ? 4'd1 : 4'd0;
     wire [47:0] res_need;
     wire        res_issue_ok;
     wire        res_issue = start && (state == 1'b0) && !op_unsupported && bs_start_ready;
@@ -411,7 +423,7 @@ module aq_rvv_math_engine #(
 
     aq_rvv_beat_seq #(.VLEN(VLEN), .DLEN(64), .VREG_W(5), .BANK_SEL_W(2)) bs(
         .rvv_clk(rvv_clk), .cpurst_b(cpurst_b), .flush(flush),
-        .start(start_ok), .beat_ack(beat_ack),
+        .start(start_ok && !start_compress), .beat_ack(beat_ack),
         .vl(bs_vl_in), .vstart(bs_vstart_in), .vsew(sew), .vlmul(vlmul),
         .vm(bs_vm_in),
         .vd(vd), .vs2(vs2), .vs1(vs1),
@@ -429,7 +441,7 @@ module aq_rvv_math_engine #(
         .vd_bank(bs_vd_bank), .vs2_bank(bs_vs2_bank), .vs1_bank(bs_vs1_bank),
         .vd_beat(bs_vd_beat), .vs2_beat(bs_vs2_beat), .vs1_beat(bs_vs1_beat),
         .mask_dst_reg(bs_mask_dst_reg), .mask_dst_bank(bs_mask_dst_bank),
-        .mask_dst_shift(bs_mask_dst_shift), .last_beat());
+        .mask_dst_shift(bs_mask_dst_shift), .last_beat(bs_last_beat));
 
     // ---------------------------------------------------------------
     // v0 shadow
@@ -442,6 +454,59 @@ module aq_rvv_math_engine #(
         .rvv_clk(rvv_clk), .we(v0_we), .wr_beat(v0_wr_beat),
         .wr_data(v0_wr_data), .rd_beat(bs_v0_rbank[BEAT_W-1:0]), .rd_data(v0_rd));
     assign v0_rdata = v0_rd;
+
+    // ---------------------------------------------------------------
+    // Element Walker (2e24): multi-cycle indexed VRF reads for gather /
+    // slide / compress.  The walker owns the direct RF read port and writes
+    // one destination beat at a time through the shared writeback record.
+    // ---------------------------------------------------------------
+    wire        ew_rd_valid;
+    wire [4:0]  ew_rd_reg;
+    wire [1:0]  ew_rd_beat;
+    wire [63:0] ew_rd_data;
+    wire        ew_wr_valid;
+    wire [4:0]  ew_wr_reg;
+    wire [1:0]  ew_wr_beat;
+    wire [63:0] ew_wr_data;
+    wire        ew_beat_ack;
+    wire        ew_done;
+
+    aq_rvv_element_walker #(.VLEN(VLEN)) ew(
+        .rvv_clk(rvv_clk), .cpurst_b(cpurst_b), .flush(flush),
+        .start(start_ok && start_walker),
+        .op(op), .sew(sew), .vl(vl), .vstart(vstart), .vlmul(vlmul),
+        .vd(vd), .vs2(vs2), .vs1(vs1),
+        .vd_emul(vd_emul), .vs2_eew(vs2_eew), .vs2_emul(vs2_emul),
+        .vs1_eew(vs1_eew), .vs1_emul(vs1_emul),
+        .scalar_en(scalar_en), .scalar(scalar),
+        .beat_vld(bs_beat_vld), .elem_base(bs_elem_base),
+        .active_mask(bs_active), .bs_vd_reg(bs_vd_reg),
+        .bs_vd_beat(bs_vd_beat), .last_beat(bs_last_beat),
+        .beat_ack(ew_beat_ack),
+        .rd_valid(ew_rd_valid), .rd_reg(ew_rd_reg), .rd_beat(ew_rd_beat),
+        .rd_data(ew_rd_data),
+        .wr_valid(ew_wr_valid), .wr_reg(ew_wr_reg), .wr_beat(ew_wr_beat),
+        .wr_data(ew_wr_data), .done(ew_done));
+
+    wire [1:0] ew_rd_bank;
+    wire [ROW_W-1:0] ew_rd_row;
+    aq_rvv_math_rf_map #(.VLEN(VLEN), .NBEATS(NBEATS), .ROW_W(ROW_W)) ew_rmap(
+        .is_fp(1'b0), .reg_id(ew_rd_reg), .beat(ew_rd_beat),
+        .bank(ew_rd_bank), .row(ew_rd_row));
+    wire [3:0] ew_rd_en = ew_rd_valid ? (4'b0001 << ew_rd_bank) : 4'b0000;
+    wire [4*ROW_W-1:0] ew_rd_rows =
+        ({{(4*ROW_W-ROW_W){1'b0}}, ew_rd_row} << (ew_rd_bank*ROW_W));
+    assign ew_rd_data = rf_rd_data[ew_rd_bank*64 +: 64];
+
+    wire [1:0] ew_wr_bank;
+    wire [ROW_W-1:0] ew_wr_row;
+    aq_rvv_math_rf_map #(.VLEN(VLEN), .NBEATS(NBEATS), .ROW_W(ROW_W)) ew_wmap(
+        .is_fp(1'b0), .reg_id(ew_wr_reg), .beat(ew_wr_beat),
+        .bank(ew_wr_bank), .row(ew_wr_row));
+    wire [3:0] ew_wr_en = ew_wr_valid ? (4'b0001 << ew_wr_bank) : 4'b0000;
+    wire [4*ROW_W-1:0] ew_wr_rows =
+        ({{(4*ROW_W-ROW_W){1'b0}}, ew_wr_row} << (ew_wr_bank*ROW_W));
+    wire [255:0] ew_wr_data_bus = ({192'b0, ew_wr_data} << (ew_wr_bank*64));
 
     // new descriptors from the current beat: per-operand EEW/EMUL and
     // operand-local beat positions come from the mixed-EEW beat sequencer
@@ -539,7 +604,7 @@ module aq_rvv_math_engine #(
     wire [DESC_W-1:0] pref_desc_z = {DESC_W{1'b0}};
 
     wire main_req_valid = (state == 1'b1) && !pop &&
-                          !narrow_pref_phase &&
+                          !is_walker_r && !narrow_pref_phase &&
                           ((q_count != 2'd0 && !q0_issued) ||
                            (q_count == 2'd2 && q0_issued && !q1_issued));
     assign col_req_valid = pref_req_valid || main_req_valid;
@@ -1340,26 +1405,38 @@ module aq_rvv_math_engine #(
     wire [3:0] eng_we = vrf_we_en ? (4'b0001 << wbank) : 4'b0000;
     wire [4*ROW_W-1:0] eng_wr_row = ({{(4*ROW_W-ROW_W){1'b0}}, wrow} << (wbank*ROW_W));
     wire [255:0] rf_wr_data_mux = (state == 1'b1)
-        ? ({192'b0, write_data} << (wbank*64)) : ext_wr_data;
-    wire [3:0] rf_we = (state == 1'b1) ? eng_we : ext_we;
-    wire [4*ROW_W-1:0] rf_wr_row = (state == 1'b1) ? eng_wr_row : ext_wr_row;
-    wire [3:0] rf_rd_en = (state == 1'b1) ? col_rd_en : ext_rd_en;
-    wire [4*ROW_W-1:0] rf_rd_row = (state == 1'b1) ? col_rd_row : ext_rd_row;
+        ? (is_walker_r ? ew_wr_data_bus
+                       : ({192'b0, write_data} << (wbank*64))) : ext_wr_data;
+    wire [3:0] rf_we = (state == 1'b1)
+        ? (is_walker_r ? ew_wr_en : eng_we) : ext_we;
+    wire [4*ROW_W-1:0] rf_wr_row = (state == 1'b1)
+        ? (is_walker_r ? ew_wr_rows : eng_wr_row) : ext_wr_row;
+    wire [3:0] rf_rd_en = (state == 1'b1)
+        ? (is_walker_r ? ew_rd_en : col_rd_en) : ext_rd_en;
+    wire [4*ROW_W-1:0] rf_rd_row = (state == 1'b1)
+        ? (is_walker_r ? ew_rd_rows : col_rd_row) : ext_rd_row;
 
     aq_rvv_math_rf #(.VLEN(VLEN), .NBEATS(NBEATS), .ROWS(8+8*NBEATS), .ROW_W(ROW_W)) rf(
         .rvv_clk(rvv_clk), .rd_en(rf_rd_en), .rd_row(rf_rd_row),
         .rd_data(rf_rd_data), .we(rf_we), .wr_row(rf_wr_row), .wr_data(rf_wr_data_mux));
     assign ext_rd_data = rf_rd_data;
 
+    wire ew_wr_use = is_walker_r && ew_wr_valid && !flush;
     assign v0_we = (state == 1'b1)
-        ? (vrf_we_en && !q0_wfp && (q0_wreg == 5'd0)) : ext_v0_we;
-    assign v0_wr_beat = (state == 1'b1) ? q0_wbeat[BEAT_W-1:0] : ext_v0_beat[BEAT_W-1:0];
-    assign v0_wr_data = (state == 1'b1) ? write_data : ext_v0_data;
+        ? (is_walker_r ? (ew_wr_valid && (ew_wr_reg == 5'd0))
+                       : (vrf_we_en && !q0_wfp && (q0_wreg == 5'd0)))
+        : ext_v0_we;
+    assign v0_wr_beat = (state == 1'b1)
+        ? (is_walker_r ? ew_wr_beat[BEAT_W-1:0] : q0_wbeat[BEAT_W-1:0])
+        : ext_v0_beat[BEAT_W-1:0];
+    assign v0_wr_data = (state == 1'b1)
+        ? (is_walker_r ? ew_wr_data : write_data) : ext_v0_data;
 
     // ---------------------------------------------------------------
     // queue pop/push and next state
     // ---------------------------------------------------------------
-    wire base_pop_ok = (state == 1'b1) && (q_count != 2'd0) && q0_issued &&
+    wire base_pop_ok = (state == 1'b1) && !is_walker_r &&
+                       (q_count != 2'd0) && q0_issued &&
                        col_op_valid && !flush;
     wire fp_pop_ok  = !is_fpu_r ||
                       (fp_e16 ? (fp_state == FP_EVAL2) : (fp_state == FP_EVAL1));
@@ -1374,20 +1451,23 @@ module aq_rvv_math_engine #(
     // Unified tagged writeback record: the destination descriptor and beat
     // tag travel together with the result.  The collector receives the same
     // record and forwards it into any operand that has not read this row yet.
-    assign wb_valid = pop && !flush && !is_scalar_dst_r;
-    assign wb_tag   = col_op_tag;
-    assign wb_desc  = q0_wdesc;
-    assign wb_data  = write_data;
+    assign wb_valid = ew_wr_use || (pop && !flush && !is_scalar_dst_r);
+    assign wb_tag   = is_walker_r ? tag_r : col_op_tag;
+    assign wb_desc  = is_walker_r
+                      ? `RVV_WB_DESC(1'b0, ew_wr_reg, ew_wr_beat, vd_eew_r, vd_emul_r)
+                      : q0_wdesc;
+    assign wb_data  = is_walker_r ? ew_wr_data : write_data;
     wire [1:0] free_after_pop = q_count - pop;
     // A3 beats serialize through one entry: the conversion stream, narrow
     // prefetch and multi-response MDU controls all own one head beat at a
     // time.  Legacy same-width ops keep the two-entry prefetch path.
-    wire push_ok = (state == 1'b1) && bs_beat_vld && !all_issued && !done_r &&
+    wire push_ok = (state == 1'b1) && !is_walker_r && bs_beat_vld &&
+                   !all_issued && !done_r &&
                    ((is_a3_r || is_fpu_r) ? ((q_count == 2'd0) && !pop) :
                     ((free_after_pop < 2'd2) &&
                      (!(is_cmp_r || is_masklog_r) || (free_after_pop == 2'd0))));
     wire push = push_ok;
-    assign beat_ack = push;
+    assign beat_ack = is_walker_r ? ew_beat_ack : push;
 
     reg [QW-1:0] n0, n1;
     reg n0i, n1i;
@@ -1428,7 +1508,9 @@ module aq_rvv_math_engine #(
         end
     end
 
-    wire finish = (state == 1'b1) && all_issued && ((q_count - pop) == 2'd0) && !push;
+    wire normal_finish = (state == 1'b1) && all_issued &&
+                         ((q_count - pop) == 2'd0) && !push;
+    wire finish = is_walker_r ? ew_done : normal_finish;
 
     // vcpop.m / vfirst.m reduce the whole mask register as two 64-bit mask
     // words.  q0_m64 is the beat's active 64-bit mask (body bits [0,vl) and,
@@ -1489,7 +1571,7 @@ module aq_rvv_math_engine #(
             q0_issued <= 1'b0; q1_issued <= 1'b0; all_issued <= 1'b0;
             done_r <= 1'b0; exc_r <= 1'b0; exc_code_r <= 2'd0;
             sat_seen <= 1'b0;
-            op_r <= 7'd0; sew_r <= 3'd0; is_cmp_r <= 1'b0; vxrm_r <= 2'd0;
+            op8_r <= 8'd0; sew_r <= 3'd0; is_cmp_r <= 1'b0; vxrm_r <= 2'd0;
             vd_eew_r <= 3'd0; vd_emul_r <= 3'd0;
             vs2_eew_r <= 3'd0; vs2_emul_r <= 3'd0;
             vs1_eew_r <= 3'd0; vs1_emul_r <= 3'd0;
@@ -1525,14 +1607,15 @@ module aq_rvv_math_engine #(
             done_r <= 1'b0;
             if (exec_req && exec_ready) mdu_pending <= 1'b1;
             else if (pop) mdu_pending <= 1'b0;
-            if (push) tag_r <= tag_r + {{(TAG_W-1){1'b0}}, 1'b1};
+            if (push || ew_wr_use)
+                tag_r <= tag_r + {{(TAG_W-1){1'b0}}, 1'b1};
             if (state == 1'b0) begin
                 if (start) begin
                     if (op_unsupported) begin
                         exc_r <= 1'b1; exc_code_r <= 2'd1;
                     end else if (res_issue_ok) begin
                         state <= 1'b1;
-                        op_r <= op;
+                        op8_r <= op;
                         sew_r <= start_vmvnr ? 3'd0 : sew;
                         is_cmp_r <= is_cmp;
                         vm_r <= bs_vm_in;
@@ -1549,9 +1632,11 @@ module aq_rvv_math_engine #(
                         fp_state <= FP_IDLE; fp_prod_r <= 128'b0;
                         fp_res01_r <= 64'b0; fp_fl01_r <= 10'b0;
                         fp_flags_acc <= 5'b0;
-                        fp_inst_r <= ((op >= `RVV_FPU_MUL) && (op <= `RVV_FPU_WNMSAC)) ||
-                                     (op == `RVV_FPU_VFMV) || (op == `RVV_FPU_VFMERGE) ||
-                                     (op == OP_FPU_VFMVFS) || (op == OP_FPU_VFMVSF);
+                        fp_inst_r <= ((op7_in >= `RVV_FPU_MUL) && (op7_in <= `RVV_FPU_WNMSAC)) ||
+                                     (op7_in == `RVV_FPU_VFMV) || (op7_in == `RVV_FPU_VFMERGE) ||
+                                     (op7_in == OP_FPU_VFMVFS) || (op7_in == OP_FPU_VFMVSF) ||
+                                     (op == `RVV_FPU_VFSLIDE1UP) ||
+                                     (op == `RVV_FPU_VFSLIDE1DOWN);
                         q_count <= 2'd0; q0 <= {QW{1'b0}}; q1 <= {QW{1'b0}};
                         q0_issued <= 1'b0; q1_issued <= 1'b0;
                         all_issued <= 1'b0;
@@ -1567,7 +1652,7 @@ module aq_rvv_math_engine #(
                 end
             end else begin
                 if (start) begin exc_r <= 1'b1; exc_code_r <= 2'd2; end
-                if (bs_done) all_issued <= 1'b1;
+                if (bs_done && !is_walker_r) all_issued <= 1'b1;
                 if (pop && !flush && sat_commit) sat_seen <= 1'b1;
                 if (pop && !flush && is_v2s_r) begin
                     scalar_wb_vld_r  <= 1'b1;

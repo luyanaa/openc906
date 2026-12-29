@@ -6,7 +6,7 @@ wire vec_vld, vec_illegal, vm;
 wire [2:0] form, sew, lmul;
 wire [4:0] vd, vs1, vs2;
 wire supported;
-wire [6:0] uop_op;
+wire [7:0] uop_op;
 wire [2:0] uop_sew, uop_vlmul;
 wire [7:0] uop_vl;
 wire [6:0] uop_vstart;
@@ -55,7 +55,7 @@ function [31:0] mk;
 endfunction
 
 task chk; input [255:0] nm; input [5:0] f6; input v; input [4:0] s2,s1,d;
-         input [2:0] fm; input esup; input [6:0] eop;
+         input [2:0] fm; input esup; input [7:0] eop;
     begin
         inst = mk(f6, v, s2, s1, d, fm); #1;
         if (supported !== esup || (esup && uop_op !== eop)) begin
@@ -75,7 +75,7 @@ task chk; input [255:0] nm; input [5:0] f6; input v; input [4:0] s2,s1,d;
 endtask
 
 task chk_fp; input [255:0] nm; input [5:0] f6; input v; input [4:0] s2,s1,d;
-         input [2:0] fm; input esup; input [6:0] eop;
+         input [2:0] fm; input esup; input [7:0] eop;
     begin
         inst = mk(f6, v, s2, s1, d, fm); #1;
         if (supported !== esup || (esup && uop_op !== eop)) begin

@@ -170,7 +170,8 @@ W_SUFFIX = {"OPIVV": ".wv", "OPMVV": ".wv", "OPFVV": ".wv",
             "OPIVX": ".wx", "OPMVX": ".wx", "OPFVF": ".wx", "OPIVI": ".wi"}
 # Spellings that are the whole mnemonic rather than a form-suffixed family
 # member: extension selectors, mask logical (.mm) and merge (.vvm/.vxm/.vim).
-EXT_SUFFIX = (".vf2", ".vf4", ".vf8", ".mm", ".vvm", ".vxm", ".vim", ".vfm")
+EXT_SUFFIX = (".vf2", ".vf4", ".vf8", ".mm", ".vvm", ".vxm", ".vim", ".vfm",
+              ".vm", ".vs")
 
 
 def mnemonic_for_form(mn, form):
@@ -329,7 +330,7 @@ def read_enc():
 
 
 # ---------------------------------------------------------------- emit
-OP_W = 7
+OP_W = 8
 
 
 def op_expr(uop):
@@ -495,7 +496,7 @@ def emit(entries, mc_note):
     a("    input            vm,")
     a("    input      [4:0] vs2,")
     a("    input      [4:0] vs1,")
-    a("    output reg [7:0] sel             // {supported, uop_op[6:0]}")
+    a("    output reg [8:0] sel             // {supported, uop_op[7:0]}")
     a(");")
     a("    always @(*) begin")
     a("        sel = 8'd0;")
@@ -551,10 +552,10 @@ def emit(entries, mc_note):
     a("endmodule")
     a("")
     a("`ifndef SYNTHESIS")
-    a("// Golden tuples for the unit test.  Layout: [22:20] form, [19:14] funct6,")
-    a("// [13:12] vm requirement (0=any, 1=requires vm=1, 2=requires vm=0),")
-    a("// [11:7] predicate value (vs2 value for vs2=0 and unconstrained rows;")
-    a("// vs1 selector for the extension rows), [6:0] uop_op.")
+    a("// Golden tuples for the unit test.  Layout: [23:21] form, [20:15] funct6,")
+    a("// [14:13] vm requirement (0=any, 1=requires vm=1, 2=requires vm=0),")
+    a("// [12:8] predicate value (vs2 value for vs2=0 and unconstrained rows;")
+    a("// vs1 selector for the extension rows), [7:0] uop_op.")
     a("// A test that needs to know whether an encoding is executable asks this")
     a("// array rather than keeping another list.")
     a("module aq_rvv_isa_golden (")
@@ -562,10 +563,10 @@ def emit(entries, mc_note):
     # aliases every row from 64 up, which is invisible until the table
     # crosses 64 entries.
     a("    input  [%d:0]  i," % (max(1, (n - 1).bit_length() - 1)))
-    a("    output reg [22:0] g")
+    a("    output reg [23:0] g")
     a(");")
     a("    always @(*) begin")
-    a("        g = 23'd0;")
+    a("        g = 24'd0;")
     a("        case (i)")
     for i, (form, f6, e) in enumerate(all_rows):
         guard = e["guard"]
@@ -576,7 +577,7 @@ def emit(entries, mc_note):
         else:
             pred = 2
         vmcode = {"any": 0, "1": 1, "0": 2}[e["vm"]]
-        a("        %2d: g = {3'b%s, 6'h%02x, 2'd%d, 5'd%-2d, %-25s}; // %s"
+        a("        %2d: g = {3'b%s, 6'h%02x, 2'd%d, 5'd%-2d, %-28s}; // %s"
           % (i, format(FORM_FUNCT3[form], "03b"), f6, vmcode, pred,
              op_expr(e["uop"]).replace("{1'b1, ", "").rstrip("}"),
              e["mnemonic"]))

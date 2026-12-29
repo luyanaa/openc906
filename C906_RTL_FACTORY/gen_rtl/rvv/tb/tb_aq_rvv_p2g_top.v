@@ -254,14 +254,14 @@ initial begin
    $display("FAIL p2g vwsll.vi e32 beat1 got=%h want=0000000080000000",got); errors=errors+1; end
  for(i=0;i<2;i=i+1) begin ext_write(5'd8,i[1:0],64'h0101_0101_0101_0101);
    ext_write(5'd12,i[1:0],64'h0202_0202_0202_0202); end
- // an OPIVX form that is still unimplemented must trap, so the scalar path
+ // an instruction that is still unimplemented must trap, so the table
  // cannot quietly widen what the engine claims to support.  This used to be
- // vmseq.vx, and then vsaddu.vx; both have uops now, so the guard moved to
- // vwsll.vx (funct6 0x35) -- the property under test is "a legal scalar form
- // with no uop traps", not the encoding.
- send({6'h0c,1'b1,5'd12,5'd8,3'b100,5'd4,7'b1010111},64'h8000_000a,64'd5,1'b0,5'd0);
- if(!inst_exc || exc_cause!==4'd2 || exc_tval!=={32'b0,{6'h0c,1'b1,5'd12,5'd8,3'b100,5'd4,7'b1010111}} || exc_pc!==64'h8000_000a) begin
-   $display("FAIL p2g vwsll.vx exc=%b cause=%0d tval=%h pc=%h",inst_exc,exc_cause,exc_tval,exc_pc); errors=errors+1; end
+ // vmseq.vx, vsaddu.vx, then vwsll.vx and vrgather.vx; all have uops now, so
+ // the guard sits on vector FP add (OPFVV funct6 0x00) at e32/m1 -- a legal
+ // vector-FP encoding with no table row, which must trap as illegal.
+ send({6'h00,1'b1,5'd12,5'd8,3'b001,5'd4,7'b1010111},64'h8000_000a,64'd5,1'b0,5'd0);
+ if(!inst_exc || exc_cause!==4'd2 || exc_tval!=={32'b0,{6'h00,1'b1,5'd12,5'd8,3'b001,5'd4,7'b1010111}} || exc_pc!==64'h8000_000a) begin
+   $display("FAIL p2g vfadd.vv exc=%b cause=%0d tval=%h pc=%h",inst_exc,exc_cause,exc_tval,exc_pc); errors=errors+1; end
  // external CP0 state: use vl=8 without a new vsetvli, so only beat 0 executes
  for(i=0;i<2;i=i+1) ext_write(5'd4,i[1:0],0);
  use_cp0_state=1; cp0_vill=0; cp0_vsew=3'd0; cp0_vlmul=3'd0; cp0_vstart=7'd0; cp0_vl=8'd8;

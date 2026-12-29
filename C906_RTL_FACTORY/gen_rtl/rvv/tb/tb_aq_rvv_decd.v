@@ -86,7 +86,7 @@ reg  [2:0]  um_vsew, um_vlmul;
 reg  [7:0]  um_vl;
 reg  [6:0]  um_vstart;
 wire        um_sup;
-wire [6:0]  um_op;
+wire [7:0]  um_op;
 wire [2:0]  um_sew, um_lmul;
 wire [7:0]  um_vl_o;
 wire [6:0]  um_vstart_o;

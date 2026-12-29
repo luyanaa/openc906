@@ -28,15 +28,15 @@ module tb_aq_rvv_isa_tbl;
     reg  [5:0]  xf6;
     reg  [4:0]  xvs2, xvs1;
     reg         xvm;
-    wire [7:0]  sel;
+    wire [8:0]  sel;
 
     reg  [7:0]  gidx;          // must span the row count, not 64
-    wire [22:0] gold;
-    reg  [22:0] gr [0:`AQ_RVV_ISA_N-1];
+    wire [23:0] gold;
+    reg  [23:0] gr [0:`AQ_RVV_ISA_N-1];
 
     reg  [1:0]  g_vmreq;       // 0=any, 1=req vm=1, 2=req vm=0
     reg  [4:0]  g_pred;
-    reg  [6:0]  g_op;
+    reg  [7:0]  g_op;
     reg         g_vm;
     integer     idx;
     reg         is_sel;
@@ -58,7 +58,7 @@ module tb_aq_rvv_isa_tbl;
         begin
             aq_find_first = -1;
             for (q = 0; q < `AQ_RVV_ISA_N; q = q + 1)
-                if (gr[q][22:20] == f && gr[q][19:14] == n && aq_find_first < 0)
+                if (gr[q][23:21] == f && gr[q][20:15] == n && aq_find_first < 0)
                     aq_find_first = q;
         end
     endfunction
@@ -71,7 +71,7 @@ module tb_aq_rvv_isa_tbl;
         begin
             aq_any = 0;
             for (q = 0; q < `AQ_RVV_ISA_N; q = q + 1)
-                if (gr[q][22:20] == f && gr[q][19:14] == n) aq_any = 1;
+                if (gr[q][23:21] == f && gr[q][20:15] == n) aq_any = 1;
         end
     endfunction
 
@@ -91,16 +91,16 @@ module tb_aq_rvv_isa_tbl;
         input [2:0] f;
         input [5:0] n;
         input [1:0] cur;
-        input [6:0] o;
+        input [7:0] o;
         integer q;
         reg other;
         begin
             aq_other_vm_same_op = 1'b0;
             for (q = 0; q < `AQ_RVV_ISA_N; q = q + 1) begin
-                other = (gr[q][13:12] != cur) &&
-                        (gr[q][13:12] == 2'd0 || gr[q][13:12] != cur);
-                if (gr[q][22:20] == f && gr[q][19:14] == n &&
-                    gr[q][6:0] == o && (gr[q][13:12] != cur))
+                other = (gr[q][14:13] != cur) &&
+                        (gr[q][14:13] == 2'd0 || gr[q][14:13] != cur);
+                if (gr[q][23:21] == f && gr[q][20:15] == n &&
+                    gr[q][7:0] == o && (gr[q][14:13] != cur))
                     aq_other_vm_same_op = 1'b1;
             end
         end
@@ -122,7 +122,7 @@ module tb_aq_rvv_isa_tbl;
     // register copies, and the scalar-destination vmv.x.s/vfmv.f.s forms.
     // The golden predicate field carries the selector for every such row.
     function op_is_sel;
-        input [6:0] o;
+        input [7:0] o;
         begin
             op_is_sel =
                 (o == `RVV_ALU_VZEXT) || (o == `RVV_ALU_VSEXT) ||
@@ -168,86 +168,86 @@ module tb_aq_rvv_isa_tbl;
         //--- 1/5: every listed encoding resolves, and to a defined operation
         nsup = 0;
         for (i = 0; i < `AQ_RVV_ISA_N; i = i + 1) begin
-            g_vmreq = gr[i][13:12];
-            g_pred  = gr[i][11:7];
-            g_op    = gr[i][6:0];
+            g_vmreq = gr[i][14:13];
+            g_pred  = gr[i][12:8];
+            g_op    = gr[i][7:0];
             g_vm    = aq_vm_for(g_vmreq);
             is_sel  = op_is_sel(g_op);
 
             if (is_sel) begin
                 // A selector row constrains vs1 and leaves vs2 unconstrained.
-                lookup(gr[i][22:20], gr[i][19:14], 1'b1, 5'd2, g_pred);
+                lookup(gr[i][23:21], gr[i][20:15], 1'b1, 5'd2, g_pred);
                 if (sel !== {1'b1, g_op}) begin
                     $display("FAIL entry %0d: form=%03b funct6=%02h selector vs1=%0d -> %02h, expected 1,%0d",
-                             i, gr[i][22:20], gr[i][19:14], g_pred, sel, g_op);
+                             i, gr[i][23:21], gr[i][20:15], g_pred, sel, g_op);
                     errors = errors + 1;
                 end
                 // The selector must gate: an unallocated selector resolves to 0.
-                lookup(gr[i][22:20], gr[i][19:14], 1'b1, 5'd2, 5'd31);
-                if (sel !== 8'd0) begin
+                lookup(gr[i][23:21], gr[i][20:15], 1'b1, 5'd2, 5'd31);
+                if (sel !== 9'd0) begin
                     $display("FAIL entry %0d: form=%03b funct6=%02h resolves for vs1=31",
-                             i, gr[i][22:20], gr[i][19:14]);
+                             i, gr[i][23:21], gr[i][20:15]);
                     errors = errors + 1;
                 end
             end else begin
                 // vs2 predicate: 0 means vs2==0 is required, 2 means any vs2.
-                lookup(gr[i][22:20], gr[i][19:14], g_vm,
+                lookup(gr[i][23:21], gr[i][20:15], g_vm,
                        (g_pred == 5'd0) ? 5'd0 : 5'd2, 5'd3);
                 if (sel !== {1'b1, g_op}) begin
                     $display("FAIL entry %0d: form=%03b funct6=%02h vm=%b vs2=%0d -> %02h, expected 1,%0d",
-                             i, gr[i][22:20], gr[i][19:14], g_vm, g_pred, sel, g_op);
+                             i, gr[i][23:21], gr[i][20:15], g_vm, g_pred, sel, g_op);
                     errors = errors + 1;
                 end
 
                 if (g_vmreq == 2'd1) begin
-                    lookup(gr[i][22:20], gr[i][19:14], 1'b0,
+                    lookup(gr[i][23:21], gr[i][20:15], 1'b0,
                            (g_pred == 5'd0) ? 5'd0 : 5'd2, 5'd3);
                     // Another row of the same space may own vm=0 (vmerge on
                     // 0x17); what must not happen is this row still winning.
                     if (sel === {1'b1, g_op} &&
-                        !aq_other_vm_same_op(gr[i][22:20], gr[i][19:14],
+                        !aq_other_vm_same_op(gr[i][23:21], gr[i][20:15],
                                              g_vmreq, g_op)) begin
                         $display("FAIL entry %0d: form=%03b funct6=%02h declares vm=1 but resolves with vm=0",
-                                 i, gr[i][22:20], gr[i][19:14]);
+                                 i, gr[i][23:21], gr[i][20:15]);
                         errors = errors + 1;
                     end
                 end else if (g_vmreq == 2'd2) begin
-                    lookup(gr[i][22:20], gr[i][19:14], 1'b1,
+                    lookup(gr[i][23:21], gr[i][20:15], 1'b1,
                            (g_pred == 5'd0) ? 5'd0 : 5'd2, 5'd3);
                     if (sel === {1'b1, g_op} &&
-                        !aq_other_vm_same_op(gr[i][22:20], gr[i][19:14],
+                        !aq_other_vm_same_op(gr[i][23:21], gr[i][20:15],
                                              g_vmreq, g_op)) begin
                         $display("FAIL entry %0d: form=%03b funct6=%02h declares vm=0 but resolves with vm=1",
-                                 i, gr[i][22:20], gr[i][19:14]);
+                                 i, gr[i][23:21], gr[i][20:15]);
                         errors = errors + 1;
                     end
                 end else begin
-                    lookup(gr[i][22:20], gr[i][19:14], 1'b0,
+                    lookup(gr[i][23:21], gr[i][20:15], 1'b0,
                            (g_pred == 5'd0) ? 5'd0 : 5'd2, 5'd3);
                     if (sel !== {1'b1, g_op}) begin
                         $display("FAIL entry %0d: form=%03b funct6=%02h vm=any does not resolve with vm=0",
-                                 i, gr[i][22:20], gr[i][19:14]);
+                                 i, gr[i][23:21], gr[i][20:15]);
                         errors = errors + 1;
                     end
                 end
                 if (g_pred == 5'd0) begin
-                    lookup(gr[i][22:20], gr[i][19:14], g_vm, 5'd5, 5'd3);
-                    if (sel !== 8'd0) begin
+                    lookup(gr[i][23:21], gr[i][20:15], g_vm, 5'd5, 5'd3);
+                    if (sel !== 9'd0) begin
                         $display("FAIL entry %0d: form=%03b funct6=%02h declares vs2==0 but resolves for vs2=5",
-                                 i, gr[i][22:20], gr[i][19:14]);
+                                 i, gr[i][23:21], gr[i][20:15]);
                         errors = errors + 1;
                     end
                 end else begin
-                    lookup(gr[i][22:20], gr[i][19:14], g_vm, 5'd0, 5'd3);
+                    lookup(gr[i][23:21], gr[i][20:15], g_vm, 5'd0, 5'd3);
                     if (sel !== {1'b1, g_op}) begin
                         $display("FAIL entry %0d: form=%03b funct6=%02h does not resolve for vs2=0",
-                                 i, gr[i][22:20], gr[i][19:14]);
+                                 i, gr[i][23:21], gr[i][20:15]);
                         errors = errors + 1;
                     end
-                    lookup(gr[i][22:20], gr[i][19:14], g_vm, 5'd31, 5'd3);
+                    lookup(gr[i][23:21], gr[i][20:15], g_vm, 5'd31, 5'd3);
                     if (sel !== {1'b1, g_op}) begin
                         $display("FAIL entry %0d: form=%03b funct6=%02h does not resolve for vs2=31",
-                                 i, gr[i][22:20], gr[i][19:14]);
+                                 i, gr[i][23:21], gr[i][20:15]);
                         errors = errors + 1;
                     end
                 end
@@ -257,7 +257,7 @@ module tb_aq_rvv_isa_tbl;
             // can run: legacy ALU through BSRL, RSUB on its own, the mask
             // compares, saturating and fixed-point groups, A3 mixed-width
             // ALU codes 64..79, and the integer/widening MDU blocks.
-            if (!((g_op < 7'd20) || (g_op == `RVV_ALU_RSUB) ||
+            if (!((g_op < 8'd20) || (g_op == `RVV_ALU_RSUB) ||
                   (g_op >= `RVV_ALU_SEQ && g_op <= `RVV_ALU_SGTU) ||
                   (g_op >= `RVV_ALU_SADDU && g_op <= `RVV_ALU_SSUB) ||
                   (g_op >= `RVV_ALU_SSRL && g_op <= `RVV_ALU_VASUB) ||
@@ -268,9 +268,10 @@ module tb_aq_rvv_isa_tbl;
                   (g_op >= `RVV_FPU_VFMV && g_op <= `RVV_FPU_VFMERGE) ||
                   (g_op >= `RVV_ALU_VMAND && g_op <= `RVV_ALU_VMXNOR) ||
                   (g_op >= `RVV_ALU_ANDN && g_op <= `RVV_ALU_VCTZ) ||
-                  (g_op >= `RVV_ALU_VCPOPV && g_op <= `RVV_ALU_VFIRSTM))) begin
+                  (g_op >= `RVV_ALU_VCPOPV && g_op <= `RVV_ALU_VFIRSTM) ||
+                  (g_op >= `RVV_ALU_VRGATHER && g_op <= `RVV_ALU_VCOMPRESS))) begin
                 $display("FAIL entry %0d: funct6=%02h yields op %0d, outside the ALU, MDU, FPU and masklog ranges",
-                         i, gr[i][19:14], g_op);
+                         i, gr[i][20:15], g_op);
                 errors = errors + 1;
             end
         end
@@ -286,9 +287,9 @@ module tb_aq_rvv_isa_tbl;
                             lookup(f3_of(form), f6[5:0], 1'b1,
                                    vs2sel == 0 ? 5'd0 : (vs2sel == 1 ? 5'd31 : 5'd2),
                                    5'd0 + vs1sel[4:0]);
-                            if (sel !== 8'd0) begin
+                            if (sel !== 9'd0) begin
                                 $display("FAIL reserved encoding executes: form=%03b funct6=%02h vs2=%0d vs1=%0d -> op %0d",
-                                         f3_of(form), f6[5:0], xvs2, xvs1, sel[6:0]);
+                                         f3_of(form), f6[5:0], xvs2, xvs1, sel[7:0]);
                                 errors = errors + 1;
                             end
                             nrej = nrej + 1;
@@ -296,26 +297,26 @@ module tb_aq_rvv_isa_tbl;
                     end
                 end else begin
                     idx = aq_find_first(f3_of(form), f6[5:0]);
-                    is_sel = op_is_sel(gr[idx][6:0]);
+                    is_sel = op_is_sel(gr[idx][7:0]);
                     if (is_sel) begin
                         // Selector space: every listed selector resolves to
                         // some operation, and unallocated selector 31 rejects.
-                        lookup(f3_of(form), f6[5:0], 1'b1, 5'd2, gr[idx][11:7]);
-                        if (sel[7] !== 1'b1) begin
+                        lookup(f3_of(form), f6[5:0], 1'b1, 5'd2, gr[idx][12:8]);
+                        if (sel[8] !== 1'b1) begin
                             $display("FAIL selector rejects: form=%03b funct6=%02h vs1=%0d",
-                                     f3_of(form), f6[5:0], gr[idx][11:7]);
+                                     f3_of(form), f6[5:0], gr[idx][12:8]);
                             errors = errors + 1;
                         end else nsup = nsup + 1;
                         lookup(f3_of(form), f6[5:0], 1'b1, 5'd2, 5'd31);
-                        if (sel !== 8'd0) begin
+                        if (sel !== 9'd0) begin
                             $display("FAIL unallocated selector executes: form=%03b funct6=%02h -> %0d",
-                                     f3_of(form), f6[5:0], sel[6:0]);
+                                     f3_of(form), f6[5:0], sel[7:0]);
                             errors = errors + 1;
                         end else nrej = nrej + 1;
                     end else begin
-                        lookup(f3_of(form), f6[5:0], aq_vm_for(gr[idx][13:12]),
-                               gr[idx][11:7] == 5'd0 ? 5'd0 : 5'd2, 5'd3);
-                        if (sel !== {1'b1, gr[idx][6:0]}) begin
+                        lookup(f3_of(form), f6[5:0], aq_vm_for(gr[idx][14:13]),
+                               gr[idx][12:8] == 5'd0 ? 5'd0 : 5'd2, 5'd3);
+                        if (sel !== {1'b1, gr[idx][7:0]}) begin
                             $display("FAIL listed encoding does not execute: form=%03b funct6=%02h",
                                      f3_of(form), f6[5:0]);
                             errors = errors + 1;
@@ -332,14 +333,14 @@ module tb_aq_rvv_isa_tbl;
             if (aq_any(3'b010, f6[5:0]) && aq_any(3'b110, f6[5:0]) &&
                 f6 != 6'h10) begin
                 idx = aq_find_first(3'b010, f6[5:0]);
-                if (gr[idx][6:0] != `RVV_ALU_VZEXT &&
-                    gr[idx][6:0] != `RVV_ALU_VSEXT) begin
+                if (gr[idx][7:0] != `RVV_ALU_VZEXT &&
+                    gr[idx][7:0] != `RVV_ALU_VSEXT) begin
                     lookup(3'b010, f6[5:0], 1'b1, 5'd2, 5'd3);
-                    g_op = 7'd0; g_op = sel[6:0];
+                    g_op = 8'd0; g_op = sel[7:0];
                     lookup(3'b110, f6[5:0], 1'b1, 5'd2, 5'd3);
-                    if (sel[7] !== 1'b1 || sel[6:0] !== g_op) begin
+                    if (sel[8] !== 1'b1 || sel[7:0] !== g_op) begin
                         $display("FAIL funct6=%02h maps to %02h for OPMVV and %02h/%b for OPMVX",
-                                 f6, g_op, sel[6:0], sel[7]);
+                                 f6, g_op, sel[7:0], sel[8]);
                         errors = errors + 1;
                     end
                 end

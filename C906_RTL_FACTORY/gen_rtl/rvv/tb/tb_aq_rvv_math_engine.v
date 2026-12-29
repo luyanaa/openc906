@@ -9,7 +9,7 @@
 module tb_aq_rvv_math_engine;
 localparam VLEN=128, NBEATS=2, ROW_W=6, TAG_W=8;
 reg clk, cpurst_b, flush, start;
-reg [6:0] op; reg [2:0] sew; reg [7:0] vl; reg [6:0] vstart; reg [2:0] vlmul;
+reg [7:0] op; reg [2:0] sew; reg [7:0] vl; reg [6:0] vstart; reg [2:0] vlmul;
 reg scalar_en; reg [63:0] scalar;
 reg vm; reg [4:0] vd,vs2,vs1; reg [1:0] vxrm;
 reg [2:0] vd_eew,vd_emul,vs2_eew,vs2_emul,vs1_eew,vs1_emul;
@@ -713,7 +713,7 @@ endtask
 // A3 mixed-width helpers
 //------------------------------------------------------------------
 task a3_launch;
-  input [6:0] o; input [2:0] sw, lm;
+  input [7:0] o; input [2:0] sw, lm;
   input [2:0] de, se, s1e;
   input [2:0] dem, s2m, s1m;
   input [7:0] l; input [6:0] vs; input m;
@@ -2097,6 +2097,89 @@ initial begin
              scalar_wb_vld, scalar_wb_fp, scalar_wb_reg, scalar_wb_data);
     errors=errors+1;
   end
+  wait_idle();
+
+
+  //------------------------------------------------------------------
+  // 2e24 Element Walker checks: gather / slide / compress through the
+  // shared direct RF read/write path.
+  //------------------------------------------------------------------
+  $display("EW: vrgather.vv e32/m1");
+  int_set_regs(64'h000000a1_000000a0, 64'h000000a3_000000a2,
+               64'h00000022_00000011, 64'h00000044_00000033,
+               64'h00000001_00000003, 64'h00000002_00000004);
+  a3_launch(`RVV_ALU_VRGATHER, 3'd2, 3'd0,
+            3'd2, 3'd2, 3'd2, 3'd0, 3'd0, 3'd0,
+            8'd4, 7'd0, 1'b1, 5'd8, 5'd12, 5'd4,
+            2'd0, 1'b0, 64'd0);
+  a3_wait();
+  chk_beat_at("vrgather beat0", 5'd8, 2'd0, 64'h00000022_00000044);
+  chk_beat_at("vrgather beat1", 5'd8, 2'd1, 64'h00000033_00000000);
+  wait_idle();
+
+  $display("EW: vslideup.vx e32/m1");
+  int_set_regs(64'h000000a1_000000a0, 64'h000000a3_000000a2,
+               64'h00000022_00000011, 64'h00000044_00000033,
+               64'h0, 64'h0);
+  a3_launch(`RVV_ALU_VSLIDEUP, 3'd2, 3'd0,
+            3'd2, 3'd2, 3'd2, 3'd0, 3'd0, 3'd0,
+            8'd4, 7'd0, 1'b1, 5'd8, 5'd12, 5'd4,
+            2'd0, 1'b1, 64'd1);
+  a3_wait();
+  chk_beat_at("vslideup beat0", 5'd8, 2'd0, 64'h00000011_000000a0);
+  chk_beat_at("vslideup beat1", 5'd8, 2'd1, 64'h00000033_00000022);
+  wait_idle();
+
+  $display("EW: vslidedown.vx e32/m1");
+  int_set_regs(64'h000000a1_000000a0, 64'h000000a3_000000a2,
+               64'h00000022_00000011, 64'h00000044_00000033,
+               64'h0, 64'h0);
+  a3_launch(`RVV_ALU_VSLIDEDOWN, 3'd2, 3'd0,
+            3'd2, 3'd2, 3'd2, 3'd0, 3'd0, 3'd0,
+            8'd4, 7'd0, 1'b1, 5'd8, 5'd12, 5'd4,
+            2'd0, 1'b1, 64'd1);
+  a3_wait();
+  chk_beat_at("vslidedown beat0", 5'd8, 2'd0, 64'h00000033_00000022);
+  chk_beat_at("vslidedown beat1", 5'd8, 2'd1, 64'h00000000_00000044);
+  wait_idle();
+
+  $display("EW: vslide1up.vx e32/m1");
+  int_set_regs(64'h000000a1_000000a0, 64'h000000a3_000000a2,
+               64'h00000022_00000011, 64'h00000044_00000033,
+               64'h0, 64'h0);
+  a3_launch(`RVV_ALU_VSLIDE1UP, 3'd2, 3'd0,
+            3'd2, 3'd2, 3'd2, 3'd0, 3'd0, 3'd0,
+            8'd4, 7'd0, 1'b1, 5'd8, 5'd12, 5'd4,
+            2'd0, 1'b1, 64'h99);
+  a3_wait();
+  chk_beat_at("vslide1up beat0", 5'd8, 2'd0, 64'h00000011_00000099);
+  chk_beat_at("vslide1up beat1", 5'd8, 2'd1, 64'h00000033_00000022);
+  wait_idle();
+
+  $display("EW: vslide1down.vx e32/m1");
+  int_set_regs(64'h000000a1_000000a0, 64'h000000a3_000000a2,
+               64'h00000022_00000011, 64'h00000044_00000033,
+               64'h0, 64'h0);
+  a3_launch(`RVV_ALU_VSLIDE1DOWN, 3'd2, 3'd0,
+            3'd2, 3'd2, 3'd2, 3'd0, 3'd0, 3'd0,
+            8'd4, 7'd0, 1'b1, 5'd8, 5'd12, 5'd4,
+            2'd0, 1'b1, 64'h99);
+  a3_wait();
+  chk_beat_at("vslide1down beat0", 5'd8, 2'd0, 64'h00000033_00000022);
+  chk_beat_at("vslide1down beat1", 5'd8, 2'd1, 64'h00000099_00000044);
+  wait_idle();
+
+  $display("EW: vcompress.vm e32/m1 vl3");
+  int_set_regs(64'h000000a1_000000a0, 64'h000000a3_000000a2,
+               64'h00000022_00000011, 64'h00000044_00000033,
+               64'h00000000_00000005, 64'h0);
+  a3_launch(`RVV_ALU_VCOMPRESS, 3'd2, 3'd0,
+            3'd2, 3'd2, 3'd2, 3'd0, 3'd0, 3'd0,
+            8'd3, 7'd0, 1'b1, 5'd8, 5'd12, 5'd4,
+            2'd0, 1'b0, 64'd0);
+  a3_wait();
+  chk_beat_at("vcompress beat0", 5'd8, 2'd0, 64'h00000033_00000011);
+  chk_beat_at("vcompress beat1", 5'd8, 2'd1, 64'h000000a3_000000a2);
   wait_idle();
 
   if (errors==0) $display("PASS: aq_rvv_math_engine (P2g-2c)");

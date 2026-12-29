@@ -237,6 +237,26 @@ vfwnmsac.vv  OPFVV+OPFVF  RVV_FPU_WNMSAC any  none
 vfmv.v.f    OPFVF  RVV_FPU_VFMV     1  vs2=0
 vfmerge.vfm OPFVF  RVV_FPU_VFMERGE  0  none
 
+# --- Element Walker (2e24): gather / slide / compress -----------------------
+# These are executed by the multi-cycle indexed VRF walker rather than the
+# single-beat lane.  vrgatherei16 shares the gather uop because the decoder
+# supplies per-role index EEW/EMUL metadata; vcompress's mask register is the
+# single-register vs1 operand and is encoded vm=1.  vfslide1up/down use the
+# FPU group so the vector-FP enable gate and fflags/FS-dirty path apply.
+vrgather.vv      OPIVV         RVV_ALU_VRGATHER       any  none
+vrgather.vx      OPIVX         RVV_ALU_VRGATHER       any  none
+vrgather.vi      OPIVI         RVV_ALU_VRGATHER       any  none
+vrgatherei16.vv  OPIVV         RVV_ALU_VRGATHER       any  none
+vslideup.vx      OPIVX         RVV_ALU_VSLIDEUP       any  none
+vslideup.vi      OPIVI         RVV_ALU_VSLIDEUP       any  none
+vslidedown.vx    OPIVX         RVV_ALU_VSLIDEDOWN     any  none
+vslidedown.vi    OPIVI         RVV_ALU_VSLIDEDOWN     any  none
+vslide1up.vx     OPMVX         RVV_ALU_VSLIDE1UP      any  none
+vslide1down.vx   OPMVX         RVV_ALU_VSLIDE1DOWN    any  none
+vfslide1up.vf    OPFVF         RVV_FPU_VFSLIDE1UP     any  none
+vfslide1down.vf  OPFVF         RVV_FPU_VFSLIDE1DOWN   any  none
+vcompress.vm     OPMVV         RVV_ALU_VCOMPRESS      1    none
+
 # --- deliberately absent -----------------------------------------------------
 # vwadd/vredsum/vrgather and the rest of the legal-but-unexecutable
 # encodings the decode harness counts are legal RVV 1.0 instructions with no

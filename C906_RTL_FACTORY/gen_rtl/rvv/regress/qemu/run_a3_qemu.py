@@ -45,6 +45,7 @@ A3_MODES = (
     "a3lmul8", "a3vsmul64", "a3irq", "a3flush",
     "a3masklog", "a3merge", "a3move", "a3fpmove",
     "a3carry", "a3zvbb", "a3vmvnr", "a3scalarmove", "a3maskcnt",
+    "a3elemwalk",
     "a3freeze", "a3freeze_start", "a3freeze_wb",
     "a3freeze_last", "a3freeze_done", "a3freezec", "a3vtrap",
 )

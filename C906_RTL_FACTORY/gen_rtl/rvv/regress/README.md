@@ -2728,3 +2728,67 @@ Evidence (2e23):
   remains at commit `db06c76`; 2e23 did not rerun the hour-long Linux boot.
   The next PPA measurement must set `RVV_MISA_VECTOR=1` (and the intended
   A4/A5 flags) so synthesis does not constant-fold the vector logic away.
+
+## Element Walker: multi-cycle indexed VRF reads for gather/slide/compress (2e24)
+
+The cross-element framework's first shared execution engine is the **Element
+Walker**, a multi-cycle state machine that assembles one 64-bit destination
+beat at a time through the shared VRF read port rather than building a full
+VLEN permutation crossbar.  The uop field grows to eight bits (`RVV_OP_CFG_W=8`)
+so the new high-page operations live beside the existing ALU/MDU/FPU uops
+without disturbing any legacy code; `gen_rvv_isa.py` pads every legacy macro to
+the new width.
+
+Instructions added to `rvv_int_isa.tbl` (`249` executable encodings):
+
+* **Gather**: `vrgather.vv/vx/vi` and `vrgatherei16.vv`.  Index elements are
+  read through `vs1` with the decoder-supplied EEW/EMUL metadata (including
+  the 16-bit index group for `vrgatherei16`); scalar forms use the full
+  64-bit `x[rs1]`/zero-extended immediate.  Indices `>= VLMAX` produce 0.
+* **Slide**: `vslideup.vx/vi` (elements below the offset and the pre-`vstart`
+  prefix stay undisturbed), `vslidedown.vx/vi` (source may run past `vl` up
+  to `VLMAX-1`; values at or beyond `VLMAX` read as 0), `vslide1up.vx` and
+  `vslide1down.vx` (scalar enters element 0 / element `vl-1`, and the last
+  active element position follows `vl`, not `VLMAX`), plus
+  `vfslide1up.vf`/`vfslide1down.vf` with the SEW-width NaN-box check
+  (misboxed scalar becomes canonical qNaN at SEW).
+* **Compress**: `vcompress.vm` scans source elements `[0, vl)`, reads the
+  raw 128-bit mask in `vs1`, packs selected elements into destination beats
+  and merges only a final partial beat with the old destination (all
+  untouched bits follow the undisturbed policy).  `vl=0` writes nothing.
+
+The shared mechanics:
+
+* `aq_rvv_element_walker.v` uses the beat sequencer for body/v0 masks and
+  destination beat coordinates, and takes the shared engine RF read port for
+  one 64-bit beat per cycle (`elem_map` maps an element at any operand
+  EEW/EMUL to architectural register/beat/sub-element).  The sequential
+  `vcompress` path owns its own source-beat meter and destination packer.
+* The engine muxes the walker onto the existing `aq_rvv_math_rf` read port
+  and write port while preserving the ordinary `wb_valid/wb_tag/wb_desc/
+  wb_data` record (tags advance per destination beat), the `v0` shadow write
+  snoop and completion (`done`).  The normal Beat Engine queue/collector path
+  is held idle for walker instructions.
+* Only the low-cost per-element indexed reads and one-beat output buffer are
+  added; there is no VLEN-wide permutation network.
+
+Differential mode `a3elemwalk` in `mk_fpseq.py` / `run_a3_qemu.py` runs 30
+walker cases covering all SEWs, LMUL groups (m1/m2/mf2/m8), masks/vstart,
+undisturbed tails, gather out-of-range, `vslidedown` overlap (`vd==vs2`),
+FP slide1 boxed/misboxed scalars and a cross-64-bit-mask `vcompress`.
+The program emits a 64-bit rotate/xor hash of all spilled destination bytes in
+signature words 0..1.
+
+Unit additions in `tb_aq_rvv_math_engine` cover gather, slide up/down, slide1
+up/down and compress through the full beat-sequencer/VRF path; `tb_aq_rvv_isa_tbl`
+and `tb_aq_rvv_uop_map` include the new rows and high-page uops.  The p2g trap
+guard tests moved to vector-FP `vfadd.vv` since vrgather now executes.
+
+Evidence (2e24): `run_unit.sh` 78 passed / 0 failed / 0 skipped (including all
+five `gen_rvv_* --check` gates).  Core lint PASS, 0 errors, 174 warnings, none
+above baseline.  Full-core ON `vtb_sw1m1u1v1_464fc760` (md5
+`464fc760335ff7188b8fdbd2c2a76176`): `run_a3_qemu.py --bin ...` A3 41/41
+(QEMU+RTL, including `a3elemwalk`), A4 7/7, A5 10/10.  Full-core OFF
+`vtb_sw1m0u0v0_a49c53fe` (md5 `a49c53feb020821c52671b05d453fa0f`) passes `run_cap_gate.py`.  Source defaults remain
+`RVV_MEM_VIA_LSU=1`, `RVV_MISA_VECTOR=0`, `RVV_SCALAR_FP_UFMA=0`,
+`RVV_VECTOR_FP_UFMA=0`.
