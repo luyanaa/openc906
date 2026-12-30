@@ -1445,41 +1445,11 @@ module aq_rvv_math_engine #(
                  (fp_fl01_r[4:0] | fp_fl01_r[9:5] | fl16_0 | fl16_1);
 
     // ---------------------------------------------------------------
-    // FP reduction min/max callback: dedicated compact min/max units.
+    // FP reduction min/max callback: the shared compare/min-max
+    // comparators and the reduction result mux live below, together
+    // with the elementwise path that shares them.
     // Sums reuse the FMA cores through the red_add* muxes above.
     // ---------------------------------------------------------------
-    wire [15:0] rmm16_res;
-    wire [31:0] rmm32_res;
-    wire [63:0] rmm64_res;
-    wire rmm16_cmp, rmm32_cmp, rmm64_cmp;
-    wire [4:0] rmm16_fl, rmm32_fl, rmm64_fl;
-    wire [2:0] rmm_op = (st_fp_req_op == 3'd1) ? 3'd6 : 3'd7;
-    aq_rvv_fp_cmp_minmax #(.EXP_W(5), .FRAC_W(10)) u_rmm16(
-        .a_fp(st_red_a16), .b_fp(st_red_b16), .op(rmm_op),
-        .result(rmm16_res), .cmp(rmm16_cmp), .fflags(rmm16_fl));
-    aq_rvv_fp_cmp_minmax #(.EXP_W(8), .FRAC_W(23)) u_rmm32(
-        .a_fp(st_red_a32), .b_fp(st_red_b32), .op(rmm_op),
-        .result(rmm32_res), .cmp(rmm32_cmp), .fflags(rmm32_fl));
-    aq_rvv_fp_cmp_minmax #(.EXP_W(11), .FRAC_W(52)) u_rmm64(
-        .a_fp(st_red_a64), .b_fp(st_red_b64), .op(rmm_op),
-        .result(rmm64_res), .cmp(rmm64_cmp), .fflags(rmm64_fl));
-    wire [63:0] st_add_res_sel =
-        (st_fp_req_eew == 3'd3) ? res64_c :
-        (st_fp_req_eew == 3'd2) ? {32'b0, res32_0} : {48'b0, res16_0};
-    wire st_wide_snan = (st_fp_req_eew == 3'd3) ? st_w32_snan :
-                        (st_fp_req_eew == 3'd2) ? st_w16_snan : 1'b0;
-    wire [4:0] st_add_fl_sel =
-        ((st_fp_req_eew == 3'd3) ? fl64_c :
-         (st_fp_req_eew == 3'd2) ? fl32_0 : fl16_0) |
-        (st_fp_req_wide ? {st_wide_snan, 4'b0} : 5'b0);
-    wire [63:0] st_mm_res_sel =
-        (st_fp_req_eew == 3'd3) ? rmm64_res :
-        (st_fp_req_eew == 3'd2) ? {32'b0, rmm32_res} : {48'b0, rmm16_res};
-    wire [4:0] st_mm_fl_sel =
-        (st_fp_req_eew == 3'd3) ? rmm64_fl :
-        (st_fp_req_eew == 3'd2) ? rmm32_fl : rmm16_fl;
-    assign st_fp_req_result = (st_fp_req_op == 3'd0) ? st_add_res_sel : st_mm_res_sel;
-    assign st_fp_req_flags  = (st_fp_req_op == 3'd0) ? st_add_fl_sel  : st_mm_fl_sel;
 
     // ---------------------------------------------------------------
     // Regular vector FP element operations (2e27): min/max, compares,
@@ -1540,20 +1510,71 @@ module aq_rvv_math_engine #(
         default:        fpe_mm_op = 3'd6;
         endcase
     end
-    wire [15:0] fpe_mm16_res;
-    wire [31:0] fpe_mm32_res;
-    wire [63:0] fpe_mm64_res;
-    wire fpe_mm16_cmp, fpe_mm32_cmp, fpe_mm64_cmp;
-    wire [4:0] fpe_mm16_fl, fpe_mm32_fl, fpe_mm64_fl;
-    aq_rvv_fp_cmp_minmax #(.EXP_W(5), .FRAC_W(10)) u_fmm16(
-        .a_fp(fpe_a_el[15:0]), .b_fp(fpe_b_el[15:0]), .op(fpe_mm_op),
-        .result(fpe_mm16_res), .cmp(fpe_mm16_cmp), .fflags(fpe_mm16_fl));
-    aq_rvv_fp_cmp_minmax #(.EXP_W(8), .FRAC_W(23)) u_fmm32(
-        .a_fp(fpe_a_el[31:0]), .b_fp(fpe_b_el[31:0]), .op(fpe_mm_op),
-        .result(fpe_mm32_res), .cmp(fpe_mm32_cmp), .fflags(fpe_mm32_fl));
-    aq_rvv_fp_cmp_minmax #(.EXP_W(11), .FRAC_W(52)) u_fmm64(
-        .a_fp(fpe_a_el), .b_fp(fpe_b_el), .op(fpe_mm_op),
-        .result(fpe_mm64_res), .cmp(fpe_mm64_cmp), .fflags(fpe_mm64_fl));
+    // ---------------------------------------------------------------
+    // FP compare / min-max: one comparator per width serves the
+    // elementwise path and the FP reduction min/max path.  The two are
+    // mutually exclusive: the engine runs one instruction at a time,
+    // the stateful reduction opcodes (136..156) and the elementwise FP
+    // compare/min-max opcodes (157..170) are disjoint, and the stateful
+    // engine raises a reduction request only while it executes a
+    // reduction instruction.  The operands and the op code are muxed and
+    // both consumers read the same comparator result.
+    // ---------------------------------------------------------------
+    wire rmm_sel = st_fp_req_valid && (st_fp_req_op != 3'd0);
+    wire [2:0] rmm_op = (st_fp_req_op == 3'd1) ? 3'd6 : 3'd7;
+    wire [2:0] mm_op = rmm_sel ? rmm_op : fpe_mm_op;
+    wire [15:0] mm16_a = rmm_sel ? st_red_a16 : fpe_a_el[15:0];
+    wire [15:0] mm16_b = rmm_sel ? st_red_b16 : fpe_b_el[15:0];
+    wire [31:0] mm32_a = rmm_sel ? st_red_a32 : fpe_a_el[31:0];
+    wire [31:0] mm32_b = rmm_sel ? st_red_b32 : fpe_b_el[31:0];
+    wire [63:0] mm64_a = rmm_sel ? st_red_a64 : fpe_a_el;
+    wire [63:0] mm64_b = rmm_sel ? st_red_b64 : fpe_b_el;
+    wire [15:0] mm16_res;
+    wire [31:0] mm32_res;
+    wire [63:0] mm64_res;
+    wire mm16_cmp, mm32_cmp, mm64_cmp;
+    wire [4:0] mm16_fl, mm32_fl, mm64_fl;
+    aq_rvv_fp_cmp_minmax #(.EXP_W(5), .FRAC_W(10)) u_mm16(
+        .a_fp(mm16_a), .b_fp(mm16_b), .op(mm_op),
+        .result(mm16_res), .cmp(mm16_cmp), .fflags(mm16_fl));
+    aq_rvv_fp_cmp_minmax #(.EXP_W(8), .FRAC_W(23)) u_mm32(
+        .a_fp(mm32_a), .b_fp(mm32_b), .op(mm_op),
+        .result(mm32_res), .cmp(mm32_cmp), .fflags(mm32_fl));
+    aq_rvv_fp_cmp_minmax #(.EXP_W(11), .FRAC_W(52)) u_mm64(
+        .a_fp(mm64_a), .b_fp(mm64_b), .op(mm_op),
+        .result(mm64_res), .cmp(mm64_cmp), .fflags(mm64_fl));
+
+    wire [15:0] fpe_mm16_res = mm16_res;
+    wire [31:0] fpe_mm32_res = mm32_res;
+    wire [63:0] fpe_mm64_res = mm64_res;
+    wire fpe_mm16_cmp = mm16_cmp;
+    wire fpe_mm32_cmp = mm32_cmp;
+    wire fpe_mm64_cmp = mm64_cmp;
+    wire [4:0] fpe_mm16_fl = mm16_fl;
+    wire [4:0] fpe_mm32_fl = mm32_fl;
+    wire [4:0] fpe_mm64_fl = mm64_fl;
+
+    // ---------------------------------------------------------------
+    // FP reduction min/max callback: the shared comparators above.
+    // Sums reuse the FMA cores through the red_add* muxes.
+    // ---------------------------------------------------------------
+    wire [63:0] st_add_res_sel =
+        (st_fp_req_eew == 3'd3) ? res64_c :
+        (st_fp_req_eew == 3'd2) ? {32'b0, res32_0} : {48'b0, res16_0};
+    wire st_wide_snan = (st_fp_req_eew == 3'd3) ? st_w32_snan :
+                        (st_fp_req_eew == 3'd2) ? st_w16_snan : 1'b0;
+    wire [4:0] st_add_fl_sel =
+        ((st_fp_req_eew == 3'd3) ? fl64_c :
+         (st_fp_req_eew == 3'd2) ? fl32_0 : fl16_0) |
+        (st_fp_req_wide ? {st_wide_snan, 4'b0} : 5'b0);
+    wire [63:0] st_mm_res_sel =
+        (st_fp_req_eew == 3'd3) ? mm64_res :
+        (st_fp_req_eew == 3'd2) ? {32'b0, mm32_res} : {48'b0, mm16_res};
+    wire [4:0] st_mm_fl_sel =
+        (st_fp_req_eew == 3'd3) ? mm64_fl :
+        (st_fp_req_eew == 3'd2) ? mm32_fl : mm16_fl;
+    assign st_fp_req_result = (st_fp_req_op == 3'd0) ? st_add_res_sel : st_mm_res_sel;
+    assign st_fp_req_flags  = (st_fp_req_op == 3'd0) ? st_add_fl_sel  : st_mm_fl_sel;
 
     wire fpe_rec_mode = (op8_r == `RVV_FPU_RSQRT7);
     wire [15:0] fpe_rec16_res;
@@ -1763,61 +1784,50 @@ module aq_rvv_math_engine #(
                          (op8_r == `RVV_FPU_VFNCVTFXW);
     wire [2:0] fcvt_rm = fcvt_rtz_r ? 3'b001 : frm_r;
 
-    // FP -> integer instances (same, widen, narrow).
-    wire [15:0] f2i_ss16, f2i_n32_16;
-    wire [31:0] f2i_ss32, f2i_w16_32, f2i_n64_32;
-    wire [63:0] f2i_ss64, f2i_w32_64;
-    wire [4:0] f2i_ss16_fl, f2i_ss32_fl, f2i_ss64_fl;
-    wire [4:0] f2i_w16_32_fl, f2i_w32_64_fl, f2i_n32_16_fl, f2i_n64_32_fl;
-    aq_rvv_fp_fp2int #(.EXP_W(5), .FRAC_W(10), .INT_W(16)) u_f2i_ss16(
-        .a_fp(fpf_src[15:0]), .is_signed(fcvt_fp2int_s), .rm(fcvt_rm),
-        .result(f2i_ss16), .fflags(f2i_ss16_fl));
-    aq_rvv_fp_fp2int #(.EXP_W(8), .FRAC_W(23), .INT_W(32)) u_f2i_ss32(
-        .a_fp(fpf_src[31:0]), .is_signed(fcvt_fp2int_s), .rm(fcvt_rm),
-        .result(f2i_ss32), .fflags(f2i_ss32_fl));
-    aq_rvv_fp_fp2int #(.EXP_W(11), .FRAC_W(52), .INT_W(64)) u_f2i_ss64(
-        .a_fp(fpf_src[63:0]), .is_signed(fcvt_fp2int_s), .rm(fcvt_rm),
-        .result(f2i_ss64), .fflags(f2i_ss64_fl));
-    aq_rvv_fp_fp2int #(.EXP_W(5), .FRAC_W(10), .INT_W(32)) u_f2i_w16_32(
-        .a_fp(fpf_src[15:0]), .is_signed(fcvt_fp2int_s), .rm(fcvt_rm),
-        .result(f2i_w16_32), .fflags(f2i_w16_32_fl));
-    aq_rvv_fp_fp2int #(.EXP_W(8), .FRAC_W(23), .INT_W(64)) u_f2i_w32_64(
-        .a_fp(fpf_src[31:0]), .is_signed(fcvt_fp2int_s), .rm(fcvt_rm),
-        .result(f2i_w32_64), .fflags(f2i_w32_64_fl));
-    aq_rvv_fp_fp2int #(.EXP_W(8), .FRAC_W(23), .INT_W(16)) u_f2i_n32_16(
-        .a_fp(fpf_src[31:0]), .is_signed(fcvt_fp2int_s), .rm(fcvt_rm),
-        .result(f2i_n32_16), .fflags(f2i_n32_16_fl));
-    aq_rvv_fp_fp2int #(.EXP_W(11), .FRAC_W(52), .INT_W(32)) u_f2i_n64_32(
-        .a_fp(fpf_src[63:0]), .is_signed(fcvt_fp2int_s), .rm(fcvt_rm),
-        .result(f2i_n64_32), .fflags(f2i_n64_32_fl));
+    // ---------------------------------------------------------------
+    // FP -> integer and integer -> FP conversions (2e28) share one
+    // converter each.  The seven instruction shapes of the
+    // vfcvt/vfwcvt/vfncvt family map onto a (source, destination) pair:
+    //
+    //   shape    sew=16           sew=32           sew=64
+    //   same     FP16 -> INT16    FP32 -> INT32    FP64 -> INT64
+    //   widen    FP16 -> INT32    FP32 -> INT64    -
+    //   narrow   FP32 -> INT16    FP64 -> INT32    -
+    //
+    // The source index is the source element format (FP16/FP32/FP64 for
+    // FP->INT, SW16/SW32/SW64 for INT->FP) and the destination index is
+    // the destination element width (INT16/INT32/INT64 for FP->INT,
+    // FP16/FP32/FP64 for INT->FP).  Both tables are the same, so one
+    // pair of indices drives both converters.
+    // ---------------------------------------------------------------
+    wire [1:0] fcvt_src_idx =
+        is_fpcvt_same_r   ? (sew_r == 3'd1 ? 2'd0 :
+                             (sew_r == 3'd2 ? 2'd1 : 2'd2)) :
+        is_fpcvt_widen_r  ? (sew_r == 3'd1 ? 2'd0 : 2'd1) :
+                            (sew_r == 3'd1 ? 2'd1 : 2'd2);   // narrow
+    wire [1:0] fcvt_dst_idx =
+        is_fpcvt_same_r   ? (sew_r == 3'd1 ? 2'd0 :
+                             (sew_r == 3'd2 ? 2'd1 : 2'd2)) :
+        is_fpcvt_widen_r  ? (sew_r == 3'd1 ? 2'd1 : 2'd2) :
+                            (sew_r == 3'd1 ? 2'd0 : 2'd1);   // narrow
 
-    // integer -> FP instances.
-    wire [15:0] i2f_ss16, i2f_n32_16;
-    wire [31:0] i2f_ss32, i2f_w16_32, i2f_n64_32;
-    wire [63:0] i2f_ss64, i2f_w32_64;
-    wire [4:0] i2f_ss16_fl, i2f_ss32_fl, i2f_ss64_fl;
-    wire [4:0] i2f_w16_32_fl, i2f_w32_64_fl, i2f_n32_16_fl, i2f_n64_32_fl;
-    aq_rvv_fp_int2fp #(.SW(16), .EXP_W(5), .FRAC_W(10)) u_i2f_ss16(
-        .x(fpf_src[15:0]), .is_signed(fcvt_int2fp_s), .rm(fcvt_rm),
-        .result(i2f_ss16), .fflags(i2f_ss16_fl));
-    aq_rvv_fp_int2fp #(.SW(32), .EXP_W(8), .FRAC_W(23)) u_i2f_ss32(
-        .x(fpf_src[31:0]), .is_signed(fcvt_int2fp_s), .rm(fcvt_rm),
-        .result(i2f_ss32), .fflags(i2f_ss32_fl));
-    aq_rvv_fp_int2fp #(.SW(64), .EXP_W(11), .FRAC_W(52)) u_i2f_ss64(
-        .x(fpf_src[63:0]), .is_signed(fcvt_int2fp_s), .rm(fcvt_rm),
-        .result(i2f_ss64), .fflags(i2f_ss64_fl));
-    aq_rvv_fp_int2fp #(.SW(16), .EXP_W(8), .FRAC_W(23)) u_i2f_w16_32(
-        .x(fpf_src[15:0]), .is_signed(fcvt_int2fp_s), .rm(fcvt_rm),
-        .result(i2f_w16_32), .fflags(i2f_w16_32_fl));
-    aq_rvv_fp_int2fp #(.SW(32), .EXP_W(11), .FRAC_W(52)) u_i2f_w32_64(
-        .x(fpf_src[31:0]), .is_signed(fcvt_int2fp_s), .rm(fcvt_rm),
-        .result(i2f_w32_64), .fflags(i2f_w32_64_fl));
-    aq_rvv_fp_int2fp #(.SW(32), .EXP_W(5), .FRAC_W(10)) u_i2f_n32_16(
-        .x(fpf_src[31:0]), .is_signed(fcvt_int2fp_s), .rm(fcvt_rm),
-        .result(i2f_n32_16), .fflags(i2f_n32_16_fl));
-    aq_rvv_fp_int2fp #(.SW(64), .EXP_W(8), .FRAC_W(23)) u_i2f_n64_32(
-        .x(fpf_src[63:0]), .is_signed(fcvt_int2fp_s), .rm(fcvt_rm),
-        .result(i2f_n64_32), .fflags(i2f_n64_32_fl));
+    // FP -> integer: one shared core (format-independent) plus the
+    // three destination-width clips.
+    wire [63:0] f2i_res;
+    wire [4:0]  f2i_fl;
+    aq_rvv_fp_fp2int_shared u_f2i(
+        .src(fpf_src), .is_signed(fcvt_fp2int_s), .rm(fcvt_rm),
+        .src_sel(fcvt_src_idx), .dst_sel(fcvt_dst_idx),
+        .result(f2i_res), .fflags(f2i_fl));
+
+    // integer -> FP: one shared normalizer (widest precision) plus the
+    // three destination-format packs.
+    wire [63:0] i2f_res;
+    wire [4:0]  i2f_fl;
+    aq_rvv_fp_int2fp_shared u_i2f(
+        .src(fpf_src), .is_signed(fcvt_int2fp_s), .rm(fcvt_rm),
+        .src_sel(fcvt_src_idx), .dst_sel(fcvt_dst_idx),
+        .result(i2f_res), .fflags(i2f_fl));
 
     // FP -> FP widening (exact) and narrowing (rounded / round-to-odd).
     wire [31:0] fpf_w16_32;
@@ -1849,49 +1859,9 @@ module aq_rvv_math_engine #(
         fpf_cvt_res = 64'd0;
         fpf_cvt_fl  = 5'd0;
         if (fcvt_fp2int_r) begin
-            if (is_fpcvt_same_r) begin
-                if (sew_r == 3'd1) begin
-                    fpf_cvt_res = {48'b0, f2i_ss16}; fpf_cvt_fl = f2i_ss16_fl;
-                end else if (sew_r == 3'd2) begin
-                    fpf_cvt_res = {32'b0, f2i_ss32}; fpf_cvt_fl = f2i_ss32_fl;
-                end else begin
-                    fpf_cvt_res = f2i_ss64; fpf_cvt_fl = f2i_ss64_fl;
-                end
-            end else if (is_fpcvt_widen_r) begin
-                if (sew_r == 3'd1) begin
-                    fpf_cvt_res = {32'b0, f2i_w16_32}; fpf_cvt_fl = f2i_w16_32_fl;
-                end else begin
-                    fpf_cvt_res = f2i_w32_64; fpf_cvt_fl = f2i_w32_64_fl;
-                end
-            end else begin
-                if (sew_r == 3'd1) begin
-                    fpf_cvt_res = {48'b0, f2i_n32_16}; fpf_cvt_fl = f2i_n32_16_fl;
-                end else begin
-                    fpf_cvt_res = {32'b0, f2i_n64_32}; fpf_cvt_fl = f2i_n64_32_fl;
-                end
-            end
+            fpf_cvt_res = f2i_res; fpf_cvt_fl = f2i_fl;
         end else if (fcvt_int2fp_r) begin
-            if (is_fpcvt_same_r) begin
-                if (sew_r == 3'd1) begin
-                    fpf_cvt_res = {48'b0, i2f_ss16}; fpf_cvt_fl = i2f_ss16_fl;
-                end else if (sew_r == 3'd2) begin
-                    fpf_cvt_res = {32'b0, i2f_ss32}; fpf_cvt_fl = i2f_ss32_fl;
-                end else begin
-                    fpf_cvt_res = i2f_ss64; fpf_cvt_fl = i2f_ss64_fl;
-                end
-            end else if (is_fpcvt_widen_r) begin
-                if (sew_r == 3'd1) begin
-                    fpf_cvt_res = {32'b0, i2f_w16_32}; fpf_cvt_fl = i2f_w16_32_fl;
-                end else begin
-                    fpf_cvt_res = i2f_w32_64; fpf_cvt_fl = i2f_w32_64_fl;
-                end
-            end else begin
-                if (sew_r == 3'd1) begin
-                    fpf_cvt_res = {48'b0, i2f_n32_16}; fpf_cvt_fl = i2f_n32_16_fl;
-                end else begin
-                    fpf_cvt_res = {32'b0, i2f_n64_32}; fpf_cvt_fl = i2f_n64_32_fl;
-                end
-            end
+            fpf_cvt_res = i2f_res; fpf_cvt_fl = i2f_fl;
         end else if (fcvt_fp2fp_r) begin
             if (is_fpcvt_widen_r) begin
                 if (sew_r == 3'd1) begin

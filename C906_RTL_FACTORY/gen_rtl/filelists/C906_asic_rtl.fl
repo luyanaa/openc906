@@ -102,6 +102,8 @@ ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_fp_recip7.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_fp_sgnj.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_fp_int2fp.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_fp_fp2int.v
+${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_fp_int2fp_shared.v
+${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_fp_fp2int_shared.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_fp_narrow.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_mask8.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_mask64.v

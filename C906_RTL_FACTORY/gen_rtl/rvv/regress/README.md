@@ -3302,3 +3302,119 @@ unit is introduced.
   `vs=00`).
 * Source defaults remain `RVV_MEM_VIA_LSU=1`, `RVV_MISA_VECTOR=0`,
   `RVV_SCALAR_FP_UFMA=0`, `RVV_VECTOR_FP_UFMA=0`.
+
+## Area-audit-driven consolidation of the vector FP datapath (2e31)
+
+Three duplicated blocks inside `aq_rvv_math_engine` were merged after a
+synthesis area audit showed that the shared implementation is smaller.  No
+instruction semantics changed: the ISA, the encodings and the uop table are
+untouched (331 encodings, FP arithmetic coverage 101 implemented + 2
+aliases).
+
+### What changed
+
+* **Compare / min-max**: the elementwise FP compare and min/max path
+  (`u_fmm16/32/64`) and the FP-reduction min/max path (`u_rmm16/32/64`) used
+  two separate sets of `aq_rvv_fp_cmp_minmax` comparators.  One comparator per
+  width now serves both: the operands and the op code are muxed
+  (`rmm_sel = st_fp_req_valid && (st_fp_req_op != 3'd0)`) and the two
+  consumers read the same result.  The paths are mutually exclusive: the
+  engine retires one instruction at a time, the stateful reduction opcodes
+  (136..156) and the elementwise FP compare/min/max opcodes (157..170) are
+  disjoint, and the stateful engine raises a reduction request only while it
+  executes a reduction.  Six instances become three.
+* **FP -> INT**: the seven `aq_rvv_fp_fp2int` instances (same/widen/narrow x
+  three widths) become one `aq_rvv_fp_fp2int_shared`: three format adapters
+  build a left-aligned significand plus an unbiased signed exponent, a 3:1
+  mux feeds one format-independent 64-bit core with one `aq_rvv_round_inc`,
+  and three per-destination-width clips produce the INT16/INT32/INT64 result.
+* **INT -> FP**: the seven `aq_rvv_fp_int2fp` instances become one
+  `aq_rvv_fp_int2fp_shared`: three source-width extenders feed one shared
+  64-bit negator, one `aq_rvv_norm_wide #(.W(64), .P(53))` normalizes the
+  magnitude, and three `aq_rvv_fp_pack_grad` stages pack FP16/FP32/FP64.
+* The engine drives both converters with one pair of indices
+  (`fcvt_src_idx`, `fcvt_dst_idx`) derived from the same/widen/narrow shape
+  and the SEW, and reads the zero-extended 64-bit result plus the 5-bit
+  fflags.
+* `aq_rvv_fp_fp2int.v` and `aq_rvv_fp_int2fp.v` stay in the tree as the
+  golden references of the two new differential testbenches.  Nothing
+  instantiates them any more, so synthesis drops them.
+
+### Area (module-isolated, identical recipe on both sides)
+
+`read_verilog -I <rtl> <files>; hierarchy -check -top <top>; flatten;
+synth_gowin -noalu -top <top>; stat`; LUT = LUT1..LUT4 sites, mux =
+`MUX2_LUT5` + `MUX2_LUT6`:
+
+| block | before | after | delta LUT | delta mux |
+|-------|--------|-------|-----------|-----------|
+| compare/min-max (6 -> 3 comparators) | 2,723 | 1,307 | -1,416 | -877 |
+| FP -> INT (7 golden -> 1 shared) | 3,409 | 2,187 | -1,222 | -268 |
+| INT -> FP (7 golden -> 1 shared) | 2,712 | 1,588 | -1,124 | -610 |
+| total | 8,844 | 5,082 | -3,762 | -1,755 |
+
+The module-isolated numbers exclude the index and operand muxing that the
+engine adds around the shared blocks, so the full-core hierarchical
+synthesis number below is the net claim.
+
+### Full-core area (hierarchical synthesis)
+
+`FLOW=hier ./run_core_ppa.sh <rev>` with the switch setting of the 2b14683
+baseline (`RVV_MEM_VIA_LSU=1`, `RVV_MISA_VECTOR=1`, `RVV_SCALAR_FP_UFMA=1`,
+`RVV_VECTOR_FP_UFMA=1`), so the two runs are comparable.  The measured
+revision carries exactly the committed RTL of this step:
+
+| revision | LUT | DFF | cells |
+|----------|-----|-----|-------|
+| 2b14683 (baseline) | 349,416 | 42,025 | 394,133 |
+| 2e31 | 330,761 | 42,025 | 375,415 |
+| delta | -18,655 (-5.3%) | 0 | -18,718 |
+
+`aq_rvv_math_engine`: 138,768 -> 120,109 LUT (-18,659, -13.4%) with the
+5,934 DFF unchanged.  The seven golden `aq_rvv_fp_fp2int` and
+`aq_rvv_fp_int2fp` instances disappear from the hierarchy (nothing
+instantiates them any more) and the shared units appear as
+`aq_rvv_fp_fp2int_shared` and `aq_rvv_fp_int2fp_shared`.
+
+### Verification
+
+* New differential testbenches `tb/tb_aq_rvv_fp_fp2int_shared.v` (157,790
+  checks) and `tb/tb_aq_rvv_fp_int2fp_shared.v` (19,358 checks).  Each
+  compares the shared module bit-exactly (result and all five fflags)
+  against all seven golden instances, the QEMU oracle vectors
+  (`tb/fp_fp2int_vectors_sv.h`, `tb/fp_int2fp_vectors_sv.h`), directed
+  specials and exact ties, and a fixed-seed xorshift64 sweep: no
+  mismatches.
+* `run_unit.sh`: 91 passed / 0 failed / 0 skipped; all six generated ISA
+  `--check` gates pass (331 encodings).
+* Core lint: PASS, 0 errors, 204 warnings, none above baseline.
+* Full-core ON `vtb_sw1m1u1v1_c5d8ce2c` (md5
+  `c5d8ce2ca9a9bd531a5e627af7d6a1f2`): A5 QEMU differential 23/23 modes
+  (including `a5cmp`, `a5minmax`, `a5fred`, `a5fwred`, `a5cvts`, `a5cvts64`,
+  `a5cvtw`, `a5cvtn`), Spike widening modes 4/4, A4 7/7, A3 42/42,
+  R2/R3 smoke PASS (`RVV_R2_PASS`, `RVV_R3_PASS`).
+* Full-core OFF `vtb_sw0m0u0v0_596c65a9` (md5
+  `596c65a9cfa05c78a4ed5a43a2615487`): `run_cap_gate.py` PASS
+  (`misa_lo=0094112d`, `mstatus=00006000`, `traps=63`, `cause_sum=126`,
+  `vs=00`).
+* Source defaults remain `RVV_MEM_VIA_LSU=1`, `RVV_MISA_VECTOR=0`,
+  `RVV_SCALAR_FP_UFMA=0`, `RVV_VECTOR_FP_UFMA=0`.
+* The R2/R3 smoke evidence is taken with the vector switch ON, as in 2e30.
+  With the committed default `RVV_MISA_VECTOR=0` the vector instructions
+  trap illegal, so the smoke can never observe the immediate `vset` Dirty
+  retirement; the identical assertion failure was reproduced on the 2b14683
+  baseline in a separate worktree and is therefore not a regression of this
+  step.
+
+### Deferred and rejected candidates
+
+* **DIV/SQRT consolidation rejected**: only the iterative core is shareable.
+  One W=108 core would need 54 cycles for FP16/FP32 (versus 12/25 today),
+  plus the exact-remainder/sticky subtlety, for about 2.1k LUT (0.6% of the
+  core) and a 2x..4.5x slowdown.  Measured on the real lanes: 14,935 LUT
+  with three real lanes versus 9,741 LUT with the core blackboxed.
+* **FMA lane merging deferred**: it halves the FP element throughput.
+* **Scalar/vector FMA sharing blocked** by the legacy-exact NaN layer in
+  `aq_rvv_scalar_fma`.
+* No further arithmetic consolidation is started without synthesis area
+  evidence of the same kind.
