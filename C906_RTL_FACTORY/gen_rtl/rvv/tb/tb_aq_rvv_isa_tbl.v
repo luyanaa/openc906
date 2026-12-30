@@ -281,7 +281,9 @@ module tb_aq_rvv_isa_tbl;
                   (g_op >= `RVV_ALU_VREDSUM && g_op <= `RVV_ALU_VID) ||
                   (g_op >= `RVV_FPU_REDUSUM && g_op <= `RVV_FPU_CLASS) ||
                   (g_op >= `RVV_FPU_SGNJ &&
-                   g_op <= `RVV_FPU_VFNCVTRTZXFW))) begin
+                   g_op <= `RVV_FPU_VFNCVTRTZXFW) ||
+                  (g_op >= `RVV_FPU_VFWADD &&
+                   g_op <= `RVV_FPU_VFWSUBW))) begin
                 $display("FAIL entry %0d: funct6=%02h yields op %0d, outside the ALU, MDU, FPU and masklog ranges",
                          i, gr[i][20:15], g_op);
                 errors = errors + 1;

@@ -294,8 +294,12 @@ vfmacc.vv     OPFVV  0x2c   any    any
 vfnmacc.vv    OPFVV  0x2d   any    any
 vfmsac.vv     OPFVV  0x2e   any    any
 vfnmsac.vv    OPFVV  0x2f   any    any
+vfwadd.vv     OPFVV  0x30   any    any
 vfwredusum.vs OPFVV  0x31   any    any
+vfwsub.vv     OPFVV  0x32   any    any
 vfwredosum.vs OPFVV  0x33   any    any
+vfwadd.wv     OPFVV  0x34   any    any
+vfwsub.wv     OPFVV  0x36   any    any
 vfwmul.vv     OPFVV  0x38   any    any
 vfwmacc.vv    OPFVV  0x3c   any    any
 vfwnmacc.vv   OPFVV  0x3d   any    any
@@ -331,6 +335,10 @@ vfmacc.vv     OPFVF  0x2c   any    any
 vfnmacc.vv    OPFVF  0x2d   any    any
 vfmsac.vv     OPFVF  0x2e   any    any
 vfnmsac.vv    OPFVF  0x2f   any    any
+vfwadd.vv     OPFVF  0x30   any    any
+vfwsub.vv     OPFVF  0x32   any    any
+vfwadd.wv     OPFVF  0x34   any    any
+vfwsub.wv     OPFVF  0x36   any    any
 vfwmul.vv     OPFVF  0x38   any    any
 vfwmacc.vv    OPFVF  0x3c   any    any
 vfwnmacc.vv   OPFVF  0x3d   any    any

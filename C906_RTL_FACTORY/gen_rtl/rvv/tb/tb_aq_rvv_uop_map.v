@@ -327,6 +327,15 @@ initial begin
     chk("vfncvt.rtz.xu.f.w",6'h12,1,5'd2,5'h16,5'd1,3'b001,1,`RVV_FPU_VFNCVTRTZXUFW);
     chk("vfncvt.rtz.x.f.w",6'h12,1,5'd2,5'h17,5'd1,3'b001,1,`RVV_FPU_VFNCVTRTZXFW);
     chk("vfcvt sel4 unalloc",6'h12,1,5'd2,5'h04,5'd1,3'b001,0,7'd0);
+    // 2e30 widening FP add/sub: .vv/.vf and .wv/.wf forms.
+    chk("vfwadd.vv",  6'h30,1,5'd2,5'd3,5'd1,3'b001,1,`RVV_FPU_VFWADD);
+    chk("vfwsub.vv",  6'h32,1,5'd2,5'd3,5'd1,3'b001,1,`RVV_FPU_VFWSUB);
+    chk("vfwadd.wv",  6'h34,1,5'd2,5'd3,5'd1,3'b001,1,`RVV_FPU_VFWADDW);
+    chk("vfwsub.wv",  6'h36,1,5'd2,5'd3,5'd1,3'b001,1,`RVV_FPU_VFWSUBW);
+    chk_fp("vfwadd.vf",6'h30,1,5'd2,5'd3,5'd1,3'b101,1,`RVV_FPU_VFWADD);
+    chk_fp("vfwsub.vf",6'h32,1,5'd2,5'd3,5'd1,3'b101,1,`RVV_FPU_VFWSUB);
+    chk_fp("vfwadd.wf",6'h34,1,5'd2,5'd3,5'd1,3'b101,1,`RVV_FPU_VFWADDW);
+    chk_fp("vfwsub.wf",6'h36,1,5'd2,5'd3,5'd1,3'b101,1,`RVV_FPU_VFWSUBW);
     if (errors==0) $display("PASS: aq_rvv_uop_map (P2g-3b)");
     else $display("FAIL: aq_rvv_uop_map %0d errors", errors);
     $finish;

@@ -5976,19 +5976,22 @@ def _a3_retire_build_uncompressed(stage):
 
 
 def a3_vtrap():
-    """Precise p2g vector trap with a younger scalar in EX1: vfwadd.vv
-    (OPFVV funct6 0x30) is a legal encoding with no p2g uop mapping, so it
-    must trap (cause 2, EPC = its own PC) and the following addi must not
-    commit first.  Slots 0/1/2 are QEMU-differential (post-trap v1 value 10,
-    s0=0x2a, marker); slot3 records cause/count/vstart/mepc-offset ->
-    expected 0x00102000."""
+    """Precise p2g vector trap with a younger scalar in EX1: vfwadd.vv at
+    SEW=64 (widening FP add/sub requires SEW=16/32) is an illegal vector-FP
+    encoding, so it must trap (cause 2, EPC = its own PC) and the following
+    addi must not commit first.  Slots 0/1/2 are QEMU-differential (post-trap
+    v1 value 10, s0=0x2a, marker); slot3 records cause/count/vstart/mepc-
+    offset -> expected 0x00102000."""
     p = []; emit = p.append
     _a3_prologue(p)
     mtvec_slot = len(p); p.extend([0, 0, 0])
-    emit(vsetivli(x0, 4, vt(2, 0, 1, 1)))
+    # Widening add/sub is legal only at SEW=16/32; e64 keeps the same
+    # vfwadd.vv encoding illegal in the p2g decision stage (trap EPC=trap_pc,
+    # cause 2, no younger commit).
+    emit(vsetivli(x0, 4, vt(3, 0, 1, 1)))
     emit(a3_vaop_vm(3, 0x17, 1, 1, 0, 0))          # vmv.v.i v1,0
     trap_pc = len(p)
-    emit(a3_vaop_vm(1, 0x30, 1, 1, 4, 5))          # vfwadd.vv v1,v4,v5 (unimplemented)
+    emit(a3_vaop_vm(1, 0x30, 1, 1, 4, 5))          # vfwadd.vv v1,v4,v5 @e64 illegal
     emit(addi(s0, x0, 0x2a))                       # younger scalar
     emit(vsetivli(x0, 4, vt(2, 0, 1, 1)))
     emit(a3_vaop_vm(3, 0x17, 1, 1, 0, 0x0a))       # vmv.v.i v1,10
@@ -7673,6 +7676,9 @@ A5_OPC = {
     "vfmacc": 0x2c, "vfnmacc": 0x2d, "vfmsac": 0x2e, "vfnmsac": 0x2f,
     "vfwmul": 0x38,
     "vfwmacc": 0x3c, "vfwnmacc": 0x3d, "vfwmsac": 0x3e, "vfwnmsac": 0x3f,
+    # 2e30 widening FP add/sub: .vv/.vf (narrow vs2) and .wv/.wf (wide vs2)
+    "vfwadd": 0x30, "vfwsub": 0x32,
+    "vfwaddw": 0x34, "vfwsubw": 0x36,
 }
 A5_ADD_OPS = ("vfmadd", "vfnmadd", "vfmsub", "vfnmsub")
 A5_ACC_OPS = ("vfmacc", "vfnmacc", "vfmsac", "vfnmsac")
@@ -7859,10 +7865,12 @@ def _a5_flags(p):
 
 
 def _a5_emit_op(p, op, form, vd=8, vs2=10, vs1=12, vm=1, fsc=0):
-    if form == "vv":
+    if form in ("vv", "wv"):
         p.append(vfp_vv(A5_OPC[op], vd, vs2, vs1, vm))
-    else:
+    elif form in ("vf", "wf"):
         p.append(vfp_vf(A5_OPC[op], vd, vs2, fsc, vm))
+    else:
+        raise ValueError("bad A5 form %s" % form)
 
 
 def _a5_finish(p):
@@ -9241,6 +9249,277 @@ def a5_cvtn():
     return p
 
 
+
+# ---------------------------------------------------------------------------
+# 2e30: widening FP add/sub (vfwadd/vfwsub .vv/.vf/.wv/.wf)
+# ---------------------------------------------------------------------------
+def _a5_wpack(elems, width):
+    """Pack element bit patterns LSB-first into eight 32-bit words."""
+    bits = 0
+    sh = 0
+    for v in elems:
+        bits |= (v & ((1 << width) - 1)) << sh
+        sh += width
+    assert sh <= 256, sh
+    return [(bits >> (32 * i)) & 0xffffffff for i in range(8)]
+
+
+def _a5_wtab(p, entries, base):
+    """Write named 32-byte table entries with 32-byte stride."""
+    emit = p.append
+    li(p, a0, base)
+    addr = {}
+    for idx, (name, words) in enumerate(entries):
+        assert len(words) == 8, (name, len(words))
+        addr[name] = base + 32 * idx
+        last = None
+        for k, w in enumerate(words):
+            w &= 0xffffffff
+            if w != last:
+                li(p, t0, w)
+                last = w
+            emit(sw(t0, a0, 32 * idx + 4 * k))
+    emit(FENCE_IORW)
+    return addr
+
+
+def _a5_wrow(p, sew, op, form, vs2_addr, vs1_addr, vl, first,
+             rm=None, mask=None, vstart=0, sent_addr=None,
+             scalar_raw=None, hash_bytes=None):
+    """One widening FP add/sub row.  Narrow SEW=16/32; wide destination
+    EEW=2*SEW with EMUL=2.  Stores and hashes the whole 32-byte destination
+    group so undisturbed tail/mask/vstart lanes are compared too."""
+    wide = 2 * sew
+    sew_l2 = {16: 1, 32: 2}[sew]
+    wide_l2 = {16: 2, 32: 3}[sew]
+    vlmax = 128 // sew
+    vm = 1 if mask is None else 0
+    if rm is not None:
+        p.append(fsrmi(x0, rm))
+    if sent_addr is not None:
+        _a5_setvl(p, vlmax, wide_l2, 1)
+        _a5_vle(p, wide, 8, sent_addr)
+    if mask is not None:
+        _a5_v0_mask(p, mask)
+    if form in ("wv", "wf"):
+        _a5_setvl(p, vlmax, wide_l2, 1)
+        _a5_vle(p, wide, 10, vs2_addr)
+    else:
+        _a5_setvl(p, vlmax, sew_l2, 0)
+        _a5_vle(p, sew, 10, vs2_addr)
+    if form in ("vv", "wv"):
+        _a5_setvl(p, vlmax, sew_l2, 0)
+        _a5_vle(p, sew, 12, vs1_addr)
+    else:
+        if scalar_raw is not None:
+            li(p, t0, scalar_raw)
+            p.append(fmv_d_x(0, t0))
+        else:
+            _a5_fload(p, sew, 0, vs1_addr)
+    if vstart:
+        li(p, t0, vstart)
+        p.append(csrw(VSTART, t0))
+    _a5_setvl(p, vl, sew_l2, 0)
+    _a5_emit_op(p, op, form, vm=vm)
+    _a5_setvl(p, vlmax, wide_l2, 1)
+    _a5_vse(p, wide, 8)
+    if first:
+        _a5_capture(p, wide)
+    if hash_bytes is None:
+        hash_bytes = vlmax * (wide // 8)
+    _a5_hash(p, hash_bytes)
+    _a5_flags(p)
+    if rm is not None:
+        p.append(fsrmi(x0, 0))
+
+
+def _a5_wadd_entries(sew):
+    """Element vectors for one widening width pair (narrow at sew, wide at
+    2*sew), packed into 32-byte records."""
+    sent = ("sent", [0xdeadbeef, 0xfeedface, 0xcafebabe, 0x13572468,
+                     0xdeadc0de, 0x8badf00d, 0xfacefeed, 0x0badc0de])
+    if sew == 16:
+        n, w = _A5_F16, _A5_F32
+        nent = [
+            ("n0", [n["p0"], n["one"], n["maxnorm"], n["submin"],
+                    n["qnan"], n["snan"], n["inf"], n["ninf"]]),
+            ("n1", [n["three"], n["two"], n["half"], n["nthree"],
+                    n["nmaxnorm"], n["submax"], n["minnorm"], n["n0"]]),
+            ("n2", [n["one"]] * 8),
+            ("n3", [n["submin"]] * 8),
+            ("ns", [n["snan"], n["qnan"], n["p6"], n["n6"],
+                    n["one"], n["three"], n["two"], n["half"]]),
+            ("nq", [n["qnan"], n["one"], n["two"], n["three"],
+                    n["nthree"], n["half"], n["submin"], n["maxnorm"]]),
+            ("z0", [n["p0"], n["n0"], n["p0"], n["n0"],
+                    n["one"], n["none"], n["three"], n["nthree"]]),
+            ("z1", [n["p0"], n["p0"], n["n0"], n["n0"],
+                    n["one"], n["none"], n["nthree"], n["three"]]),
+        ]
+        went = [
+            ("w0", [w["p0"], w["n0"], w["one"], w["none"],
+                    w["qnan"], w["snan"], w["inf"], w["ninf"]]),
+            ("w1", [w["maxnorm"], w["nmaxnorm"], w["minnorm"], w["submin"],
+                    w["submax"], w["two"], w["three"], w["half"]]),
+            ("w2", [w["big"], w["small"], w["ovf_a"], w["onehalf"],
+                    w["p6"], w["n6"], w["p01"], w["qnan1"]]),
+            ("w3", [w["minnorm"], w["two"], w["one"], w["n0"],
+                    w["p0"], w["none"], w["three"], w["nthree"]]),
+        ]
+        data = {k: _a5_wpack(v, 16) for k, v in nent}
+        data.update({k: _a5_wpack(v, 32) for k, v in went})
+        return data, sent
+
+    n, w = _A5_F32, _A5_F64
+    nent = [
+        ("m0", [n["p0"], n["one"], n["maxnorm"], n["submin"]]),
+        ("m1", [n["qnan"], n["snan"], n["inf"], n["ninf"]]),
+        ("m2", [n["n0"], n["none"], n["three"], n["two"]]),
+        ("m3", [n["one"]] * 4),
+        ("mt", [0x25000000] * 4),     # 2^-53, half an f64 ulp at 1.0
+        ("ms", [n["snan"], n["qnan"], n["three"], n["submin"]]),
+        ("mq", [n["qnan"], n["two"], n["three"], n["half"]]),
+        ("mz0", [n["p0"], n["n0"], n["one"], n["none"]]),
+        ("mz1", [n["p0"], n["p0"], n["none"], n["one"]]),
+    ]
+    went = [
+        ("d0", [w["p0"], w["one"], w["qnan"], w["snan"]]),
+        ("d1", [w["maxnorm"], w["nmaxnorm"], w["minnorm"], w["submin"]]),
+        ("d2", [w["inf"], w["ninf"], w["two"], w["three"]]),
+        ("d3", [w["submax"], w["big"], w["small"], w["onehalf"]]),
+        ("d4", [w["minnorm"], w["two"], w["three"], w["nthree"]]),
+    ]
+    data = {k: _a5_wpack(v, 32) for k, v in nent}
+    data.update({k: _a5_wpack(v, 64) for k, v in went})
+    return data, sent
+
+
+def _a5_wadd(sew, part):
+    """One of the four widening FP add/sub differential modes:
+      a5wadd16/a5wadd32   all eight instructions, special values, signed zero
+      a5wadd16r/a5wadd32r rounding sweep, masks, tails, vstart, misbox
+    Each mode stays within the 0x1000..0x2400 text window shared with the
+    full-core testbench memory map."""
+    p = []
+    _a5_init(p)
+    first = True
+    data, (sent_name, sent_words) = _a5_wadd_entries(sew)
+    if part == "base":
+        if sew == 16:
+            used = ["n0", "n1", "n2", "n3", "ns", "nq", "z0", "z1",
+                    "w0", "w1", "w2"]
+        else:
+            used = ["m0", "m1", "m2", "m3", "mt", "ms", "mq", "mz0", "mz1",
+                    "d0", "d1", "d2", "d3", "d4"]
+    else:
+        if sew == 16:
+            used = ["n0", "n1", "n2", "n3", "w1"]
+        else:
+            used = ["m0", "m1", "m2", "m3", "mt", "d0", "d1"]
+    entries = [(k, data[k]) for k in used]
+    if part != "base":
+        entries.append((sent_name, sent_words))
+    base = 0x2800 if sew == 16 else 0x2a00
+    addr = _a5_wtab(p, entries, base)
+
+    def row(op, form, a2, a1, vl=None, **kw):
+        nonlocal first
+        if vl is None:
+            vl = 128 // sew
+        va1 = addr[a1] if isinstance(a1, str) else 0
+        _a5_wrow(p, sew, op, form, addr[a2], va1, vl, first, **kw)
+        first = False
+
+    if part == "base" and sew == 16:
+        # all eight instructions at full VLMAX
+        row("vfwadd", "vv", "n0", "n1")
+        row("vfwadd", "vf", "n0", "n1")
+        row("vfwsub", "vv", "n0", "n1")
+        row("vfwsub", "vf", "n0", "n3")
+        row("vfwaddw", "wv", "w0", "n1")
+        row("vfwaddw", "wf", "w0", "n2")
+        row("vfwsubw", "wv", "w1", "n0")
+        row("vfwsubw", "wf", "w1", "n2")
+        # special values, NaN/Inf, wide-only data
+        row("vfwadd", "vv", "ns", "nq")
+        row("vfwsub", "vv", "nq", "ns")
+        row("vfwadd", "vf", "n0", "ns")
+        row("vfwsub", "vf", "ns", "nq")
+        row("vfwsubw", "wv", "w2", "n3")
+        row("vfwaddw", "wf", "w2", "n2")
+        # signed zero behavior
+        row("vfwadd", "vv", "z0", "z0")
+        row("vfwadd", "vv", "z0", "z1")
+        row("vfwsub", "vv", "z0", "z1")
+        row("vfwadd", "vv", "z0", "z1", rm=2)
+        row("vfwsub", "vv", "z0", "z1", rm=3)
+    elif part == "base" and sew == 32:
+        row("vfwadd", "vv", "m0", "m1")
+        row("vfwadd", "vf", "m0", "m1")
+        row("vfwsub", "vv", "m0", "m1")
+        row("vfwsub", "vf", "m0", "mt")
+        row("vfwaddw", "wv", "d0", "m1")
+        row("vfwaddw", "wf", "d0", "m2")
+        row("vfwsubw", "wv", "d1", "m0")
+        row("vfwsubw", "wf", "d1", "m3")
+        row("vfwadd", "vv", "ms", "mq")
+        row("vfwsub", "vv", "mq", "ms")
+        row("vfwadd", "vf", "m0", "ms")
+        row("vfwsub", "vf", "ms", "mq")
+        row("vfwsubw", "wv", "d3", "mt")
+        row("vfwaddw", "wf", "d4", "m2")
+        row("vfwadd", "vv", "mz0", "mz1")
+        row("vfwsub", "vv", "mz0", "mz1")
+        row("vfwadd", "vv", "mz0", "mz1", rm=2)
+    elif part == "r" and sew == 16:
+        for rm in range(5):
+            row("vfwadd", "vv", "n2", "n3", rm=rm)
+            row("vfwsub", "vv", "n2", "n3", rm=rm)
+            row("vfwadd", "vf", "n2", "n3", rm=rm)
+        row("vfwadd", "vv", "n0", "n1", mask=0x55,
+            sent_addr=addr["sent"])
+        row("vfwsubw", "wf", "w1", "n1", mask=0x5a,
+            sent_addr=addr["sent"])
+        row("vfwadd", "vv", "n0", "n1", vl=5, sent_addr=addr["sent"])
+        row("vfwsubw", "wv", "w1", "n0", vl=3, sent_addr=addr["sent"])
+        row("vfwsub", "vv", "n0", "n1", vstart=2,
+            sent_addr=addr["sent"])
+        row("vfwadd", "vf", "n0", None, scalar_raw=0x3c00)
+    else:   # part == "r", sew == 32
+        for rm in range(5):
+            row("vfwadd", "vv", "m3", "mt", rm=rm)
+            row("vfwsub", "vv", "m3", "mt", rm=rm)
+            row("vfwsubw", "wf", "d0", "mt", rm=rm)
+        row("vfwaddw", "wv", "d0", "m1", mask=0x5,
+            sent_addr=addr["sent"])
+        row("vfwsub", "vv", "m0", "m1", mask=0xa,
+            sent_addr=addr["sent"])
+        row("vfwadd", "vf", "m0", "m1", vl=3, sent_addr=addr["sent"])
+        row("vfwsubw", "wf", "d1", "m2", vl=1, sent_addr=addr["sent"])
+        row("vfwaddw", "wv", "d0", "m1", vstart=1,
+            sent_addr=addr["sent"])
+        row("vfwsubw", "wf", "d0", None, scalar_raw=0x3f800000)
+
+    _a5_finish(p)
+    return p
+
+
+def a5_wadd16():
+    return _a5_wadd(16, "base")
+
+
+def a5_wadd16r():
+    return _a5_wadd(16, "r")
+
+
+def a5_wadd32():
+    return _a5_wadd(32, "base")
+
+
+def a5_wadd32r():
+    return _a5_wadd(32, "r")
+
+
 def a5_vector_fp(mode):
     return {
         "a5mule16": a5_mule16,
@@ -9266,13 +9545,18 @@ def a5_vector_fp(mode):
         "a5cvts64": a5_cvts64,
         "a5cvtw": a5_cvtw,
         "a5cvtn": a5_cvtn,
+        "a5wadd16": a5_wadd16,
+        "a5wadd16r": a5_wadd16r,
+        "a5wadd32": a5_wadd32,
+        "a5wadd32r": a5_wadd32r,
     }[mode]()
 
 
 A5_MODES = ("a5mule16", "a5mule32", "a5mule64", "a5fmae32", "a5fmae64",
             "a5wide16", "a5wide32", "a5rm", "a5mask", "a5chain", "a5add",
             "a5minmax", "a5cmp", "a5unary", "a5div", "a5fred", "a5fwred",
-            "a5fpmask", "a5sgnj", "a5cvts", "a5cvts64", "a5cvtw", "a5cvtn")
+            "a5fpmask", "a5sgnj", "a5cvts", "a5cvts64", "a5cvtw", "a5cvtn",
+            "a5wadd16", "a5wadd16r", "a5wadd32", "a5wadd32r")
 
 
 M4_MODES = ("faultldfirst", "faultstr", "faultstrst", "faultmask",

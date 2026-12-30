@@ -1,6 +1,7 @@
 `timescale 1ns/1ps
 `include "aq_rvv_cfig.h"
 `include "aq_rvv_op_desc.vh"
+`include "fp_wide_addsub_vectors_sv.h"
 //------------------------------------------------------------------------------
 // P2g-1 integrated math-engine slice test
 //   beat seq -> operand collector -> Math RF -> lane/ALU -> masked writeback
@@ -364,6 +365,98 @@ task check_cvt;
       end
       n = n + 1;
       wait_idle();
+    end
+  end
+endtask
+
+
+//------------------------------------------------------------------
+// 2e30 widening FP add/sub engine checks: 108 vectors from the
+// independent exact-rational oracle, covering all 8 instructions,
+// e16->e32 and e32->e64, rounding modes, tails, masks and NaN-boxing.
+//------------------------------------------------------------------
+task check_wide_addsub_vectors;
+  integer ci;
+  reg [7:0]  top, tvl;
+  reg [2:0]  tsew, tde, tdem, tse, tsem, ts1e, tfrm;
+  reg        tvm, tsen;
+  reg [63:0] tv0, tsc, gotw;
+  begin
+    for (ci = 0; ci < WAN; ci = ci + 1) begin
+      load_all();
+      ext_write(5'd8, 2'd0, WA_D0[ci*64 +: 64]);
+      ext_write(5'd8, 2'd1, WA_D1[ci*64 +: 64]);
+      ext_write(5'd9, 2'd0, WA_D2[ci*64 +: 64]);
+      ext_write(5'd9, 2'd1, WA_D3[ci*64 +: 64]);
+      ext_write(5'd10, 2'd0, WA_S2_0[ci*64 +: 64]);
+      ext_write(5'd10, 2'd1, WA_S2_1[ci*64 +: 64]);
+      ext_write(5'd11, 2'd0, WA_S2_2[ci*64 +: 64]);
+      ext_write(5'd11, 2'd1, WA_S2_3[ci*64 +: 64]);
+      ext_write(5'd12, 2'd0, WA_S1_0[ci*64 +: 64]);
+      ext_write(5'd12, 2'd1, WA_S1_1[ci*64 +: 64]);
+      top  = WA_OP[ci*8 +: 8];
+      tsew = WA_SEW[ci*3 +: 3];
+      tvl  = WA_VL[ci*8 +: 8];
+      tvm  = WA_VM[ci];
+      tv0  = WA_V0[ci*64 +: 64];
+      tfrm = WA_FRM[ci*3 +: 3];
+      tsen = WA_SEN[ci];
+      tsc  = WA_SC[ci*64 +: 64];
+      tde  = WA_DEEW[ci*3 +: 3];
+      tdem = WA_DEMUL[ci*3 +: 3];
+      tse  = WA_SEEW[ci*3 +: 3];
+      tsem = WA_SEMUL[ci*3 +: 3];
+      ts1e = WA_S1EW[ci*3 +: 3];
+      if (!tvm) begin
+        @(negedge clk); ext_v0_we=1; ext_v0_beat=2'd0; ext_v0_data=tv0;
+        @(posedge clk); #1; ext_v0_we=0;
+        @(negedge clk); ext_v0_we=1; ext_v0_beat=2'd1; ext_v0_data=64'd0;
+        @(posedge clk); #1; ext_v0_we=0;
+      end
+      while (!start_ready) @(negedge clk);
+      @(negedge clk);
+      start=1; op=top; sew=tsew; vl=tvl; vstart=7'd0; vlmul=3'd0; vm=tvm;
+      vd=5'd8; vs2=5'd10; vs1=5'd12; vxrm=2'd0; frm_val=tfrm;
+      scalar_en=tsen; scalar=tsc;
+      vd_eew=tde; vd_emul=tdem; vs2_eew=tse; vs2_emul=tsem;
+      vs1_eew=ts1e; vs1_emul=3'd0;
+      @(posedge clk); #1; start=0; scalar_en=1'b0;
+      cyc=0;
+      while (!done && cyc<800) begin @(posedge clk); #1; cyc=cyc+1; end
+      if (!done) begin
+        $display("FAIL wideadd %0d op=%0d timeout", ci, top); errors=errors+1;
+        while (busy) @(posedge clk);
+      end else begin
+        if (!fflags_set) begin
+          $display("FAIL wideadd %0d op=%0d fflags_set missing", ci, top); errors=errors+1;
+        end
+        if (fflags_data !== WA_EF[ci*5 +: 5]) begin
+          $display("FAIL wideadd %0d op=%0d sew=%0d fflags=%h exp=%h",
+                   ci, top, tsew, fflags_data, WA_EF[ci*5 +: 5]); errors=errors+1;
+        end
+        ext_read(5'd8, 2'd0, gotw);
+        if (gotw !== WA_E0[ci*64 +: 64]) begin
+          $display("FAIL wideadd %0d op=%0d v8b0 got=%h exp=%h", ci, top, gotw, WA_E0[ci*64 +: 64]);
+          errors=errors+1;
+        end
+        ext_read(5'd8, 2'd1, gotw);
+        if (gotw !== WA_E1[ci*64 +: 64]) begin
+          $display("FAIL wideadd %0d op=%0d v8b1 got=%h exp=%h", ci, top, gotw, WA_E1[ci*64 +: 64]);
+          errors=errors+1;
+        end
+        ext_read(5'd9, 2'd0, gotw);
+        if (gotw !== WA_E2[ci*64 +: 64]) begin
+          $display("FAIL wideadd %0d op=%0d v9b0 got=%h exp=%h", ci, top, gotw, WA_E2[ci*64 +: 64]);
+          errors=errors+1;
+        end
+        ext_read(5'd9, 2'd1, gotw);
+        if (gotw !== WA_E3[ci*64 +: 64]) begin
+          $display("FAIL wideadd %0d op=%0d v9b1 got=%h exp=%h", ci, top, gotw, WA_E3[ci*64 +: 64]);
+          errors=errors+1;
+        end
+        n = n + 1;
+        wait_idle();
+      end
     end
   end
 endtask
@@ -2689,6 +2782,9 @@ initial begin
             64'hc3c3d4d4_e5e5f6f6, 64'h07070707_08080808,
             5'h0, 1'b0, 64'd0);
   test_vm=1'b1;
+  $display("2e30: widening FP add/sub vectors (%0d)", WAN);
+  check_wide_addsub_vectors();
+
   if (errors==0) $display("PASS: aq_rvv_math_engine (P2g-2c)");
   else $display("FAIL: aq_rvv_math_engine %0d errors", errors);
   $finish;

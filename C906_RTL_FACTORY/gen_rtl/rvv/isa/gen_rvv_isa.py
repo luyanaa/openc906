@@ -169,7 +169,7 @@ def operand_candidates(form, row):
 SUFFIX = {"OPIVV": ".vv", "OPMVV": ".vv", "OPFVV": ".vv",
           "OPIVX": ".vx", "OPMVX": ".vx", "OPFVF": ".vf", "OPIVI": ".vi"}
 W_SUFFIX = {"OPIVV": ".wv", "OPMVV": ".wv", "OPFVV": ".wv",
-            "OPIVX": ".wx", "OPMVX": ".wx", "OPFVF": ".wx", "OPIVI": ".wi"}
+            "OPIVX": ".wx", "OPMVX": ".wx", "OPFVF": ".wf", "OPIVI": ".wi"}
 # Spellings that are the whole mnemonic rather than a form-suffixed family
 # member: extension selectors, mask logical (.mm) and merge (.vvm/.vxm/.vim).
 EXT_SUFFIX = (".vf2", ".vf4", ".vf8", ".mm", ".vvm", ".vxm", ".vim", ".vfm",

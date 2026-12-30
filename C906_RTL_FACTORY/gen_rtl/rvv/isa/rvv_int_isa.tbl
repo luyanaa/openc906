@@ -304,6 +304,15 @@ vfrec7.v     OPFVV        RVV_FPU_REC7     any  vs1
 vfrsqrt7.v   OPFVV        RVV_FPU_RSQRT7   any  vs1
 vfclass.v    OPFVV        RVV_FPU_CLASS    any  vs1
 
+# --- Widening FP add/subtract (2e30) ------------------------------------------
+# vfwadd/vfwsub .vv/.vf widen both SEW sources to 2*SEW; .wv/.wf take vs2
+# already at 2*SEW and widen only vs1/scalar.  The .wf spelling is selected
+# by W_SUFFIX for OPFVF.
+vfwadd.vv    OPFVV+OPFVF  RVV_FPU_VFWADD   any  none
+vfwsub.vv    OPFVV+OPFVF  RVV_FPU_VFWSUB   any  none
+vfwadd.wv    OPFVV+OPFVF  RVV_FPU_VFWADDW  any  none
+vfwsub.wv    OPFVV+OPFVF  RVV_FPU_VFWSUBW  any  none
+
 # --- FP sign injection and conversions (2e28) --------------------------------
 # vfneg.v and vfabs.v are assembler aliases of vfsgnjn.vv/vfsgnjx.vv with
 # vs1 == vs2; covering the .vv rows covers the aliases in the manifest.

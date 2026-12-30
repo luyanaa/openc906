@@ -214,7 +214,7 @@ module aq_rvv_math_engine #(
                                 (op7_in == OP_FPU_SUB) ||
                                 (op7_in == OP_FPU_RSUB);
     wire       op_is_fpred_in = (op >= `RVV_FPU_REDUSUM) && (op <= `RVV_FPU_WREDOSUM);
-    wire       op_is_newfp_in = (op >= `RVV_FPU_MIN) && (op <= `RVV_FPU_VFNCVTRTZXFW);
+    wire       op_is_newfp_in = (op >= `RVV_FPU_MIN) && (op <= `RVV_FPU_VFWSUBW);
     wire       is_walker_r = (op8_r >= `RVV_ALU_VRGATHER) &&
                              (op8_r <= `RVV_ALU_VCOMPRESS);
     wire       is_stateful_r = (op8_r >= `RVV_ALU_VREDSUM) &&
@@ -339,8 +339,18 @@ module aq_rvv_math_engine #(
     // the FMA FSM, so is_fpu_r stays bounded to the multiply family.
     wire       is_fpaddsub_r = (op_r == OP_FPU_ADD) || (op_r == OP_FPU_SUB) ||
                                (op_r == OP_FPU_RSUB);
+    // 2e30 widening FP add/sub: 8-bit high-page uops 195..198.
+    wire       is_fpwadd_r   = (op8_r == `RVV_FPU_VFWADD) ||
+                               (op8_r == `RVV_FPU_VFWADDW);
+    wire       is_fpwsub_r   = (op8_r == `RVV_FPU_VFWSUB) ||
+                               (op8_r == `RVV_FPU_VFWSUBW);
+    wire       is_fpwaddsub_r = is_fpwadd_r || is_fpwsub_r;
+    wire       is_fpwaddsub_w_r = (op8_r == `RVV_FPU_VFWADDW) ||
+                                  (op8_r == `RVV_FPU_VFWSUBW);
+    wire       is_fpwaddsub_narrow_r = is_fpwaddsub_r && !is_fpwaddsub_w_r;
+    wire       is_fpaddsub_any_r = is_fpaddsub_r || is_fpwaddsub_r;
     wire       is_fp_fma_r   = ((op_r >= `RVV_FPU_MUL) && (op_r <= `RVV_FPU_WNMSAC)) ||
-                               is_fpaddsub_r;
+                               is_fpaddsub_r || is_fpwaddsub_r;
     // 2e27 high-page FP operations.  op_r is 7 bits, so the new 8-bit
     // uops must be classified from op8_r (or the raw incoming op).
     wire       is_fp_red_r   = (op8_r >= `RVV_FPU_REDUSUM) &&
@@ -367,9 +377,10 @@ module aq_rvv_math_engine #(
     wire       is_fpdivsqrt_r= (op8_r >= `RVV_FPU_DIV) &&
                                (op8_r <= `RVV_FPU_SQRT);
     wire       is_newfp_r    = (op8_r >= `RVV_FPU_MIN) &&
-                               (op8_r <= `RVV_FPU_VFNCVTRTZXFW);
+                               (op8_r <= `RVV_FPU_VFWSUBW);
     wire       is_fpu_r     = is_fp_fma_r || is_newfp_r;
-    wire       is_fpwide_r  = (op_r >= `RVV_FPU_WMUL) && (op_r <= `RVV_FPU_WNMSAC);
+    wire       is_fpwide_r  = ((op_r >= `RVV_FPU_WMUL) && (op_r <= `RVV_FPU_WNMSAC)) ||
+                              is_fpwaddsub_r;
     wire       fp_fused_r   = is_fp_fma_r && (op_r != `RVV_FPU_MUL) && (op_r != `RVV_FPU_WMUL);
     wire       fp_acc_r     = (op_r >= `RVV_FPU_MACC) && (op_r <= `RVV_FPU_NMSAC) ||
                               (op_r == `RVV_FPU_WMACC) || (op_r == `RVV_FPU_WNMACC) ||
@@ -388,8 +399,10 @@ module aq_rvv_math_engine #(
     // ADD/SUB reuse the FMA core with product vs1/scalar * 1.0 and addend
     // vs2.  vfsub negates the product; vfrsub reverses the operands and
     // negates the addend.  FMA forms keep the existing product/addend flips.
-    wire fp_neg_a = is_fpaddsub_r ? (op_r == OP_FPU_SUB) : fp_neg_r;
-    wire fp_neg_c = is_fpaddsub_r ? (op_r == OP_FPU_RSUB) : (fp_neg_r ^ fp_sub_r);
+    wire fp_neg_a = is_fpwaddsub_r ? is_fpwsub_r :
+                    is_fpaddsub_r ? (op_r == OP_FPU_SUB) : fp_neg_r;
+    wire fp_neg_c = is_fpwaddsub_r ? 1'b0 :
+                    is_fpaddsub_r ? (op_r == OP_FPU_RSUB) : (fp_neg_r ^ fp_sub_r);
     wire       busy_i = (state == 1'b1) || bs_busy;
 
     // beat_ack is driven below (assign beat_ack = push) and consumed by
@@ -423,7 +436,7 @@ module aq_rvv_math_engine #(
                        (op7_in >= `RVV_ALU_ANDN && op7_in <= `RVV_ALU_VCTZ) ||
                        (op7_in >= `RVV_ALU_VCPOPV && op7_in <= `RVV_ALU_VFIRSTM));
     wire op_in_new_range = (op >= `RVV_ALU_VRGATHER) &&
-                           (op <= `RVV_FPU_VFNCVTRTZXFW);
+                           (op <= `RVV_FPU_VFWSUBW);
     wire op_in_range = op_in_old_range || op_in_new_range;
     wire op_unsupported = !op_in_range;
     // every mask-destination compare (and the carry/borrow mask results)
@@ -1108,14 +1121,17 @@ module aq_rvv_math_engine #(
     // acc-style routing also covers the non-fused pure multiply: its
     // product is vs1 x vs2 and the addend input is irrelevant.  Only the
     // fused add forms multiply vd-old by vs1 and add vs2.
-    wire        fp_addroute = fp_fused_r && !fp_acc_r && !is_fpaddsub_r;
+    wire        fp_addroute = fp_fused_r && !fp_acc_r && !is_fpaddsub_any_r;
     // ADD/SUB: product = vs1 (or broadcast scalar) * 1.0, addend = vs2.
+    // Widening ADD/SUB follows the same roles: product operand a is the
+    // SEW-wide vs1/scalar (later widened), addend is vs2 (wide directly for
+    // .wv/.wf, or SEW-wide and widened for .vv/.vf).
     // FMA add forms: product = vd-old * vs1, addend = vs2.
     // FMA acc forms: product = vs1 * vs2, addend = vd-old.
-    wire [63:0] fp_pa = is_fpaddsub_r ? fp_op_b_v :
+    wire [63:0] fp_pa = is_fpaddsub_any_r ? fp_op_b_v :
                         fp_addroute ? op_c : fp_op_b_v;      // product operand a
     wire [63:0] fp_pb = fp_addroute ? fp_op_b_v : op_a;      // product operand b
-    wire [63:0] fp_addend = is_fpaddsub_r ? op_a :
+    wire [63:0] fp_addend = is_fpaddsub_any_r ? op_a :
                             fp_addroute ? op_a : op_c;
 
     // ---- per-element significand extraction (hidden-bit rule) ----
@@ -1221,14 +1237,6 @@ module aq_rvv_math_engine #(
     function [31:0] flip32; input [31:0] v; input f; begin flip32 = {v[31]^f, v[30:0]}; end endfunction
     function [63:0] flip64; input [63:0] v; input f; begin flip64 = {v[63]^f, v[62:0]}; end endfunction
 
-    // ADD/SUB raw product: significand(a) * significand(1.0).  The FMA top
-    // consumes the 2P-bit product exactly as if the kernel had produced it;
-    // using the constant 1.0 avoids a multiplier round-trip and preserves the
-    // subnormal/hidden-bit contract (normalized 1.0 has sig 1<<(P-1)).
-    wire [105:0] fp64_prod_add = {1'b0, hida64, fp_pa[51:0], 52'b0};
-    wire [47:0]  fp32_prod0_add = {1'b0, sg32_a0, 23'b0};
-    wire [47:0]  fp32_prod1_add = {1'b0, sg32_a1, 23'b0};
-
     // ------------------------------------------------------------------
     // Widening prepare (P3): narrow source elements are exactly widened
     // into wide operands; kernel significands come from the normalized
@@ -1244,10 +1252,16 @@ module aq_rvv_math_engine #(
     // narrow slices of the product operands (source layout)
     wire [15:0] npa16_0 = fp_whalf ? fp_pa[47:32] : fp_pa[15:0];
     wire [15:0] npa16_1 = fp_whalf ? fp_pa[63:48] : fp_pa[31:16];
-    wire [15:0] npb16_0 = fp_whalf ? fp_pb[47:32] : fp_pb[15:0];
-    wire [15:0] npb16_1 = fp_whalf ? fp_pb[63:48] : fp_pb[31:16];
+    // For widening add/sub .vv/.vf the wpb widen-prep instances are
+    // repurposed to widen the narrow vs2 addend; for .wv/.wf vs2 is already
+    // wide and wpb is unused (its input is forced to zero so no spurious
+    // sNaN leaks into fflags).
+    wire [63:0] fp_wpb_src = is_fpwaddsub_w_r ? 64'd0 :
+                             is_fpwaddsub_r   ? fp_addend : fp_pb;
+    wire [15:0] npb16_0 = fp_whalf ? fp_wpb_src[47:32] : fp_wpb_src[15:0];
+    wire [15:0] npb16_1 = fp_whalf ? fp_wpb_src[63:48] : fp_wpb_src[31:16];
     wire [31:0] npa32   = fp_whalf ? fp_pa[63:32] : fp_pa[31:0];
-    wire [31:0] npb32   = fp_whalf ? fp_pb[63:32] : fp_pb[31:0];
+    wire [31:0] npb32   = fp_whalf ? fp_wpb_src[63:32] : fp_wpb_src[31:0];
 
     wire [31:0] wa32_0, wa32_1, wb32_0, wb32_1;
     wire [10:0] wsig32a_0, wsig32a_1, wsig32b_0, wsig32b_1;
@@ -1331,13 +1345,20 @@ module aq_rvv_math_engine #(
     wire        fp_w32 = is_fpwide_r && (fp_sew == 3'd2);
     wire        fp_w16 = is_fpwide_r && (fp_sew == 3'd1);
     wire [63:0] fp64_a_in = fp_w32 ? wa64 : fp_pa;
-    wire [63:0] fp64_b_in = is_fpaddsub_r ? 64'h3ff0_0000_0000_0000 :
+    wire [63:0] fp64_addend = is_fpwaddsub_r ?
+                              (is_fpwaddsub_w_r ? fp_addend : wb64) : fp_addend;
+    wire [63:0] fp64_b_in = is_fpaddsub_any_r ? 64'h3ff0_0000_0000_0000 :
                             (fp_w32 ? wb64 : fp_pb);
-    wire [105:0] fp64_prod = is_fpaddsub_r ? fp64_prod_add :
+    // ADD/SUB raw product: significand(a) * significand(1.0), taken from the
+    // (possibly widened) operand a so widening add/sub shares the same path.
+    wire        fp_hida64_in = (|fp64_a_in[62:52]) &
+                               ~((&fp64_a_in[62:52]) & (|fp64_a_in[51:0]));
+    wire [105:0] fp64_prod_add = {1'b0, fp_hida64_in, fp64_a_in[51:0], 52'b0};
+    wire [105:0] fp64_prod = is_fpaddsub_any_r ? fp64_prod_add :
                              (fp_w32 ? {fp_prod_r[47:0], 58'b0} : fp_prod_r[105:0]);
     wire [63:0] fp64_a_eff = red_add64 ? st_red_a64 : fp64_a_in;
     wire [63:0] fp64_b_eff = red_add64 ? 64'h3ff0_0000_0000_0000 : fp64_b_in;
-    wire [63:0] fp64_c_eff = red_add64 ? st_red_b64 : fp_addend;
+    wire [63:0] fp64_c_eff = red_add64 ? st_red_b64 : fp64_addend;
     wire [105:0] fp64_prod_eff = red_add64 ? red_prod64 : fp64_prod;
     wire fp64_nla_eff = red_add64 ? 1'b0 : fp_neg_a;
     wire fp64_nlc_eff = red_add64 ? 1'b0 : fp_neg_c;
@@ -1351,18 +1372,26 @@ module aq_rvv_math_engine #(
     // wide16: operands are the exactly-widened preps; each 22-bit narrow
     // product (mode-3 32-bit field) left-justifies by 26 into prod.
     wire [31:0] fp32a_0_in = fp_w16 ? wa32_0 : fp_pa[31:0];
-    wire [31:0] fp32b_0_in = is_fpaddsub_r ? 32'h3f80_0000 :
+    wire [31:0] fp32b_0_in = is_fpaddsub_any_r ? 32'h3f80_0000 :
                              (fp_w16 ? wb32_0 : fp_pb[31:0]);
     wire [31:0] fp32a_1_in = fp_w16 ? wa32_1 : fp_pa[63:32];
-    wire [31:0] fp32b_1_in = is_fpaddsub_r ? 32'h3f80_0000 :
+    wire [31:0] fp32b_1_in = is_fpaddsub_any_r ? 32'h3f80_0000 :
                              (fp_w16 ? wb32_1 : fp_pb[63:32]);
-    wire [47:0] fp32_prod0 = is_fpaddsub_r ? fp32_prod0_add :
+    wire [31:0] fp32_addend0 = is_fpwaddsub_r ?
+                               (is_fpwaddsub_w_r ? fp_addend[31:0] : wb32_0)
+                               : fp_addend[31:0];
+    wire [31:0] fp32_addend1 = is_fpwaddsub_r ?
+                               (is_fpwaddsub_w_r ? fp_addend[63:32] : wb32_1)
+                               : fp_addend[63:32];
+    wire [47:0] fp32_prod0_add = {1'b0, sig32_of(fp32a_0_in), 23'b0};
+    wire [47:0] fp32_prod1_add = {1'b0, sig32_of(fp32a_1_in), 23'b0};
+    wire [47:0] fp32_prod0 = is_fpaddsub_any_r ? fp32_prod0_add :
                              (fp_w16 ? {fp_prod_r[0 +: 22], 26'b0} : fp_prod_r[47:0]);
-    wire [47:0] fp32_prod1 = is_fpaddsub_r ? fp32_prod1_add :
+    wire [47:0] fp32_prod1 = is_fpaddsub_any_r ? fp32_prod1_add :
                              (fp_w16 ? {fp_prod_r[32 +: 22], 26'b0} : fp_prod_r[64 +: 48]);
     wire [31:0] fp32a_0_eff = red_add32 ? st_red_a32 : fp32a_0_in;
     wire [31:0] fp32b_0_eff = red_add32 ? 32'h3f80_0000 : fp32b_0_in;
-    wire [31:0] fp32c_0_eff = red_add32 ? st_red_b32 : fp_addend[31:0];
+    wire [31:0] fp32c_0_eff = red_add32 ? st_red_b32 : fp32_addend0;
     wire [47:0] fp32_prod0_eff = red_add32 ? red_prod32 : fp32_prod0;
     wire fp32_nla_eff = red_add32 ? 1'b0 : fp_neg_a;
     wire fp32_nlc_eff = red_add32 ? 1'b0 : fp_neg_c;
@@ -1374,16 +1403,16 @@ module aq_rvv_math_engine #(
         .result(res32_0), .fflags(fl32_0));
     aq_rvv_fp_fma_top #(.EXP_W(8), .FRAC_W(23), .W(75)) vfp32_1(
         .a_fp(flip32(fp32a_1_in, fp_neg_a)), .b_fp(fp32b_1_in),
-        .c_fp(flip32(fp_addend[63:32], fp_neg_c)),
+        .c_fp(flip32(fp32_addend1, fp_neg_c)),
         .prod(fp32_prod1), .fma(fp_fused_r), .rm(frm_r),
         .result(res32_1), .fflags(fl32_1));
 
     wire [21:0] pr16_0_add = {1'b0, sig16_of(pa16_0), 10'b0};
     wire [21:0] pr16_1_add = {1'b0, sig16_of(pa16_1), 10'b0};
-    wire [15:0] pb16_0_eff = is_fpaddsub_r ? 16'h3c00 : pb16_0;
-    wire [15:0] pb16_1_eff = is_fpaddsub_r ? 16'h3c00 : pb16_1;
-    wire [21:0] pr16_0_eff = is_fpaddsub_r ? pr16_0_add : pr16_0;
-    wire [21:0] pr16_1_eff = is_fpaddsub_r ? pr16_1_add : pr16_1;
+    wire [15:0] pb16_0_eff = is_fpaddsub_any_r ? 16'h3c00 : pb16_0;
+    wire [15:0] pb16_1_eff = is_fpaddsub_any_r ? 16'h3c00 : pb16_1;
+    wire [21:0] pr16_0_eff = is_fpaddsub_any_r ? pr16_0_add : pr16_0;
+    wire [21:0] pr16_1_eff = is_fpaddsub_any_r ? pr16_1_add : pr16_1;
     wire [15:0] p16a_eff = red_add16 ? st_red_a16 : pa16_0;
     wire [15:0] p16b_eff = red_add16 ? 16'h3c00 : pb16_0_eff;
     wire [15:0] p16c_eff = red_add16 ? st_red_b16 : ad16_0;
@@ -2233,9 +2262,12 @@ module aq_rvv_math_engine #(
     // element-indexed q0_active: e16 elem k -> bit k, e32 elem k -> bit k.
     // Widen-prep canonicalizes narrow NaNs, so restore the narrow sNaN NV
     // into the element flag word before gating.
-    wire [4:0] fl32_0_eff = fl32_0 | (fp_w16 ? {wpa0_snan | wpb0_snan, 4'b0} : 5'b0);
-    wire [4:0] fl32_1_eff = fl32_1 | (fp_w16 ? {wpa1_snan | wpb1_snan, 4'b0} : 5'b0);
-    wire [4:0] fl64_eff   = fl64_c | (fp_w32 ? {wpa64_snan | wpb64_snan, 4'b0} : 5'b0);
+    // .wv/.wf add/sub takes vs2 already wide, so wpb prep is not a real
+    // operand there and must not leak sNaN into the flag OR.
+    wire wpb_snan_used = !is_fpwaddsub_w_r;
+    wire [4:0] fl32_0_eff = fl32_0 | (fp_w16 ? {wpa0_snan | (wpb_snan_used & wpb0_snan), 4'b0} : 5'b0);
+    wire [4:0] fl32_1_eff = fl32_1 | (fp_w16 ? {wpa1_snan | (wpb_snan_used & wpb1_snan), 4'b0} : 5'b0);
+    wire [4:0] fl64_eff   = fl64_c | (fp_w32 ? {wpa64_snan | (wpb_snan_used & wpb64_snan), 4'b0} : 5'b0);
     wire       fp_act0e16 = q0_active[fp_pair2 ? 2 : 0];
     wire       fp_act1e16 = q0_active[fp_pair2 ? 3 : 1];
     wire [4:0] fp_fl16_pair = ({5{fp_act0e16}} & fl16_0) | ({5{fp_act1e16}} & fl16_1);
@@ -2385,7 +2417,7 @@ module aq_rvv_math_engine #(
                 if (is_fp_fma_r) begin
                     case (fp_state)
                     FP_IDLE: if (col_op_valid)
-                                 fp_state <= is_fpaddsub_r ? FP_EVAL1 : FP_REQ;
+                                 fp_state <= is_fpaddsub_any_r ? FP_EVAL1 : FP_REQ;
                     FP_REQ:  if (vf_req_valid && vf_req_ready_i) fp_state <= FP_WAIT;
                     FP_WAIT: if (vf_resp_valid_i && vf_resp_ready) begin
                         fp_prod_r <= vf_resp_prod_i;

@@ -320,6 +320,13 @@
 `define RVV_FPU_VFNCVTRTZXUFW 8'd193
 `define RVV_FPU_VFNCVTRTZXFW 8'd194
 
+// Widening FP add/subtract (2e30): vfwadd/vfwsub .vv/.vf and .wv/.wf.
+// Reuse the existing FMA/FP-add datapath with wide destination operands.
+`define RVV_FPU_VFWADD         8'd195
+`define RVV_FPU_VFWSUB         8'd196
+`define RVV_FPU_VFWADDW        8'd197
+`define RVV_FPU_VFWSUBW        8'd198
+
 /* Integer MDU uops; low four bits match aq_rvv_int_mdu operations. */
 `define RVV_MDU_MUL     6'd32
 `define RVV_MDU_MULHU   6'd33

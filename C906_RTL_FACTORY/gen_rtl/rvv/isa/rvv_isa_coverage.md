@@ -19,7 +19,7 @@ vector LSU; vset is the three decoder-handled configuration forms.
 | integer memory (LSU) | 310 | 0 | 0 | 0 | 310 |
 | vset | 3 | 0 | 0 | 0 | 3 |
 | **integer total** | **542** | **7** | **0** | **0** | **549** |
-| floating-point arithmetic | 93 | 2 | 0 | 8 | 103 |
+| floating-point arithmetic | 101 | 2 | 0 | 0 | 103 |
 
 Integer arithmetic verdicts: 229 implemented, 7 alias-covered, 0 partial, 0 missing.
 Remaining floating-point arithmetic gaps are tracked in the detailed
@@ -661,10 +661,10 @@ All legal vector load/store encodings are executed by the vector LSU.
 | YES | `vfsqrt.v` | OPFVV | 2/2 | `vfsqrt.v` |
 | YES | `vfsub.vf` | OPFVF | 64/64 | `vfsub.vv` |
 | YES | `vfsub.vv` | OPFVV | 64/64 | `vfsub.vv` |
-| NO | `vfwadd.vf` | OPFVF | 0/64 | - |
-| NO | `vfwadd.vv` | OPFVV | 0/64 | - |
-| NO | `vfwadd.wf` | OPFVF | 0/64 | - |
-| NO | `vfwadd.wv` | OPFVV | 0/64 | - |
+| YES | `vfwadd.vf` | OPFVF | 64/64 | `vfwadd.vv` |
+| YES | `vfwadd.vv` | OPFVV | 64/64 | `vfwadd.vv` |
+| YES | `vfwadd.wf` | OPFVF | 64/64 | `vfwadd.wv` |
+| YES | `vfwadd.wv` | OPFVV | 64/64 | `vfwadd.wv` |
 | YES | `vfwcvt.f.f.v` | OPFVV | 2/2 | `vfwcvt.f.f.v` |
 | YES | `vfwcvt.f.x.v` | OPFVV | 2/2 | `vfwcvt.f.x.v` |
 | YES | `vfwcvt.f.xu.v` | OPFVV | 2/2 | `vfwcvt.f.xu.v` |
@@ -684,10 +684,10 @@ All legal vector load/store encodings are executed by the vector LSU.
 | YES | `vfwnmsac.vv` | OPFVV | 64/64 | `vfwnmsac.vv` |
 | YES | `vfwredosum.vs` | OPFVV | 64/64 | `vfwredosum.vs` |
 | YES | `vfwredusum.vs` | OPFVV | 64/64 | `vfwredusum.vs` |
-| NO | `vfwsub.vf` | OPFVF | 0/64 | - |
-| NO | `vfwsub.vv` | OPFVV | 0/64 | - |
-| NO | `vfwsub.wf` | OPFVF | 0/64 | - |
-| NO | `vfwsub.wv` | OPFVV | 0/64 | - |
+| YES | `vfwsub.vf` | OPFVF | 64/64 | `vfwsub.vv` |
+| YES | `vfwsub.vv` | OPFVV | 64/64 | `vfwsub.vv` |
+| YES | `vfwsub.wf` | OPFVF | 64/64 | `vfwsub.wv` |
+| YES | `vfwsub.wv` | OPFVV | 64/64 | `vfwsub.wv` |
 | YES | `vmfeq.vf` | OPFVF | 64/64 | `vmfeq.vv` |
 | YES | `vmfeq.vv` | OPFVV | 64/64 | `vmfeq.vv` |
 | YES | `vmfge.vf` | OPFVF | 64/64 | `vmfge.vf` |
