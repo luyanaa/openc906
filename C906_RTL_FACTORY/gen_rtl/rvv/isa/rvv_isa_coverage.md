@@ -19,7 +19,7 @@ vector LSU; vset is the three decoder-handled configuration forms.
 | integer memory (LSU) | 310 | 0 | 0 | 0 | 310 |
 | vset | 3 | 0 | 0 | 0 | 3 |
 | **integer total** | **542** | **7** | **0** | **0** | **549** |
-| floating-point arithmetic | 66 | 0 | 0 | 37 | 103 |
+| floating-point arithmetic | 93 | 2 | 0 | 8 | 103 |
 
 Integer arithmetic verdicts: 229 implemented, 7 alias-covered, 0 partial, 0 missing.
 Remaining floating-point arithmetic gaps are tracked in the detailed
@@ -595,16 +595,16 @@ All legal vector load/store encodings are executed by the vector LSU.
 
 | status | mnemonic | forms | keys | covered by |
 |---|---|---|---:|---|
-| NO | `vfabs.v` | OPFVV | 0/2 | - |
+| ALIAS | `vfabs.v` | OPFVV | 2/2 | `vfsgnjx.vv` |
 | YES | `vfadd.vf` | OPFVF | 64/64 | `vfadd.vv` |
 | YES | `vfadd.vv` | OPFVV | 64/64 | `vfadd.vv` |
 | YES | `vfclass.v` | OPFVV | 2/2 | `vfclass.v` |
-| NO | `vfcvt.f.x.v` | OPFVV | 0/2 | - |
-| NO | `vfcvt.f.xu.v` | OPFVV | 0/2 | - |
-| NO | `vfcvt.rtz.x.f.v` | OPFVV | 0/2 | - |
-| NO | `vfcvt.rtz.xu.f.v` | OPFVV | 0/2 | - |
-| NO | `vfcvt.x.f.v` | OPFVV | 0/2 | - |
-| NO | `vfcvt.xu.f.v` | OPFVV | 0/2 | - |
+| YES | `vfcvt.f.x.v` | OPFVV | 2/2 | `vfcvt.f.x.v` |
+| YES | `vfcvt.f.xu.v` | OPFVV | 2/2 | `vfcvt.f.xu.v` |
+| YES | `vfcvt.rtz.x.f.v` | OPFVV | 2/2 | `vfcvt.rtz.x.f.v` |
+| YES | `vfcvt.rtz.xu.f.v` | OPFVV | 2/2 | `vfcvt.rtz.xu.f.v` |
+| YES | `vfcvt.x.f.v` | OPFVV | 2/2 | `vfcvt.x.f.v` |
+| YES | `vfcvt.xu.f.v` | OPFVV | 2/2 | `vfcvt.xu.f.v` |
 | YES | `vfdiv.vf` | OPFVF | 64/64 | `vfdiv.vv` |
 | YES | `vfdiv.vv` | OPFVV | 64/64 | `vfdiv.vv` |
 | YES | `vfmacc.vf` | OPFVF | 64/64 | `vfmacc.vv` |
@@ -625,15 +625,15 @@ All legal vector load/store encodings are executed by the vector LSU.
 | YES | `vfmv.f.s` | OPFVV | 1/1 | `vfmv.f.s` |
 | YES | `vfmv.s.f` | OPFVF | 32/32 | `vfmv.s.f` |
 | YES | `vfmv.v.f` | OPFVF | 32/32 | `vfmv.v.f` |
-| NO | `vfncvt.f.f.w` | OPFVV | 0/2 | - |
-| NO | `vfncvt.f.x.w` | OPFVV | 0/2 | - |
-| NO | `vfncvt.f.xu.w` | OPFVV | 0/2 | - |
-| NO | `vfncvt.rod.f.f.w` | OPFVV | 0/2 | - |
-| NO | `vfncvt.rtz.x.f.w` | OPFVV | 0/2 | - |
-| NO | `vfncvt.rtz.xu.f.w` | OPFVV | 0/2 | - |
-| NO | `vfncvt.x.f.w` | OPFVV | 0/2 | - |
-| NO | `vfncvt.xu.f.w` | OPFVV | 0/2 | - |
-| NO | `vfneg.v` | OPFVV | 0/2 | - |
+| YES | `vfncvt.f.f.w` | OPFVV | 2/2 | `vfncvt.f.f.w` |
+| YES | `vfncvt.f.x.w` | OPFVV | 2/2 | `vfncvt.f.x.w` |
+| YES | `vfncvt.f.xu.w` | OPFVV | 2/2 | `vfncvt.f.xu.w` |
+| YES | `vfncvt.rod.f.f.w` | OPFVV | 2/2 | `vfncvt.rod.f.f.w` |
+| YES | `vfncvt.rtz.x.f.w` | OPFVV | 2/2 | `vfncvt.rtz.x.f.w` |
+| YES | `vfncvt.rtz.xu.f.w` | OPFVV | 2/2 | `vfncvt.rtz.xu.f.w` |
+| YES | `vfncvt.x.f.w` | OPFVV | 2/2 | `vfncvt.x.f.w` |
+| YES | `vfncvt.xu.f.w` | OPFVV | 2/2 | `vfncvt.xu.f.w` |
+| ALIAS | `vfneg.v` | OPFVV | 2/2 | `vfsgnjn.vv` |
 | YES | `vfnmacc.vf` | OPFVF | 64/64 | `vfnmacc.vv` |
 | YES | `vfnmacc.vv` | OPFVV | 64/64 | `vfnmacc.vv` |
 | YES | `vfnmadd.vf` | OPFVF | 64/64 | `vfnmadd.vv` |
@@ -650,12 +650,12 @@ All legal vector load/store encodings are executed by the vector LSU.
 | YES | `vfredusum.vs` | OPFVV | 64/64 | `vfredusum.vs` |
 | YES | `vfrsqrt7.v` | OPFVV | 2/2 | `vfrsqrt7.v` |
 | YES | `vfrsub.vf` | OPFVF | 64/64 | `vfrsub.vf` |
-| NO | `vfsgnj.vf` | OPFVF | 0/64 | - |
-| NO | `vfsgnj.vv` | OPFVV | 0/64 | - |
-| NO | `vfsgnjn.vf` | OPFVF | 0/64 | - |
-| NO | `vfsgnjn.vv` | OPFVV | 0/62 | - |
-| NO | `vfsgnjx.vf` | OPFVF | 0/64 | - |
-| NO | `vfsgnjx.vv` | OPFVV | 0/62 | - |
+| YES | `vfsgnj.vf` | OPFVF | 64/64 | `vfsgnj.vv` |
+| YES | `vfsgnj.vv` | OPFVV | 64/64 | `vfsgnj.vv` |
+| YES | `vfsgnjn.vf` | OPFVF | 64/64 | `vfsgnjn.vv` |
+| YES | `vfsgnjn.vv` | OPFVV | 62/62 | `vfsgnjn.vv` |
+| YES | `vfsgnjx.vf` | OPFVF | 64/64 | `vfsgnjx.vv` |
+| YES | `vfsgnjx.vv` | OPFVV | 62/62 | `vfsgnjx.vv` |
 | YES | `vfslide1down.vf` | OPFVF | 64/64 | `vfslide1down.vf` |
 | YES | `vfslide1up.vf` | OPFVF | 64/64 | `vfslide1up.vf` |
 | YES | `vfsqrt.v` | OPFVV | 2/2 | `vfsqrt.v` |
@@ -665,13 +665,13 @@ All legal vector load/store encodings are executed by the vector LSU.
 | NO | `vfwadd.vv` | OPFVV | 0/64 | - |
 | NO | `vfwadd.wf` | OPFVF | 0/64 | - |
 | NO | `vfwadd.wv` | OPFVV | 0/64 | - |
-| NO | `vfwcvt.f.f.v` | OPFVV | 0/2 | - |
-| NO | `vfwcvt.f.x.v` | OPFVV | 0/2 | - |
-| NO | `vfwcvt.f.xu.v` | OPFVV | 0/2 | - |
-| NO | `vfwcvt.rtz.x.f.v` | OPFVV | 0/2 | - |
-| NO | `vfwcvt.rtz.xu.f.v` | OPFVV | 0/2 | - |
-| NO | `vfwcvt.x.f.v` | OPFVV | 0/2 | - |
-| NO | `vfwcvt.xu.f.v` | OPFVV | 0/2 | - |
+| YES | `vfwcvt.f.f.v` | OPFVV | 2/2 | `vfwcvt.f.f.v` |
+| YES | `vfwcvt.f.x.v` | OPFVV | 2/2 | `vfwcvt.f.x.v` |
+| YES | `vfwcvt.f.xu.v` | OPFVV | 2/2 | `vfwcvt.f.xu.v` |
+| YES | `vfwcvt.rtz.x.f.v` | OPFVV | 2/2 | `vfwcvt.rtz.x.f.v` |
+| YES | `vfwcvt.rtz.xu.f.v` | OPFVV | 2/2 | `vfwcvt.rtz.xu.f.v` |
+| YES | `vfwcvt.x.f.v` | OPFVV | 2/2 | `vfwcvt.x.f.v` |
+| YES | `vfwcvt.xu.f.v` | OPFVV | 2/2 | `vfwcvt.xu.f.v` |
 | YES | `vfwmacc.vf` | OPFVF | 64/64 | `vfwmacc.vv` |
 | YES | `vfwmacc.vv` | OPFVV | 64/64 | `vfwmacc.vv` |
 | YES | `vfwmsac.vf` | OPFVF | 64/64 | `vfwmsac.vv` |

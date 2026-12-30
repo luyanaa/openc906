@@ -197,14 +197,17 @@ module aq_rvv_math_engine #(
     // 7-bit opcodes.  Map them to the unused code 31 for the legacy 7-bit
     // classifiers so no old range can alias a high-page operation.
     wire [6:0] op_r = op8_r[7] ? 7'd31 : op8_r[6:0];
-    wire [6:0] op7_in = op[6:0];
+    // Legacy 7-bit decode must not see high-page (bit 7) uops: their low
+    // seven bits can collide with legacy start_* classes (e.g. conversion
+    // 184 aliases VSBC 56 and would enable carry mode, ignoring v0).
+    wire [6:0] op7_in = op[7] ? 7'd0 : op[6:0];
     // Equality form avoids a constant-range lint warning: all three 7-bit
     // codes are in the top three slots of the 7-bit space (125..127).
     wire       op_is_fpadd_in = (op7_in == OP_FPU_ADD) ||
                                 (op7_in == OP_FPU_SUB) ||
                                 (op7_in == OP_FPU_RSUB);
     wire       op_is_fpred_in = (op >= `RVV_FPU_REDUSUM) && (op <= `RVV_FPU_WREDOSUM);
-    wire       op_is_newfp_in = (op >= `RVV_FPU_MIN) && (op <= `RVV_FPU_CLASS);
+    wire       op_is_newfp_in = (op >= `RVV_FPU_MIN) && (op <= `RVV_FPU_VFNCVTRTZXFW);
     wire       is_walker_r = (op8_r >= `RVV_ALU_VRGATHER) &&
                              (op8_r <= `RVV_ALU_VCOMPRESS);
     wire       is_stateful_r = (op8_r >= `RVV_ALU_VREDSUM) &&
@@ -342,12 +345,22 @@ module aq_rvv_math_engine #(
     wire       is_fprec_r    = (op8_r == `RVV_FPU_REC7) ||
                                (op8_r == `RVV_FPU_RSQRT7);
     wire       is_fpclass_r  = (op8_r == `RVV_FPU_CLASS);
+    wire       is_fpsgnj_r   = (op8_r >= `RVV_FPU_SGNJ) &&
+                               (op8_r <= `RVV_FPU_SGNJX);
+    wire       is_fpcvt_r    = (op8_r >= `RVV_FPU_VFCVTXUFV) &&
+                               (op8_r <= `RVV_FPU_VFNCVTRTZXFW);
+    wire       is_fpcvt_same_r   = (op8_r >= `RVV_FPU_VFCVTXUFV) &&
+                                   (op8_r <= `RVV_FPU_VFCVTRTZXFV);
+    wire       is_fpcvt_widen_r  = (op8_r >= `RVV_FPU_VFWCVTXUFV) &&
+                                   (op8_r <= `RVV_FPU_VFWCVTRTZXFV);
+    wire       is_fpcvt_narrow_r = (op8_r >= `RVV_FPU_VFNCVTXUFW) &&
+                                   (op8_r <= `RVV_FPU_VFNCVTRTZXFW);
     wire       is_fpcomb_r   = is_fp_minmax_r || is_fpcmp_r ||
-                               is_fprec_r || is_fpclass_r;
+                               is_fprec_r || is_fpclass_r || is_fpsgnj_r;
     wire       is_fpdivsqrt_r= (op8_r >= `RVV_FPU_DIV) &&
                                (op8_r <= `RVV_FPU_SQRT);
     wire       is_newfp_r    = (op8_r >= `RVV_FPU_MIN) &&
-                               (op8_r <= `RVV_FPU_CLASS);
+                               (op8_r <= `RVV_FPU_VFNCVTRTZXFW);
     wire       is_fpu_r     = is_fp_fma_r || is_newfp_r;
     wire       is_fpwide_r  = (op_r >= `RVV_FPU_WMUL) && (op_r <= `RVV_FPU_WNMSAC);
     wire       fp_fused_r   = is_fp_fma_r && (op_r != `RVV_FPU_MUL) && (op_r != `RVV_FPU_WMUL);
@@ -403,7 +416,7 @@ module aq_rvv_math_engine #(
                        (op7_in >= `RVV_ALU_ANDN && op7_in <= `RVV_ALU_VCTZ) ||
                        (op7_in >= `RVV_ALU_VCPOPV && op7_in <= `RVV_ALU_VFIRSTM));
     wire op_in_new_range = (op >= `RVV_ALU_VRGATHER) &&
-                           (op <= `RVV_FPU_CLASS);
+                           (op <= `RVV_FPU_VFNCVTRTZXFW);
     wire op_in_range = op_in_old_range || op_in_new_range;
     wire op_unsupported = !op_in_range;
     // every mask-destination compare (and the carry/borrow mask results)
@@ -547,6 +560,12 @@ module aq_rvv_math_engine #(
     wire [63:0] st_fp_req_result;
     wire [4:0]  st_fp_req_flags;
     wire [4:0]  st_fp_red_flags;
+    wire        st_int_req_valid;
+    wire [6:0]  st_int_req_op;
+    wire [2:0]  st_int_req_sew;
+    wire [63:0] st_int_req_a;
+    wire [63:0] st_int_req_b;
+    wire [63:0] alu_result;
 
     wire        sp_rd_valid = is_walker_r ? ew_rd_valid : st_rd_valid;
     wire [4:0]  sp_rd_reg   = is_walker_r ? ew_rd_reg   : st_rd_reg;
@@ -594,7 +613,10 @@ module aq_rvv_math_engine #(
         .fp_req_eew(st_fp_req_eew), .fp_req_wide(st_fp_req_wide),
         .fp_req_a(st_fp_req_a), .fp_req_b(st_fp_req_b),
         .fp_req_result(st_fp_req_result), .fp_req_flags(st_fp_req_flags),
-        .fp_red_flags(st_fp_red_flags));
+        .fp_red_flags(st_fp_red_flags),
+        .int_req_valid(st_int_req_valid), .int_req_op(st_int_req_op),
+        .int_req_sew(st_int_req_sew), .int_req_a(st_int_req_a),
+        .int_req_b(st_int_req_b), .int_req_result(alu_result));
 
     wire [1:0] sp_rd_bank;
     wire [ROW_W-1:0] sp_rd_row;
@@ -626,7 +648,7 @@ module aq_rvv_math_engine #(
     // merge value.  Move has no vs2 operand at all.
     wire        maskdst_r   = is_cmp_r || is_masklog_r;
     wire        is_fp_unary_r = is_fprec_r || is_fpclass_r ||
-                                (op8_r == `RVV_FPU_SQRT);
+                                (op8_r == `RVV_FPU_SQRT) || is_fpcvt_r;
     wire        b_unused_r  = is_unary_r || is_zvbb_unary_r || is_vmvnr_r ||
                               is_v2s_r || is_maskcnt_r || is_fp_unary_r;
     wire [4:0]  new_c_reg   = maskdst_r ? bs_mask_dst_reg : bs_vd_reg;
@@ -704,7 +726,8 @@ module aq_rvv_math_engine #(
     // descriptor and the second is the same register's other 64-bit beat.
     // One extra collector request fetches it before the main A/B/C request,
     // and its response is held in narrow_b_r until the beat pops.
-    wire is_narrow_run = (state == 1'b1) && (q_count != 2'd0) && is_narrow_r;
+    wire is_narrow_run = (state == 1'b1) && (q_count != 2'd0) &&
+                         (is_narrow_r || is_fpcvt_narrow_r);
     wire narrow_pref_phase = is_narrow_run && !npref_done;
     wire pref_req_valid = narrow_pref_phase && !pref_sent && !flush;
     wire pref_grab = is_narrow_run && !npref_done && pref_sent &&
@@ -980,18 +1003,22 @@ module aq_rvv_math_engine #(
     // ---------------------------------------------------------------
     // Lane input mux: legacy same-width path plus A3 formatting
     // ---------------------------------------------------------------
-    wire [2:0] lane_sew = is_narrow_r ? vs2_eew_r :
+    wire [2:0] lane_sew = st_int_req_valid ? st_int_req_sew :
+                          is_narrow_r ? vs2_eew_r :
                           (is_widen_alu_r || is_wmacc_r) ? vd_eew_r : sew_r;
-    wire [6:0] lane_op = is_wmacc_r ? OP_ALU_ADD :
+    wire [6:0] lane_op = st_int_req_valid ? st_int_req_op :
+                         is_wmacc_r ? OP_ALU_ADD :
                          (is_fpmv_r || is_s2v_r || is_v2s_r) ? OP_ALU_MV :
                          is_fpmerge_r ? OP_ALU_MERGE : op_r[6:0];
-    wire [63:0] lane_src0 = is_narrow_r ?
+    wire [63:0] lane_src0 = st_int_req_valid ? st_int_req_a :
+                            is_narrow_r ?
                               ((nf_state == NF_STEPB) ? narrow_b_r : op_a) :
                             is_vsmul_r ? sm_low_r :
                             is_wmacc_r ? op_c :
                             is_widen_alu_r ? (ca_use ? conv_a_dst_data : op_a) :
                             op_a;
-    wire [63:0] lane_src1 = is_narrow_r ?
+    wire [63:0] lane_src1 = st_int_req_valid ? st_int_req_b :
+                            is_narrow_r ?
                               ((nf_state == NF_STEPB) ? narrow_shift_b :
                                                           narrow_shift_a) :
                             is_vsmul_r ? sm_high_r :
@@ -1001,25 +1028,28 @@ module aq_rvv_math_engine #(
                             alu_src1;
     // Merge's architectural merge value (when v0 is 0) is vs2, which the
     // engine collector presents on op_a; move and the rest use old vd.
-    wire [63:0] lane_src2 = is_merge_r ? op_a : op_c;
+    wire [63:0] lane_src2 = st_int_req_valid ? 64'd0 :
+                            (is_merge_r ? op_a : op_c);
     // Mask-logical operations act on whole 64-bit words independent of SEW:
     // every byte participates, so all validity/byte enables are asserted.
     wire [7:0] lane_valid =
+        st_int_req_valid ? 8'hFF :
         is_masklog_r ? 8'hFF :
         is_narrow_r ? ((nf_state == NF_STEPB) ? narrow_valid_b : narrow_valid_a) :
         (is_widen_alu_r || is_wmacc_r) ? active_bytes(vd_eew_r, q0_active) :
         active_bytes_v;
-    wire [63:0] alu_result;
     wire [7:0]  alu_cmp_mask;
     wire [7:0]  alu_carry, alu_ovf, alu_sat_v;
     wire        alu_sat;
     assign conv_n_src_data = alu_result;
 
-    wire [7:0] alu_carry_in = is_carry_r ? (vm_r ? 8'h00 : q0_v0) : 8'h00;
+    wire [7:0] alu_carry_in = st_int_req_valid ? 8'h00 :
+                              (is_carry_r ? (vm_r ? 8'h00 : q0_v0) : 8'h00);
     aq_rvv_alu #(.LANES(1)) alu(
         .sew(lane_sew), .op(lane_op), .src0(lane_src0), .src1(lane_src1),
         .src2(lane_src2),
-        .slide_src(64'b0), .carry_in(alu_carry_in), .mask(q0_active),
+        .slide_src(64'b0), .carry_in(alu_carry_in),
+        .mask(st_int_req_valid ? 8'hFF : q0_active),
         .src0_vld(lane_valid), .src1_vld(lane_valid),
         .src2_vld(lane_valid), .byte_en(lane_valid),
         // vxrm is consumed by the fixed-point group; plain shifts keep
@@ -1513,6 +1543,22 @@ module aq_rvv_math_engine #(
     aq_rvv_fp_class #(.EXP_W(11), .FRAC_W(52)) u_fcls64(
         .a_fp(fpe_a_el), .cls(fpe_cls64));
 
+    // Sign injection: op 0/j, 1/jn, 2/jx; never raises flags.
+    wire [1:0] fpe_sgnj_op = (op8_r == `RVV_FPU_SGNJ)  ? 2'd0 :
+                             (op8_r == `RVV_FPU_SGNJN) ? 2'd1 : 2'd2;
+    wire [15:0] fpe_sgnj16_res;
+    wire [31:0] fpe_sgnj32_res;
+    wire [63:0] fpe_sgnj64_res;
+    aq_rvv_fp_sgnj #(.W(16)) u_fsgnj16(
+        .a_fp(fpe_a_el[15:0]), .b_fp(fpe_b_el[15:0]),
+        .op(fpe_sgnj_op), .result(fpe_sgnj16_res));
+    aq_rvv_fp_sgnj #(.W(32)) u_fsgnj32(
+        .a_fp(fpe_a_el[31:0]), .b_fp(fpe_b_el[31:0]),
+        .op(fpe_sgnj_op), .result(fpe_sgnj32_res));
+    aq_rvv_fp_sgnj #(.W(64)) u_fsgnj64(
+        .a_fp(fpe_a_el), .b_fp(fpe_b_el),
+        .op(fpe_sgnj_op), .result(fpe_sgnj64_res));
+
     wire [63:0] fpe_mm_res_sel =
         (sew_r == 3'd1) ? {48'b0, fpe_mm16_res} :
         (sew_r == 3'd2) ? {32'b0, fpe_mm32_res} : fpe_mm64_res;
@@ -1531,10 +1577,14 @@ module aq_rvv_math_engine #(
     wire [63:0] fpe_cls_res_sel =
         (sew_r == 3'd1) ? {54'b0, fpe_cls16} :
         (sew_r == 3'd2) ? {54'b0, fpe_cls32} : {54'b0, fpe_cls64};
+    wire [63:0] fpe_sgnj_res_sel =
+        (sew_r == 3'd1) ? {48'b0, fpe_sgnj16_res} :
+        (sew_r == 3'd2) ? {32'b0, fpe_sgnj32_res} : fpe_sgnj64_res;
     wire [63:0] fpe_proc_res =
         is_fp_minmax_r ? fpe_mm_res_sel :
         is_fprec_r    ? fpe_rec_res_sel :
-        is_fpclass_r  ? fpe_cls_res_sel : 64'd0;
+        is_fpclass_r  ? fpe_cls_res_sel :
+        is_fpsgnj_r   ? fpe_sgnj_res_sel : 64'd0;
     wire [4:0] fpe_proc_fl =
         (is_fp_minmax_r || is_fpcmp_r) ? fpe_mm_fl_sel :
         is_fprec_r                      ? fpe_rec_fl_sel : 5'd0;
@@ -1592,8 +1642,245 @@ module aq_rvv_math_engine #(
     wire [63:0] fpd_proc_res =
         (sew_r == 3'd1) ? {48'b0, dv16_result} :
         (sew_r == 3'd2) ? {32'b0, dv32_result} : dv64_result;
+    // ---------------------------------------------------------------
+    // Vector FP conversion (2e28): vfcvt (same width), vfwcvt (widen),
+    // vfncvt (narrow).  One destination element is converted per cycle
+    // through a fixed set of width-pair converter instances, matching the
+    // sequential fpe/fpd style.  Widening sources select the low/high half
+    // of the SEW beat with q0_bidx[0]; narrowing sources combine the
+    // prefetched upper source beat (narrow_b_r) with op_a.
+    // ---------------------------------------------------------------
+    localparam [1:0] FPF_IDLE = 2'd0, FPF_RUN = 2'd1, FPF_DONE = 2'd2;
+    reg  [1:0]  fpf_state;
+    reg  [1:0]  fpf_elem_r;
+    reg  [63:0] fpf_res_r;
+
+    wire [1:0] fpf_last = is_fpcvt_narrow_r ? ((sew_r == 3'd1) ? 2'd3 : 2'd1) :
+                          is_fpcvt_widen_r  ? ((sew_r == 3'd1) ? 2'd1 : 2'd0) :
+                                              ((sew_r == 3'd1) ? 2'd3 :
+                                               (sew_r == 3'd2) ? 2'd1 : 2'd0);
+    wire [2:0] fcvt_dst_eew = is_fpcvt_widen_r ? (sew_r + 3'd1) : sew_r;
+    wire [2:0] fcvt_src_eew = is_fpcvt_narrow_r ? (sew_r + 3'd1) : sew_r;
+
+    function [63:0] fp_get_elem128;
+        input [127:0] beat;
+        input [2:0]   s;
+        input [1:0]   idx;
+        begin
+            case (s)
+            3'd2: case (idx)
+                  2'd0: fp_get_elem128 = {32'b0, beat[31:0]};
+                  2'd1: fp_get_elem128 = {32'b0, beat[63:32]};
+                  2'd2: fp_get_elem128 = {32'b0, beat[95:64]};
+                  default: fp_get_elem128 = {32'b0, beat[127:96]};
+                  endcase
+            default: fp_get_elem128 = idx[0] ? beat[127:64] : beat[63:0];
+            endcase
+        end
+    endfunction
+
+    wire [1:0] fcvt_wbase = q0_bidx[0] ?
+                            ((sew_r == 3'd1) ? 2'd2 : 2'd1) : 2'd0;
+    wire [63:0] fcvt_src_same = fp_get_elem(op_a, sew_r, fpf_elem_r);
+    wire [63:0] fcvt_src_widen = fp_get_elem(op_a, sew_r,
+                                             fcvt_wbase + fpf_elem_r);
+    wire [63:0] fcvt_src_narrow = fp_get_elem128({narrow_b_r, op_a},
+                                                 fcvt_src_eew, fpf_elem_r);
+    wire [63:0] fpf_src = is_fpcvt_narrow_r ? fcvt_src_narrow :
+                          is_fpcvt_widen_r  ? fcvt_src_widen : fcvt_src_same;
+
+    wire fcvt_fp2int_r = (op8_r == `RVV_FPU_VFCVTXUFV) ||
+                         (op8_r == `RVV_FPU_VFCVTXFV) ||
+                         (op8_r == `RVV_FPU_VFCVTRTZXUFV) ||
+                         (op8_r == `RVV_FPU_VFCVTRTZXFV) ||
+                         (op8_r == `RVV_FPU_VFWCVTXUFV) ||
+                         (op8_r == `RVV_FPU_VFWCVTXFV) ||
+                         (op8_r == `RVV_FPU_VFWCVTRTZXUFV) ||
+                         (op8_r == `RVV_FPU_VFWCVTRTZXFV) ||
+                         (op8_r == `RVV_FPU_VFNCVTXUFW) ||
+                         (op8_r == `RVV_FPU_VFNCVTXFW) ||
+                         (op8_r == `RVV_FPU_VFNCVTRTZXUFW) ||
+                         (op8_r == `RVV_FPU_VFNCVTRTZXFW);
+    wire fcvt_int2fp_r = (op8_r == `RVV_FPU_VFCVTFXUV) ||
+                         (op8_r == `RVV_FPU_VFCVTFXV) ||
+                         (op8_r == `RVV_FPU_VFWCVTFXUV) ||
+                         (op8_r == `RVV_FPU_VFWCVTFXV) ||
+                         (op8_r == `RVV_FPU_VFNCVTFXUW) ||
+                         (op8_r == `RVV_FPU_VFNCVTFXW);
+    wire fcvt_fp2fp_r  = (op8_r == `RVV_FPU_VFWCVTFFV) ||
+                         (op8_r == `RVV_FPU_VFNCVTFFW) ||
+                         (op8_r == `RVV_FPU_VFNCVTRODFFW);
+    wire fcvt_rtz_r    = (op8_r == `RVV_FPU_VFCVTRTZXUFV) ||
+                         (op8_r == `RVV_FPU_VFCVTRTZXFV) ||
+                         (op8_r == `RVV_FPU_VFWCVTRTZXUFV) ||
+                         (op8_r == `RVV_FPU_VFWCVTRTZXFV) ||
+                         (op8_r == `RVV_FPU_VFNCVTRTZXUFW) ||
+                         (op8_r == `RVV_FPU_VFNCVTRTZXFW);
+    wire fcvt_rod_r    = (op8_r == `RVV_FPU_VFNCVTRODFFW);
+    wire fcvt_fp2int_s = (op8_r == `RVV_FPU_VFCVTXFV) ||
+                         (op8_r == `RVV_FPU_VFCVTRTZXFV) ||
+                         (op8_r == `RVV_FPU_VFWCVTXFV) ||
+                         (op8_r == `RVV_FPU_VFWCVTRTZXFV) ||
+                         (op8_r == `RVV_FPU_VFNCVTXFW) ||
+                         (op8_r == `RVV_FPU_VFNCVTRTZXFW);
+    wire fcvt_int2fp_s = (op8_r == `RVV_FPU_VFCVTFXV) ||
+                         (op8_r == `RVV_FPU_VFWCVTFXV) ||
+                         (op8_r == `RVV_FPU_VFNCVTFXW);
+    wire [2:0] fcvt_rm = fcvt_rtz_r ? 3'b001 : frm_r;
+
+    // FP -> integer instances (same, widen, narrow).
+    wire [15:0] f2i_ss16, f2i_n32_16;
+    wire [31:0] f2i_ss32, f2i_w16_32, f2i_n64_32;
+    wire [63:0] f2i_ss64, f2i_w32_64;
+    wire [4:0] f2i_ss16_fl, f2i_ss32_fl, f2i_ss64_fl;
+    wire [4:0] f2i_w16_32_fl, f2i_w32_64_fl, f2i_n32_16_fl, f2i_n64_32_fl;
+    aq_rvv_fp_fp2int #(.EXP_W(5), .FRAC_W(10), .INT_W(16)) u_f2i_ss16(
+        .a_fp(fpf_src[15:0]), .is_signed(fcvt_fp2int_s), .rm(fcvt_rm),
+        .result(f2i_ss16), .fflags(f2i_ss16_fl));
+    aq_rvv_fp_fp2int #(.EXP_W(8), .FRAC_W(23), .INT_W(32)) u_f2i_ss32(
+        .a_fp(fpf_src[31:0]), .is_signed(fcvt_fp2int_s), .rm(fcvt_rm),
+        .result(f2i_ss32), .fflags(f2i_ss32_fl));
+    aq_rvv_fp_fp2int #(.EXP_W(11), .FRAC_W(52), .INT_W(64)) u_f2i_ss64(
+        .a_fp(fpf_src[63:0]), .is_signed(fcvt_fp2int_s), .rm(fcvt_rm),
+        .result(f2i_ss64), .fflags(f2i_ss64_fl));
+    aq_rvv_fp_fp2int #(.EXP_W(5), .FRAC_W(10), .INT_W(32)) u_f2i_w16_32(
+        .a_fp(fpf_src[15:0]), .is_signed(fcvt_fp2int_s), .rm(fcvt_rm),
+        .result(f2i_w16_32), .fflags(f2i_w16_32_fl));
+    aq_rvv_fp_fp2int #(.EXP_W(8), .FRAC_W(23), .INT_W(64)) u_f2i_w32_64(
+        .a_fp(fpf_src[31:0]), .is_signed(fcvt_fp2int_s), .rm(fcvt_rm),
+        .result(f2i_w32_64), .fflags(f2i_w32_64_fl));
+    aq_rvv_fp_fp2int #(.EXP_W(8), .FRAC_W(23), .INT_W(16)) u_f2i_n32_16(
+        .a_fp(fpf_src[31:0]), .is_signed(fcvt_fp2int_s), .rm(fcvt_rm),
+        .result(f2i_n32_16), .fflags(f2i_n32_16_fl));
+    aq_rvv_fp_fp2int #(.EXP_W(11), .FRAC_W(52), .INT_W(32)) u_f2i_n64_32(
+        .a_fp(fpf_src[63:0]), .is_signed(fcvt_fp2int_s), .rm(fcvt_rm),
+        .result(f2i_n64_32), .fflags(f2i_n64_32_fl));
+
+    // integer -> FP instances.
+    wire [15:0] i2f_ss16, i2f_n32_16;
+    wire [31:0] i2f_ss32, i2f_w16_32, i2f_n64_32;
+    wire [63:0] i2f_ss64, i2f_w32_64;
+    wire [4:0] i2f_ss16_fl, i2f_ss32_fl, i2f_ss64_fl;
+    wire [4:0] i2f_w16_32_fl, i2f_w32_64_fl, i2f_n32_16_fl, i2f_n64_32_fl;
+    aq_rvv_fp_int2fp #(.SW(16), .EXP_W(5), .FRAC_W(10)) u_i2f_ss16(
+        .x(fpf_src[15:0]), .is_signed(fcvt_int2fp_s), .rm(fcvt_rm),
+        .result(i2f_ss16), .fflags(i2f_ss16_fl));
+    aq_rvv_fp_int2fp #(.SW(32), .EXP_W(8), .FRAC_W(23)) u_i2f_ss32(
+        .x(fpf_src[31:0]), .is_signed(fcvt_int2fp_s), .rm(fcvt_rm),
+        .result(i2f_ss32), .fflags(i2f_ss32_fl));
+    aq_rvv_fp_int2fp #(.SW(64), .EXP_W(11), .FRAC_W(52)) u_i2f_ss64(
+        .x(fpf_src[63:0]), .is_signed(fcvt_int2fp_s), .rm(fcvt_rm),
+        .result(i2f_ss64), .fflags(i2f_ss64_fl));
+    aq_rvv_fp_int2fp #(.SW(16), .EXP_W(8), .FRAC_W(23)) u_i2f_w16_32(
+        .x(fpf_src[15:0]), .is_signed(fcvt_int2fp_s), .rm(fcvt_rm),
+        .result(i2f_w16_32), .fflags(i2f_w16_32_fl));
+    aq_rvv_fp_int2fp #(.SW(32), .EXP_W(11), .FRAC_W(52)) u_i2f_w32_64(
+        .x(fpf_src[31:0]), .is_signed(fcvt_int2fp_s), .rm(fcvt_rm),
+        .result(i2f_w32_64), .fflags(i2f_w32_64_fl));
+    aq_rvv_fp_int2fp #(.SW(32), .EXP_W(5), .FRAC_W(10)) u_i2f_n32_16(
+        .x(fpf_src[31:0]), .is_signed(fcvt_int2fp_s), .rm(fcvt_rm),
+        .result(i2f_n32_16), .fflags(i2f_n32_16_fl));
+    aq_rvv_fp_int2fp #(.SW(64), .EXP_W(8), .FRAC_W(23)) u_i2f_n64_32(
+        .x(fpf_src[63:0]), .is_signed(fcvt_int2fp_s), .rm(fcvt_rm),
+        .result(i2f_n64_32), .fflags(i2f_n64_32_fl));
+
+    // FP -> FP widening (exact) and narrowing (rounded / round-to-odd).
+    wire [31:0] fpf_w16_32;
+    wire [63:0] fpf_w32_64;
+    wire fpf_w16_snan, fpf_w32_snan;
+    aq_rvv_fp_widen_prep #(.EXP_W(5), .FRAC_W(10),
+                          .WEXP_W(8), .WFRAC_W(23)) u_fpf_w16_32(
+        .a_narrow(fpf_src[15:0]), .a_wide(fpf_w16_32), .sig(),
+        .exp_adj(), .sign(), .is_zero(), .is_sub(), .is_inf(), .is_nan(),
+        .is_snan(fpf_w16_snan));
+    aq_rvv_fp_widen_prep #(.EXP_W(8), .FRAC_W(23),
+                          .WEXP_W(11), .WFRAC_W(52)) u_fpf_w32_64(
+        .a_narrow(fpf_src[31:0]), .a_wide(fpf_w32_64), .sig(),
+        .exp_adj(), .sign(), .is_zero(), .is_sub(), .is_inf(), .is_nan(),
+        .is_snan(fpf_w32_snan));
+    wire [15:0] fpf_n32_16;
+    wire [31:0] fpf_n64_32;
+    wire [4:0] fpf_n32_16_fl, fpf_n64_32_fl;
+    aq_rvv_fp_narrow #(.EW_S(8), .FR_S(23), .EW_D(5), .FR_D(10)) u_fpf_n32_16(
+        .a_fp(fpf_src[31:0]), .rm(frm_r), .rod(fcvt_rod_r),
+        .result(fpf_n32_16), .fflags(fpf_n32_16_fl));
+    aq_rvv_fp_narrow #(.EW_S(11), .FR_S(52), .EW_D(8), .FR_D(23)) u_fpf_n64_32(
+        .a_fp(fpf_src[63:0]), .rm(frm_r), .rod(fcvt_rod_r),
+        .result(fpf_n64_32), .fflags(fpf_n64_32_fl));
+
+    reg [63:0] fpf_cvt_res;
+    reg [4:0]  fpf_cvt_fl;
+    always @(*) begin
+        fpf_cvt_res = 64'd0;
+        fpf_cvt_fl  = 5'd0;
+        if (fcvt_fp2int_r) begin
+            if (is_fpcvt_same_r) begin
+                if (sew_r == 3'd1) begin
+                    fpf_cvt_res = {48'b0, f2i_ss16}; fpf_cvt_fl = f2i_ss16_fl;
+                end else if (sew_r == 3'd2) begin
+                    fpf_cvt_res = {32'b0, f2i_ss32}; fpf_cvt_fl = f2i_ss32_fl;
+                end else begin
+                    fpf_cvt_res = f2i_ss64; fpf_cvt_fl = f2i_ss64_fl;
+                end
+            end else if (is_fpcvt_widen_r) begin
+                if (sew_r == 3'd1) begin
+                    fpf_cvt_res = {32'b0, f2i_w16_32}; fpf_cvt_fl = f2i_w16_32_fl;
+                end else begin
+                    fpf_cvt_res = f2i_w32_64; fpf_cvt_fl = f2i_w32_64_fl;
+                end
+            end else begin
+                if (sew_r == 3'd1) begin
+                    fpf_cvt_res = {48'b0, f2i_n32_16}; fpf_cvt_fl = f2i_n32_16_fl;
+                end else begin
+                    fpf_cvt_res = {32'b0, f2i_n64_32}; fpf_cvt_fl = f2i_n64_32_fl;
+                end
+            end
+        end else if (fcvt_int2fp_r) begin
+            if (is_fpcvt_same_r) begin
+                if (sew_r == 3'd1) begin
+                    fpf_cvt_res = {48'b0, i2f_ss16}; fpf_cvt_fl = i2f_ss16_fl;
+                end else if (sew_r == 3'd2) begin
+                    fpf_cvt_res = {32'b0, i2f_ss32}; fpf_cvt_fl = i2f_ss32_fl;
+                end else begin
+                    fpf_cvt_res = i2f_ss64; fpf_cvt_fl = i2f_ss64_fl;
+                end
+            end else if (is_fpcvt_widen_r) begin
+                if (sew_r == 3'd1) begin
+                    fpf_cvt_res = {32'b0, i2f_w16_32}; fpf_cvt_fl = i2f_w16_32_fl;
+                end else begin
+                    fpf_cvt_res = i2f_w32_64; fpf_cvt_fl = i2f_w32_64_fl;
+                end
+            end else begin
+                if (sew_r == 3'd1) begin
+                    fpf_cvt_res = {48'b0, i2f_n32_16}; fpf_cvt_fl = i2f_n32_16_fl;
+                end else begin
+                    fpf_cvt_res = {32'b0, i2f_n64_32}; fpf_cvt_fl = i2f_n64_32_fl;
+                end
+            end
+        end else if (fcvt_fp2fp_r) begin
+            if (is_fpcvt_widen_r) begin
+                if (sew_r == 3'd1) begin
+                    fpf_cvt_res = {32'b0, fpf_w16_32};
+                    fpf_cvt_fl  = {fpf_w16_snan, 4'b0};
+                end else begin
+                    fpf_cvt_res = fpf_w32_64;
+                    fpf_cvt_fl  = {fpf_w32_snan, 4'b0};
+                end
+            end else begin
+                if (sew_r == 3'd1) begin
+                    fpf_cvt_res = {48'b0, fpf_n32_16};
+                    fpf_cvt_fl  = fpf_n32_16_fl;
+                end else begin
+                    fpf_cvt_res = {32'b0, fpf_n64_32};
+                    fpf_cvt_fl  = fpf_n64_32_fl;
+                end
+            end
+        end
+    end
+
     wire [63:0] fp_res_beat = is_fpcomb_r ? fpe_res_r :
-                              is_fpdivsqrt_r ? fpd_res_r : fp_fma_res_beat;
+                              is_fpdivsqrt_r ? fpd_res_r :
+                              is_fpcvt_r ? fpf_res_r : fp_fma_res_beat;
 
     // ---------------------------------------------------------------
     // MDU request/response path
@@ -1709,28 +1996,6 @@ module aq_rvv_math_engine #(
         end
     endgenerate
 
-    function [7:0] cpop64;
-        input [63:0] v;
-        integer k;
-        begin
-            cpop64 = 8'd0;
-            for (k = 0; k < 64; k = k + 1) cpop64 = cpop64 + {7'b0, v[k]};
-        end
-    endfunction
-    function [6:0] ctz64;
-        input [63:0] v;
-        integer k;
-        reg found;
-        begin
-            ctz64 = 7'd0;
-            found = 1'b0;
-            for (k = 0; k < 64; k = k + 1)
-                if (!found && v[k]) begin
-                    ctz64 = k[6:0];
-                    found = 1'b1;
-                end
-        end
-    endfunction
     function [63:0] merge_beat;
         input [2:0] s; input [7:0] act; input [63:0] nv, ov;
         integer i;
@@ -1853,7 +2118,8 @@ module aq_rvv_math_engine #(
                       (fp_e16 ? (fp_state == FP_EVAL2) : (fp_state == FP_EVAL1));
     wire fpc_pop_ok = !is_fpcomb_r || (fpe_state == FPE_DONE);
     wire fpd_pop_ok = !is_fpdivsqrt_r || (fpd_state == FPD_DONE);
-    wire fp_pop_ok  = fma_pop_ok && fpc_pop_ok && fpd_pop_ok;
+    wire fpf_pop_ok = !is_fpcvt_r || (fpf_state == FPF_DONE);
+    wire fp_pop_ok  = fma_pop_ok && fpc_pop_ok && fpd_pop_ok && fpf_pop_ok;
     wire mdu_pop_ok = is_vsmul_r ? (sm_state == SM_DONE) :
                       is_mdu_1r_r ? (mdu_pending && exec_valid) : 1'b1;
     wire narrow_pop_ok = is_narrow_r ?
@@ -1930,8 +2196,14 @@ module aq_rvv_math_engine #(
     // words.  q0_m64 is the beat's active 64-bit mask (body bits [0,vl) and,
     // when vm=0, the v0 mask word); op_a is the raw vs2 mask word.
     wire [63:0] mask_bits = op_a & q0_m64;
-    wire [7:0]  mask_pop  = cpop64(mask_bits);
-    wire [6:0]  mask_ctz  = ctz64(mask_bits);
+    wire [63:0] mask_net_pinc, mask_net_pprev;
+    wire [7:0]  mask_pop;
+    wire [6:0]  mask_ctz;
+    wire        mask_ctz_valid;
+    aq_rvv_mask64 u_masknet (
+        .x(mask_bits), .prefix_inc(mask_net_pinc),
+        .prefix_prev(mask_net_pprev), .pop(mask_pop),
+        .ctz(mask_ctz), .ctz_valid(mask_ctz_valid));
     wire        first_hit_now = pop && is_vfirstm_r && !first_found_r &&
                                 (|mask_bits);
     wire [7:0]  maskcnt_final = maskcnt_r +
@@ -2004,6 +2276,7 @@ module aq_rvv_math_engine #(
             fpe_state <= FPE_IDLE; fpe_elem_r <= 2'd0;
             fpe_res_r <= 64'd0; fpe_cmp_r <= 8'd0;
             fpd_state <= FPD_IDLE; fpd_elem_r <= 2'd0; fpd_res_r <= 64'd0;
+            fpf_state <= FPF_IDLE; fpf_elem_r <= 2'd0; fpf_res_r <= 64'd0;
             frm_r <= 3'd0;
         end else if (flush) begin
             state <= 1'b0; q_count <= 2'd0; q0 <= {QW{1'b0}}; q1 <= {QW{1'b0}};
@@ -2022,6 +2295,7 @@ module aq_rvv_math_engine #(
             fpe_state <= FPE_IDLE; fpe_elem_r <= 2'd0;
             fpe_res_r <= 64'd0; fpe_cmp_r <= 8'd0;
             fpd_state <= FPD_IDLE; fpd_elem_r <= 2'd0; fpd_res_r <= 64'd0;
+            fpf_state <= FPF_IDLE; fpf_elem_r <= 2'd0; fpf_res_r <= 64'd0;
         end else begin
             exc_r <= 1'b0; exc_code_r <= 2'd0;
             done_r <= 1'b0;
@@ -2056,6 +2330,8 @@ module aq_rvv_math_engine #(
                         fpe_res_r <= 64'd0; fpe_cmp_r <= 8'd0;
                         fpd_state <= FPD_IDLE; fpd_elem_r <= 2'd0;
                         fpd_res_r <= 64'd0;
+                        fpf_state <= FPF_IDLE; fpf_elem_r <= 2'd0;
+                        fpf_res_r <= 64'd0;
                         fp_inst_r <= ((op7_in >= `RVV_FPU_MUL) && (op7_in <= `RVV_FPU_WNMSAC)) ||
                                      op_is_fpadd_in || op_is_newfp_in || op_is_fpred_in ||
                                      (op7_in == `RVV_FPU_VFMV) || (op7_in == `RVV_FPU_VFMERGE) ||
@@ -2198,6 +2474,32 @@ module aq_rvv_math_engine #(
                     fpd_state <= FPD_IDLE;
                 end
 
+                // element-wise FP conversion
+                if (is_fpcvt_r) begin
+                    case (fpf_state)
+                    FPF_IDLE: if (fp_head) begin
+                        fpf_res_r <= op_c;
+                        fpf_elem_r <= 2'd0;
+                        fpf_state <= FPF_RUN;
+                    end
+                    FPF_RUN: begin
+                        if (q0_active[fpf_elem_r]) begin
+                            fpf_res_r <= fp_put_elem(fpf_res_r, fcvt_dst_eew,
+                                                     fpf_elem_r, fpf_cvt_res);
+                            fp_flags_acc <= fp_flags_acc | fpf_cvt_fl;
+                        end
+                        if (fpf_elem_r == fpf_last)
+                            fpf_state <= FPF_DONE;
+                        else
+                            fpf_elem_r <= fpf_elem_r + 2'd1;
+                    end
+                    FPF_DONE: if (pop) fpf_state <= FPF_IDLE;
+                    default: fpf_state <= FPF_IDLE;
+                    endcase
+                end else begin
+                    fpf_state <= FPF_IDLE;
+                end
+
                 if (finish && !flush && is_fp_red_r)
                     fp_flags_acc <= fp_flags_acc | st_fp_red_flags;
 
@@ -2234,6 +2536,17 @@ module aq_rvv_math_engine #(
                     end
                     if (pop) begin
                         nf_state <= NF_IDLE;
+                        npref_done <= 1'b0;
+                        pref_sent <= 1'b0;
+                    end
+                end else if (is_fpcvt_narrow_r) begin
+                    if (pref_req_valid && col_req_ready) pref_sent <= 1'b1;
+                    if (pref_grab) begin
+                        pref_sent <= 1'b0;
+                        npref_done <= 1'b1;
+                        narrow_b_r <= op_a;
+                    end
+                    if (pop) begin
                         npref_done <= 1'b0;
                         pref_sent <= 1'b0;
                     end

@@ -3088,3 +3088,88 @@ the shared math and stateful engines.
   (misa.V=0, mstatus=0x6000, traps=63, cause_sum=126, vs=00).
 * Source defaults remain `RVV_MEM_VIA_LSU=1`, `RVV_MISA_VECTOR=0`,
   `RVV_SCALAR_FP_UFMA=0`, `RVV_VECTOR_FP_UFMA=0`.
+
+## Sign injection, FP conversions, segmented ALU reduction reuse and staged mask networks (2e28)
+
+This step completes the sign-injection and `vfcvt`/`vfwcvt`/`vfncvt`
+conversion groups, reuses the segmented integer ALU for stateful reductions,
+and replaces the ripple mask loops with staged log-depth networks.
+
+### Implementation
+
+* `aq_rvv_fp_sgnj.v`: sign-injection element result (`vfsgnj`/`vfsgnjn`/
+  `vfsgnjx`, op 0/1/2); copies all non-sign bits unchanged (NaN payloads
+  preserved, no flags).  `vfneg.v`/`vfabs.v` are covered as the alias
+  encodings of `vfsgnjn.vv`/`vfsgnjx.vv` with `vs1 == vs2`.
+* `aq_rvv_fp_int2fp.v`, `aq_rvv_fp_fp2int.v`, `aq_rvv_fp_narrow.v`:
+  parameterized QEMU-oracle conversion units.  int->FP normalizes/reuses
+  `norm_wide` + `pack_grad`; FP->int implements RTZ/RNU/RNE/RDN/RMM with
+  NaN/`+inf` max, `-inf` min, signed/unsigned clamping and QEMU flag order;
+  FP->FP narrowing uses `pack_grad` with `rod` round-to-odd overriding frm.
+  Widening FP->FP reuses `aq_rvv_fp_widen_prep` directly (exact, sNaN NV).
+* `aq_rvv_math_engine.v`: new high-page uops 171..194
+  (`RVV_FPU_SGNJ..RVV_FPU_VFNCVTRTZXFW`).  Sign injection joins the
+  element-combining FPE FSM.  Conversions use a sequential FPF FSM operating
+  on one destination element per cycle with fixed width-pair converter
+  instances: same-width, widening (`q0_bidx[0]` low/high source half), and
+  narrowing (`{narrow_b_r, op_a}` 128-bit source window via the existing
+  narrow prefetch).  Tail/mask active bits and per-element fflags are gated
+  like the other FP groups.  Legacy 7-bit classifications now force
+  `op7_in = 0` for high-page uops so conversion encodings cannot alias
+  legacy `start_carry`/`start_*` classes (e.g. 184 vs. VSBC 56).
+* `aq_rvv_stateful_engine.v`: integer reduction element updates now issue a
+  callback into the math engine's shared `aq_rvv_alu`/`aq_rvv_lane`
+  (ADD/AND/OR/XOR/MIN/MINU/MAX/MAXU, widening ADD at destination width) and
+  width-mask the returned result; the duplicated arithmetic/comparators are
+  removed.  FP reductions keep the existing FP callback.
+* `aq_rvv_mask8.v` / `aq_rvv_mask64.v`: staged 8-bit and 64-bit mask
+  networks.  `aq_rvv_mask8` provides a 3-level popcount tree and 8-bit
+  exclusive prefix-popcount Kogge-Stone network; `aq_rvv_mask64` provides a
+  6-stage Hillis-Steele prefix-OR, byte-popcount adder tree and 6-stage
+  binary-search ctz.  The stateful engine uses prefix-OR for
+  `vmsbf/vmsif/vmsof` and the 8-bit prefix-popcount for `viota`; the math
+  engine uses the 64-bit pop/ctz for `vcpop.m`/`vfirst.m`.
+* `rvv_int_isa.tbl` / generated table: 27 new encodings (296 -> 323):
+  `vfsgnj/jn/jx .vv/.vf` and all 21 `vfcvt`/`vfwcvt`/`vfncvt` selectors.
+  Coverage manifest regenerated: FP arithmetic 66 -> 93/103 implemented,
+  2 alias-covered (`vfabs`/`vfneg`), 0 partial, 8 missing (widening FP
+  add/sub), and all six `gen_rvv_* --check` gates pass.
+
+### Verification
+
+* New unit benches:
+  * `tb_aq_rvv_fp_sgnj` — 1,566 QEMU-oracle checks across e16/e32/e64;
+  * `tb_aq_rvv_fp_int2fp` — 1,520 QEMU-oracle checks across 12 width/sign/rm
+    combinations;
+  * `tb_aq_rvv_fp_fp2int` — 2,560 QEMU-oracle checks across 12 width/sign/rm
+    combinations;
+  * `tb_aq_rvv_fp_narrow` — 720 QEMU-oracle checks including ROD;
+  * `tb_aq_rvv_mask64` — 6,676 exhaustive 8-bit + directed/random 64-bit
+    checks for prefix OR, popcount and ctz.
+  * Extended `tb_aq_rvv_math_engine` with QEMU-verified sign injection
+    (`.vv`/`.vf`, scalar NaN-box), same/widen/narrow conversions, tail
+    preservation, masked widening and e64 cases; extended
+    `tb_aq_rvv_isa_tbl`, `tb_aq_rvv_uop_map` and `tb_aq_rvv_p2g_top` (new
+    selector rows and OFF vector-FP trap gate).
+* `run_unit.sh`: 88 passed / 0 failed / 0 skipped (six `gen_rvv_* --check`
+  gates included).
+* Core lint: PASS, 0 errors, 204 warnings, none above baseline.
+* A5 full-core QEMU differential: 23/23 modes on ON
+  `vtb_sw1m1u1v1_8965f72e` (md5
+  `8965f72e0c37e8dd1c4ecf7e72d6bc8b`), including:
+  * `a5sgnj 0080000000000000ccfe3f0000000000`
+  * `a5cvts 0040000000000000e1c79f07acfb7fff`
+  * `a5cvts64 000000000000e0c3000000c029e19052`
+  * `a5cvtw 000080ff00000000fffefeff40000598`
+  * `a5cvtn 00380000000000006fbc7f40f7defbef`
+  plus all prior A5 modes (unchanged pins).
+* A3 regression: 42/42 modes (QEMU + RTL) on the same ON binary, including
+  `a3stateful 51502ba4d81b7d3a...` for all integer reductions, mask-prefix
+  and iota flows; `a3vtrap` now uses legal `vfwadd.vv` as its unimplemented
+  trap encoding (QEMU build NOPs that trap word).
+* A4 regression: 7/7 modes on the same ON binary.
+* Full-core OFF `vtb_sw1m0u0v0_b96d2b17` (md5
+  `b96d2b1713ebaa31ae94ee91cb155daa`): `run_cap_gate.py` PASS
+  (`misa.V=0`, `mstatus=0x6000`, `traps=63`, `cause_sum=126`, `vs=00`).
+* Source defaults remain `RVV_MEM_VIA_LSU=1`, `RVV_MISA_VECTOR=0`,
+  `RVV_SCALAR_FP_UFMA=0`, `RVV_VECTOR_FP_UFMA=0`.

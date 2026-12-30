@@ -5976,8 +5976,8 @@ def _a3_retire_build_uncompressed(stage):
 
 
 def a3_vtrap():
-    """Precise p2g vector trap with a younger scalar in EX1: vector FP add
-    (OPFVV funct6 0x00) is a legal encoding with no p2g uop mapping, so it
+    """Precise p2g vector trap with a younger scalar in EX1: vfwadd.vv
+    (OPFVV funct6 0x30) is a legal encoding with no p2g uop mapping, so it
     must trap (cause 2, EPC = its own PC) and the following addi must not
     commit first.  Slots 0/1/2 are QEMU-differential (post-trap v1 value 10,
     s0=0x2a, marker); slot3 records cause/count/vstart/mepc-offset ->
@@ -5988,7 +5988,7 @@ def a3_vtrap():
     emit(vsetivli(x0, 4, vt(2, 0, 1, 1)))
     emit(a3_vaop_vm(3, 0x17, 1, 1, 0, 0))          # vmv.v.i v1,0
     trap_pc = len(p)
-    emit(a3_vaop_vm(1, 0x08, 1, 1, 2, 3))          # vfsgnj.vv v1,v2,v3 (unimplemented)
+    emit(a3_vaop_vm(1, 0x30, 1, 1, 4, 5))          # vfwadd.vv v1,v4,v5 (unimplemented)
     emit(addi(s0, x0, 0x2a))                       # younger scalar
     emit(vsetivli(x0, 4, vt(2, 0, 1, 1)))
     emit(a3_vaop_vm(3, 0x17, 1, 1, 0, 0x0a))       # vmv.v.i v1,10
@@ -7667,6 +7667,7 @@ A5_OPC = {
     "vmfeq": 0x18, "vmfne": 0x1c, "vmflt": 0x1b, "vmfle": 0x19,
     "vmfgt": 0x1d, "vmfge": 0x1f,
     "vfdiv": 0x20, "vfrdiv": 0x21,
+    "vfsgnj": 0x08, "vfsgnjn": 0x09, "vfsgnjx": 0x0a,
     "vfmul": 0x24,
     "vfmadd": 0x28, "vfnmadd": 0x29, "vfmsub": 0x2a, "vfnmsub": 0x2b,
     "vfmacc": 0x2c, "vfnmacc": 0x2d, "vfmsac": 0x2e, "vfnmsac": 0x2f,
@@ -8842,6 +8843,404 @@ def a5_fpmask():
     return p
 
 
+
+# ---------------------------------------------------------------------------
+# 2e28: vector FP sign injection and conversions (vfcvt/vfwcvt/vfncvt)
+# ---------------------------------------------------------------------------
+A5_CVT_SEL = {
+    "vfcvt.xu.f.v": 0x00, "vfcvt.x.f.v": 0x01,
+    "vfcvt.f.xu.v": 0x02, "vfcvt.f.x.v": 0x03,
+    "vfcvt.rtz.xu.f.v": 0x06, "vfcvt.rtz.x.f.v": 0x07,
+    "vfwcvt.xu.f.v": 0x08, "vfwcvt.x.f.v": 0x09,
+    "vfwcvt.f.xu.v": 0x0a, "vfwcvt.f.x.v": 0x0b,
+    "vfwcvt.f.f.v": 0x0c, "vfwcvt.rtz.xu.f.v": 0x0e,
+    "vfwcvt.rtz.x.f.v": 0x0f,
+    "vfncvt.xu.f.w": 0x10, "vfncvt.x.f.w": 0x11,
+    "vfncvt.f.xu.w": 0x12, "vfncvt.f.x.w": 0x13,
+    "vfncvt.f.f.w": 0x14, "vfncvt.rod.f.f.w": 0x15,
+    "vfncvt.rtz.xu.f.w": 0x16, "vfncvt.rtz.x.f.w": 0x17,
+}
+
+
+def vfp_unary0(sel, vd, vs2, vm=1):
+    return (((0x12 & 0x3f) << 26) | ((vm & 1) << 25) |
+            ((vs2 & 31) << 20) | ((sel & 31) << 15) | (1 << 12) |
+            ((vd & 31) << 7) | 0x57)
+
+
+def _a5_sgnj_alias_row(p, width, sew_l2, f6, addr, first, hash_bytes=None):
+    vl = 8 if width == 16 else (4 if width == 32 else 2)
+    _a5_setvl(p, vl, sew_l2)
+    _a5_vle(p, width, 10, addr)
+    # vfneg.v / vfabs.v aliases have vs1 == vs2.
+    p.append(vfp_vv(f6, 8, 10, 10, 1))
+    _a5_vse(p, width, 8)
+    if first:
+        _a5_capture(p, width)
+    if hash_bytes is None:
+        hash_bytes = vl * (width // 8)
+    _a5_hash(p, hash_bytes)
+    _a5_flags(p)
+
+
+def a5_sgnj():
+    """vfsgnj/jn/jx .vv/.vf across SEWs, special values and aliases."""
+    p = []
+    _a5_init(p)
+    first = True
+    entries = [
+        ("f16a", _a5_words16([0x0000, 0x8000, 0x3c00, 0xbc00,
+                              0x0001, 0x8001, 0x7c00, 0x7e01])),
+        ("f16b", _a5_words16([0x8000, 0x0000, 0xbc00, 0x3c00,
+                              0x8001, 0x0001, 0xfc00, 0xfc01])),
+        ("f32a", _a5_words32([0x00000000, 0x3f800000,
+                              0x7fc00123, 0x7f800001])),
+        ("f32b", _a5_words32([0x80000000, 0xbf800000,
+                              0xff800000, 0x00000001])),
+        ("f32c", _a5_words32([0x40000000, 0xc0400000,
+                              0x7f800000, 0x7f7fffff])),
+        ("f64a", _a5_words64([0x0000000000000000,
+                              0x3ff0000000000000])),
+        ("f64b", _a5_words64([0x8000000000000000,
+                              0xbff0000000000000])),
+        ("f64c", _a5_words64([0x7ff8000000000123,
+                              0x7ff0000000000001])),
+        ("f64d", _a5_words64([0x0000000000000001,
+                              0x7ff0000000000000])),
+    ]
+    addrs = _a5_table_fast(p, entries)
+    for width, sew_l2, vl, an, bn in (
+            (16, 1, 8, "f16a", "f16b"),
+            (32, 2, 4, "f32a", "f32b"),
+            (64, 3, 2, "f64a", "f64b")):
+        for op in ("vfsgnj", "vfsgnjn", "vfsgnjx"):
+            _a5_row(p, width, sew_l2, op, "vv", 0,
+                    addrs[an], addrs[bn], vl, False, first=first)
+            first = False
+            _a5_row(p, width, sew_l2, op, "vf", 0,
+                    addrs[an], addrs[bn], vl, False, first=first)
+            first = False
+        # Additional vv row with other special payloads.
+        _a5_row(p, width, sew_l2, "vfsgnj", "vv", 0,
+                addrs["f32c" if width == 32 else
+                       ("f64c" if width == 64 else "f16b")],
+                addrs[bn], vl, False, first=False)
+        # vf scalar with a second scalar pattern.
+        _a5_row(p, width, sew_l2, "vfsgnjx", "vf", 0,
+                addrs[an], addrs["f32c" if width == 32 else
+                                   ("f64d" if width == 64 else "f16a")],
+                vl, False, first=False)
+        # alias encodings: vfneg = sgnjn(vs,vs), vfabs = sgnjx(vs,vs)
+        _a5_sgnj_alias_row(p, width, sew_l2, 0x09, addrs[an], False)
+        _a5_sgnj_alias_row(p, width, sew_l2, 0x0a, addrs[an], False)
+    # masked row (e32): vd old loaded, only active lanes overwritten
+    _a5_v0_mask(p, 0x5)
+    _a5_row(p, 32, 2, "vfsgnj", "vv", addrs["f32c"],
+            addrs["f32a"], addrs["f32b"], 4, True, vm=0)
+    _a5_finish(p)
+    return p
+
+
+def _a5_cvt_row(p, instr_width, kind, op, src_width, dst_width,
+                vl, src_addr, first, rm=None, mask=None, vd_addr=None,
+                hash_bytes=None):
+    """One vfcvt/vfwcvt/vfncvt row.
+
+    instr_width is the vtype SEW during the conversion (16/32/64).
+    kind is same/widen/narrow; source and destination widths follow it.
+    """
+    sel = A5_CVT_SEL[op]
+    if rm is not None:
+        p.append(fsrmi(x0, rm))
+    src_l2 = {16: 1, 32: 2, 64: 3}[src_width]
+    dst_l2 = {16: 1, 32: 2, 64: 3}[dst_width]
+    instr_l2 = {16: 1, 32: 2, 64: 3}[instr_width]
+    if mask is not None:
+        # Load old vd at destination geometry so masked-off lanes are
+        # deterministic in both qemu and RTL.
+        if kind == "widen":
+            _a5_setvl(p, vl, dst_l2, 1)   # dest EMUL = 2 (m2)
+        else:
+            _a5_setvl(p, vl, dst_l2, 0)   # dest EMUL = 1 (m1)
+        _a5_vle(p, dst_width, 8, vd_addr)
+        _a5_v0_mask(p, mask)
+    if kind == "narrow":
+        # source occupies an LMUL=2 group at the source width
+        _a5_setvl(p, vl, src_l2, 1)
+        _a5_vle(p, src_width, 10, src_addr)
+        _a5_setvl(p, vl, instr_l2, 0)
+    else:
+        _a5_setvl(p, vl, instr_l2, 0)
+        _a5_vle(p, src_width, 10, src_addr)
+    p.append(vfp_unary0(sel, 8, 10, 1 if mask is None else 0))
+    if kind == "widen":
+        _a5_setvl(p, vl, dst_l2, 1)       # destination EMUL = 2 (m2)
+    else:
+        _a5_setvl(p, vl, dst_l2, 0)
+    _a5_vse(p, dst_width, 8)
+    if first:
+        _a5_capture(p, dst_width)
+    if hash_bytes is None:
+        hash_bytes = vl * (dst_width // 8)
+    _a5_hash(p, hash_bytes)
+    _a5_flags(p)
+    if rm is not None:
+        p.append(fsrmi(x0, 0))
+
+
+A5_CVT_DATA = {
+    "fp16a": _a5_words16([0x0000, 0x8000, 0x3c00, 0xbc00,
+                          0x3800, 0xb800, 0x0001, 0x7c00]),
+    "fp16b": _a5_words16([0xfc00, 0x7e00, 0x7c01, 0x7bff,
+                          0xfbff, 0x6400, 0xe400, 0x3e00]),
+    "fp16c": _a5_words16([0x7bff, 0x6000, 0x6400, 0x6800,
+                          0x3801, 0x3c01, 0x5c00, 0x5400]),
+    "i16a": _a5_words16([0x0000, 0x0001, 0x7fff, 0x8000,
+                         0xffff, 0x0080, 0xff80, 0x1234]),
+    "i16b": _a5_words16([0x0002, 0x0003, 0x7ffe, 0x8001,
+                         0xfffe, 0x00ff, 0xff01, 0x5555]),
+    "fp32a": _a5_words32([0x00000000, 0x80000000,
+                          0x3f800000, 0xbf800000]),
+    "fp32b": _a5_words32([0x3f000000, 0xbf000000,
+                          0x7fc00000, 0x7f800001]),
+    "fp32c": _a5_words32([0x7f800000, 0xff800000,
+                          0x4f000000, 0xcf000000]),
+    "fp32d": _a5_words32([0x4f7fffff, 0xcf000001,
+                          0x4effffff, 0x3fc00000]),
+    "fp32e": _a5_words32([0x477fe000, 0x477ff000,
+                          0x47800000, 0x33800000]),
+    "fp32f": _a5_words32([0x33000000, 0x00000001,
+                          0x7f800001, 0xffc00123]),
+    "fp32g": _a5_words32([0x3f800001, 0x3f800003,
+                          0xbf800001, 0xbf800003]),
+    "i32a": _a5_words32([0x00000000, 0x00000001,
+                         0x7fffffff, 0x80000000]),
+    "i32b": _a5_words32([0xffffffff, 0x0000ffff,
+                         0x7fffff00, 0x80000001]),
+    "fp64a": _a5_words64([0x0000000000000000,
+                          0x3ff0000000000000]),
+    "fp64b": _a5_words64([0xbff0000000000000,
+                          0x7ff8000000000000]),
+    "fp64c": _a5_words64([0x7ff0000000000001,
+                          0xfff0000000000000]),
+    "fp64d": _a5_words64([0x41e0000000000000,
+                          0xc1e0000000000000]),
+    "fp64e": _a5_words64([0x43e0000000000000,
+                          0xc3e0000000000000]),
+    "fp64f": _a5_words64([0x47efffffe0000000,
+                          0x3810000000000000]),
+    "fp64g": _a5_words64([0x36a0000000000000,
+                          0x3ff0000000000001]),
+    "i64a": _a5_words64([0x0000000000000000,
+                         0x7fffffffffffffff]),
+    "i64b": _a5_words64([0x8000000000000000,
+                         0xffffffffffffffff]),
+    "i64c": _a5_words64([0x0000000000000001,
+                         0x8000000000000001]),
+}
+
+
+def _a5_cvt_table(p, keys):
+    return _a5_table_fast(p, [(k, A5_CVT_DATA[k]) for k in keys])
+
+
+def a5_cvts():
+    """Same-width vfcvt at e16/e32: rounding, tails and masks."""
+    p = []
+    _a5_init(p)
+    p.append(fsrmi(x0, 0))
+    first = True
+    a = _a5_cvt_table(p, ["fp16a", "fp16b", "fp16c", "i16a", "i16b",
+                          "fp32a", "fp32b", "fp32c", "fp32d", "fp32g",
+                          "i32a", "i32b"])
+
+    def row(iw, op, sw, vl, src, **kw):
+        nonlocal first
+        _a5_cvt_row(p, iw, "same", op, sw, sw, vl, a[src], first, **kw)
+        first = False
+
+    row(16, "vfcvt.f.x.v", 16, 8, "i16b")
+    row(16, "vfcvt.x.f.v", 16, 8, "fp16a")
+    row(16, "vfcvt.f.xu.v", 16, 4, "i16a")
+    row(16, "vfcvt.xu.f.v", 16, 4, "fp16b")
+    row(16, "vfcvt.x.f.v", 16, 4, "fp16b")
+    row(16, "vfcvt.xu.f.v", 16, 4, "fp16a")
+    row(16, "vfcvt.rtz.x.f.v", 16, 4, "fp16c")
+    row(16, "vfcvt.rtz.xu.f.v", 16, 4, "fp16b")
+    row(16, "vfcvt.x.f.v", 16, 6, "fp16c")
+    row(16, "vfcvt.f.x.v", 16, 4, "i16a")
+    row(16, "vfcvt.f.xu.v", 16, 4, "i16b")
+    for rm in range(5):
+        row(16, "vfcvt.f.x.v", 16, 4, "i16b", rm=rm)
+    for rm in (1, 2, 4):
+        row(16, "vfcvt.x.f.v", 16, 4, "fp16c", rm=rm)
+    row(32, "vfcvt.f.x.v", 32, 4, "i32a")
+    row(32, "vfcvt.x.f.v", 32, 4, "fp32a")
+    row(32, "vfcvt.f.xu.v", 32, 2, "i32b")
+    row(32, "vfcvt.xu.f.v", 32, 2, "fp32b")
+    row(32, "vfcvt.x.f.v", 32, 2, "fp32b")
+    row(32, "vfcvt.xu.f.v", 32, 2, "fp32a")
+    row(32, "vfcvt.rtz.x.f.v", 32, 2, "fp32d")
+    row(32, "vfcvt.rtz.xu.f.v", 32, 2, "fp32b")
+    row(32, "vfcvt.x.f.v", 32, 2, "fp32c")
+    row(32, "vfcvt.x.f.v", 32, 2, "fp32g")
+    row(32, "vfcvt.f.x.v", 32, 2, "i32b")
+    row(32, "vfcvt.f.xu.v", 32, 2, "i32a")
+    for rm in range(5):
+        row(32, "vfcvt.x.f.v", 32, 2, "fp32g", rm=rm)
+    row(32, "vfcvt.x.f.v", 32, 3, "fp32a")
+    row(32, "vfcvt.x.f.v", 32, 4, "fp32b", mask=0x1, vd_addr=a["fp32a"])
+    row(16, "vfcvt.x.f.v", 16, 6, "fp16b", mask=0x5, vd_addr=a["fp16a"])
+    _a5_finish(p)
+    return p
+
+
+def a5_cvts64():
+    """Same-width vfcvt at e64 including signed/unsigned extremes."""
+    p = []
+    _a5_init(p)
+    p.append(fsrmi(x0, 0))
+    first = True
+    a = _a5_cvt_table(p, ["fp64a", "fp64b", "fp64c", "fp64d", "fp64e",
+                          "fp64f", "fp64g", "i64a", "i64b", "i64c"])
+
+    def row(op, vl, src, **kw):
+        nonlocal first
+        _a5_cvt_row(p, 64, "same", op, 64, 64, vl, a[src], first, **kw)
+        first = False
+
+    row("vfcvt.f.x.v", 2, "i64b")
+    row("vfcvt.f.xu.v", 2, "i64a")
+    row("vfcvt.x.f.v", 2, "fp64a")
+    row("vfcvt.xu.f.v", 2, "fp64c")
+    row("vfcvt.x.f.v", 2, "fp64b")
+    row("vfcvt.xu.f.v", 2, "fp64b")
+    row("vfcvt.x.f.v", 2, "fp64d")
+    row("vfcvt.x.f.v", 2, "fp64e")
+    row("vfcvt.xu.f.v", 2, "fp64e")
+    row("vfcvt.rtz.x.f.v", 2, "fp64d")
+    row("vfcvt.rtz.xu.f.v", 2, "fp64b")
+    row("vfcvt.x.f.v", 2, "fp64f")
+    row("vfcvt.x.f.v", 2, "fp64g")
+    row("vfcvt.f.x.v", 2, "i64b")
+    row("vfcvt.f.xu.v", 2, "i64c")
+    for rm in range(5):
+        row("vfcvt.x.f.v", 1, "fp64g", rm=rm)
+    for rm in (1, 4):
+        row("vfcvt.f.x.v", 1, "i64b", rm=rm)
+    row("vfcvt.f.x.v", 1, "i64c")
+    row("vfcvt.x.f.v", 2, "fp64b", mask=0x1, vd_addr=a["fp64a"])
+    _a5_finish(p)
+    return p
+
+
+def a5_cvtw():
+    """Widening vfwcvt e16->e32 and e32->e64."""
+    p = []
+    _a5_init(p)
+    p.append(fsrmi(x0, 0))
+    first = True
+    a = _a5_cvt_table(p, ["fp16a", "fp16b", "fp16c", "i16a", "i16b",
+                          "fp32a", "fp32b", "fp32c", "fp32e", "i32a", "i32b"])
+
+    def row(iw, op, sw, dw, vl, src, **kw):
+        nonlocal first
+        _a5_cvt_row(p, iw, "widen", op, sw, dw, vl, a[src], first, **kw)
+        first = False
+
+    # 16 -> 32
+    row(16, "vfwcvt.f.f.v", 16, 32, 8, "fp16b")
+    row(16, "vfwcvt.f.f.v", 16, 32, 4, "fp16c")
+    row(16, "vfwcvt.x.f.v", 16, 32, 4, "fp16a")
+    row(16, "vfwcvt.xu.f.v", 16, 32, 4, "fp16b")
+    row(16, "vfwcvt.rtz.x.f.v", 16, 32, 4, "fp16a")
+    row(16, "vfwcvt.rtz.xu.f.v", 16, 32, 4, "fp16b")
+    row(16, "vfwcvt.f.x.v", 16, 32, 4, "i16a")
+    row(16, "vfwcvt.f.xu.v", 16, 32, 4, "i16b")
+    row(16, "vfwcvt.x.f.v", 16, 32, 4, "fp16c")
+    for rm in range(5):
+        row(16, "vfwcvt.f.x.v", 16, 32, 2, "i16b", rm=rm)
+    row(16, "vfwcvt.f.f.v", 16, 32, 4, "fp16a",
+        mask=0x5, vd_addr=a["fp32a"])
+    row(16, "vfwcvt.x.f.v", 16, 32, 5, "fp16c")
+    # 32 -> 64
+    row(32, "vfwcvt.f.f.v", 32, 64, 4, "fp32a")
+    row(32, "vfwcvt.f.f.v", 32, 64, 2, "fp32b")
+    row(32, "vfwcvt.x.f.v", 32, 64, 2, "fp32a")
+    row(32, "vfwcvt.xu.f.v", 32, 64, 2, "fp32b")
+    row(32, "vfwcvt.rtz.x.f.v", 32, 64, 2, "fp32c")
+    row(32, "vfwcvt.rtz.xu.f.v", 32, 64, 2, "fp32b")
+    row(32, "vfwcvt.f.x.v", 32, 64, 2, "i32a")
+    row(32, "vfwcvt.f.xu.v", 32, 64, 2, "i32b")
+    row(32, "vfwcvt.x.f.v", 32, 64, 2, "fp32e")
+    for rm in range(5):
+        row(32, "vfwcvt.f.x.v", 32, 64, 2, "i32b", rm=rm)
+    row(32, "vfwcvt.f.f.v", 32, 64, 2, "fp32a",
+        mask=0x5, vd_addr=a["fp32a"])
+    row(32, "vfwcvt.x.f.v", 32, 64, 3, "fp32e")
+    _a5_finish(p)
+    return p
+
+
+def a5_cvtn():
+    """Narrowing vfncvt e32->e16 and e64->e32 including ROD."""
+    p = []
+    _a5_init(p)
+    p.append(fsrmi(x0, 0))
+    first = True
+    a = _a5_cvt_table(p, ["fp32a", "fp32b", "fp32c", "fp32d", "fp32e",
+                          "fp32f", "fp32g", "i32a", "i32b",
+                          "fp64a", "fp64b", "fp64c", "fp64d", "fp64e",
+                          "fp64f", "fp64g", "i64a", "i64b", "i64c"])
+
+    def row(iw, op, sw, dw, vl, src, **kw):
+        nonlocal first
+        _a5_cvt_row(p, iw, "narrow", op, sw, dw, vl, a[src], first, **kw)
+        first = False
+
+    # 32 -> 16
+    row(16, "vfncvt.f.f.w", 32, 16, 8, "fp32b")
+    row(16, "vfncvt.f.f.w", 32, 16, 4, "fp32a")
+    row(16, "vfncvt.f.f.w", 32, 16, 4, "fp32e")
+    row(16, "vfncvt.f.f.w", 32, 16, 4, "fp32g")
+    row(16, "vfncvt.rod.f.f.w", 32, 16, 4, "fp32e")
+    row(16, "vfncvt.rod.f.f.w", 32, 16, 4, "fp32f")
+    row(16, "vfncvt.x.f.w", 32, 16, 4, "fp32a")
+    row(16, "vfncvt.x.f.w", 32, 16, 4, "fp32d")
+    row(16, "vfncvt.x.f.w", 32, 16, 4, "fp32b")
+    row(16, "vfncvt.xu.f.w", 32, 16, 4, "fp32b")
+    row(16, "vfncvt.rtz.x.f.w", 32, 16, 4, "fp32b")
+    row(16, "vfncvt.rtz.xu.f.w", 32, 16, 4, "fp32c")
+    row(16, "vfncvt.f.x.w", 32, 16, 4, "i32a")
+    row(16, "vfncvt.f.xu.w", 32, 16, 4, "i32b")
+    for rm in range(5):
+        row(16, "vfncvt.f.f.w", 32, 16, 4, "fp32e", rm=rm)
+    row(16, "vfncvt.rod.f.f.w", 32, 16, 4, "fp32f", rm=3)
+    row(16, "vfncvt.f.f.w", 32, 16, 6, "fp32g")
+    row(16, "vfncvt.f.f.w", 32, 16, 6, "fp32a",
+        mask=0x5, vd_addr=a["fp32a"])
+    # 64 -> 32
+    row(32, "vfncvt.f.f.w", 64, 32, 4, "fp64a")
+    row(32, "vfncvt.f.f.w", 64, 32, 2, "fp64b")
+    row(32, "vfncvt.f.f.w", 64, 32, 2, "fp64f")
+    row(32, "vfncvt.rod.f.f.w", 64, 32, 2, "fp64f")
+    row(32, "vfncvt.rod.f.f.w", 64, 32, 2, "fp64g")
+    row(32, "vfncvt.x.f.w", 64, 32, 2, "fp64a")
+    row(32, "vfncvt.x.f.w", 64, 32, 2, "fp64d")
+    row(32, "vfncvt.x.f.w", 64, 32, 2, "fp64e")
+    row(32, "vfncvt.xu.f.w", 64, 32, 2, "fp64b")
+    row(32, "vfncvt.rtz.x.f.w", 64, 32, 2, "fp64b")
+    row(32, "vfncvt.rtz.xu.f.w", 64, 32, 2, "fp64c")
+    row(32, "vfncvt.f.x.w", 64, 32, 2, "i64a")
+    row(32, "vfncvt.f.xu.w", 64, 32, 2, "i64b")
+    row(32, "vfncvt.f.x.w", 64, 32, 2, "i64c")
+    row(32, "vfncvt.f.f.w", 64, 32, 3, "fp64f")
+    row(32, "vfncvt.f.f.w", 64, 32, 4, "fp64a",
+        mask=0x5, vd_addr=a["fp32a"])
+    _a5_finish(p)
+    return p
+
+
 def a5_vector_fp(mode):
     return {
         "a5mule16": a5_mule16,
@@ -8862,13 +9261,18 @@ def a5_vector_fp(mode):
         "a5fred": a5_fred,
         "a5fwred": a5_fwred,
         "a5fpmask": a5_fpmask,
+        "a5sgnj": a5_sgnj,
+        "a5cvts": a5_cvts,
+        "a5cvts64": a5_cvts64,
+        "a5cvtw": a5_cvtw,
+        "a5cvtn": a5_cvtn,
     }[mode]()
 
 
 A5_MODES = ("a5mule16", "a5mule32", "a5mule64", "a5fmae32", "a5fmae64",
             "a5wide16", "a5wide32", "a5rm", "a5mask", "a5chain", "a5add",
             "a5minmax", "a5cmp", "a5unary", "a5div", "a5fred", "a5fwred",
-            "a5fpmask")
+            "a5fpmask", "a5sgnj", "a5cvts", "a5cvts64", "a5cvtw", "a5cvtn")
 
 
 M4_MODES = ("faultldfirst", "faultstr", "faultstrst", "faultmask",

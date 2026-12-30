@@ -11,7 +11,8 @@ localparam VLEN=128, NBEATS=2, ROW_W=6, TAG_W=8;
 reg clk, cpurst_b, flush, start;
 reg [7:0] op; reg [2:0] sew; reg [7:0] vl; reg [6:0] vstart; reg [2:0] vlmul;
 reg scalar_en; reg [63:0] scalar;
-reg vm; reg [4:0] vd,vs2,vs1; reg [1:0] vxrm;
+reg vm; reg [4:0] vd,vs2,vs1; reg [1:0] vxrm; reg [2:0] frm_val;
+reg test_vm; reg [63:0] test_v0;
 reg [2:0] vd_eew,vd_emul,vs2_eew,vs2_emul,vs1_eew,vs1_emul;
 wire start_ready,busy,done,exc; wire [1:0] exc_code;
 reg [3:0] ext_we; reg [23:0] ext_wr_row; reg [255:0] ext_wr_data;
@@ -28,7 +29,7 @@ aq_rvv_math_engine #(.VLEN(VLEN),.NBEATS(NBEATS),.ROW_W(ROW_W),.TAG_W(TAG_W)) du
     .vd_eew(vd_eew), .vd_emul(vd_emul),
     .vs2_eew(vs2_eew), .vs2_emul(vs2_emul),
     .vs1_eew(vs1_eew), .vs1_emul(vs1_emul),
-    .vxrm(vxrm), .frm(3'd0),
+    .vxrm(vxrm), .frm(frm_val),
     .scalar_en(scalar_en), .scalar(scalar),
     .mdu_req_valid(), .mdu_req_ready(1'b0), .mdu_req_op(), .mdu_req_sew(),
     .mdu_req_a(), .mdu_req_b(), .mdu_req_c(),
@@ -270,6 +271,87 @@ task check_vfpvf;
       end
     end
     while (busy) @(posedge clk);
+  end
+endtask
+
+
+//------------------------------------------------------------------
+// 2e28 vector FP conversion / sign-injection engine checks.
+// Source vs2 beats are s0/s1 (and v10/v11 group beats for narrow:
+// s0,s1 = v10 beats, s2,s3 = v11 beats).  For same-width sign
+// injection s2/s3 carry the vs1 register beats.
+//------------------------------------------------------------------
+task check_cvt;
+  input [255:0] nm;
+  input [7:0] o;
+  input [2:0] sw;
+  input [7:0] l;
+  input [2:0] de, dem, se, sem;
+  input [2:0] frmv;
+  input [63:0] s0, s1, s2, s3;
+  input [63:0] d0, d1, d2, d3;
+  input [63:0] e0, e1, e2, e3;
+  input [4:0] ef;
+  input sen;
+  input [63:0] sc;
+  reg [63:0] got;
+  begin
+    load_all();
+    ext_write(5'd8, 2'd0, d0); ext_write(5'd8, 2'd1, d1);
+    ext_write(5'd9, 2'd0, d2); ext_write(5'd9, 2'd1, d3);
+    ext_write(5'd10, 2'd0, s0); ext_write(5'd10, 2'd1, s1);
+    ext_write(5'd11, 2'd0, s2); ext_write(5'd11, 2'd1, s3);
+    ext_write(5'd12, 2'd0, s2); ext_write(5'd12, 2'd1, s3);
+    if (!test_vm) begin
+      @(negedge clk); ext_v0_we=1; ext_v0_beat=2'd0; ext_v0_data=test_v0;
+      @(posedge clk); #1; ext_v0_we=0;
+      @(negedge clk); ext_v0_we=1; ext_v0_beat=2'd1; ext_v0_data=64'd0;
+      @(posedge clk); #1; ext_v0_we=0;
+    end
+    while (!start_ready) @(negedge clk);
+    @(negedge clk);
+    start=1; op=o; sew=sw; vl=l; vstart=7'd0; vlmul=3'd0; vm=test_vm;
+    vd=5'd8; vs2=5'd10; vs1=5'd12; vxrm=2'd0; frm_val=frmv;
+    scalar_en=sen; scalar=sc;
+    vd_eew=de; vd_emul=dem; vs2_eew=se; vs2_emul=sem;
+    vs1_eew=se; vs1_emul=sem;
+    @(posedge clk); #1; start=0; scalar_en=1'b0;
+    cyc=0;
+    while (!done && cyc<800) begin @(posedge clk); #1; cyc=cyc+1; end
+    if (!done) begin
+      $display("FAIL cvt %0s timeout", nm); errors=errors+1;
+      while (busy) @(posedge clk);
+    end else begin
+      if (!fflags_set) begin
+        $display("FAIL cvt %0s fflags_set missing", nm); errors=errors+1;
+      end
+      if (fflags_data !== ef) begin
+        $display("FAIL cvt %0s fflags=%h exp=%h", nm, fflags_data, ef);
+        errors=errors+1;
+      end
+      ext_read(5'd8, 2'd0, got);
+      if (got !== e0) begin
+        $display("FAIL cvt %0s v8b0 got=%h exp=%h", nm, got, e0);
+        errors=errors+1;
+      end
+      ext_read(5'd8, 2'd1, got);
+      if (got !== e1) begin
+        $display("FAIL cvt %0s v8b1 got=%h exp=%h", nm, got, e1);
+        errors=errors+1;
+      end
+      ext_read(5'd9, 2'd0, got);
+      if (got !== e2) begin
+        $display("FAIL cvt %0s v9b0 got=%h exp=%h", nm, got, e2);
+        errors=errors+1;
+      end
+      ext_read(5'd9, 2'd1, got);
+      if (got !== e3) begin
+        $display("FAIL cvt %0s v9b1 got=%h exp=%h", nm, got, e3);
+        errors=errors+1;
+      end
+      n = n + 1;
+      wait_idle();
+    end
   end
 endtask
 
@@ -973,7 +1055,7 @@ task fp_move_merge;
 endtask
 
 initial begin
-  clk=0; cpurst_b=0; flush=0; start=0; op=0; sew=0; vl=0; vstart=0; vlmul=0; vm=1; vxrm=0;
+  clk=0; cpurst_b=0; flush=0; start=0; op=0; sew=0; vl=0; vstart=0; vlmul=0; vm=1; vxrm=0; frm_val=0;
   vd=0; vs2=0; vs1=0; scalar_en=1'b0; scalar=64'b0;
   vd_eew=0; vd_emul=0; vs2_eew=0; vs2_emul=0; vs1_eew=0; vs1_emul=0;
   ext_we=0; ext_wr_row=0; ext_wr_data=0;
@@ -2421,6 +2503,179 @@ initial begin
   chk_beat_at("vredsum post-flush beat1", 5'd8, 2'd1, 64'h000000a3_000000a2);
   wait_idle();
 
+
+  //------------------------------------------------------------------
+  // 2e28 FP sign injection and conversions (QEMU-oracle values)
+  //------------------------------------------------------------------
+  $display("2e28: vfsgnj vv/vf and scalar NaN-box");
+  check_cvt("vfsgnj.vv e32", `RVV_FPU_SGNJ, 3'd2, 8'd4,
+            3'd2,3'd0,3'd2,3'd0,3'd0,
+            64'h7fc00001_3f800000, 64'hff800000_00000001,
+            64'h00000000_80000000, 64'h80000000_bf800000,
+            64'h0,64'h0,64'h0,64'h0,
+            64'h7fc00001_bf800000, 64'hff800000_80000001, 64'h0,64'h0,
+            5'd0, 1'b0, 64'd0);
+  check_cvt("vfsgnjn.vv e32", `RVV_FPU_SGNJN, 3'd2, 8'd4,
+            3'd2,3'd0,3'd2,3'd0,3'd0,
+            64'h7fc00001_3f800000, 64'hff800000_00000001,
+            64'h00000000_80000000, 64'h80000000_bf800000,
+            64'h0,64'h0,64'h0,64'h0,
+            64'hffc00001_3f800000, 64'h7f800000_00000001, 64'h0,64'h0,
+            5'd0, 1'b0, 64'd0);
+  check_cvt("vfsgnjx.vv e32", `RVV_FPU_SGNJX, 3'd2, 8'd4,
+            3'd2,3'd0,3'd2,3'd0,3'd0,
+            64'h7fc00001_3f800000, 64'hff800000_00000001,
+            64'h00000000_80000000, 64'h80000000_bf800000,
+            64'h0,64'h0,64'h0,64'h0,
+            64'h7fc00001_bf800000, 64'h7f800000_80000001, 64'h0,64'h0,
+            5'd0, 1'b0, 64'd0);
+  check_cvt("vfsgnj.vf e32 boxed", `RVV_FPU_SGNJ, 3'd2, 8'd4,
+            3'd2,3'd0,3'd2,3'd0,3'd0,
+            64'hbf800000_3f800000, 64'h40400000_c0000000,
+            64'h0, 64'h0,
+            64'h0,64'h0,64'h0,64'h0,
+            64'hbf800000_bf800000, 64'hc0400000_c0000000, 64'h0,64'h0,
+            5'd0, 1'b1, 64'hffffffff_bf800000);
+  check_cvt("vfsgnj.vf e32 misbox", `RVV_FPU_SGNJ, 3'd2, 8'd4,
+            3'd2,3'd0,3'd2,3'd0,3'd0,
+            64'hbf800000_3f800000, 64'h40400000_c0000000,
+            64'h0, 64'h0,
+            64'h0,64'h0,64'h0,64'h0,
+            64'h3f800000_3f800000, 64'h40400000_40000000, 64'h0,64'h0,
+            5'd0, 1'b1, 64'h00000000_bf800000);
+
+  $display("2e28: vfcvt same-width e32/e16/e64");
+  check_cvt("vfcvt.f.x.v e32", `RVV_FPU_VFCVTFXV, 3'd2, 8'd4,
+            3'd2,3'd0,3'd2,3'd0,3'd0,
+            64'h7fffffff_ffffffff, 64'h00000001_80000000,
+            64'h0,64'h0, 64'h0,64'h0,64'h0,64'h0,
+            64'h4f000000_bf800000, 64'h3f800000_cf000000, 64'h0,64'h0,
+            5'h1, 1'b0, 64'd0);
+  check_cvt("vfcvt.f.x.v e32 rm1", `RVV_FPU_VFCVTFXV, 3'd2, 8'd2,
+            3'd2,3'd0,3'd2,3'd0,3'd1,
+            64'h7fffffff_00000001, 64'h0,
+            64'h0,64'h0,
+            64'h0, 64'hdeadbeef_cafebabe, 64'h0,64'h0,
+            64'h4effffff_3f800000, 64'hdeadbeef_cafebabe, 64'h0,64'h0,
+            5'h1, 1'b0, 64'd0);
+  check_cvt("vfcvt.x.f.v e32", `RVV_FPU_VFCVTXFV, 3'd2, 8'd4,
+            3'd2,3'd0,3'd2,3'd0,3'd0,
+            64'hbfc00000_3f000000, 64'hbf800000_7fc00000,
+            64'h0,64'h0, 64'h0,64'h0,64'h0,64'h0,
+            64'hfffffffe_00000000, 64'hffffffff_7fffffff, 64'h0,64'h0,
+            5'h11, 1'b0, 64'd0);
+  check_cvt("vfcvt.rtz.x.f.v e32", `RVV_FPU_VFCVTRTZXFV, 3'd2, 8'd4,
+            3'd2,3'd0,3'd2,3'd0,3'd3,
+            64'hbfc00000_3f000000, 64'hbf800000_7fc00000,
+            64'h0,64'h0, 64'h0,64'h0,64'h0,64'h0,
+            64'hffffffff_00000000, 64'hffffffff_7fffffff, 64'h0,64'h0,
+            5'h11, 1'b0, 64'd0);
+  check_cvt("vfcvt.x.f.v e16 tail", `RVV_FPU_VFCVTXFV, 3'd1, 8'd5,
+            3'd1,3'd0,3'd1,3'd0,3'd0,
+            64'hc0004000_bc003c00, 64'h00000000_00003800,
+            64'h0,64'h0,
+            64'h0, 64'h11223344_55667788, 64'h0, 64'h0,
+            64'hfffe0002_ffff0001, 64'h11223344_55660000, 64'h0, 64'h0,
+            5'h1, 1'b0, 64'd0);
+  check_cvt("vfcvt.f.x.v e64", `RVV_FPU_VFCVTFXV, 3'd3, 8'd2,
+            3'd3,3'd0,3'd3,3'd0,3'd0,
+            64'hffffffffffffffff, 64'h7fffffffffffffff,
+            64'h0,64'h0, 64'h0,64'h0,64'h0,64'h0,
+            64'hbff0000000000000, 64'h43e0000000000000, 64'h0,64'h0,
+            5'h1, 1'b0, 64'd0);
+  check_cvt("vfcvt.x.f.v e64", `RVV_FPU_VFCVTXFV, 3'd3, 8'd2,
+            3'd3,3'd0,3'd3,3'd0,3'd0,
+            64'h7ff8000000000000, 64'hfff0000000000000,
+            64'h0,64'h0, 64'h0,64'h0,64'h0,64'h0,
+            64'h7fffffffffffffff, 64'h8000000000000000, 64'h0,64'h0,
+            5'h10, 1'b0, 64'd0);
+
+  $display("2e28: vfwcvt widening conversions");
+  check_cvt("vfwcvt.f.f.v e16 vl4", `RVV_FPU_VFWCVTFFV, 3'd1, 8'd4,
+            3'd2,3'd1,3'd1,3'd0,3'd0,
+            64'hfc000001_7c013c00, 64'h0,
+            64'h0,64'h0,
+            64'h0,64'h0, 64'haaaabbbb_ccccdddd, 64'h11112222_33334444,
+            64'h7fc00000_3f800000, 64'hff800000_33800000,
+            64'haaaabbbb_ccccdddd, 64'h11112222_33334444,
+            5'h10, 1'b0, 64'd0);
+  check_cvt("vfwcvt.f.f.v e16 vl8", `RVV_FPU_VFWCVTFFV, 3'd1, 8'd8,
+            3'd2,3'd1,3'd1,3'd0,3'd0,
+            64'hfc000001_7c013c00, 64'hc0003800_bc003c00,
+            64'h0,64'h0,
+            64'h0,64'h0, 64'h0, 64'h0,
+            64'h7fc00000_3f800000, 64'hff800000_33800000,
+            64'hbf800000_3f800000, 64'hc0000000_3f000000,
+            5'h10, 1'b0, 64'd0);
+  check_cvt("vfwcvt.x.f.v e16", `RVV_FPU_VFWCVTXFV, 3'd1, 8'd4,
+            3'd2,3'd1,3'd1,3'd0,3'd0,
+            64'h7bff7c00_bc003c00, 64'h0,
+            64'h0,64'h0,
+            64'h0,64'h0, 64'h22223333_44445555, 64'h66667777_88889999,
+            64'hffffffff_00000001, 64'h0000ffe0_7fffffff,
+            64'h22223333_44445555, 64'h66667777_88889999,
+            5'h10, 1'b0, 64'd0);
+  check_cvt("vfwcvt.f.x.v e16", `RVV_FPU_VFWCVTFXV, 3'd1, 8'd4,
+            3'd2,3'd1,3'd1,3'd0,3'd0,
+            64'h0001_8000_7fff_ffff, 64'h0,
+            64'h0,64'h0,
+            64'h0,64'h0, 64'h12345678_9abcdef0, 64'h0fedcba9_87654321,
+            64'h46fffe00_bf800000, 64'h3f800000_c7000000,
+            64'h12345678_9abcdef0, 64'h0fedcba9_87654321,
+            5'h0, 1'b0, 64'd0);
+
+  $display("2e28: vfncvt narrowing conversions");
+  check_cvt("vfncvt.f.f.w e16 vl4", `RVV_FPU_VFNCVTFFW, 3'd1, 8'd4,
+            3'd1,3'd0,3'd2,3'd1,3'd0,
+            64'hbf800000_3f800000, 64'h00000001_477fe000,
+            64'h0,64'h0,
+            64'h0, 64'h01234567_89abcdef, 64'h0,64'h0,
+            64'h00007bff_bc003c00, 64'h01234567_89abcdef, 64'h0,64'h0,
+            5'h3, 1'b0, 64'd0);
+  check_cvt("vfncvt.f.f.w e16 vl8", `RVV_FPU_VFNCVTFFW, 3'd1, 8'd8,
+            3'd1,3'd0,3'd2,3'd1,3'd0,
+            64'hbf800000_3f800000, 64'h00000001_477fe000,
+            64'h80000000_00000000, 64'hbf800000_3f800000,
+            64'h0,64'h0, 64'h0,64'h0,
+            64'h00007bff_bc003c00, 64'hbc003c00_80000000, 64'h0,64'h0,
+            5'h3, 1'b0, 64'd0);
+  check_cvt("vfncvt.rod.f.f.w e16", `RVV_FPU_VFNCVTRODFFW, 3'd1, 8'd4,
+            3'd1,3'd0,3'd2,3'd1,3'd3,
+            64'h33000000_47800000, 64'h3f800001_00000001,
+            64'h0,64'h0, 64'h0,64'h0, 64'h0,64'h0,
+            64'h3c010001_00017bff, 64'h0, 64'h0,64'h0,
+            5'h7, 1'b0, 64'd0);
+  check_cvt("vfncvt.x.f.w e16", `RVV_FPU_VFNCVTXFW, 3'd1, 8'd4,
+            3'd1,3'd0,3'd2,3'd1,3'd0,
+            64'h47000000_3f800000, 64'h7f800000_c7000000,
+            64'h0,64'h0, 64'h0,64'h0, 64'h0,64'h0,
+            64'h7fff8000_7fff0001, 64'h0, 64'h0,64'h0,
+            5'h10, 1'b0, 64'd0);
+  check_cvt("vfncvt.f.x.w e16", `RVV_FPU_VFNCVTFXW, 3'd1, 8'd4,
+            3'd1,3'd0,3'd2,3'd1,3'd0,
+            64'h7fffffff_ffffffff, 64'h80000000_00010000,
+            64'h0,64'h0, 64'h0,64'h0, 64'h0,64'h0,
+            64'hfc007c00_7c00bc00, 64'h0, 64'h0,64'h0,
+            5'h5, 1'b0, 64'd0);
+  check_cvt("vfncvt.f.f.w e64->e32", `RVV_FPU_VFNCVTFFW, 3'd2, 8'd4,
+            3'd2,3'd0,3'd3,3'd1,3'd0,
+            64'h3ff0000000000000, 64'hbff0000000000000,
+            64'h47efffffe0000000, 64'h47f0000000000000,
+            64'h0,64'h0, 64'h0,64'h0,
+            64'hbf800000_3f800000, 64'h7f800000_7f7fffff, 64'h0,64'h0,
+            5'h5, 1'b0, 64'd0);
+
+  test_vm=1'b0; test_v0=64'h00000000_00000001;
+  check_cvt("vfwcvt.f.f.v e32->e64 masked", `RVV_FPU_VFWCVTFFV, 3'd2, 8'd2,
+            3'd3,3'd1,3'd2,3'd0,3'd0,
+            64'h80000000_3f800000, 64'h0,
+            64'h0,64'h0,
+            64'h11223344_55667788, 64'haabbccdd_eeff0011,
+            64'hc3c3d4d4_e5e5f6f6, 64'h07070707_08080808,
+            64'h3ff00000_00000000, 64'haabbccdd_eeff0011,
+            64'hc3c3d4d4_e5e5f6f6, 64'h07070707_08080808,
+            5'h0, 1'b0, 64'd0);
+  test_vm=1'b1;
   if (errors==0) $display("PASS: aq_rvv_math_engine (P2g-2c)");
   else $display("FAIL: aq_rvv_math_engine %0d errors", errors);
   $finish;

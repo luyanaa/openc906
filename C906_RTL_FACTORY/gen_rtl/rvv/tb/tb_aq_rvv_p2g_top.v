@@ -483,6 +483,19 @@ initial begin
  if(!inst_exc || inst_done || exc_cause!==4'd2) begin
   $display("FAIL p2g vfrec7 OFF exc=%b done=%b cause=%0d",inst_exc,inst_done,exc_cause); errors=errors+1;
  end
+ // 2e28 sign injection and conversions are FP too: trap while disabled.
+ send({6'h08,1'b1,5'd2,5'd3,3'b001,5'd1,7'b1010111},64'h8000_003f,64'd0,1'b0,5'd0);
+ if(!inst_exc || inst_done || exc_cause!==4'd2) begin
+  $display("FAIL p2g vfsgnj OFF exc=%b done=%b cause=%0d",inst_exc,inst_done,exc_cause); errors=errors+1;
+ end
+ send({6'h12,1'b1,5'd2,5'd3,3'b001,5'd1,7'b1010111},64'h8000_0040,64'd0,1'b0,5'd0);
+ if(!inst_exc || inst_done || exc_cause!==4'd2) begin
+  $display("FAIL p2g vfcvt OFF exc=%b done=%b cause=%0d",inst_exc,inst_done,exc_cause); errors=errors+1;
+ end
+ send({6'h12,1'b1,5'd2,5'h14,3'b001,5'd1,7'b1010111},64'h8000_0041,64'd0,1'b0,5'd0);
+ if(!inst_exc || inst_done || exc_cause!==4'd2) begin
+  $display("FAIL p2g vfncvt OFF exc=%b done=%b cause=%0d",inst_exc,inst_done,exc_cause); errors=errors+1;
+ end
  // Mask-logical vm=0 and move vs2!=0 are illegal encodings and must trap.
  send({6'h19,1'b0,5'd8,5'd12,3'b010,5'd4,7'b1010111},64'h8000_0036,64'd0,1'b0,5'd0);
  if(!inst_exc||exc_cause!==4'd2) begin $display("FAIL p2g vmand vm=0 exc=%b cause=%0d",inst_exc,exc_cause); errors=errors+1; end

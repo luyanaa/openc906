@@ -304,6 +304,34 @@ vfrec7.v     OPFVV        RVV_FPU_REC7     any  vs1
 vfrsqrt7.v   OPFVV        RVV_FPU_RSQRT7   any  vs1
 vfclass.v    OPFVV        RVV_FPU_CLASS    any  vs1
 
+# --- FP sign injection and conversions (2e28) --------------------------------
+# vfneg.v and vfabs.v are assembler aliases of vfsgnjn.vv/vfsgnjx.vv with
+# vs1 == vs2; covering the .vv rows covers the aliases in the manifest.
+vfsgnj.vv    OPFVV+OPFVF  RVV_FPU_SGNJ          any  none
+vfsgnjn.vv   OPFVV+OPFVF  RVV_FPU_SGNJN         any  none
+vfsgnjx.vv   OPFVV+OPFVF  RVV_FPU_SGNJX         any  none
+vfcvt.xu.f.v OPFVV        RVV_FPU_VFCVTXUFV     any  vs1
+vfcvt.x.f.v  OPFVV        RVV_FPU_VFCVTXFV      any  vs1
+vfcvt.f.xu.v OPFVV        RVV_FPU_VFCVTFXUV     any  vs1
+vfcvt.f.x.v  OPFVV        RVV_FPU_VFCVTFXV      any  vs1
+vfcvt.rtz.xu.f.v OPFVV    RVV_FPU_VFCVTRTZXUFV any  vs1
+vfcvt.rtz.x.f.v  OPFVV    RVV_FPU_VFCVTRTZXFV  any  vs1
+vfwcvt.xu.f.v OPFVV       RVV_FPU_VFWCVTXUFV    any  vs1
+vfwcvt.x.f.v  OPFVV       RVV_FPU_VFWCVTXFV     any  vs1
+vfwcvt.f.xu.v OPFVV       RVV_FPU_VFWCVTFXUV    any  vs1
+vfwcvt.f.x.v  OPFVV       RVV_FPU_VFWCVTFXV     any  vs1
+vfwcvt.f.f.v  OPFVV       RVV_FPU_VFWCVTFFV     any  vs1
+vfwcvt.rtz.xu.f.v OPFVV   RVV_FPU_VFWCVTRTZXUFV any vs1
+vfwcvt.rtz.x.f.v  OPFVV   RVV_FPU_VFWCVTRTZXFV any  vs1
+vfncvt.xu.f.w OPFVV       RVV_FPU_VFNCVTXUFW    any  vs1
+vfncvt.x.f.w  OPFVV       RVV_FPU_VFNCVTXFW     any  vs1
+vfncvt.f.xu.w OPFVV       RVV_FPU_VFNCVTFXUW    any  vs1
+vfncvt.f.x.w  OPFVV       RVV_FPU_VFNCVTFXW     any  vs1
+vfncvt.f.f.w  OPFVV       RVV_FPU_VFNCVTFFW     any  vs1
+vfncvt.rod.f.f.w OPFVV    RVV_FPU_VFNCVTRODFFW any  vs1
+vfncvt.rtz.xu.f.w OPFVV   RVV_FPU_VFNCVTRTZXUFW any vs1
+vfncvt.rtz.x.f.w  OPFVV   RVV_FPU_VFNCVTRTZXFW any  vs1
+
 # --- FP reductions (stateful engine, 2e27) ----------------------------------
 vfredusum.vs OPFVV        RVV_FPU_REDUSUM  any  none
 vfredosum.vs OPFVV        RVV_FPU_REDOSUM  any  none

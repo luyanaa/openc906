@@ -149,7 +149,7 @@ module aq_rvv_p2g_top #(
                             (uop_op == `RVV_FPU_VFSLIDE1UP) ||
                             (uop_op == `RVV_FPU_VFSLIDE1DOWN) ||
                             (uop_op >= `RVV_FPU_REDUSUM &&
-                             uop_op <= `RVV_FPU_CLASS);
+                             uop_op <= `RVV_FPU_VFNCVTRTZXFW);
     wire        uop_scalar_en;
     wire        disp_scalar_vld, disp_scalar_fp;
     wire [4:0]  disp_scalar_reg;

@@ -294,6 +294,32 @@
 `define RVV_FPU_RSQRT7        8'd169
 `define RVV_FPU_CLASS         8'd170
 
+// Vector FP sign-injection (2e28) and conversion instructions.
+`define RVV_FPU_SGNJ          8'd171
+`define RVV_FPU_SGNJN         8'd172
+`define RVV_FPU_SGNJX         8'd173
+`define RVV_FPU_VFCVTXUFV     8'd174
+`define RVV_FPU_VFCVTXFV      8'd175
+`define RVV_FPU_VFCVTFXUV     8'd176
+`define RVV_FPU_VFCVTFXV      8'd177
+`define RVV_FPU_VFCVTRTZXUFV 8'd178
+`define RVV_FPU_VFCVTRTZXFV  8'd179
+`define RVV_FPU_VFWCVTXUFV    8'd180
+`define RVV_FPU_VFWCVTXFV     8'd181
+`define RVV_FPU_VFWCVTFXUV    8'd182
+`define RVV_FPU_VFWCVTFXV     8'd183
+`define RVV_FPU_VFWCVTFFV     8'd184
+`define RVV_FPU_VFWCVTRTZXUFV 8'd185
+`define RVV_FPU_VFWCVTRTZXFV 8'd186
+`define RVV_FPU_VFNCVTXUFW    8'd187
+`define RVV_FPU_VFNCVTXFW     8'd188
+`define RVV_FPU_VFNCVTFXUW    8'd189
+`define RVV_FPU_VFNCVTFXW     8'd190
+`define RVV_FPU_VFNCVTFFW     8'd191
+`define RVV_FPU_VFNCVTRODFFW 8'd192
+`define RVV_FPU_VFNCVTRTZXUFW 8'd193
+`define RVV_FPU_VFNCVTRTZXFW 8'd194
+
 /* Integer MDU uops; low four bits match aq_rvv_int_mdu operations. */
 `define RVV_MDU_MUL     6'd32
 `define RVV_MDU_MULHU   6'd33

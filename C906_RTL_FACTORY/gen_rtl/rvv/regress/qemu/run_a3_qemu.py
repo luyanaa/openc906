@@ -84,6 +84,8 @@ def build_qemu_elf(mode, outdir):
             opc, f3, csr = w & 0x7f, (w >> 12) & 7, (w >> 20) & 0xfff
             if w == PARK or w == 0x30200073:              # park / mret
                 w = 0x00000013
+            elif mode == "a3vtrap" and w == 0xc24290d7:   # vfwadd.vv trap op
+                w = 0x00000013
             elif mode == "a3flush" and w == 0:
                 w = 0x00000013
             elif opc == 0x73 and f3 in (1, 2, 3, 5, 6, 7) and csr >= 0x100:

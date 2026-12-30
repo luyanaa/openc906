@@ -65,7 +65,14 @@ module aq_rvv_stateful_engine #(
     output reg  [63:0]  fp_req_b,
     input      [63:0]   fp_req_result,
     input      [4:0]    fp_req_flags,
-    output     [4:0]    fp_red_flags
+    output     [4:0]    fp_red_flags,
+    // integer reduction element operation callback (math engine ALU)
+    output reg          int_req_valid,
+    output reg  [6:0]   int_req_op,
+    output reg  [2:0]   int_req_sew,
+    output reg  [63:0]  int_req_a,
+    output reg  [63:0]  int_req_b,
+    input      [63:0]   int_req_result
 );
     localparam [7:0] OP_VREDSUM   = `RVV_ALU_VREDSUM;
     localparam [7:0] OP_VREDAND   = `RVV_ALU_VREDAND;
@@ -88,6 +95,14 @@ module aq_rvv_stateful_engine #(
     localparam [7:0] OP_FP_REDMIN  = `RVV_FPU_REDMIN;
     localparam [7:0] OP_FP_WREDUSUM= `RVV_FPU_WREDUSUM;
     localparam [7:0] OP_FP_WREDOSUM= `RVV_FPU_WREDOSUM;
+    localparam [6:0] ALU_ADD  = {2'b0, `RVV_ALU_ADD};
+    localparam [6:0] ALU_AND  = {2'b0, `RVV_ALU_AND};
+    localparam [6:0] ALU_OR   = {2'b0, `RVV_ALU_OR};
+    localparam [6:0] ALU_XOR  = {2'b0, `RVV_ALU_XOR};
+    localparam [6:0] ALU_MIN  = {2'b0, `RVV_ALU_MIN};
+    localparam [6:0] ALU_MAX  = {2'b0, `RVV_ALU_MAX};
+    localparam [6:0] ALU_MINU = {2'b0, `RVV_ALU_MINU};
+    localparam [6:0] ALU_MAXU = {2'b0, `RVV_ALU_MAXU};
 
     localparam [3:0] ST_IDLE      = 4'd0,
                      ST_RED_SEED  = 4'd1,
@@ -192,44 +207,6 @@ module aq_rvv_stateful_engine #(
         end
     endfunction
 
-    function [7:0] pop8;
-        input [7:0] v;
-        integer k;
-        begin
-            pop8 = 8'd0;
-            for (k = 0; k < 8; k = k + 1)
-                pop8 = pop8 + {7'b0, v[k]};
-        end
-    endfunction
-
-    function [63:0] prefix_or_inc;
-        input [63:0] x;
-        integer k;
-        reg acc;
-        begin
-            prefix_or_inc = 64'd0;
-            acc = 1'b0;
-            for (k = 0; k < 64; k = k + 1) begin
-                acc = acc | x[k];
-                prefix_or_inc[k] = acc;
-            end
-        end
-    endfunction
-
-    function [63:0] prefix_or_prev;
-        input [63:0] x;
-        integer k;
-        reg acc;
-        begin
-            prefix_or_prev = 64'd0;
-            acc = 1'b0;
-            for (k = 0; k < 64; k = k + 1) begin
-                prefix_or_prev[k] = acc;
-                acc = acc | x[k];
-            end
-        end
-    endfunction
-
     //------------------------------------------------------------------
     // derived values
     //------------------------------------------------------------------
@@ -245,12 +222,22 @@ module aq_rvv_stateful_engine #(
                                                     : mask_buf[63:0];
     wire [63:0]  mask_src_eff_w = src_mask_word_w & beat_act64_r;
 
+    // Staged 64-bit prefix-OR network for the mask-prefix family.
+    wire [63:0] mask_pref_inc, mask_pref_prev;
+    wire [7:0]  mask_pref_pop;
+    wire [6:0]  mask_pref_ctz;
+    wire        mask_pref_ctz_v;
+    aq_rvv_mask64 u_masknet (
+        .x(mask_src_eff_w), .prefix_inc(mask_pref_inc),
+        .prefix_prev(mask_pref_prev), .pop(mask_pref_pop),
+        .ctz(mask_pref_ctz), .ctz_valid(mask_pref_ctz_v));
+
     reg [63:0] mask_resbits_c;
     always @(*) begin
         case (op_r)
-        OP_VMSBF: mask_resbits_c = ~prefix_or_inc(mask_src_eff_w);
-        OP_VMSIF: mask_resbits_c = ~prefix_or_prev(mask_src_eff_w);
-        OP_VMSOF: mask_resbits_c = mask_src_eff_w & ~prefix_or_prev(mask_src_eff_w);
+        OP_VMSBF: mask_resbits_c = ~mask_pref_inc;
+        OP_VMSIF: mask_resbits_c = ~mask_pref_prev;
+        OP_VMSOF: mask_resbits_c = mask_src_eff_w & ~mask_pref_prev;
         default:  mask_resbits_c = 64'd0;
         endcase
     end
@@ -259,60 +246,43 @@ module aq_rvv_stateful_engine #(
                                   (mask_active_bits_w & beat_act64_r);
 
     reg [63:0] red_elem_w;
-    reg [63:0] red_mask_w;
-    reg [63:0] red_ext_w;
-    reg [63:0] red_acc_next_c;
+    wire is_red_widen_w = (op_r == OP_VWREDSUMU) || (op_r == OP_VWREDSUM);
+    wire [2:0] red_width_w = is_red_widen_w ? vd_eew_r : sew_r;
     always @(*) begin
         red_elem_w = get_elem(src_buf, sew_r, e_cnt) & mask_w(sew_r);
-        red_mask_w = mask_w(sew_r);
-        red_ext_w  = 64'd0;
-        red_acc_next_c = acc_r;
-        case (op_r)
-        OP_VREDSUM: red_acc_next_c = (acc_r + red_elem_w) & red_mask_w;
-        OP_VREDAND: red_acc_next_c = (acc_r & red_elem_w) & red_mask_w;
-        OP_VREDOR:  red_acc_next_c = (acc_r | red_elem_w) & red_mask_w;
-        OP_VREDXOR: red_acc_next_c = (acc_r ^ red_elem_w) & red_mask_w;
-        OP_VREDMINU: begin
-            if ((acc_r & red_mask_w) <= red_elem_w)
-                red_acc_next_c = acc_r & red_mask_w;
-            else
-                red_acc_next_c = red_elem_w;
+    end
+
+    // Integer reductions route their per-element update through the math
+    // engine's shared segmented ALU (aq_rvv_alu/aq_rvv_lane).  The result
+    // is width-masked here; redundant upper bits from the 64-bit lane are
+    // discarded before latching into the accumulator.
+    always @(*) begin
+        int_req_valid = 1'b0;
+        int_req_op    = ALU_ADD;
+        int_req_sew   = sew_r;
+        int_req_a     = acc_r;
+        int_req_b     = red_elem_w;
+        if (state == ST_RED_ELEM && !is_fp_red_w && beat_act_r[e_cnt]) begin
+            int_req_valid = 1'b1;
+            int_req_sew   = red_width_w;
+            int_req_b     = (op_r == OP_VWREDSUM)
+                            ? sext_w(red_elem_w, sew_r) : red_elem_w;
+            case (op_r)
+            OP_VREDAND:  int_req_op = ALU_AND;
+            OP_VREDOR:   int_req_op = ALU_OR;
+            OP_VREDXOR:  int_req_op = ALU_XOR;
+            OP_VREDMINU: int_req_op = ALU_MINU;
+            OP_VREDMAXU: int_req_op = ALU_MAXU;
+            OP_VREDMIN:  int_req_op = ALU_MIN;
+            OP_VREDMAX:  int_req_op = ALU_MAX;
+            default:     int_req_op = ALU_ADD;
+            endcase
         end
-        OP_VREDMAXU: begin
-            if ((acc_r & red_mask_w) >= red_elem_w)
-                red_acc_next_c = acc_r & red_mask_w;
-            else
-                red_acc_next_c = red_elem_w;
-        end
-        OP_VREDMIN: begin
-            if ($signed(sext_w(acc_r, sew_r)) <=
-                $signed(sext_w(red_elem_w, sew_r)))
-                red_acc_next_c = acc_r & red_mask_w;
-            else
-                red_acc_next_c = red_elem_w;
-        end
-        OP_VREDMAX: begin
-            if ($signed(sext_w(acc_r, sew_r)) >=
-                $signed(sext_w(red_elem_w, sew_r)))
-                red_acc_next_c = acc_r & red_mask_w;
-            else
-                red_acc_next_c = red_elem_w;
-        end
-        OP_VWREDSUMU: begin
-            red_ext_w = red_elem_w;
-            red_acc_next_c = (acc_r + red_ext_w) & mask_w(vd_eew_r);
-        end
-        OP_VWREDSUM: begin
-            red_ext_w = sext_w(red_elem_w, sew_r);
-            red_acc_next_c = (acc_r + red_ext_w) & mask_w(vd_eew_r);
-        end
-        default: red_acc_next_c = acc_r;
-        endcase
     end
 
     // FP reductions send each active source element together with the
     // running accumulator to the math engine's shared FP datapath.  The
-    // integer reduction path keeps using red_acc_next_c.
+    // integer reductions now share the math engine's segmented ALU.
     always @(*) begin
         fp_req_valid = 1'b0;
         fp_req_op    = 3'd0;
@@ -332,6 +302,12 @@ module aq_rvv_stateful_engine #(
         end
     end
 
+    // Staged 8-bit popcount + exclusive prefix-popcount network for viota.
+    wire [3:0]  iota_pop_w;
+    wire [31:0] iota_pref_w;
+    aq_rvv_mask8 u_iotanet (
+        .x(iota_eff_w), .pop(iota_pop_w), .prefix(iota_pref_w));
+
     integer ei;
     reg [63:0] word_tmp_c;
     reg [7:0]  iot_cnt_c;
@@ -344,7 +320,7 @@ module aq_rvv_stateful_engine #(
             for (ei = 0; ei < 8; ei = ei + 1) begin
                 if (beat_act8_r[ei]) begin
                     iot_cnt_c = prefix_count_r +
-                        pop8(iota_eff_w & ((8'h01 << ei) - 8'h01));
+                                {4'b0, iota_pref_w[ei*4 +: 4]};
                     word_tmp_c = put_elem(word_tmp_c, sew_r, ei[2:0],
                                           {56'b0, iot_cnt_c});
                 end
@@ -521,7 +497,7 @@ module aq_rvv_stateful_engine #(
                         acc_r <= fp_req_result;
                         fp_red_flags_r <= fp_red_flags_r | fp_req_flags;
                     end else begin
-                        acc_r <= red_acc_next_c;
+                        acc_r <= int_req_result & mask_w(red_width_w);
                     end
                 end
                 if (e_cnt == last_sub_w) begin
@@ -563,7 +539,7 @@ module aq_rvv_stateful_engine #(
             end
             ST_BEAT_CALC: begin
                 if (op_r == OP_VIOTA)
-                    prefix_count_r <= prefix_count_r + pop8(iota_eff_w);
+                    prefix_count_r <= prefix_count_r + {4'b0, iota_pop_w};
                 if (op_r == OP_VMSBF || op_r == OP_VMSIF || op_r == OP_VMSOF)
                     first_found_r <= first_found_r | (|mask_src_eff_w);
                 if (beat_last_r)

@@ -137,7 +137,9 @@ module tb_aq_rvv_isa_tbl;
                 (o == `RVV_ALU_VMSOF) || (o == `RVV_ALU_VIOTA) ||
                 (o == `RVV_ALU_VID) ||
                 (o == `RVV_FPU_SQRT) || (o == `RVV_FPU_REC7) ||
-                (o == `RVV_FPU_RSQRT7) || (o == `RVV_FPU_CLASS);
+                (o == `RVV_FPU_RSQRT7) || (o == `RVV_FPU_CLASS) ||
+                (o >= `RVV_FPU_VFCVTXUFV &&
+                 o <= `RVV_FPU_VFNCVTRTZXFW);
         end
     endfunction
 
@@ -277,7 +279,9 @@ module tb_aq_rvv_isa_tbl;
                   (g_op >= `RVV_ALU_VCPOPV && g_op <= `RVV_ALU_VFIRSTM) ||
                   (g_op >= `RVV_ALU_VRGATHER && g_op <= `RVV_ALU_VCOMPRESS) ||
                   (g_op >= `RVV_ALU_VREDSUM && g_op <= `RVV_ALU_VID) ||
-                  (g_op >= `RVV_FPU_REDUSUM && g_op <= `RVV_FPU_CLASS))) begin
+                  (g_op >= `RVV_FPU_REDUSUM && g_op <= `RVV_FPU_CLASS) ||
+                  (g_op >= `RVV_FPU_SGNJ &&
+                   g_op <= `RVV_FPU_VFNCVTRTZXFW))) begin
                 $display("FAIL entry %0d: funct6=%02h yields op %0d, outside the ALU, MDU, FPU and masklog ranges",
                          i, gr[i][20:15], g_op);
                 errors = errors + 1;
