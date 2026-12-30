@@ -74,6 +74,13 @@ module aq_rvv_math_engine #(
     input                vf_resp_valid,
     output               vf_resp_ready,
     input      [127:0]   vf_resp_prod,
+    // A6 unified RF vector port (storage lives at core level)
+    output     [3:0]     rf_rd_en,
+    output     [4*ROW_W-1:0] rf_rd_row,
+    input      [255:0]   rf_rd_data,
+    output     [3:0]     rf_we,
+    output     [4*ROW_W-1:0] rf_wr_row,
+    output     [255:0]   rf_wr_data,
     output               start_ready,
     output               busy,
     output               done,
@@ -717,7 +724,6 @@ module aq_rvv_math_engine #(
     wire        col_busy;
     wire [3:0]  col_rd_en;
     wire [4*ROW_W-1:0] col_rd_row;
-    wire [255:0] rf_rd_data;
     wire        col_req_valid;
     wire        col_req_is_pref;
 
@@ -2080,21 +2086,17 @@ module aq_rvv_math_engine #(
     wire        vrf_we_en = pop && !flush && !is_scalar_dst_r;
     wire [3:0] eng_we = vrf_we_en ? (4'b0001 << wbank) : 4'b0000;
     wire [4*ROW_W-1:0] eng_wr_row = ({{(4*ROW_W-ROW_W){1'b0}}, wrow} << (wbank*ROW_W));
-    wire [255:0] rf_wr_data_mux = (state == 1'b1)
+    assign rf_wr_data = (state == 1'b1)
         ? (is_special_r ? sp_wr_data_bus
                         : ({192'b0, write_data} << (wbank*64))) : ext_wr_data;
-    wire [3:0] rf_we = (state == 1'b1)
+    assign rf_we = (state == 1'b1)
         ? (is_special_r ? sp_wr_en : eng_we) : ext_we;
-    wire [4*ROW_W-1:0] rf_wr_row = (state == 1'b1)
+    assign rf_wr_row = (state == 1'b1)
         ? (is_special_r ? sp_wr_rows : eng_wr_row) : ext_wr_row;
-    wire [3:0] rf_rd_en = (state == 1'b1)
+    assign rf_rd_en = (state == 1'b1)
         ? (is_special_r ? sp_rd_en : col_rd_en) : ext_rd_en;
-    wire [4*ROW_W-1:0] rf_rd_row = (state == 1'b1)
+    assign rf_rd_row = (state == 1'b1)
         ? (is_special_r ? sp_rd_rows : col_rd_row) : ext_rd_row;
-
-    aq_rvv_math_rf #(.VLEN(VLEN), .NBEATS(NBEATS), .ROWS(8+8*NBEATS), .ROW_W(ROW_W)) rf(
-        .rvv_clk(rvv_clk), .rd_en(rf_rd_en), .rd_row(rf_rd_row),
-        .rd_data(rf_rd_data), .we(rf_we), .wr_row(rf_wr_row), .wr_data(rf_wr_data_mux));
     assign ext_rd_data = rf_rd_data;
 
     wire sp_wr_use = is_special_r && sp_wr_valid && !flush;

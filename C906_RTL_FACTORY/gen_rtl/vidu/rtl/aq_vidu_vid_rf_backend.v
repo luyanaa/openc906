@@ -1,25 +1,16 @@
 //======================================================================
-// aq_vidu_vid_rf_backend.v -- the scalar FP register file, behind the
-// swap interface the F-plan pinned (F6, 2dv)
+// aq_vidu_vid_rf_backend.v -- unified FPR/VRF back-end for the scalar FP
+// swap interface the F-plan pinned (F6, 2dv), extended for A6
 //
 // The F-plan's F6 row: "RF backend -- allow legacy FPR / future
-// Unified Math RF to swap behind one interface."  The port list
-// below IS that interface: the VIDU codes against it (the one
-// instantiation site, aq_vidu_top.v), and the register file behind
-// it is an implementation detail.  The first implementation is the
-// legacy file, unmodified and still in place: aq_vidu_vid_gpr_fp
-// (vidu/rtl/aq_vidu_vid_gpr_fp.v) -- 32 gated cells
-// (aq_vidu_vid_gpr_reg_fp), a one-hot write decode
-// (aq_idu_expand_32 over the write reg, qualified by
-// vpu_vidu_fp_wb_vld), and three combinational 32:1 read muxes.  A
-// future Unified Math RF -- one physical file serving the scalar
-// f0..f31 and the RVV math rows -- replaces x_aq_vidu_vid_gpr_fp
-// inside this module and nothing outside moves: the VIDU's site,
-// the dispatch read addresses (dp_gpr_fp_src0/1/2_reg, including
-// the FSD store-data operand), and the merged writeback that
-// drives the single write port (aq_core.v:3012-3014 -- the rbus's
-// registered write and the F5 presenter's, exclusive by
-// construction) all speak this port list.
+// Unified Math RF to swap behind one interface."  The port list below
+// IS that interface: after A6 the VIDU exposes dp_gpr_fp_src*_reg and
+// accepts gpr_fp_dp_src*_data, and the back-end instance lives at core
+// level.  The implementation is now aq_rvv_unified_rf, one physical
+// owner serving both the scalar f0..f31 (three combinational reads +
+// vec_fprd + single write with same-cycle write-through) and the RVV
+// 4-bank VRF.  The old aq_vidu_vid_gpr_fp cell model is no longer
+// instantiated by the core.
 //
 // The contract, cycle by cycle:
 //   reads   combinational, in the dispatch cycle: the operand data
@@ -44,7 +35,11 @@
 // gate; anything it computed would be an unnamed contract change.
 //======================================================================
 
-module aq_vidu_vid_rf_backend(
+module aq_vidu_vid_rf_backend #(
+  parameter VLEN   = 128,
+  parameter NBEATS = VLEN / 64,
+  parameter ROW_W  = 6
+)(
   cp0_idu_icg_en,
   cp0_yy_clk_en,
   dp_gpr_fp_src0_reg,
@@ -59,7 +54,13 @@ module aq_vidu_vid_rf_backend(
   vpu_vidu_fp_wb_reg,
   vpu_vidu_fp_wb_vld,
   vec_fprd_addr,
-  vec_fprd_data
+  vec_fprd_data,
+  vec_rf_rd_en,
+  vec_rf_rd_row,
+  vec_rf_rd_data,
+  vec_rf_we,
+  vec_rf_wr_row,
+  vec_rf_wr_data
 );
 
 input           cp0_idu_icg_en;
@@ -77,26 +78,39 @@ output  [63:0]  gpr_fp_dp_src1_data;
 output  [63:0]  gpr_fp_dp_src2_data;
 input   [4 :0]  vec_fprd_addr;
 output  [63:0]  vec_fprd_data;
+input   [3 :0]  vec_rf_rd_en;
+input   [4*ROW_W-1:0] vec_rf_rd_row;
+output  [255:0] vec_rf_rd_data;
+input   [3 :0]  vec_rf_we;
+input   [4*ROW_W-1:0] vec_rf_wr_row;
+input   [255:0] vec_rf_wr_data;
 
-// The legacy file, unmodified, behind the interface.  The inner
-// instance name stays the legacy one so the model's scope churn on
-// a future swap is one level deep, here.
-aq_vidu_vid_gpr_fp  x_aq_vidu_vid_gpr_fp (
+// A6: one physical unified RF serves both the scalar FPR port set and the
+// vector 4-bank port set; the scalar interface above is unchanged so the
+// VIDU data path stays on its original timing contract.
+aq_rvv_unified_rf #(.VLEN(VLEN), .NBEATS(NBEATS), .ROW_W(ROW_W))
+  x_aq_rvv_unified_rf (
+  .forever_cpuclk      (forever_cpuclk     ),
   .cp0_idu_icg_en      (cp0_idu_icg_en     ),
   .cp0_yy_clk_en       (cp0_yy_clk_en      ),
-  .dp_gpr_fp_src0_reg  (dp_gpr_fp_src0_reg ),
-  .dp_gpr_fp_src1_reg  (dp_gpr_fp_src1_reg ),
-  .dp_gpr_fp_src2_reg  (dp_gpr_fp_src2_reg ),
-  .forever_cpuclk      (forever_cpuclk     ),
-  .gpr_fp_dp_src0_data (gpr_fp_dp_src0_data),
-  .gpr_fp_dp_src1_data (gpr_fp_dp_src1_data),
-  .gpr_fp_dp_src2_data (gpr_fp_dp_src2_data),
   .pad_yy_icg_scan_en  (pad_yy_icg_scan_en ),
-  .vpu_vidu_fp_wb_data (vpu_vidu_fp_wb_data),
-  .vpu_vidu_fp_wb_reg  (vpu_vidu_fp_wb_reg ),
-  .vpu_vidu_fp_wb_vld  (vpu_vidu_fp_wb_vld ),
-  .vec_fprd_addr       (vec_fprd_addr      ),
-  .vec_fprd_data       (vec_fprd_data      )
+  .fpr_src0_reg        (dp_gpr_fp_src0_reg ),
+  .fpr_src1_reg        (dp_gpr_fp_src1_reg ),
+  .fpr_src2_reg        (dp_gpr_fp_src2_reg ),
+  .fpr_vec_rd_addr     (vec_fprd_addr      ),
+  .fpr_src0_data       (gpr_fp_dp_src0_data),
+  .fpr_src1_data       (gpr_fp_dp_src1_data),
+  .fpr_src2_data       (gpr_fp_dp_src2_data),
+  .fpr_vec_rd_data     (vec_fprd_data      ),
+  .fpr_wb_vld          (vpu_vidu_fp_wb_vld ),
+  .fpr_wb_reg          (vpu_vidu_fp_wb_reg ),
+  .fpr_wb_data         (vpu_vidu_fp_wb_data),
+  .vec_rd_en           (vec_rf_rd_en       ),
+  .vec_rd_row          (vec_rf_rd_row      ),
+  .vec_rd_data         (vec_rf_rd_data     ),
+  .vec_we              (vec_rf_we          ),
+  .vec_wr_row          (vec_rf_wr_row      ),
+  .vec_wr_data         (vec_rf_wr_data     )
 );
 
 endmodule

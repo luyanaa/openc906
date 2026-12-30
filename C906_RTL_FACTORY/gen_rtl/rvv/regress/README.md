@@ -3173,3 +3173,63 @@ and replaces the ripple mask loops with staged log-depth networks.
   (`misa.V=0`, `mstatus=0x6000`, `traps=63`, `cause_sum=126`, `vs=00`).
 * Source defaults remain `RVV_MEM_VIA_LSU=1`, `RVV_MISA_VECTOR=0`,
   `RVV_SCALAR_FP_UFMA=0`, `RVV_VECTOR_FP_UFMA=0`.
+
+## A6 Unified RF: one core-level FPR/VRF owner behind the F6 back-end (2e29)
+
+This step moves the vector/storage register file out of `aq_rvv_math_engine`
+and replaces the legacy VIDU FPR file with one core-level unified RF that
+keeps the scalar FPR timing contract unchanged.
+
+### Implementation
+
+* `aq_rvv_unified_rf.v` (new): single physical owner for:
+  * scalar FPR `f0..f31` (`32x64b`), with the legacy back-end contract:
+    three combinational dispatch reads, `vec_fprd` read, single write,
+    same-cycle write-through on every read port, f0/f31 ordinary registers,
+    and per-register `gated_clk_cell` structure;
+  * vector VRF (four 64-bit banks, 1R1W per bank, P2u folded-XOR map,
+    parameterized `VLEN/NBEATS`); map rows 0..7 alias FPR, rows 8.. are the
+    banked VRF rows.  Scalar FPR writes and vector VRF writes are
+    simultaneous-safe because the FPR rows use per-register write enables
+    and the VRF banks update only rows >= 8.
+* `aq_vidu_vid_rf_backend.v`: F6 swap interface retained; inside now
+  instantiates `aq_rvv_unified_rf` instead of the legacy
+  `aq_vidu_vid_gpr_fp`, and gains the vector 4-bank pass-through port.
+  The legacy `aq_vidu_vid_gpr_fp`/`aq_vidu_vid_gpr_reg_fp` files are no
+  longer in the core filelist (kept in tree for history).
+* `aq_vidu_top.v` / `aq_core.v`: the back-end instance moves from VIDU to
+  core.  `aq_vidu_top` now exports `dp_gpr_fp_src0/1/2_reg` and accepts
+  `gpr_fp_dp_src0/1/2_data`; the core merges the existing single FP write
+  port and binds `vec_fprd_addr`/`vec_fprd_data` directly at the back-end.
+* `aq_rvv_math_engine.v`: internal `aq_rvv_math_rf` instance removed; the
+  engine now exposes its mapped RF 4-bank read/write port (`rf_rd_*`,
+  `rf_we`, `rf_wr_*`).  The engine's existing idle/engine RF mux and
+  `ext_*` memory port remain intact.  These ports are threaded through
+  `aq_rvv_dispatch.v` → `aq_rvv_p2g_top.v` → `aq_rvv_p2g_core_if.v` to the
+  core-level unified back-end's vector port.
+* Unit benches `tb_aq_rvv_math_engine`, `tb_aq_rvv_dispatch`,
+  `tb_aq_rvv_p2g_top`, `tb_aq_rvv_p2g_core_if` instantiate the reference
+  `aq_rvv_math_rf` externally to preserve their previous internal-RF setup.
+  `tb_aq_vidu_vid_rf_backend` is updated for the vector-port boundary.
+
+### Verification
+
+* New `tb_aq_rvv_unified_rf` — 29 checks covering scalar FPR write-through,
+  simultaneous three-port + `vec_fprd` reads, four-bank VRF write/read with
+  the folded map, simultaneous scalar FPR + vector VRF writes, vector-port
+  FPR-row access and VLEN=256 row-range parameterization.
+* `run_unit.sh`: 89 passed / 0 failed / 0 skipped (six generated ISA gates
+  included).
+* Core lint: PASS, 0 errors, 204 warnings, none above baseline.
+* Full-core ON `vtb_sw1m1u1v1_65e0337b` (md5
+  `65e0337b9b4eb43eae337ff1af9e2031`):
+  * A5 differential: 23/23 modes QEMU + RTL (including `.vf` scalar FPR
+    reads, `vfmv.f.s`/`vfmv.s.f` paths and all conversion/sign modes);
+  * A4 scalar FP differential: 7/7 modes QEMU + RTL;
+  * A3 differential: 42/42 modes QEMU + RTL (all pins unchanged);
+  * R2/R3 full-core smoke: `RVV_R2_PASS`, `RVV_R3_PASS`.
+* Full-core OFF `vtb_sw1m0u0v0_f2db05cf` (md5
+  `f2db05cf37f0d5563435f0b6a1e249ed`): `run_cap_gate.py` PASS
+  (`misa.V=0`, `mstatus=0x6000`, `traps=63`, `cause_sum=126`, `vs=00`).
+* Source defaults remain `RVV_MEM_VIA_LSU=1`, `RVV_MISA_VECTOR=0`,
+  `RVV_SCALAR_FP_UFMA=0`, `RVV_VECTOR_FP_UFMA=0`.

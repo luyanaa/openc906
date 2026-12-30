@@ -42,6 +42,14 @@ reg           vpu_vidu_fp_wb_vld;
 wire  [63:0]  gpr_fp_dp_src0_data;
 wire  [63:0]  gpr_fp_dp_src1_data;
 wire  [63:0]  gpr_fp_dp_src2_data;
+reg   [3 :0]  vec_rf_rd_en;
+reg   [23:0]  vec_rf_rd_row;
+wire  [255:0] vec_rf_rd_data;
+reg   [3 :0]  vec_rf_we;
+reg   [23:0]  vec_rf_wr_row;
+reg   [255:0] vec_rf_wr_data;
+reg   [4 :0]  vec_fprd_addr;
+wire  [63:0]  vec_fprd_data;
 
 integer errors;
 integer checks;
@@ -60,7 +68,15 @@ aq_vidu_vid_rf_backend dut (
   .pad_yy_icg_scan_en  (pad_yy_icg_scan_en ),
   .vpu_vidu_fp_wb_data (vpu_vidu_fp_wb_data),
   .vpu_vidu_fp_wb_reg  (vpu_vidu_fp_wb_reg ),
-  .vpu_vidu_fp_wb_vld  (vpu_vidu_fp_wb_vld )
+  .vpu_vidu_fp_wb_vld  (vpu_vidu_fp_wb_vld ),
+  .vec_fprd_addr       (vec_fprd_addr      ),
+  .vec_fprd_data       (vec_fprd_data      ),
+  .vec_rf_rd_en        (vec_rf_rd_en       ),
+  .vec_rf_rd_row       (vec_rf_rd_row      ),
+  .vec_rf_rd_data      (vec_rf_rd_data     ),
+  .vec_rf_we           (vec_rf_we          ),
+  .vec_rf_wr_row       (vec_rf_wr_row      ),
+  .vec_rf_wr_data      (vec_rf_wr_data     )
 );
 
 initial clk = 1'b0;
@@ -79,6 +95,12 @@ initial begin
   dp_gpr_fp_src0_reg = 5'd0;
   dp_gpr_fp_src1_reg = 5'd0;
   dp_gpr_fp_src2_reg = 5'd0;
+  vec_rf_rd_en = 4'b0;
+  vec_rf_rd_row = 24'b0;
+  vec_rf_we = 4'b0;
+  vec_rf_wr_row = 24'b0;
+  vec_rf_wr_data = 256'b0;
+  vec_fprd_addr = 5'd0;
 end
 
 task check3(input [63:0] e0, input [63:0] e1, input [63:0] e2);

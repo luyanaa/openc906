@@ -10,6 +10,12 @@ wire [2:0] p2g_frm; wire p2g_rtu_fflag_vld; wire [5:0] p2g_rtu_fflag;
 reg [3:0] ext_we,ext_rd_en; reg [23:0] ext_wr_row,ext_rd_row; reg [255:0] ext_wr_data; wire [255:0] ext_rd_data;
 reg ext_v0_we; reg [1:0] ext_v0_beat; reg [63:0] ext_v0_data;
 integer errors;
+
+// A6: engine RF is external to the engine; this bench keeps the old
+// internal-RF behavior by instantiating the reference banked model.
+wire [3:0] rf_rd_en, rf_we;
+wire [4*ROW_W-1:0] rf_rd_row, rf_wr_row;
+wire [255:0] rf_rd_data, rf_wr_data;
 aq_rvv_p2g_core_if #(.VLEN(VLEN),.NBEATS(NBEATS),.ROW_W(ROW_W)) dut(
  .rvv_clk(clk),.cpurst_b(cpurst_b),.flush(flush),.inst_valid(inst_valid),.inst_ready(inst_ready),
  .inst(inst),.pc(pc),.rs1_data(rs1_data),.rs1_is_x0(rs1_is_x0),.uimm(uimm),
@@ -23,6 +29,8 @@ aq_rvv_p2g_core_if #(.VLEN(VLEN),.NBEATS(NBEATS),.ROW_W(ROW_W)) dut(
  .mdu_resp_valid(1'b0), .mdu_resp_ready(), .mdu_resp_data(64'b0),
  .vf_req_valid(), .vf_req_ready(1'b0), .vf_req_mode(),
  .vf_req_a(), .vf_req_b(),
+ .rf_rd_en(rf_rd_en), .rf_rd_row(rf_rd_row), .rf_rd_data(rf_rd_data),
+ .rf_we(rf_we), .rf_wr_row(rf_wr_row), .rf_wr_data(rf_wr_data),
  .vf_resp_valid(1'b0), .vf_resp_ready(), .vf_resp_prod(128'b0),
  .ext_we(ext_we),.ext_wr_row(ext_wr_row),.ext_wr_data(ext_wr_data),
  .ext_rd_en(ext_rd_en),.ext_rd_row(ext_rd_row),.ext_rd_data(ext_rd_data),
@@ -60,6 +68,11 @@ task send_watch; input [31:0] i; input [63:0] p; input exp_vxsat;
     end
   end
 endtask
+aq_rvv_math_rf #(.VLEN(VLEN), .NBEATS(NBEATS), .ROWS(8+8*NBEATS), .ROW_W(ROW_W))
+  test_rf (
+  .rvv_clk(clk), .rd_en(rf_rd_en), .rd_row(rf_rd_row), .rd_data(rf_rd_data),
+  .we(rf_we), .wr_row(rf_wr_row), .wr_data(rf_wr_data));
+
 
 task send; input [31:0] i; input [63:0] p; input [63:0] r; input x0; input [4:0] ui; integer c;
  begin

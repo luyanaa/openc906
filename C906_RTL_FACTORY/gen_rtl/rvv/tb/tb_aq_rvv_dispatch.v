@@ -12,6 +12,12 @@ reg ext_v0_we; reg [1:0] ext_v0_beat; reg [63:0] ext_v0_data;
 integer errors;
 reg first_done_seen;
 
+
+// A6: engine RF is external to the engine; this bench keeps the old
+// internal-RF behavior by instantiating the reference banked model.
+wire [3:0] rf_rd_en, rf_we;
+wire [4*ROW_W-1:0] rf_rd_row, rf_wr_row;
+wire [255:0] rf_rd_data, rf_wr_data;
 aq_rvv_dispatch #(.VLEN(VLEN),.NBEATS(NBEATS),.ROW_W(ROW_W)) dut(
     .rvv_clk(clk), .cpurst_b(cpurst_b), .flush(flush),
     .uop_valid(uop_valid), .uop_ready(uop_ready), .uop_op(uop_op), .uop_sew(uop_sew),
@@ -27,12 +33,19 @@ aq_rvv_dispatch #(.VLEN(VLEN),.NBEATS(NBEATS),.ROW_W(ROW_W)) dut(
     .mdu_resp_valid(1'b0), .mdu_resp_ready(), .mdu_resp_data(64'b0),
  .vf_req_valid(), .vf_req_ready(1'b0), .vf_req_mode(),
  .vf_req_a(), .vf_req_b(),
+ .rf_rd_en(rf_rd_en), .rf_rd_row(rf_rd_row), .rf_rd_data(rf_rd_data),
+ .rf_we(rf_we), .rf_wr_row(rf_wr_row), .rf_wr_data(rf_wr_data),
  .vf_resp_valid(1'b0), .vf_resp_ready(), .vf_resp_prod(128'b0),
     .uop_done(uop_done), .uop_exc(uop_exc), .uop_exc_code(uop_exc_code),
     .exc_cause(exc_cause), .exc_tval(exc_tval), .exc_pc(exc_pc), .busy(busy),
     .ext_we(ext_we), .ext_wr_row(ext_wr_row), .ext_wr_data(ext_wr_data),
     .ext_rd_en(ext_rd_en), .ext_rd_row(ext_rd_row), .ext_rd_data(ext_rd_data),
     .ext_v0_we(ext_v0_we), .ext_v0_beat(ext_v0_beat), .ext_v0_data(ext_v0_data));
+aq_rvv_math_rf #(.VLEN(VLEN), .NBEATS(NBEATS), .ROWS(8+8*NBEATS), .ROW_W(ROW_W))
+  test_rf (
+  .rvv_clk(clk), .rd_en(rf_rd_en), .rd_row(rf_rd_row), .rd_data(rf_rd_data),
+  .we(rf_we), .wr_row(rf_wr_row), .wr_data(rf_wr_data));
+
 
 function [1:0] fbank; input [4:0] r; input [1:0] bt;
   begin fbank=r[1:0]^r[3:2]^{1'b0,r[4]}^{1'b0,bt[0]}; end

@@ -23,6 +23,12 @@ wire wb_valid; wire [TAG_W-1:0] wb_tag;
 wire [`RVV_OP_W-1:0] wb_desc; wire [63:0] wb_data;
 wire scalar_wb_vld, scalar_wb_fp; wire [4:0] scalar_wb_reg; wire [63:0] scalar_wb_data;
 
+
+// A6: engine RF is external to the engine; this bench keeps the old
+// internal-RF behavior by instantiating the reference banked model.
+wire [3:0] rf_rd_en, rf_we;
+wire [4*ROW_W-1:0] rf_rd_row, rf_wr_row;
+wire [255:0] rf_rd_data, rf_wr_data;
 aq_rvv_math_engine #(.VLEN(VLEN),.NBEATS(NBEATS),.ROW_W(ROW_W),.TAG_W(TAG_W)) dut(
     .rvv_clk(clk), .cpurst_b(cpurst_b), .flush(flush), .start(start),
     .op(op), .sew(sew), .vl(vl), .vstart(vstart), .vlmul(vlmul), .vm(vm),
@@ -35,6 +41,8 @@ aq_rvv_math_engine #(.VLEN(VLEN),.NBEATS(NBEATS),.ROW_W(ROW_W),.TAG_W(TAG_W)) du
     .mdu_req_a(), .mdu_req_b(), .mdu_req_c(),
     .mdu_resp_valid(1'b0), .mdu_resp_ready(), .mdu_resp_data(64'b0),
     .vf_req_valid(), .vf_req_ready(1'b0), .vf_req_mode(), .vf_req_a(), .vf_req_b(),
+    .rf_rd_en(rf_rd_en), .rf_rd_row(rf_rd_row), .rf_rd_data(rf_rd_data),
+    .rf_we(rf_we), .rf_wr_row(rf_wr_row), .rf_wr_data(rf_wr_data),
     .vf_resp_valid(1'b0), .vf_resp_ready(), .vf_resp_prod(128'b0),
     .vd(vd), .vs2(vs2), .vs1(vs1), .start_ready(start_ready), .busy(busy), .done(done),
     .vxsat_set(vxsat_set), .fflags_set(fflags_set), .fflags_data(fflags_data),
@@ -45,6 +53,11 @@ aq_rvv_math_engine #(.VLEN(VLEN),.NBEATS(NBEATS),.ROW_W(ROW_W),.TAG_W(TAG_W)) du
     .ext_we(ext_we), .ext_wr_row(ext_wr_row), .ext_wr_data(ext_wr_data),
     .ext_rd_en(ext_rd_en), .ext_rd_row(ext_rd_row), .ext_rd_data(ext_rd_data),
     .ext_v0_we(ext_v0_we), .ext_v0_beat(ext_v0_beat), .ext_v0_data(ext_v0_data));
+aq_rvv_math_rf #(.VLEN(VLEN), .NBEATS(NBEATS), .ROWS(8+8*NBEATS), .ROW_W(ROW_W))
+  test_rf (
+  .rvv_clk(clk), .rd_en(rf_rd_en), .rd_row(rf_rd_row), .rd_data(rf_rd_data),
+  .we(rf_we), .wr_row(rf_wr_row), .wr_data(rf_wr_data));
+
 
 reg [63:0] rf_mem [0:31][0:1];
 reg [63:0] got;

@@ -1302,6 +1302,20 @@ wire             rvv_rtu_no_op;
 wire    [63 :0]  vpu_vidu_fp_fwd_data;            
 wire    [63 :0]  vidu_vec_fprd_data;
 wire             vidu_vec_fp_wb_hazard;
+wire    [4  :0]  vidu_dp_gpr_fp_src0_reg;
+wire    [4  :0]  vidu_dp_gpr_fp_src1_reg;
+wire    [4  :0]  vidu_dp_gpr_fp_src2_reg;
+wire    [63 :0]  vidu_gpr_fp_dp_src0_data;
+wire    [63 :0]  vidu_gpr_fp_dp_src1_data;
+wire    [63 :0]  vidu_gpr_fp_dp_src2_data;
+// A6 unified RF: vector engine/memory share one 4-bank port; scalar FPR
+// access goes through the VIDU back-end on its own compatible port set.
+wire    [3 :0]   rvv_rf_rd_en;
+wire    [23:0]   rvv_rf_rd_row;
+wire    [255:0]  rvv_rf_rd_data;
+wire    [3 :0]   rvv_rf_we;
+wire    [23:0]   rvv_rf_wr_row;
+wire    [255:0]  rvv_rf_wr_data;
 wire    [4  :0]  vpu_vidu_fp_fwd_reg;             
 wire             vpu_vidu_fp_fwd_vld;             
 wire    [63 :0]  vpu_vidu_fp_wb_data;             
@@ -1662,9 +1676,13 @@ aq_vidu_top  x_aq_vidu_top (
   .vidu_idu_fp_full                 (vidu_idu_fp_full                ),
   .vidu_idu_vec_full                (vidu_idu_vec_full               ),
   .vidu_rtu_no_op                   (vidu_rtu_no_op                  ),
-  .vec_fprd_addr                     (rvv_idu_ex1_inst[19:15]        ),
-  .vidu_vec_fprd_data               (vidu_vec_fprd_data              ),
   .vidu_vec_fp_wb_hazard            (vidu_vec_fp_wb_hazard           ),
+  .dp_gpr_fp_src0_reg               (vidu_dp_gpr_fp_src0_reg         ),
+  .dp_gpr_fp_src1_reg               (vidu_dp_gpr_fp_src1_reg         ),
+  .dp_gpr_fp_src2_reg               (vidu_dp_gpr_fp_src2_reg         ),
+  .gpr_fp_dp_src0_data              (vidu_gpr_fp_dp_src0_data        ),
+  .gpr_fp_dp_src1_data              (vidu_gpr_fp_dp_src1_data        ),
+  .gpr_fp_dp_src2_data              (vidu_gpr_fp_dp_src2_data        ),
   .vidu_vpu_vid_fp_inst_dp_vld      (vidu_vpu_vid_fp_inst_dp_vld     ),
   .vidu_vpu_vid_fp_inst_dst_reg     (vidu_vpu_vid_fp_inst_dst_reg    ),
   .vidu_vpu_vid_fp_inst_dst_vld     (vidu_vpu_vid_fp_inst_dst_vld    ),
@@ -1688,14 +1706,39 @@ aq_vidu_top  x_aq_vidu_top (
   .vpu_vidu_fp_fwd_data             (vpu_vidu_fp_fwd_data            ),
   .vpu_vidu_fp_fwd_reg              (vpu_vidu_fp_fwd_reg             ),
   .vpu_vidu_fp_fwd_vld              (vpu_vidu_fp_fwd_vld             ),
-  .vpu_vidu_fp_wb_data              (vpu_vidu_fp_wb_data             ),
-  .vpu_vidu_fp_wb_reg               (vpu_vidu_fp_wb_reg              ),
-  .vpu_vidu_fp_wb_vld               (vpu_vidu_fp_wb_vld              ),
   .vpu_vidu_vex1_fp_stall           (vpu_vidu_vex1_fp_stall          ),
   .vpu_vidu_wbt_fp_wb0_reg          (vpu_vidu_wbt_fp_wb0_reg         ),
   .vpu_vidu_wbt_fp_wb0_vld          (vpu_vidu_wbt_fp_wb0_vld         ),
   .vpu_vidu_wbt_fp_wb1_reg          (vpu_vidu_wbt_fp_wb1_reg         ),
   .vpu_vidu_wbt_fp_wb1_vld          (vpu_vidu_wbt_fp_wb1_vld         )
+);
+
+//==========================================================
+//  A6 unified FPR/VRF back-end (was inside aq_vidu_top)
+//==========================================================
+aq_vidu_vid_rf_backend #(.VLEN(128), .NBEATS(2), .ROW_W(6))
+  x_aq_vidu_vid_rf_backend (
+  .cp0_idu_icg_en      (cp0_idu_icg_en       ),
+  .cp0_yy_clk_en       (cp0_yy_clk_en        ),
+  .dp_gpr_fp_src0_reg  (vidu_dp_gpr_fp_src0_reg),
+  .dp_gpr_fp_src1_reg  (vidu_dp_gpr_fp_src1_reg),
+  .dp_gpr_fp_src2_reg  (vidu_dp_gpr_fp_src2_reg),
+  .forever_cpuclk      (forever_cpuclk       ),
+  .gpr_fp_dp_src0_data (vidu_gpr_fp_dp_src0_data),
+  .gpr_fp_dp_src1_data (vidu_gpr_fp_dp_src1_data),
+  .gpr_fp_dp_src2_data (vidu_gpr_fp_dp_src2_data),
+  .pad_yy_icg_scan_en  (pad_yy_icg_scan_en   ),
+  .vpu_vidu_fp_wb_data (vpu_vidu_fp_wb_data  ),
+  .vpu_vidu_fp_wb_reg  (vpu_vidu_fp_wb_reg   ),
+  .vpu_vidu_fp_wb_vld  (vpu_vidu_fp_wb_vld   ),
+  .vec_fprd_addr       (rvv_idu_ex1_inst[19:15]),
+  .vec_fprd_data       (vidu_vec_fprd_data   ),
+  .vec_rf_rd_en        (rvv_rf_rd_en         ),
+  .vec_rf_rd_row       (rvv_rf_rd_row        ),
+  .vec_rf_rd_data      (rvv_rf_rd_data       ),
+  .vec_rf_we           (rvv_rf_we            ),
+  .vec_rf_wr_row       (rvv_rf_wr_row        ),
+  .vec_rf_wr_data      (rvv_rf_wr_data       )
 );
 
 
@@ -2889,6 +2932,12 @@ aq_rvv_p2g_core_if #(.VLEN(128), .NBEATS(2), .ROW_W(6), .TAG_W(8),
     .ext_rd_en            (rvv_ext_rd_en       ),
     .ext_rd_row           (rvv_ext_rd_row      ),
     .ext_rd_data          (rvv_unit_ext_rd_data),
+    .rf_rd_en             (rvv_rf_rd_en        ),
+    .rf_rd_row            (rvv_rf_rd_row       ),
+    .rf_rd_data           (rvv_rf_rd_data      ),
+    .rf_we                (rvv_rf_we           ),
+    .rf_wr_row            (rvv_rf_wr_row       ),
+    .rf_wr_data           (rvv_rf_wr_data      ),
     .ext_v0_we            (rvv_mem_v0_we       ),
     .ext_v0_beat          (rvv_mem_v0_beat     ),
     .ext_v0_data          (rvv_mem_v0_data     )

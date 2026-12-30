@@ -68,6 +68,13 @@ module aq_rvv_p2g_core_if #(
     input                vf_resp_valid,
     output               vf_resp_ready,
     input      [127:0]   vf_resp_prod,
+    // A6 unified RF vector port
+    output     [3:0]     rf_rd_en,
+    output     [4*ROW_W-1:0] rf_rd_row,
+    input      [255:0]   rf_rd_data,
+    output     [3:0]     rf_we,
+    output     [4*ROW_W-1:0] rf_wr_row,
+    output     [255:0]   rf_wr_data,
     input      [3:0]     ext_we,
     input      [4*ROW_W-1:0] ext_wr_row,
     input      [255:0]   ext_wr_data,
@@ -113,6 +120,8 @@ module aq_rvv_p2g_core_if #(
         .vf_req_mode(vf_req_mode), .vf_req_a(vf_req_a), .vf_req_b(vf_req_b),
         .vf_resp_valid(vf_resp_valid), .vf_resp_ready(vf_resp_ready),
         .vf_resp_prod(vf_resp_prod),
+        .rf_rd_en(rf_rd_en), .rf_rd_row(rf_rd_row), .rf_rd_data(rf_rd_data),
+        .rf_we(rf_we), .rf_wr_row(rf_wr_row), .rf_wr_data(rf_wr_data),
         .ext_we(ext_we), .ext_wr_row(ext_wr_row), .ext_wr_data(ext_wr_data),
         .ext_rd_en(ext_rd_en), .ext_rd_row(ext_rd_row), .ext_rd_data(ext_rd_data),
         .ext_v0_we(ext_v0_we), .ext_v0_beat(ext_v0_beat), .ext_v0_data(ext_v0_data));

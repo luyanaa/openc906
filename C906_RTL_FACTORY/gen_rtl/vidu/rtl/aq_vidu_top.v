@@ -64,17 +64,18 @@ module aq_vidu_top(
   vpu_vidu_fp_fwd_data,
   vpu_vidu_fp_fwd_reg,
   vpu_vidu_fp_fwd_vld,
-  vpu_vidu_fp_wb_data,
-  vpu_vidu_fp_wb_reg,
-  vpu_vidu_fp_wb_vld,
   vpu_vidu_vex1_fp_stall,
   vpu_vidu_wbt_fp_wb0_reg,
   vpu_vidu_wbt_fp_wb0_vld,
   vpu_vidu_wbt_fp_wb1_reg,
   vpu_vidu_wbt_fp_wb1_vld,
-  vec_fprd_addr,
-  vidu_vec_fprd_data,
-  vidu_vec_fp_wb_hazard
+  vidu_vec_fp_wb_hazard,
+  dp_gpr_fp_src0_reg,
+  dp_gpr_fp_src1_reg,
+  dp_gpr_fp_src2_reg,
+  gpr_fp_dp_src0_data,
+  gpr_fp_dp_src1_data,
+  gpr_fp_dp_src2_data
 );
 
 // &Ports; @26
@@ -96,9 +97,6 @@ input            rtu_yy_xx_async_flush;
 input   [63 :0]  vpu_vidu_fp_fwd_data;            
 input   [4  :0]  vpu_vidu_fp_fwd_reg;             
 input            vpu_vidu_fp_fwd_vld;             
-input   [63 :0]  vpu_vidu_fp_wb_data;             
-input   [4  :0]  vpu_vidu_fp_wb_reg;              
-input            vpu_vidu_fp_wb_vld;              
 input            vpu_vidu_vex1_fp_stall;          
 input   [4  :0]  vpu_vidu_wbt_fp_wb0_reg;         
 input            vpu_vidu_wbt_fp_wb0_vld;         
@@ -113,9 +111,13 @@ output           vidu_fp_st_operand_vld;
 output           vidu_idu_fp_full;                
 output           vidu_idu_vec_full;               
 output           vidu_rtu_no_op;                  
-input   [4  :0]  vec_fprd_addr;
-output  [63 :0]  vidu_vec_fprd_data;
 output           vidu_vec_fp_wb_hazard;
+output  [4  :0]  dp_gpr_fp_src0_reg;
+output  [4  :0]  dp_gpr_fp_src1_reg;
+output  [4  :0]  dp_gpr_fp_src2_reg;
+input   [63 :0]  gpr_fp_dp_src0_data;
+input   [63 :0]  gpr_fp_dp_src1_data;
+input   [63 :0]  gpr_fp_dp_src2_data;
 output           vidu_vpu_vid_fp_inst_dp_vld;     
 output  [5  :0]  vidu_vpu_vid_fp_inst_dst_reg;    
 output           vidu_vpu_vid_fp_inst_dst_vld;    
@@ -159,9 +161,6 @@ wire    [4  :0]  dp_ctrl_dis_fp_inst_srcf2_reg;
 wire             dp_ctrl_dis_fp_inst_srcf2_vld;   
 wire             dp_ctrl_dis_fp_inst_store;       
 wire             dp_ctrl_dis_fp_inst_wb_type;     
-wire    [4  :0]  dp_gpr_fp_src0_reg;              
-wire    [4  :0]  dp_gpr_fp_src1_reg;              
-wire    [4  :0]  dp_gpr_fp_src2_reg;              
 wire    [4  :0]  dp_vec_fgpr_reuse_dstf_reg;      
 wire             dp_vec_fgpr_reuse_dstf_vld;      
 wire    [4  :0]  dp_vec_fgpr_reuse_srcf0_reg;     
@@ -177,9 +176,6 @@ wire    [4  :0]  dp_wbt_fp_srcv0_reg;
 wire    [4  :0]  dp_wbt_fp_srcv1_reg;             
 wire    [4  :0]  dp_wbt_fp_srcv2_reg;             
 wire             forever_cpuclk;                  
-wire    [63 :0]  gpr_fp_dp_src0_data;             
-wire    [63 :0]  gpr_fp_dp_src1_data;             
-wire    [63 :0]  gpr_fp_dp_src2_data;             
 wire             idu_vidu_ex1_fp_dp_sel;          
 wire             idu_vidu_ex1_fp_gateclk_sel;     
 wire             idu_vidu_ex1_fp_sel;             
@@ -229,9 +225,6 @@ wire             vpu_rtu_ex1_vec_dirty;
 wire    [63 :0]  vpu_vidu_fp_fwd_data;            
 wire    [4  :0]  vpu_vidu_fp_fwd_reg;             
 wire             vpu_vidu_fp_fwd_vld;             
-wire    [63 :0]  vpu_vidu_fp_wb_data;             
-wire    [4  :0]  vpu_vidu_fp_wb_reg;              
-wire             vpu_vidu_fp_wb_vld;              
 wire             vpu_vidu_vex1_fp_stall;          
 wire    [4  :0]  vpu_vidu_wbt_fp_wb0_reg;         
 wire             vpu_vidu_wbt_fp_wb0_vld;         
@@ -377,26 +370,6 @@ aq_vidu_vid_dp_fp  x_aq_vidu_vid_dp_fp (
   .vpu_vidu_fp_fwd_reg             (vpu_vidu_fp_fwd_reg            ),
   .vpu_vidu_fp_fwd_vld             (vpu_vidu_fp_fwd_vld            ),
   .wbt_ctrl_fp_srcv2_info          (wbt_ctrl_fp_srcv2_info         )
-);
-
-
-// &Instance("aq_vidu_vid_rf_backend",   "x_aq_vidu_vid_rf_backend"); @43
-aq_vidu_vid_rf_backend  x_aq_vidu_vid_rf_backend (
-  .cp0_idu_icg_en      (cp0_idu_icg_en     ),
-  .cp0_yy_clk_en       (cp0_yy_clk_en      ),
-  .dp_gpr_fp_src0_reg  (dp_gpr_fp_src0_reg ),
-  .dp_gpr_fp_src1_reg  (dp_gpr_fp_src1_reg ),
-  .dp_gpr_fp_src2_reg  (dp_gpr_fp_src2_reg ),
-  .forever_cpuclk      (forever_cpuclk     ),
-  .gpr_fp_dp_src0_data (gpr_fp_dp_src0_data),
-  .gpr_fp_dp_src1_data (gpr_fp_dp_src1_data),
-  .gpr_fp_dp_src2_data (gpr_fp_dp_src2_data),
-  .pad_yy_icg_scan_en  (pad_yy_icg_scan_en ),
-  .vpu_vidu_fp_wb_data (vpu_vidu_fp_wb_data),
-  .vpu_vidu_fp_wb_reg  (vpu_vidu_fp_wb_reg ),
-  .vpu_vidu_fp_wb_vld  (vpu_vidu_fp_wb_vld ),
-  .vec_fprd_addr       (vec_fprd_addr      ),
-  .vec_fprd_data       (vidu_vec_fprd_data )
 );
 
 
