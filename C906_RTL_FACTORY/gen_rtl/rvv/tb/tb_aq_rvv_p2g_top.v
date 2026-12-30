@@ -474,6 +474,15 @@ initial begin
   $display("FAIL p2g vfmerge b1 got=%h",got); errors=errors+1;
  end
  vector_fp_en=0;
+ // New 2e27 high-page FP uops follow the same vector-FP enable gate.
+ send({6'h04,1'b1,5'd2,5'd3,3'b001,5'd1,7'b1010111},64'h8000_003d,64'd0,1'b0,5'd0);
+ if(!inst_exc || inst_done || exc_cause!==4'd2) begin
+  $display("FAIL p2g vfmin OFF exc=%b done=%b cause=%0d",inst_exc,inst_done,exc_cause); errors=errors+1;
+ end
+ send({6'h13,1'b1,5'd2,5'd5,3'b001,5'd1,7'b1010111},64'h8000_003e,64'd0,1'b0,5'd0);
+ if(!inst_exc || inst_done || exc_cause!==4'd2) begin
+  $display("FAIL p2g vfrec7 OFF exc=%b done=%b cause=%0d",inst_exc,inst_done,exc_cause); errors=errors+1;
+ end
  // Mask-logical vm=0 and move vs2!=0 are illegal encodings and must trap.
  send({6'h19,1'b0,5'd8,5'd12,3'b010,5'd4,7'b1010111},64'h8000_0036,64'd0,1'b0,5'd0);
  if(!inst_exc||exc_cause!==4'd2) begin $display("FAIL p2g vmand vm=0 exc=%b cause=%0d",inst_exc,exc_cause); errors=errors+1; end

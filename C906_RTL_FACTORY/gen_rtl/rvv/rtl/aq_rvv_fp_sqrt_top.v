@@ -20,6 +20,15 @@ module aq_rvv_fp_sqrt_top #(
     localparam integer P = FRAC_W + 1;
     localparam integer W = 2*P + 2;
     localparam integer BIAS = (1 << (EXP_W-1)) - 1;
+    localparam integer EZERO_I = 1 - BIAS;
+    localparam integer PM1_I = P - 1;
+    localparam integer SHIFT_I = P + (P % 2);
+    localparam integer WADJ_I = W - 1;
+    localparam integer WPM_I = W - P;
+    localparam [EXP_W:0] EZERO_U = EZERO_I[EXP_W:0];
+    localparam [7:0] WPM_U = WPM_I[7:0];
+    localparam signed [EXP_W+3:0] PM1_S = $signed(PM1_I[EXP_W+3:0]);
+    localparam signed [EXP_W+3:0] SHIFT_S = $signed(SHIFT_I[EXP_W+3:0]);
 
     wire sa;
     wire [EXP_W-1:0] ea_f;
@@ -27,34 +36,41 @@ module aq_rvv_fp_sqrt_top #(
     wire [P-1:0] ma;
     wire [2:0] ca;
     wire za,suba,na,ia,qa;
+    wire sna = qa & ~fa[FRAC_W-1];
     aq_rvv_fp_unpack #(.EXP_W(EXP_W), .FRAC_W(FRAC_W)) ua(
         .fp(a_fp), .sign(sa), .exp(ea_f), .frac(fa), .sig(ma), .cls(ca),
         .is_zero(za), .is_sub(suba), .is_norm(na), .is_inf(ia), .is_nan(qa));
 
-    wire signed [EXP_W:0] eav = (ea_f == {EXP_W{1'b0}}) ? (1-BIAS) : ($signed({1'b0,ea_f}) - BIAS);
+    localparam signed [EXP_W:0] BIAS_S = BIAS[EXP_W:0];
+    localparam signed [EXP_W:0] EZERO_S = $signed(EZERO_U);
+    wire signed [EXP_W+3:0] ea_s = $signed({3'b0, ea_f});
+    wire signed [EXP_W+3:0] BIAS_SW = BIAS_S;
+    wire signed [EXP_W+3:0] EZERO_SW = EZERO_S;
+    wire signed [EXP_W+3:0] eav = (ea_f == {EXP_W{1'b0}}) ?
+                                   EZERO_SW : (ea_s - BIAS_SW);
     // Normalize a subnormal significand to the hidden bit; eav is adjusted by
     // the leading-zero count so the radicand always supplies a full root.
     reg [5:0] lz;
     integer li;
     always @(*) begin
-        lz = P;
-        for (li=0; li<P; li=li+1) if (ma[li]) lz = P-1-li;
+        lz = P[5:0];
+        for (li=0; li<P; li=li+1) if (ma[li]) lz = P[5:0] - 6'd1 - li[5:0];
     end
-    wire signed [EXP_W:0] eav_adj = eav - $signed({1'b0,lz});
-    wire signed [EXP_W:0] t = eav_adj - (P-1);
-    localparam s = P % 2;
+    // The subnormal-adjusted exponent reaches 1-BIAS-P+1-(P-1) before
+    // the parity step; for FP16 that needs one bit beyond EXP_W+1.
+    wire signed [EXP_W+3:0] lz_s = $signed({{(EXP_W-2){1'b0}}, lz});
+    wire signed [EXP_W+3:0] eav_adj = eav - lz_s;
+    wire signed [EXP_W+3:0] t = eav_adj - PM1_S;
     wire scale = t[0];
-    wire signed [EXP_W+3:0] t_ext = t;
-    wire signed [EXP_W+3:0] scale_ext = scale;
-    wire signed [EXP_W+3:0] shift_ext = P + s;
-    wire signed [EXP_W+3:0] kexp = (t_ext - scale_ext - shift_ext) >>> 1;
+    wire signed [EXP_W+3:0] scale_ext = $signed({{(EXP_W+3){1'b0}}, scale});
+    wire signed [EXP_W+3:0] kexp = (t - scale_ext - SHIFT_S) >>> 1;
 
     // special
     reg [2:0] sp_cls;
     reg sp_sign, sp_invalid;
     always @(*) begin
         sp_cls = 3'd2; sp_sign = 1'b0; sp_invalid = 1'b0;
-        if (ca == 3'd4) begin sp_cls = 3'd4; end
+        if (ca == 3'd4) begin sp_cls = 3'd4; sp_invalid = sna; end
         else if (ca == 3'd0) begin
             sp_cls = 3'd0; sp_sign = sa;
         end
@@ -80,11 +96,14 @@ module aq_rvv_fp_sqrt_top #(
     // sqrt(rad) = root + rem/(sqrt(rad)+root).  When the root fills exactly
     // P bits the fractional part supplies guard/sticky (root bit length P;
     // exp_adj == W-P).  When root has P+1 bits its LSB is the guard.
-    wire root_full_p = (n_exp == (W-P));
+    wire root_full_p = (n_exp == WPM_U);
     wire pack_guard = root_full_p ? (rem > {{(W-P){1'b0}},root[P-1:0]}) : n_sig[0];
     wire pack_round = root_full_p ? 1'b0 : n_guard;
     wire pack_sticky = root_full_p ? (|rem) : (n_round | n_sticky | (|rem));
-    wire signed [EXP_W+4:0] eres = kexp + (W-1) - $signed({1'b0,n_exp});
+    wire signed [EXP_W+4:0] WADJ_S = $signed(WADJ_I[EXP_W+4:0]);
+    wire signed [EXP_W+4:0] kexp_ext = {{1{kexp[EXP_W+3]}}, kexp};
+    wire signed [EXP_W+4:0] nexp_s = $signed({{(EXP_W+5-8){1'b0}}, n_exp});
+    wire signed [EXP_W+4:0] eres = kexp_ext + WADJ_S - nexp_s;
 
     wire [EXP_W+FRAC_W:0] pack_fp;
     wire pack_ovf, pack_uf, pack_nx;

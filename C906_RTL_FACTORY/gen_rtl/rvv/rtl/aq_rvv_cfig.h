@@ -269,6 +269,31 @@
 `define RVV_ALU_VIOTA         8'd149
 `define RVV_ALU_VID           8'd150
 
+// Vector FP reductions (stateful engine) and scalar/element FP operations
+// (math engine).  The FP reduction codes sit immediately after VID so the
+// stateful range stays contiguous; the element ops follow.  All use the
+// high 8-bit uop page.
+`define RVV_FPU_REDUSUM       8'd151
+`define RVV_FPU_REDOSUM       8'd152
+`define RVV_FPU_REDMAX        8'd153
+`define RVV_FPU_REDMIN        8'd154
+`define RVV_FPU_WREDUSUM      8'd155
+`define RVV_FPU_WREDOSUM      8'd156
+`define RVV_FPU_MIN           8'd157
+`define RVV_FPU_MAX           8'd158
+`define RVV_FPU_FEQ           8'd159
+`define RVV_FPU_FNE           8'd160
+`define RVV_FPU_FLT           8'd161
+`define RVV_FPU_FLE           8'd162
+`define RVV_FPU_FGT           8'd163
+`define RVV_FPU_FGE           8'd164
+`define RVV_FPU_DIV           8'd165
+`define RVV_FPU_RDIV          8'd166
+`define RVV_FPU_SQRT          8'd167
+`define RVV_FPU_REC7          8'd168
+`define RVV_FPU_RSQRT7        8'd169
+`define RVV_FPU_CLASS         8'd170
+
 /* Integer MDU uops; low four bits match aq_rvv_int_mdu operations. */
 `define RVV_MDU_MUL     6'd32
 `define RVV_MDU_MULHU   6'd33

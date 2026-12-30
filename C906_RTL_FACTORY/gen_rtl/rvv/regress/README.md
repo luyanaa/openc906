@@ -3009,3 +3009,82 @@ Evidence (2e26):
   `mstatus=0x6000`, `traps=63`, `cause_sum=126`, `vs=00`).
 * Source defaults remain `RVV_MEM_VIA_LSU=1`, `RVV_MISA_VECTOR=0`,
   `RVV_SCALAR_FP_UFMA=0`, `RVV_VECTOR_FP_UFMA=0`.
+
+## FP MIN/MAX/CMP/DIV/SQRT/reciprocal/class and FP reductions (2e27)
+
+This step completes the requested vector FP element group and FP reductions on
+the shared math and stateful engines.
+
+### Implementation
+
+* `aq_rvv_fp_cmp_minmax.v`: combinational element compare / min / max
+  (`vfmin/vfmax` with one-NaN propagation, canonical qNaN for two NaNs,
+  signed-zero ordering and sNaN NV; `vmfeq/vmfne` quiet compares where
+  `vmfne` is true on NaN; `vmflt/vmfle/vmfgt/vmfge` signaling compares where
+  any NaN raises NV and returns false).
+* `aq_rvv_fp_recip7.v`: 7-bit lookup `vfrec7`/`vfrsqrt7` following the
+  Spike/SoftFloat `recip7`/`rsqrte7` exponent/significand formulation,
+  including subnormal normalization, the reciprocal abnormal-overflow dynamic
+  rounding boundary (`OF|NX`) and canonical NaN/DZ/NV special cases.
+* `aq_rvv_fp_class.v`: 10-bit RVV `vfclass` mask.
+* `aq_rvv_fp_divsqrt_lane.v`: element divider/square-root lane around
+  `aq_rvv_divsqrt_core` and the FP div/sqrt tops.
+* `aq_rvv_fp_div_top.v`: normalizes subnormal significands before the divider
+  (with matching exponent compensation), fixing subnormal quotient rounding;
+  `aq_rvv_fp_sqrt_top.v`: widens the exponent arithmetic for e16 subnormal
+  square roots; both now propagate sNaN invalid flags.  Div/sqrt lane results
+  convert the tops' legacy `{NX,UF,OF,DZ,NV}` bit order into the architectural
+  fflags CSR order.
+* `aq_rvv_math_engine.v`: new high-page 8-bit uops (`RVV_FPU_MIN..CLASS`,
+  157..170) with page-safe 7-bit legacy classification; sequential element FSM
+  for min/max/compare/recip/class, iterative shared-core FSM for div/sqrt,
+  active-mask/tail/vstart handling, per-element fflags accumulation, and
+  unary-FP descriptor-B suppression.  High-page reductions (151..156) route
+  through the stateful engine.
+* `aq_rvv_stateful_engine.v`: FP reductions accumulate sequentially in element
+  order starting from the `vs1[0]` seed, apply the active mask, support
+  widening `vfwredusum/vfwredosum` via the shared FMA cores with widened
+  narrow elements, OR only active-element flags, and preserve all destination
+  bits outside `vd[0]` (including `vl=0` no-op).
+* `aq_rvv_p2g_top.v`: the new high-page FP uops are included in the
+  `vector_fp_en` enable gate; OFF builds continue to trap them illegal.
+* `rvv_int_isa.tbl` / generated table: 27 new encodings (269 -> 296):
+  `vfmin/vfmax.vv/.vf`, all legal `vmfeq/ne/lt/le/gt/ge` forms,
+  `vfdiv.vv/.vf`, `vfrdiv.vf`, `vfsqrt.v`, `vfrec7.v`, `vfrsqrt7.v`,
+  `vfclass.v`, and all six FP reductions.  Coverage manifest regenerated:
+  FP arithmetic 39 -> 66/103 implemented (0 partial), total executable rows
+  296, and all six `gen_rvv_* --check` gates pass.
+
+### Verification
+
+* New unit benches:
+  * `tb_aq_rvv_fp_cmp_minmax` — 8,304 QEMU-oracle checks across e16/e32/e64 and
+    all 8 operations (including signaling/quiet NaN flag rules);
+  * `tb_aq_rvv_fp_class` — 154 QEMU-oracle vectors;
+  * `tb_aq_rvv_fp_recip7` — 2,760 QEMU-oracle checks including subnormal
+    boundary sweeps and all five dynamic rounding modes;
+  * `tb_aq_rvv_fp_divsqrt_lane` — 4,170 QEMU-oracle vectors across
+    e16/e32/e64 div/sqrt, subnormal and special inputs and rounding modes.
+  * Updated `tb_aq_rvv_fp_div_top` (268 vectors), `tb_aq_rvv_isa_tbl`,
+    `tb_aq_rvv_uop_map` and `tb_aq_rvv_p2g_top` (OFF gate checks for new uops).
+* `run_unit.sh`: 83 passed / 0 failed / 0 skipped (six `gen_rvv_* --check`
+  gates included).
+* Core lint: PASS, 0 errors, 203 warnings, none above baseline.
+* A5 full-core QEMU differential: 18/18 modes on ON
+  `vtb_sw1m1u1v1_d8e22bdf` (md5 `d8e22bdf9bdd33781a566bef8a68b2a0`),
+  including the new modes:
+  * `a5minmax 003c000000000000ffffffff55415400`
+  * `a5cmp 00000000000000007bec3ffc650d0120`
+  * `a5unary a83d000000000000f7ffffffaef59e52`
+  * `a5div 003800000000000080ffff6e80e7039e`
+  * `a5fred 8049000000000000933fb7c021200c01`
+  * `a5fwred 0000504100000000931fb7d008252085`
+  * `a5fpmask 0000803f000000005961073510005000`
+  plus all prior A5 FMUL/FMA/wide/rm/mask/chain/add modes (pins unchanged).
+* A4 regression: 7/7 modes; A3 regression: 42/42 modes (QEMU + RTL) on the
+  same ON binary, including `a3elemwalk`, `a3stateful` and `a3vtrap`.
+* Full-core OFF `vtb_sw1m0u0v0_a362b400` (md5
+  `a362b400122c47fb3fb9ec11b35bb5d0`): `run_cap_gate.py` PASS
+  (misa.V=0, mstatus=0x6000, traps=63, cause_sum=126, vs=00).
+* Source defaults remain `RVV_MEM_VIA_LSU=1`, `RVV_MISA_VECTOR=0`,
+  `RVV_SCALAR_FP_UFMA=0`, `RVV_VECTOR_FP_UFMA=0`.

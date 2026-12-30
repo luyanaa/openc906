@@ -5988,7 +5988,7 @@ def a3_vtrap():
     emit(vsetivli(x0, 4, vt(2, 0, 1, 1)))
     emit(a3_vaop_vm(3, 0x17, 1, 1, 0, 0))          # vmv.v.i v1,0
     trap_pc = len(p)
-    emit(a3_vaop_vm(1, 0x04, 1, 1, 2, 3))          # vfmax.vv v1,v2,v3 (unimplemented)
+    emit(a3_vaop_vm(1, 0x08, 1, 1, 2, 3))          # vfsgnj.vv v1,v2,v3 (unimplemented)
     emit(addi(s0, x0, 0x2a))                       # younger scalar
     emit(vsetivli(x0, 4, vt(2, 0, 1, 1)))
     emit(a3_vaop_vm(3, 0x17, 1, 1, 0, 0x0a))       # vmv.v.i v1,10
@@ -7663,6 +7663,10 @@ A4_MODES = ("a4muls", "a4muld", "a4fmas", "a4fmad", "a4rms", "a4chains", "a4chai
 
 A5_OPC = {
     "vfadd": 0x00, "vfsub": 0x02, "vfrsub": 0x27,
+    "vfmin": 0x04, "vfmax": 0x06,
+    "vmfeq": 0x18, "vmfne": 0x1c, "vmflt": 0x1b, "vmfle": 0x19,
+    "vmfgt": 0x1d, "vmfge": 0x1f,
+    "vfdiv": 0x20, "vfrdiv": 0x21,
     "vfmul": 0x24,
     "vfmadd": 0x28, "vfnmadd": 0x29, "vfmsub": 0x2a, "vfnmsub": 0x2b,
     "vfmacc": 0x2c, "vfnmacc": 0x2d, "vfmsac": 0x2e, "vfnmsac": 0x2f,
@@ -7680,6 +7684,7 @@ A5_MASK_ADDR = 0x25c0
 def flh(rd, rs1, imm):             return enc_i(0x07, rd, 1, rs1, imm)
 def fsrmi(rd, imm):                return enc_i(0x73, rd, 5, imm & 0x1f, 0x002)
 def lhu(rd, rs1, imm):             return enc_i(0x03, rd, 5, rs1, imm)
+def lbu(rd, rs1, imm):             return enc_i(0x03, rd, 4, rs1, imm)
 
 
 def vfp_vv(funct6, vd, vs2, vs1, vm=1):
@@ -8368,6 +8373,475 @@ def a5_chain():
     return p
 
 
+
+A5_UNARY_SEL = {"vfsqrt": 0, "vfrsqrt7": 4, "vfrec7": 5, "vfclass": 16}
+A5_RED_OPC = {
+    "vfredusum": 0x01, "vfredosum": 0x03,
+    "vfredmax": 0x07, "vfredmin": 0x05,
+    "vfwredusum": 0x31, "vfwredosum": 0x33,
+}
+
+
+def vfp_unary(sel, vd, vs2, vm=1):
+    return (((0x13 & 0x3f) << 26) | ((vm & 1) << 25) |
+            ((vs2 & 31) << 20) | ((sel & 31) << 15) | (1 << 12) |
+            ((vd & 31) << 7) | 0x57)
+
+
+def vfp_red(funct6, vd, vs2, vs1, vm=1):
+    return (((funct6 & 0x3f) << 26) | ((vm & 1) << 25) |
+            ((vs2 & 31) << 20) | ((vs1 & 31) << 15) | (1 << 12) |
+            ((vd & 31) << 7) | 0x57)
+
+
+def _a5_table_fast(p, entries, base=0x2400):
+    emit = p.append
+    li(p, a0, base)
+    addr = {}
+    for idx, (name, words) in enumerate(entries):
+        assert len(words) == 4, (name, len(words))
+        addr[name] = base + 16 * idx
+        last = None
+        for k, w in enumerate(words):
+            w &= 0xffffffff
+            if w != last:
+                li(p, t0, w)
+                last = w
+            emit(sw(t0, a0, 16 * idx + 4 * k))
+    emit(FENCE_IORW)
+    return addr
+
+
+def _a5_widths():
+    return ((16, 1, _A5_F16, _a5_words16),
+            (32, 2, _A5_F32, _a5_words32),
+            (64, 3, _A5_F64, _a5_words64))
+
+
+def _a5_special_names(width):
+    sp = _A5_F16 if width == 16 else (_A5_F32 if width == 32 else _A5_F64)
+    names = ["p0", "n0", "one", "none", "two", "three", "ntwo", "nthree",
+             "submin", "nsubmin", "minnorm", "maxnorm", "nmaxnorm",
+             "inf", "ninf", "qnan", "snan"]
+    return sp, [n for n in names if n in sp]
+
+
+def _a5_emit_unary(p, op, vd=8, vs2=10, vm=1):
+    p.append(vfp_unary(A5_UNARY_SEL[op], vd, vs2, vm))
+
+
+def _a5_unary_row(p, width, sew_l2, op, vs2_addr, vl, first,
+                  rm=None, hash_bytes=None):
+    if rm is not None:
+        p.append(fsrmi(x0, rm))
+    _a5_setvl(p, vl, sew_l2)
+    _a5_vle(p, width, 10, vs2_addr)
+    _a5_emit_unary(p, op)
+    _a5_vse(p, width, 8)
+    if first:
+        _a5_capture(p, width)
+    if hash_bytes is None:
+        hash_bytes = vl * (width // 8)
+    _a5_hash(p, hash_bytes)
+    _a5_flags(p)
+
+
+def _a5_cmp_row(p, width, sew_l2, op, form, vs2_addr, vs1_addr, vl, first,
+                mask=None):
+    if mask is not None:
+        emit = p.append
+        li(p, a3, A5_MASK_ADDR)
+        for off in (0, 4, 8, 12):
+            emit(sw(x0, a3, off))
+        if mask:
+            li(p, t0, mask); emit(sw(t0, a3, 0))
+        emit(addi(t0, x0, 16))
+        emit(vsetvli(x0, t0, vt(0, 0, ta=1, ma=1)))
+        emit(vle8(0, a3))
+    _a5_setvl(p, vl, sew_l2)
+    _a5_vle(p, width, 10, vs2_addr)
+    if form == "vv":
+        _a5_vle(p, width, 12, vs1_addr)
+    else:
+        _a5_fload(p, width, 0, vs1_addr)
+    _a5_emit_op(p, op, form, vm=1 if mask is None else 0)
+    p.append(vsm(8, a4))
+    p.append(lbu(t1, a4, 0))
+    p.append(andi(t1, t1, (1 << vl) - 1))
+    if first:
+        p.append(sw(t1, a2, 0))
+    _a4_fold(p, s0, t1)
+    _a5_flags(p)
+
+
+def a5_minmax():
+    """vfmin/vfmax .vv/.vf across e16/e32/e64 with special values."""
+    p = []
+    _a5_init(p)
+    first = True
+    for width, sew_l2, vals, wrap in _a5_widths():
+        sp, names = _a5_special_names(width)
+        used = ["one", "two", "p0", "n0", "qnan", "snan",
+                "submin", "minnorm", "inf", "ninf"]
+        addr = _a5_table_fast(p, [(n, wrap([sp[n]])) for n in used])
+        rows = [
+            ("vfmin", "vv", "one", "two"),
+            ("vfmin", "vv", "p0", "n0"),
+            ("vfmin", "vv", "qnan", "one"),
+            ("vfmin", "vv", "snan", "one"),
+            ("vfmin", "vf", "submin", "minnorm"),
+            ("vfmax", "vv", "two", "one"),
+            ("vfmax", "vv", "n0", "p0"),
+            ("vfmax", "vv", "qnan", "snan"),
+            ("vfmax", "vv", "inf", "ninf"),
+            ("vfmax", "vf", "snan", "one"),
+        ]
+        vl = 8 if width == 16 else (4 if width == 32 else 2)
+        for op, form, a_n, b_n in rows:
+            _a5_row(p, width, sew_l2, op, form, 0,
+                    addr[a_n], addr[b_n], vl, False, first=first)
+            first = False
+    _a5_finish(p)
+    return p
+
+
+def a5_cmp():
+    """FP compare legal forms .vv/.vf for eq/ne/lt/le and .vf for gt/ge,
+    across SEWs with special values and per-instruction fflags."""
+    p = []
+    _a5_init(p)
+    first = True
+    forms = (("vmfeq", "vv"), ("vmfeq", "vf"),
+             ("vmfne", "vv"), ("vmfne", "vf"),
+             ("vmflt", "vv"), ("vmflt", "vf"),
+             ("vmfle", "vv"), ("vmfle", "vf"),
+             ("vmfgt", "vf"), ("vmfge", "vf"))
+    pairs = [
+        ("one", "two"), ("two", "one"), ("p0", "n0"), ("n0", "p0"),
+        ("inf", "ninf"), ("qnan", "one"), ("snan", "two"),
+        ("one", "qnan"), ("submin", "minnorm"), ("maxnorm", "inf"),
+    ]
+    for width, sew_l2, vals, wrap in _a5_widths():
+        sp, names = _a5_special_names(width)
+        used = ["one", "two", "p0", "n0", "inf", "ninf", "qnan", "snan",
+                "submin", "minnorm", "maxnorm"]
+        addr = _a5_table_fast(p, [(n, wrap([sp[n]])) for n in used])
+        vl = 8 if width == 16 else (4 if width == 32 else 2)
+        for fi, (op, form) in enumerate(forms):
+            pi = (fi + (0 if width != 64 else 3)) % len(pairs)
+            a_n, b_n = pairs[pi]
+            _a5_cmp_row(p, width, sew_l2, op, form,
+                        addr[a_n], addr[b_n], vl, first)
+            first = False
+            if width == 32 and fi < 4:
+                a_n, b_n = pairs[(fi + 5) % len(pairs)]
+                _a5_cmp_row(p, width, sew_l2, op, form,
+                            addr[a_n], addr[b_n], vl, first)
+                first = False
+    _a5_finish(p)
+    return p
+
+
+def a5_unary():
+    """vfsqrt/vfrec7/vfrsqrt7/vfclass across SEWs and rounding modes."""
+    p = []
+    _a5_init(p)
+    first = True
+    for width, sew_l2, vals, wrap in _a5_widths():
+        sp, names = _a5_special_names(width)
+        used = ["one", "two", "p0", "n0", "submin", "ninf", "qnan", "snan",
+                "inf"]
+        addr = _a5_table_fast(p, [(n, wrap([sp[n]])) for n in used])
+        vl = 8 if width == 16 else (4 if width == 32 else 2)
+        if width == 32:
+            rows = ([("vfsqrt", n, None) for n in
+                     ("one", "submin", "ninf", "qnan")] +
+                    [("vfrsqrt7", n, None) for n in
+                     ("one", "submin", "n0", "qnan")] +
+                    [("vfclass", n, None) for n in
+                     ("one", "p0", "n0", "qnan")] +
+                    [("vfrec7", n, None) for n in
+                     ("one", "qnan", "snan")] +
+                    [("vfrec7", "submin", rm) for rm in range(5)])
+        else:
+            rows = ([("vfsqrt", "two", None), ("vfsqrt", "ninf", None)] +
+                    [("vfrsqrt7", "one", None), ("vfrsqrt7", "submin", None)] +
+                    [("vfclass", "one", None), ("vfclass", "qnan", None)] +
+                    [("vfrec7", "submin", 1), ("vfrec7", "one", None)])
+        for op, n, rm in rows:
+            _a5_unary_row(p, width, sew_l2, op, addr[n], vl, first, rm=rm)
+            first = False
+        p.append(fsrmi(x0, 0))
+    _a5_finish(p)
+    return p
+
+
+def a5_div():
+    """vfdiv.vv/.vf and vfrdiv.vf across SEWs, special cases and frm sweep."""
+    p = []
+    _a5_init(p)
+    first = True
+    for width, sew_l2, vals, wrap in _a5_widths():
+        sp, names = _a5_special_names(width)
+        used = ["one", "two", "three", "p0", "n0", "minnorm", "submin",
+                "maxnorm", "ninf", "qnan", "snan"]
+        addr = _a5_table_fast(p, [(n, wrap([sp[n]])) for n in used])
+        vl = 8 if width == 16 else (4 if width == 32 else 2)
+        if width == 32:
+            rows = ([("vfdiv", "vv", a, b) for a, b in
+                     (("one", "two"), ("p0", "p0"), ("minnorm", "two"),
+                      ("submin", "one"), ("ninf", "ninf"), ("snan", "one"))] +
+                    [("vfdiv", "vf", a, b) for a, b in
+                     (("one", "three"), ("one", "submin"), ("qnan", "one"))] +
+                    [("vfrdiv", "vf", a, b) for a, b in
+                     (("three", "one"), ("one", "two"), ("snan", "two"))])
+            rms = (("vfdiv", "vv", "submin", "one"),
+                   ("vfdiv", "vv", "minnorm", "submin"),
+                   ("vfdiv", "vv", "maxnorm", "maxnorm"))
+        else:
+            rows = ([("vfdiv", "vv", a, b) for a, b in
+                     (("one", "two"), ("p0", "p0"), ("submin", "one"))] +
+                    [("vfdiv", "vf", a, b) for a, b in
+                     (("one", "three"), ("qnan", "one"))] +
+                    [("vfrdiv", "vf", a, b) for a, b in
+                     (("three", "one"), ("snan", "two"))])
+            rms = (("vfdiv", "vv", "submin", "one"),
+                   ("vfdiv", "vv", "minnorm", "submin"))
+        for op, form, a_n, b_n in rows:
+            _a5_row(p, width, sew_l2, op, form, 0,
+                    addr[a_n], addr[b_n], vl, False, first=first)
+            first = False
+        for rm in range(5 if width == 32 else 2):
+            op, form, a_n, b_n = rms[rm % len(rms)]
+            p.append(fsrmi(x0, rm))
+            _a5_row(p, width, sew_l2, op, form, 0,
+                    addr[a_n], addr[b_n], vl, False, first=first)
+            first = False
+        p.append(fsrmi(x0, 0))
+    _a5_finish(p)
+    return p
+
+
+def _a5_v0_mask(p, mask):
+    emit = p.append
+    li(p, a3, A5_MASK_ADDR)
+    for off in (0, 4, 8, 12):
+        emit(sw(x0, a3, off))
+    if mask:
+        li(p, t0, mask)
+        emit(sw(t0, a3, 0))
+    emit(addi(t0, x0, 16))
+    emit(vsetvli(x0, t0, vt(0, 0, ta=1, ma=1)))
+    emit(vle8(0, a3))
+
+
+def _a5_red_row(p, src_width, dest_width, sew_l2, vl_src, op,
+                src_addr, seed_addr, sent_addr, first, mask=None,
+                vl_zero=False):
+    if mask is not None:
+        _a5_v0_mask(p, mask)
+    dest_l2 = {16: 1, 32: 2, 64: 3}[dest_width]
+    vl_dest = 128 // dest_width
+    _a5_setvl(p, vl_dest, dest_l2)
+    _a5_vle(p, dest_width, 8, sent_addr)
+    _a5_vle(p, dest_width, 9, seed_addr)
+    if vl_zero:
+        _a5_setvl(p, 0, sew_l2)
+    else:
+        _a5_setvl(p, vl_src, sew_l2)
+        _a5_vle(p, src_width, 10, src_addr)
+    p.append(vfp_red(A5_RED_OPC[op], 8, 10, 9,
+                     1 if mask is None else 0))
+    _a5_setvl(p, vl_dest, dest_l2)
+    _a5_vse(p, dest_width, 8)
+    if first:
+        _a5_capture(p, dest_width)
+    _a5_hash(p, 16)
+    _a5_flags(p)
+
+
+def a5_fred():
+    """Non-widening FP reductions across SEWs with masks/flags/vl=0."""
+    p = []
+    _a5_init(p)
+    first = True
+    for width, sew_l2, vals, wrap in _a5_widths():
+        sp, names = _a5_special_names(width)
+        sent = [0xdeadbeef, 0xfeedface, 0xcafebabe, 0x13572468]
+        entries = [
+            ("m1", wrap([sp["one"], sp["two"], sp["three"], sp["none"]])),
+            ("qz", wrap([sp["p0"], sp["n0"], sp["submin"], sp["inf"]])),
+            ("na", wrap([sp["qnan"], sp["snan"], sp["one"], sp["two"]])),
+            ("seed", wrap([sp["one"]])),
+            ("seed_q", wrap([sp["qnan"]])),
+            ("seed_s", wrap([sp["snan"]])),
+            ("sent", sent),
+        ]
+        addr = _a5_table_fast(p, entries)
+        vl_src = 8 if width == 16 else (4 if width == 32 else 2)
+        rows = [
+            ("vfredusum", "m1", "seed", None, False),
+            ("vfredosum", "m1", "seed", None, False),
+            ("vfredmax", "qz", "seed", None, False),
+            ("vfredmin", "qz", "seed", None, False),
+            ("vfredusum", "na", "seed", None, False),
+            ("vfredosum", "na", "seed_s", None, False),
+            ("vfredusum", "m1", "seed", 0x05, False),
+            ("vfredusum", "na", "seed", 0x08, False),
+            ("vfredusum", "m1", "seed", None, True),
+        ]
+        for op, sn, seedn, mask, vlz in rows:
+            _a5_red_row(p, width, width, sew_l2, vl_src, op,
+                        addr[sn], addr[seedn], addr["sent"], first,
+                        mask=mask, vl_zero=vlz)
+            first = False
+    _a5_finish(p)
+    return p
+
+
+def a5_fwred():
+    """Widening FP reductions vfwredusum/vfwredosum (e16->e32, e32->e64)."""
+    p = []
+    _a5_init(p)
+    first = True
+    for src_width, dest_width, sew_l2, src_vals, dest_vals, src_wrap, dest_wrap in (
+            (16, 32, 1, _A5_F16, _A5_F32, _a5_words16, _a5_words32),
+            (32, 64, 2, _A5_F32, _A5_F64, _a5_words32, _a5_words64)):
+        sent = [0xdeadbeef, 0xfeedface, 0xcafebabe, 0x13572468]
+        entries = [
+            ("m1", src_wrap([src_vals["one"], src_vals["two"],
+                             src_vals["three"], src_vals["submin"]])),
+            ("sub", src_wrap([src_vals["submin"], src_vals["submin"]])),
+            ("qnan", src_wrap([src_vals["qnan"]])),
+            ("snan", src_wrap([src_vals["snan"]])),
+            ("half", src_wrap([src_vals["half"], src_vals["two"]])),
+            ("seed", dest_wrap([dest_vals["one"]])),
+            ("seed_q", dest_wrap([dest_vals["qnan"]])),
+            ("sent", sent),
+        ]
+        addr = _a5_table_fast(p, entries)
+        vl_src = 8 if src_width == 16 else 4
+        rows = [
+            ("vfwredusum", "m1", "seed", None),
+            ("vfwredosum", "m1", "seed", None),
+            ("vfwredusum", "sub", "seed", None),
+            ("vfwredosum", "half", "seed", None),
+            ("vfwredusum", "qnan", "seed", None),
+            ("vfwredosum", "snan", "seed", None),
+            ("vfwredusum", "m1", "seed_q", None),
+            ("vfwredusum", "m1", "seed", 0x05),
+            ("vfwredosum", "m1", "seed", 0),
+        ]
+        for op, sn, seedn, mask in rows:
+            _a5_red_row(p, src_width, dest_width, sew_l2, vl_src, op,
+                        addr[sn], addr[seedn], addr["sent"], first,
+                        mask=mask)
+            first = False
+        _a5_red_row(p, src_width, dest_width, sew_l2, vl_src, "vfwredusum",
+                    addr["m1"], addr["seed"], addr["sent"], first, vl_zero=True)
+        first = False
+    _a5_finish(p)
+    return p
+
+
+def _a5_mask_row(p, width, sew_l2, vl, op, form, vs2_addr, vs1_addr,
+                 sent_addr, first, mask=None, vstart=0, is_cmp=False,
+                 hash_bytes=None):
+    if mask is not None:
+        _a5_v0_mask(p, mask)
+    _a5_setvl(p, vl, sew_l2)
+    _a5_vle(p, width, 8, sent_addr)
+    _a5_vle(p, width, 10, vs2_addr)
+    if is_cmp or form == "vv":
+        _a5_vle(p, width, 12, vs1_addr)
+    elif form == "vf":
+        _a5_fload(p, width, 0, vs1_addr)
+    if vstart:
+        p.append(addi(t0, x0, vstart))
+        p.append(csrw(VSTART, t0))
+    if is_cmp:
+        _a5_emit_op(p, op, form, vm=1 if mask is None else 0)
+    elif op in A5_UNARY_SEL:
+        _a5_emit_unary(p, op, vm=1 if mask is None else 0)
+    else:
+        _a5_emit_op(p, op, form, vm=1 if mask is None else 0)
+    if vstart:
+        p.append(csrw(VSTART, x0))
+    if is_cmp:
+        p.append(vsm(8, a4))
+        p.append(lbu(t1, a4, 0))
+        p.append(andi(t1, t1, (1 << vl) - 1))
+        if first:
+            p.append(sw(t1, a2, 0))
+        _a4_fold(p, s0, t1)
+    else:
+        _a5_vse(p, width, 8)
+        if first:
+            _a5_capture(p, width)
+        _a5_hash(p, 16 if hash_bytes is None else hash_bytes)
+    _a5_flags(p)
+
+
+def a5_fpmask():
+    """Masked new FP element ops, compare mask preservation and vstart."""
+    p = []
+    _a5_init(p)
+    first = True
+    sp, names = _a5_special_names(32)
+    w32 = _a5_words32
+    addr = _a5_table_fast(p, [
+        ("sent", [0xdeadbeef, 0xfeedface, 0xcafebabe, 0x13572468]),
+        ("minA", w32([sp["one"], sp["qnan"], sp["two"], sp["snan"]])),
+        ("minB", w32([sp["three"], sp["one"], sp["one"], sp["one"]])),
+        ("divA", w32([sp["snan"], sp["one"], sp["qnan"], sp["three"]])),
+        ("divB", w32([sp["one"], sp["two"], sp["one"], sp["one"]])),
+        ("recA", w32([sp["snan"], sp["one"], sp["qnan"], sp["submin"]])),
+        ("cmpA", w32([sp["one"], sp["qnan"], sp["two"], sp["snan"]])),
+        ("cmpB", w32([sp["two"], sp["one"], sp["three"], sp["one"]])),
+        ("vstA", w32([sp["one"], sp["two"], sp["three"], sp["none"]])),
+        ("vstB", w32([sp["two"], sp["one"], sp["one"], sp["two"]])),
+    ])
+    rows = [
+        # masked min: lanes 0,2 active; inactive lanes carry qNaN/sNaN
+        ("vfmin", "vv", "minA", "minB", 0x05, 0, False),
+        # masked div: lanes 1,3 active; inactive lanes carry sNaN/qNaN
+        ("vfdiv", "vv", "divA", "divB", 0x0a, 0, False),
+        # masked rec7: lanes 1,3 active; inactive sNaN must not flag
+        ("vfrec7", "v", "recA", "recA", 0x0a, 0, False),
+        # masked compare: old mask byte bits 1,3 preserved from sentinel
+        ("vmflt", "vv", "cmpA", "cmpB", 0x05, 0, True),
+        # unmasked vstart=2: elements 0,1 keep sentinel
+        ("vfmin", "vv", "vstA", "vstB", None, 2, False),
+    ]
+    for op, form, an, bn, mask, vs, iscmp in rows:
+        _a5_mask_row(p, 32, 2, 4, op, form, addr[an], addr[bn], addr["sent"],
+                     first, mask=mask, vstart=vs, is_cmp=iscmp)
+        first = False
+    # e16 masked min (8 elements, 2 beats) and e64 masked div (2 elements)
+    sp16 = _A5_F16; w16 = _a5_words16
+    a16 = _a5_table_fast(p, [
+        ("sent", [0xdeadbeef, 0xfeedface, 0xcafebabe, 0x13572468]),
+        ("a", w16([sp16["one"], sp16["qnan"], sp16["two"], sp16["snan"],
+                   sp16["three"], sp16["one"], sp16["two"], sp16["none"]])),
+        ("b", w16([sp16["two"], sp16["one"], sp16["one"], sp16["two"],
+                   sp16["one"], sp16["three"], sp16["three"], sp16["one"]])),
+    ])
+    _a5_mask_row(p, 16, 1, 8, "vfmin", "vv", a16["a"], a16["b"],
+                 a16["sent"], first, mask=0x55)
+    first = False
+    sp64 = _A5_F64; w64 = _a5_words64
+    a64 = _a5_table_fast(p, [
+        ("sent", [0xdeadbeef, 0xfeedface, 0xcafebabe, 0x13572468]),
+        ("a", w64([sp64["snan"], sp64["one"]])),
+        ("b", w64([sp64["one"], sp64["two"]])),
+    ])
+    _a5_mask_row(p, 64, 3, 2, "vfdiv", "vv", a64["a"], a64["b"],
+                 a64["sent"], first, mask=0x01)
+    first = False
+    _a5_finish(p)
+    return p
+
+
 def a5_vector_fp(mode):
     return {
         "a5mule16": a5_mule16,
@@ -8381,11 +8855,20 @@ def a5_vector_fp(mode):
         "a5mask": a5_mask,
         "a5add": a5_add,
         "a5chain": a5_chain,
+        "a5minmax": a5_minmax,
+        "a5cmp": a5_cmp,
+        "a5unary": a5_unary,
+        "a5div": a5_div,
+        "a5fred": a5_fred,
+        "a5fwred": a5_fwred,
+        "a5fpmask": a5_fpmask,
     }[mode]()
 
 
 A5_MODES = ("a5mule16", "a5mule32", "a5mule64", "a5fmae32", "a5fmae64",
-            "a5wide16", "a5wide32", "a5rm", "a5mask", "a5chain", "a5add")
+            "a5wide16", "a5wide32", "a5rm", "a5mask", "a5chain", "a5add",
+            "a5minmax", "a5cmp", "a5unary", "a5div", "a5fred", "a5fwred",
+            "a5fpmask")
 
 
 M4_MODES = ("faultldfirst", "faultstr", "faultstrst", "faultmask",

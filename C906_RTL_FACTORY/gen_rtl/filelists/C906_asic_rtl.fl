@@ -95,6 +95,10 @@ ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_fp_widen_prep.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_divsqrt_core.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_fp_div_top.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_fp_sqrt_top.v
+${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_fp_cmp_minmax.v
+${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_fp_class.v
+${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_fp_recip7.v
+${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_fp_divsqrt_lane.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_scalar_fma.v
 ${CODE_BASE_PATH}/gen_rtl/rvv/rtl/aq_rvv_prod_asm.v
 ${CODE_BASE_PATH}/gen_rtl/cpu/rtl/aq_cpuio_top.v

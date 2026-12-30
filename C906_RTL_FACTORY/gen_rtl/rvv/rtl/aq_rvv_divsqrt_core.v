@@ -29,6 +29,8 @@ module aq_rvv_divsqrt_core #(
     output              start_ready
 );
     localparam IW = W/2;
+    localparam integer LAST_I = IW - 1;
+    localparam [CW-1:0] LAST_CNT = LAST_I[CW-1:0];
 
     reg        busy_r;
     reg        mode_r;
@@ -44,13 +46,13 @@ module aq_rvv_divsqrt_core #(
     wire [W-1:0] qa = {q[W-2:0], 1'b0};
     wire gea = ({1'b0, ra} >= {2'b0, d});
     wire [W:0] rema = gea ? (ra - d) : ra;
-    wire [W-1:0] qa_eff = gea ? (qa | 1'b1) : qa;
+    wire [W-1:0] qa_eff = gea ? {qa[W-1:1], 1'b1} : qa;
 
     wire [W:0] rb = {rema[W-1:0], qa_eff[W-1]};
     wire [W-1:0] qb = {qa_eff[W-2:0], 1'b0};
     wire geb = ({1'b0, rb} >= {2'b0, d});
     wire [W:0] remb = geb ? (rb - d) : rb;
-    wire [W-1:0] qb_eff = geb ? (qb | 1'b1) : qb;
+    wire [W-1:0] qb_eff = geb ? {qb[W-1:1], 1'b1} : qb;
 
     // sqrt: rem=(rem<<2)|top2(rad); trial=(root<<2)|1
     wire [1:0] radbits = rad[W-1:W-2];
@@ -58,7 +60,7 @@ module aq_rvv_divsqrt_core #(
     wire [W+1:0] trial = ({{2{1'b0}}, q} << 2) | 1;
     wire ges = (rems >= trial);
     wire [W+1:0] rems_eff = ges ? (rems - trial) : rems;
-    wire [W-1:0] qs_eff = (q << 1) | (ges ? 1'b1 : 1'b0);
+    wire [W-1:0] qs_eff = {q[W-2:0], ges};
 
     always @(posedge rvv_clk or negedge cpurst_b) begin
         if (!cpurst_b) begin
@@ -97,7 +99,7 @@ module aq_rvv_divsqrt_core #(
             end
             else begin
                 if (!mode_r) begin
-                    rem <= {{2{1'b0}}, remb};
+                    rem <= {1'b0, remb};
                     q <= qb_eff;
                 end
                 else begin
@@ -106,7 +108,7 @@ module aq_rvv_divsqrt_core #(
                     rad <= rad << 2;
                 end
                 cnt <= cnt + {{(CW-1){1'b0}},1'b1};
-                if (cnt == (IW-1)) begin
+                if (cnt == LAST_CNT) begin
                     if (!mode_r) begin
                         quotient <= qb_eff;
                         remainder <= remb[W-1:0];

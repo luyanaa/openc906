@@ -286,6 +286,32 @@ vmsof.m          OPMVV    RVV_ALU_VMSOF        any  vs1
 viota.m          OPMVV    RVV_ALU_VIOTA        any  vs1
 vid.v            OPMVV    RVV_ALU_VID          any  vs1
 
+# --- FP min/max and compares (2e27) ------------------------------------------
+vfmin.vv     OPFVV+OPFVF  RVV_FPU_MIN      any  none
+vfmax.vv     OPFVV+OPFVF  RVV_FPU_MAX      any  none
+vmfeq.vv     OPFVV+OPFVF  RVV_FPU_FEQ    any  none
+vmfne.vv     OPFVV+OPFVF  RVV_FPU_FNE    any  none
+vmflt.vv     OPFVV+OPFVF  RVV_FPU_FLT    any  none
+vmfle.vv     OPFVV+OPFVF  RVV_FPU_FLE    any  none
+vmfgt.vf     OPFVF        RVV_FPU_FGT    any  none
+vmfge.vf     OPFVF        RVV_FPU_FGE    any  none
+
+# --- FP divide / sqrt / reciprocal estimates / classify (2e27) --------------
+vfdiv.vv     OPFVV+OPFVF  RVV_FPU_DIV      any  none
+vfrdiv.vf    OPFVF        RVV_FPU_RDIV     any  none
+vfsqrt.v     OPFVV        RVV_FPU_SQRT     any  vs1
+vfrec7.v     OPFVV        RVV_FPU_REC7     any  vs1
+vfrsqrt7.v   OPFVV        RVV_FPU_RSQRT7   any  vs1
+vfclass.v    OPFVV        RVV_FPU_CLASS    any  vs1
+
+# --- FP reductions (stateful engine, 2e27) ----------------------------------
+vfredusum.vs OPFVV        RVV_FPU_REDUSUM  any  none
+vfredosum.vs OPFVV        RVV_FPU_REDOSUM  any  none
+vfredmax.vs  OPFVV        RVV_FPU_REDMAX   any  none
+vfredmin.vs  OPFVV        RVV_FPU_REDMIN   any  none
+vfwredusum.vs OPFVV       RVV_FPU_WREDUSUM any  none
+vfwredosum.vs OPFVV       RVV_FPU_WREDOSUM any  none
+
 # --- deliberately absent -----------------------------------------------------
 # vwadd/vredsum/vrgather and the rest of the legal-but-unexecutable
 # encodings the decode harness counts are legal RVV 1.0 instructions with no

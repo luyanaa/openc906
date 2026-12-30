@@ -7,6 +7,10 @@ wire [31:0] r32; wire [4:0] f32;
 wire [63:0] r64; wire [4:0] f64;
 reg [47:0] q32,rem32; reg [105:0] q64,rem64;
 integer errors, n;
+reg [5:0] lza, lzb;
+reg [23:0] ma32n, mb32n;
+reg [52:0] ma64n, mb64n;
+integer jj;
 wire s32; wire [7:0] e32; wire [22:0] f32a; wire [23:0] ma32a,mb32; wire [2:0] ca32,cb32;
 wire z32a,su32a,no32a,in32a,na32a,z32b,su32b,no32b,in32b,na32b;
 aq_rvv_fp_unpack #(.EXP_W(8),.FRAC_W(23)) u32a(.fp(a32),.sign(s32),.exp(e32),.frac(f32a),.sig(ma32a),.cls(ca32),.is_zero(z32a),.is_sub(su32a),.is_norm(no32a),.is_inf(in32a),.is_nan(na32a));
@@ -22,7 +26,12 @@ task run32(input [31:0] av, input [31:0] bv, input [31:0] ev, input [4:0] ef, in
     a32=av; b32=bv; rm=3'b000;
     #1;
     if ((ca32==3'd1 || ca32==3'd2) && (cb32==3'd1 || cb32==3'd2)) begin
-      reg [47:0] num; num={ma32a,24'd0}; q32=num/mb32; rem32=num%mb32;
+      reg [47:0] num;
+      lza=0; lzb=0;
+      if (ca32==3'd1) begin lza=24; for(jj=0;jj<24;jj=jj+1) if(ma32a[jj]) lza=23-jj; end
+      if (cb32==3'd1) begin lzb=24; for(jj=0;jj<24;jj=jj+1) if(mb32[jj]) lzb=23-jj; end
+      ma32n=ma32a<<lza; mb32n=mb32<<lzb;
+      num={ma32n,24'd0}; q32=num/mb32n; rem32=num%mb32n;
     end else begin q32=0; rem32=0; end
     #1;
     if (r32 !== ev || f32 !== ef) begin
@@ -36,7 +45,12 @@ task run64(input [63:0] av, input [63:0] bv, input [63:0] ev, input [4:0] ef, in
     a64=av; b64=bv; rm=3'b000;
     #1;
     if ((ca64==3'd1 || ca64==3'd2) && (cb64==3'd1 || cb64==3'd2)) begin
-      reg [105:0] num; num={ma64,53'd0}; q64=num/mb64; rem64=num%mb64;
+      reg [105:0] num;
+      lza=0; lzb=0;
+      if (ca64==3'd1) begin lza=53; for(jj=0;jj<53;jj=jj+1) if(ma64[jj]) lza=52-jj; end
+      if (cb64==3'd1) begin lzb=53; for(jj=0;jj<53;jj=jj+1) if(mb64[jj]) lzb=52-jj; end
+      ma64n=ma64<<lza; mb64n=mb64<<lzb;
+      num={ma64n,53'd0}; q64=num/mb64n; rem64=num%mb64n;
     end else begin q64=0; rem64=0; end
     #1;
     if (r64 !== ev || f64 !== ef) begin

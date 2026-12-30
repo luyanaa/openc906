@@ -55,7 +55,17 @@ module aq_rvv_stateful_engine #(
     output reg  [4:0]   wr_reg,
     output reg  [1:0]   wr_beat,
     output reg  [63:0]  wr_data,
-    output              done
+    output              done,
+    // FP reduction element operation callback (combinational parent result)
+    output reg          fp_req_valid,
+    output reg  [2:0]   fp_req_op,      // 0 ADD, 1 MIN, 2 MAX
+    output reg  [2:0]   fp_req_eew,     // destination element width code
+    output reg          fp_req_wide,    // destination is 2*SEW wide
+    output reg  [63:0]  fp_req_a,
+    output reg  [63:0]  fp_req_b,
+    input      [63:0]   fp_req_result,
+    input      [4:0]    fp_req_flags,
+    output     [4:0]    fp_red_flags
 );
     localparam [7:0] OP_VREDSUM   = `RVV_ALU_VREDSUM;
     localparam [7:0] OP_VREDAND   = `RVV_ALU_VREDAND;
@@ -72,6 +82,12 @@ module aq_rvv_stateful_engine #(
     localparam [7:0] OP_VMSOF     = `RVV_ALU_VMSOF;
     localparam [7:0] OP_VIOTA     = `RVV_ALU_VIOTA;
     localparam [7:0] OP_VID       = `RVV_ALU_VID;
+    localparam [7:0] OP_FP_REDUSUM = `RVV_FPU_REDUSUM;
+    localparam [7:0] OP_FP_REDOSUM = `RVV_FPU_REDOSUM;
+    localparam [7:0] OP_FP_REDMAX  = `RVV_FPU_REDMAX;
+    localparam [7:0] OP_FP_REDMIN  = `RVV_FPU_REDMIN;
+    localparam [7:0] OP_FP_WREDUSUM= `RVV_FPU_WREDUSUM;
+    localparam [7:0] OP_FP_WREDOSUM= `RVV_FPU_WREDOSUM;
 
     localparam [3:0] ST_IDLE      = 4'd0,
                      ST_RED_SEED  = 4'd1,
@@ -102,6 +118,7 @@ module aq_rvv_stateful_engine #(
     reg [127:0] mask_buf;
     reg [7:0]  prefix_count_r;
     reg        first_found_r;
+    reg [4:0]  fp_red_flags_r;
 
     //------------------------------------------------------------------
     // helpers
@@ -217,6 +234,9 @@ module aq_rvv_stateful_engine #(
     // derived values
     //------------------------------------------------------------------
     wire [2:0] last_sub_w = last_sub_of(sew_r);
+    wire is_fp_red_w = (op_r >= OP_FP_REDUSUM) && (op_r <= OP_FP_WREDOSUM);
+    wire fp_red_wide_w = (op_r == OP_FP_WREDUSUM) || (op_r == OP_FP_WREDOSUM);
+    assign fp_red_flags = fp_red_flags_r;
 
     wire [127:0] mask_shift_w = mask_buf >> beat_base_r;
     wire [7:0]   src_slice_w  = mask_shift_w[7:0];
@@ -288,6 +308,28 @@ module aq_rvv_stateful_engine #(
         end
         default: red_acc_next_c = acc_r;
         endcase
+    end
+
+    // FP reductions send each active source element together with the
+    // running accumulator to the math engine's shared FP datapath.  The
+    // integer reduction path keeps using red_acc_next_c.
+    always @(*) begin
+        fp_req_valid = 1'b0;
+        fp_req_op    = 3'd0;
+        fp_req_eew   = vd_eew_r;
+        fp_req_wide  = 1'b0;
+        fp_req_a     = acc_r;
+        fp_req_b     = red_elem_w;
+        if (state == ST_RED_ELEM && is_fp_red_w && beat_act_r[e_cnt]) begin
+            fp_req_valid = 1'b1;
+            fp_req_eew   = vd_eew_r;
+            fp_req_wide  = fp_red_wide_w;
+            case (op_r)
+            OP_FP_REDMIN: fp_req_op = 3'd1;
+            OP_FP_REDMAX: fp_req_op = 3'd2;
+            default:      fp_req_op = 3'd0;  // ordered/unordered/widening sums
+            endcase
+        end
     end
 
     integer ei;
@@ -413,6 +455,7 @@ module aq_rvv_stateful_engine #(
             mask_buf <= 128'd0;
             prefix_count_r <= 8'd0;
             first_found_r <= 1'b0;
+            fp_red_flags_r <= 5'd0;
         end else if (flush) begin
             state <= ST_IDLE;
             e_cnt <= 3'd0;
@@ -421,6 +464,7 @@ module aq_rvv_stateful_engine #(
             old_buf <= 64'd0;
             prefix_count_r <= 8'd0;
             first_found_r <= 1'b0;
+            fp_red_flags_r <= 5'd0;
         end else if (state == ST_IDLE) begin
             if (start) begin
                 op_r <= op;
@@ -443,6 +487,7 @@ module aq_rvv_stateful_engine #(
                 mask_buf <= 128'd0;
                 prefix_count_r <= 8'd0;
                 first_found_r <= 1'b0;
+                fp_red_flags_r <= 5'd0;
                 if ((vl == 8'd0) || ({1'b0, vstart} >= vl)) begin
                     state <= ST_DONE;
                 end else if (op == OP_VMSBF || op == OP_VMSIF ||
@@ -471,8 +516,14 @@ module aq_rvv_stateful_engine #(
                 end
             end
             ST_RED_ELEM: begin
-                if (beat_act_r[e_cnt])
-                    acc_r <= red_acc_next_c;
+                if (beat_act_r[e_cnt]) begin
+                    if (is_fp_red_w) begin
+                        acc_r <= fp_req_result;
+                        fp_red_flags_r <= fp_red_flags_r | fp_req_flags;
+                    end else begin
+                        acc_r <= red_acc_next_c;
+                    end
+                end
                 if (e_cnt == last_sub_w) begin
                     if (beat_last_r)
                         state <= ST_RED_OLD;

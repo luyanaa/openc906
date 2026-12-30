@@ -19,7 +19,7 @@ vector LSU; vset is the three decoder-handled configuration forms.
 | integer memory (LSU) | 310 | 0 | 0 | 0 | 310 |
 | vset | 3 | 0 | 0 | 0 | 3 |
 | **integer total** | **542** | **7** | **0** | **0** | **549** |
-| floating-point arithmetic | 39 | 0 | 0 | 64 | 103 |
+| floating-point arithmetic | 66 | 0 | 0 | 37 | 103 |
 
 Integer arithmetic verdicts: 229 implemented, 7 alias-covered, 0 partial, 0 missing.
 Remaining floating-point arithmetic gaps are tracked in the detailed
@@ -598,24 +598,24 @@ All legal vector load/store encodings are executed by the vector LSU.
 | NO | `vfabs.v` | OPFVV | 0/2 | - |
 | YES | `vfadd.vf` | OPFVF | 64/64 | `vfadd.vv` |
 | YES | `vfadd.vv` | OPFVV | 64/64 | `vfadd.vv` |
-| NO | `vfclass.v` | OPFVV | 0/2 | - |
+| YES | `vfclass.v` | OPFVV | 2/2 | `vfclass.v` |
 | NO | `vfcvt.f.x.v` | OPFVV | 0/2 | - |
 | NO | `vfcvt.f.xu.v` | OPFVV | 0/2 | - |
 | NO | `vfcvt.rtz.x.f.v` | OPFVV | 0/2 | - |
 | NO | `vfcvt.rtz.xu.f.v` | OPFVV | 0/2 | - |
 | NO | `vfcvt.x.f.v` | OPFVV | 0/2 | - |
 | NO | `vfcvt.xu.f.v` | OPFVV | 0/2 | - |
-| NO | `vfdiv.vf` | OPFVF | 0/64 | - |
-| NO | `vfdiv.vv` | OPFVV | 0/64 | - |
+| YES | `vfdiv.vf` | OPFVF | 64/64 | `vfdiv.vv` |
+| YES | `vfdiv.vv` | OPFVV | 64/64 | `vfdiv.vv` |
 | YES | `vfmacc.vf` | OPFVF | 64/64 | `vfmacc.vv` |
 | YES | `vfmacc.vv` | OPFVV | 64/64 | `vfmacc.vv` |
 | YES | `vfmadd.vf` | OPFVF | 64/64 | `vfmadd.vv` |
 | YES | `vfmadd.vv` | OPFVV | 64/64 | `vfmadd.vv` |
-| NO | `vfmax.vf` | OPFVF | 0/64 | - |
-| NO | `vfmax.vv` | OPFVV | 0/64 | - |
+| YES | `vfmax.vf` | OPFVF | 64/64 | `vfmax.vv` |
+| YES | `vfmax.vv` | OPFVV | 64/64 | `vfmax.vv` |
 | YES | `vfmerge.vfm` | OPFVF | 32/32 | `vfmerge.vfm` |
-| NO | `vfmin.vf` | OPFVF | 0/64 | - |
-| NO | `vfmin.vv` | OPFVV | 0/64 | - |
+| YES | `vfmin.vf` | OPFVF | 64/64 | `vfmin.vv` |
+| YES | `vfmin.vv` | OPFVV | 64/64 | `vfmin.vv` |
 | YES | `vfmsac.vf` | OPFVF | 64/64 | `vfmsac.vv` |
 | YES | `vfmsac.vv` | OPFVV | 64/64 | `vfmsac.vv` |
 | YES | `vfmsub.vf` | OPFVF | 64/64 | `vfmsub.vv` |
@@ -642,13 +642,13 @@ All legal vector load/store encodings are executed by the vector LSU.
 | YES | `vfnmsac.vv` | OPFVV | 64/64 | `vfnmsac.vv` |
 | YES | `vfnmsub.vf` | OPFVF | 64/64 | `vfnmsub.vv` |
 | YES | `vfnmsub.vv` | OPFVV | 64/64 | `vfnmsub.vv` |
-| NO | `vfrdiv.vf` | OPFVF | 0/64 | - |
-| NO | `vfrec7.v` | OPFVV | 0/2 | - |
-| NO | `vfredmax.vs` | OPFVV | 0/64 | - |
-| NO | `vfredmin.vs` | OPFVV | 0/64 | - |
-| NO | `vfredosum.vs` | OPFVV | 0/64 | - |
-| NO | `vfredusum.vs` | OPFVV | 0/64 | - |
-| NO | `vfrsqrt7.v` | OPFVV | 0/2 | - |
+| YES | `vfrdiv.vf` | OPFVF | 64/64 | `vfrdiv.vf` |
+| YES | `vfrec7.v` | OPFVV | 2/2 | `vfrec7.v` |
+| YES | `vfredmax.vs` | OPFVV | 64/64 | `vfredmax.vs` |
+| YES | `vfredmin.vs` | OPFVV | 64/64 | `vfredmin.vs` |
+| YES | `vfredosum.vs` | OPFVV | 64/64 | `vfredosum.vs` |
+| YES | `vfredusum.vs` | OPFVV | 64/64 | `vfredusum.vs` |
+| YES | `vfrsqrt7.v` | OPFVV | 2/2 | `vfrsqrt7.v` |
 | YES | `vfrsub.vf` | OPFVF | 64/64 | `vfrsub.vf` |
 | NO | `vfsgnj.vf` | OPFVF | 0/64 | - |
 | NO | `vfsgnj.vv` | OPFVV | 0/64 | - |
@@ -658,7 +658,7 @@ All legal vector load/store encodings are executed by the vector LSU.
 | NO | `vfsgnjx.vv` | OPFVV | 0/62 | - |
 | YES | `vfslide1down.vf` | OPFVF | 64/64 | `vfslide1down.vf` |
 | YES | `vfslide1up.vf` | OPFVF | 64/64 | `vfslide1up.vf` |
-| NO | `vfsqrt.v` | OPFVV | 0/2 | - |
+| YES | `vfsqrt.v` | OPFVV | 2/2 | `vfsqrt.v` |
 | YES | `vfsub.vf` | OPFVF | 64/64 | `vfsub.vv` |
 | YES | `vfsub.vv` | OPFVV | 64/64 | `vfsub.vv` |
 | NO | `vfwadd.vf` | OPFVF | 0/64 | - |
@@ -682,19 +682,19 @@ All legal vector load/store encodings are executed by the vector LSU.
 | YES | `vfwnmacc.vv` | OPFVV | 64/64 | `vfwnmacc.vv` |
 | YES | `vfwnmsac.vf` | OPFVF | 64/64 | `vfwnmsac.vv` |
 | YES | `vfwnmsac.vv` | OPFVV | 64/64 | `vfwnmsac.vv` |
-| NO | `vfwredosum.vs` | OPFVV | 0/64 | - |
-| NO | `vfwredusum.vs` | OPFVV | 0/64 | - |
+| YES | `vfwredosum.vs` | OPFVV | 64/64 | `vfwredosum.vs` |
+| YES | `vfwredusum.vs` | OPFVV | 64/64 | `vfwredusum.vs` |
 | NO | `vfwsub.vf` | OPFVF | 0/64 | - |
 | NO | `vfwsub.vv` | OPFVV | 0/64 | - |
 | NO | `vfwsub.wf` | OPFVF | 0/64 | - |
 | NO | `vfwsub.wv` | OPFVV | 0/64 | - |
-| NO | `vmfeq.vf` | OPFVF | 0/64 | - |
-| NO | `vmfeq.vv` | OPFVV | 0/64 | - |
-| NO | `vmfge.vf` | OPFVF | 0/64 | - |
-| NO | `vmfgt.vf` | OPFVF | 0/64 | - |
-| NO | `vmfle.vf` | OPFVF | 0/64 | - |
-| NO | `vmfle.vv` | OPFVV | 0/64 | - |
-| NO | `vmflt.vf` | OPFVF | 0/64 | - |
-| NO | `vmflt.vv` | OPFVV | 0/64 | - |
-| NO | `vmfne.vf` | OPFVF | 0/64 | - |
-| NO | `vmfne.vv` | OPFVV | 0/64 | - |
+| YES | `vmfeq.vf` | OPFVF | 64/64 | `vmfeq.vv` |
+| YES | `vmfeq.vv` | OPFVV | 64/64 | `vmfeq.vv` |
+| YES | `vmfge.vf` | OPFVF | 64/64 | `vmfge.vf` |
+| YES | `vmfgt.vf` | OPFVF | 64/64 | `vmfgt.vf` |
+| YES | `vmfle.vf` | OPFVF | 64/64 | `vmfle.vv` |
+| YES | `vmfle.vv` | OPFVV | 64/64 | `vmfle.vv` |
+| YES | `vmflt.vf` | OPFVF | 64/64 | `vmflt.vv` |
+| YES | `vmflt.vv` | OPFVV | 64/64 | `vmflt.vv` |
+| YES | `vmfne.vf` | OPFVF | 64/64 | `vmfne.vv` |
+| YES | `vmfne.vv` | OPFVV | 64/64 | `vmfne.vv` |
