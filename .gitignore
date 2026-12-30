@@ -1,3 +1,5 @@
 .slim/deepwork/
 smart_run/vwork/
 smart_run/work/
+__pycache__/
+*.pyc

@@ -3418,3 +3418,114 @@ instantiates them any more) and the shared units appear as
   `aq_rvv_scalar_fma`.
 * No further arithmetic consolidation is started without synthesis area
   evidence of the same kind.
+
+## Review-gap closure: true default, strict sign-off, independent ISA compliance (2e32)
+
+The 2e31 review left three open items that were not RTL changes: the
+released default configuration was not the one the OFF cap-gate evidence
+covered, the Spike runner could report success while skipping its tools or
+pins, and the ISA manifest was being used as if it were an ISA behaviour
+compliance test.  All three are closed here.  No RTL file is touched by
+this step.
+
+### 1. The cap gate now covers the released default, not just sw0m0u0v0
+
+The committed source defaults are `RVV_MEM_VIA_LSU=1`, `RVV_MISA_VECTOR=0`,
+`RVV_SCALAR_FP_UFMA=0`, `RVV_VECTOR_FP_UFMA=0`, i.e. the released build is
+**`sw1m0u0v0`** (scalar-only, but with the new LSU path).  The earlier OFF
+evidence was taken on `sw0m0u0v0`, which is not the released configuration:
+it also turned the LSU path off.  The default configuration is now built and
+run through the same cap gate:
+
+* build: `regress/b.sh` with the committed defaults ->
+  `BUILD_OK sw1m0u0v0 ec540273`
+  (binary `smart_run/vwork/rvv/bin/vtb_sw1m0u0v0_ec540273`);
+* gate: `python3 qemu/run_cap_gate.py --bin <that binary>` ->
+  `capgate sig: misa_lo=0094112d mstatus=00006000 traps=63 cause_sum=126
+  vs=00` and `PASS run_cap_gate: ... (63)`, exit status 0.
+
+`misa_lo=0094112d` has the V bit clear, so the vector unit is correctly
+absent from the released default while the LSU path is present.
+
+### 2. `run_a5_spike.py --strict`: a sign-off mode that cannot silently skip
+
+The permissive default is unchanged (missing tool -> `SKIP`, exit 0), but
+`--strict` turns the runner into a sign-off check:
+
+| condition | permissive | `--strict` |
+|-----------|-----------|------------|
+| `riscv64-linux-gnu-gcc` or `spike` missing | `SKIP`, exit 0 | `FAIL ... missing required tool <tool>`, exit 1 |
+| pins file missing | (ignored) | `FAIL ... pins file not found`, exit 1 |
+| mode has no entry in the pins file | skipped | `PIN-MISSING`, exit 1 |
+| a signature word was never written by the guest | zero-filled and compared | `SIG-INCOMPLETE`, exit 1 |
+| signature differs from the pin | mismatch | mismatch, exit 1 |
+
+Signature completeness takes precedence over pin comparison: an unwritten
+word is a failure of the *run*, not a pin mismatch.  Verified on the
+committed tree:
+
+* permissive: `PASS run_a5_spike: 4 Spike A5 modes (Spike + RTL)`, exit 0;
+* strict: `PASS run_a5_spike strict: 4/4 modes sign-off-checked (Spike pins)`,
+  exit 0;
+* strict with a missing tool:
+  `FAIL run_a5_spike strict: missing required tool spike (/nonexistent/spike)`,
+  exit 1;
+* strict with a missing pins file:
+  `FAIL run_a5_spike strict: pins file not found`, exit 1;
+* strict with a mode that has no pin entry: `PIN-MISSING`, exit 1.
+
+### 3. An independent ISA behaviour-compliance battery
+
+The ISA manifest (`rvv_int_isa.tbl` / `rvv_int_isa.enc`, the six
+`gen_rvv_* --check` gates) proves that the implemented encoding set and the
+execution table agree.  It says nothing about whether the *behaviour* of an
+instruction is right, so a separate battery now exists:
+`regress/programs/mk_isa_compliance.py` generates the programs,
+`regress/qemu/run_isa_compliance.py` runs them on QEMU and on the RTL and
+compares the two signatures, and `regress/qemu/isa_compliance_pins.txt`
+pins the accepted signatures.
+
+The battery covers 27 modes:
+
+| group | modes |
+|-------|-------|
+| SEW | e8, e16, e32, e64 |
+| FP width | e16, e32, e64 |
+| LMUL | 1, 2, 4, 8 |
+| EMUL | widening, narrowing |
+| overlap | `vd == vs1`, `vd == vs2` |
+| mask | masked, unmasked |
+| tail | e8, e32 |
+| `vstart` | mid-vector, `vstart >= vl` |
+| FP | dynamic rounding mode, FP flags |
+| traps | illegal funct6, FP with e8, vector CSR `vsoff`, read-only vector CSR |
+
+Every mode must produce identical signatures on QEMU and on the RTL:
+
+```
+python3 qemu/run_isa_compliance.py --bin <vtb_sw1m1u1v1_c5d8ce2c> --jobs 12
+... 27 modes OK ...
+PASS run_isa_compliance: 27 modes (QEMU + RTL)      exit 0
+```
+
+The negative control (a corrupted copy of the pins file) is rejected with
+`PIN-DIFF` and exit 1, so the battery is not vacuous.
+
+**The manifest is not a substitute for this battery.**  The manifest is a
+static coverage relation between encodings and an execution table; the
+battery is a dynamic differential test of behaviour.  Both are needed, and
+the remaining gap is that the battery is currently self-checking only
+against QEMU: a mode where QEMU and the RTL agree on a *wrong* answer
+would pass.  Closing that needs an independent (non-QEMU) oracle for the
+same programs.
+
+### Verification summary for this step
+
+* Unit regression on the committed tree: 91 passed / 0 failed / 0 skipped,
+  exit 0; the six generated ISA `--check` gates pass (331 encodings).
+* Core lint: PASS, 0 errors, 204 warnings, none above baseline.
+* Full-core ON `vtb_sw1m1u1v1_c5d8ce2c` (md5
+  `c5d8ce2ca9a9bd531a5e627af7d6a1f2`): A5 QEMU differential 23/23,
+  Spike 4/4, A4 7/7, A3 42/42, R2/R3 smoke PASS.
+* Full-core default `sw1m0u0v0` `vtb_sw1m0u0v0_ec540273`: cap gate PASS.
+* ISA compliance battery: 27/27 modes, QEMU and RTL signatures identical.
