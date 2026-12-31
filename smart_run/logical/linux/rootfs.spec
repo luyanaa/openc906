@@ -5,6 +5,9 @@ nod /dev/tty 0666 0 0 c 5 0
 nod /dev/null 0666 0 0 c 1 3
 file /init rootfs/init 0755 0 0
 file /bin/busybox rootfs/bin/busybox 0755 0 0
+file /bin/fptest_scalar rootfs/bin/fptest_scalar 0755 0 0
+file /bin/glibc_prog rootfs/bin/glibc_prog 0755 0 0
+file /bin/musl_prog rootfs/bin/musl_prog 0755 0 0
 slink /bin/sh busybox 0777 0 0
 slink /bin/mount busybox 0777 0 0
 slink /bin/cat busybox 0777 0 0

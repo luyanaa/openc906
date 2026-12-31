@@ -15,9 +15,16 @@ CASES="$ROOT/smart_run/tests/cases/ISA/ISA_VECTOR"
 cp "$CASES/RVV_R2/data.pat" "$WORK/"
 
 cd "$VWORK"
+# The R2/R3 programs are RVV programs, so this build needs the vector unit.
+# The source default of RVV_MISA_VECTOR is 0 (the released configuration,
+# see aq_core.v) and must stay 0, so the smoke build turns the vector unit
+# on explicitly here instead of relying on a source default.  Override with
+# RVV_DEFS=... to build a different configuration.
+RVV_DEFS=${RVV_DEFS:-"-DRVV_MISA_VECTOR=1"}
 if ! verilator --binary --timing -j "${JOBS:-8}" \
     -Wno-fatal -Wno-BLKANDNBLK -Wno-UNOPTFLAT \
     -DNO_INACTIVITY -DNO_DUMP -Diverilog=1 -DIVERILOG_SIM -DRVV_R2_SMOKE \
+    $RVV_DEFS \
     --top-module tb \
     -f "$CODE_BASE_PATH/gen_rtl/filelists/C906_asic_rtl.fl" \
     -f "$CODE_BASE_PATH/gen_rtl/filelists/tdt_dmi_top_rtl.fl" \

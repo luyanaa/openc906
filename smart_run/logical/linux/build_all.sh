@@ -20,6 +20,7 @@ mkdir -p "$WORK/rootfs/bin"
 cp "$HERE/init" "$WORK/rootfs/init"
 cp "$BUSYBOX_SRC/busybox" "$WORK/rootfs/bin/busybox"
 chmod 0755 "$WORK/rootfs/init" "$WORK/rootfs/bin/busybox"
+FPBIN_OUT="$WORK/rootfs/bin" "$HERE/build_fplibs.sh"
 gcc -O2 "$LINUX_SRC/usr/gen_init_cpio.c" -o "$WORK/gen_init_cpio"
 ( cd "$WORK" && ./gen_init_cpio "$HERE/rootfs.spec" > initramfs.cpio )
 

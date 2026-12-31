@@ -17,6 +17,7 @@
 `define TB_LINUX_FIFO    tb_linux.x_soc.x_axi_fifo
 `define TB_LINUX_IC      tb_linux.x_soc.x_axi_interconnect
 `define TB_LINUX_SLV     tb_linux.x_soc.x_axi_slave128
+`define TB_LINUX_BIU     tb_linux.x_soc.x_cpu_sub_system_axi.x_c906_wrapper.x_cpu_top.x_aq_biu_top.x_aq_biu_read_channel
 
 module tb_linux(
   input  wire clk_i,
@@ -377,6 +378,414 @@ always @(posedge clk_i) begin
       $display("DBG retire cyc=%0d pc=%h", cyc, `TB_LINUX_CPU_TOP.core0_pad_retire_pc);
       dbg_ret <= dbg_ret + 1;
     end
+  end
+end
+
+// ---------------------------------------------------------------------------
+// Stall detector + retired-PC ring buffer.
+//
+// A bring-up program can wedge the core: no instruction retires for a very
+// long time.  Keeping the last retired PCs makes the stall location
+// identifiable from the log alone.  The ring is dumped in chronological
+// order as (ret_pc_idx + k) & 63: k=0 is the oldest entry, k=63 is the
+// newest retired PC (the instruction that completed just before the stall).
+// HANG_DETECTED reports ring_wr=<ret_pc_idx>, the rotation base.
+// ---------------------------------------------------------------------------
+reg  [31:0] ret_pc_ring [0:63];
+integer ret_pc_idx;
+integer ret_total;
+integer ret_sample;
+integer hang_throttle;
+integer k;
+reg [31:0] last_retire_cyc;
+
+initial begin
+  ret_pc_idx = 0;
+  ret_total = 0;
+  ret_sample = 0;
+  hang_throttle = 0;
+  last_retire_cyc = 32'd0;
+  for (k = 0; k < 64; k = k + 1)
+    ret_pc_ring[k] = 32'hffff_ffff;
+end
+
+// ---------------------------------------------------------------------------
+// FP write-back event ring.  Records dispatch/create, wb0/wb1, forward,
+// response, flush/trap/squash events so the last 512 events before a hang
+// show exactly why a WBT entry was left with wb=0.  ev_pc is the IF-stage
+// pcgen_ifpc (fetch context), NOT the dispatched instruction's PC.
+// ---------------------------------------------------------------------------
+integer ev_wr;
+integer ev_i;
+integer ev_j;
+reg [31:0] ev_cyc [0:511];
+reg [31:0] ev_flags [0:511];
+reg [63:0] ev_d1 [0:511];
+reg [63:0] ev_d2 [0:511];
+reg [31:0] ev_pc [0:511];
+
+initial begin
+  ev_wr = 0;
+  for (ev_i = 0; ev_i < 512; ev_i = ev_i + 1) begin
+    ev_cyc[ev_i] = 32'd0;
+    ev_flags[ev_i] = 32'd0;
+    ev_d1[ev_i] = 64'd0;
+    ev_d2[ev_i] = 64'd0;
+    ev_pc[ev_i] = 32'd0;
+  end
+end
+
+wire ev_hit = rst_n && (
+    `TB_LINUX_CORE.x_aq_vidu_top.ctrl_wbt_fp_dis_inst_vld
+ || `TB_LINUX_CORE.vpu_vidu_wbt_fp_wb0_vld
+ || `TB_LINUX_CORE.vpu_vidu_wbt_fp_wb1_vld
+ || `TB_LINUX_CORE.legacy_fp_fwd_vld
+ || `TB_LINUX_CORE.fp_ld_arb_fwd_vld
+ || `TB_LINUX_CORE.fp_ld_arb_wb_vld
+ || `TB_LINUX_CORE.fp_ld_resp_vld
+ || `TB_LINUX_CORE.rtu_vidu_flush_wbt
+ || `TB_LINUX_CORE.rtu_yy_xx_async_flush
+ || `TB_LINUX_CORE.rtu_yy_xx_flush
+ || `TB_LINUX_CORE.rtu_yy_xx_flush_fe
+ || `TB_LINUX_CORE.rtu_yy_xx_expt_vld
+ || `TB_LINUX_CORE.rvv_unit_trap_valid
+ || `TB_LINUX_CORE.rvv_lsu_seq_trap
+ || `TB_LINUX_CORE.lsu_fp_squash
+ || `TB_LINUX_CORE.rvv_swb_fp_active
+);
+
+always @(posedge clk_i) begin
+  if (ev_hit) begin
+    ev_cyc[ev_wr] <= cyc;
+    ev_flags[ev_wr] <= {
+      6'b0,
+      `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_ctrl_fp.ctrl_dis_dstf_waw,
+      `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_ctrl_fp.ctrl_dis_srcf_raw,
+      `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_ctrl_fp.ctrl_dis_fp_stall,
+      `TB_LINUX_CORE.vpu_vidu_vex1_fp_stall,
+      `TB_LINUX_CORE.rvv_vf_fp_stall,
+      `TB_LINUX_CORE.lsu_vlsu_func[10],
+      `TB_LINUX_CORE.lsu_vlsu_expt_vld,
+      `TB_LINUX_CORE.lsu_vlsu_data_vld,
+      `TB_LINUX_CORE.x_aq_vidu_top.dp_wbt_fp_dstv_type,
+      `TB_LINUX_CORE.rvv_swb_fp_active,
+      `TB_LINUX_CORE.lsu_fp_squash,
+      `TB_LINUX_CORE.rvv_lsu_seq_trap,
+      `TB_LINUX_CORE.rvv_unit_trap_valid,
+      `TB_LINUX_CORE.rtu_yy_xx_expt_vld,
+      `TB_LINUX_CORE.rtu_yy_xx_flush_fe,
+      `TB_LINUX_CORE.rtu_yy_xx_flush,
+      `TB_LINUX_CORE.rtu_yy_xx_async_flush,
+      `TB_LINUX_CORE.rtu_vidu_flush_wbt,
+      `TB_LINUX_CORE.fp_ld_resp_vld,
+      `TB_LINUX_CORE.fp_ld_arb_wb_vld,
+      `TB_LINUX_CORE.fp_ld_arb_fwd_vld,
+      `TB_LINUX_CORE.legacy_fp_fwd_vld,
+      `TB_LINUX_CORE.vpu_vidu_wbt_fp_wb1_vld,
+      `TB_LINUX_CORE.vpu_vidu_wbt_fp_wb0_vld,
+      `TB_LINUX_CORE.x_aq_vidu_top.dp_wbt_fp_dstv_vld,
+      `TB_LINUX_CORE.x_aq_vidu_top.ctrl_wbt_fp_dis_inst_vld
+    };
+    ev_d1[ev_wr] <= {
+      5'b0,
+      `TB_LINUX_CORE.x_aq_vidu_top.wbt_ctrl_fp_srcv2_info,
+      `TB_LINUX_CORE.x_aq_vidu_top.wbt_ctrl_fp_srcv1_info,
+      `TB_LINUX_CORE.x_aq_vidu_top.wbt_ctrl_fp_srcv0_info,
+      `TB_LINUX_CORE.vpu_vidu_fp_wb_reg,
+      `TB_LINUX_CORE.lsu_vlsu_dest_reg,
+      `TB_LINUX_CORE.fp_ld_arb_wb_reg,
+      `TB_LINUX_CORE.fp_ld_arb_fwd_reg,
+      `TB_LINUX_CORE.x_aq_vidu_top.vpu_vidu_wbt_fp_wb1_reg,
+      `TB_LINUX_CORE.x_aq_vidu_top.vpu_vidu_wbt_fp_wb0_reg,
+      `TB_LINUX_CORE.x_aq_vidu_top.dp_wbt_fp_dstv_reg,
+      `TB_LINUX_CORE.x_aq_vidu_top.dp_wbt_fp_dstv_type,
+      4'b0
+    };
+    ev_d2[ev_wr] <= {
+      7'b0,
+      `TB_LINUX_CORE.rvv_swb_reg,
+      `TB_LINUX_CORE.x_aq_vidu_top.dp_wbt_fp_srcv2_reg,
+      `TB_LINUX_CORE.x_aq_vidu_top.dp_wbt_fp_srcv1_reg,
+      `TB_LINUX_CORE.x_aq_vidu_top.dp_wbt_fp_srcv0_reg,
+      `TB_LINUX_CORE.x_aq_vidu_top.dp_ctrl_dis_fp_inst_srcf2_vld,
+      `TB_LINUX_CORE.x_aq_vidu_top.dp_ctrl_dis_fp_inst_srcf1_vld,
+      `TB_LINUX_CORE.x_aq_vidu_top.dp_ctrl_dis_fp_inst_srcf0_vld
+    };
+    ev_pc[ev_wr] <= `TB_LINUX_CORE.x_aq_ifu_top.x_aq_ifu_pcgen.pcgen_ifpc[31:0];
+    ev_wr <= (ev_wr == 511) ? 0 : ev_wr + 1;
+  end
+end
+
+always @(posedge clk_i) begin
+  if (rst_n) begin
+    if (`TB_LINUX_CPU_TOP.core0_pad_retire) begin
+      ret_pc_ring[ret_pc_idx] <= `TB_LINUX_CPU_TOP.core0_pad_retire_pc;
+      ret_pc_idx <= (ret_pc_idx == 63) ? 0 : ret_pc_idx + 1;
+      last_retire_cyc <= cyc;
+      ret_total <= ret_total + 1;
+      if (ret_sample == 65535) begin
+        ret_sample <= 0;
+        $display("RETP cyc=%0d pc=%h ret=%0d", cyc,
+                 `TB_LINUX_CPU_TOP.core0_pad_retire_pc, ret_total);
+      end
+      else begin
+        ret_sample <= ret_sample + 1;
+      end
+    end
+    if (hang_throttle == 0 && cyc > 32'd10000000 &&
+        (cyc - last_retire_cyc) > 32'd1000000) begin
+      hang_throttle = 2000000;
+      $display("HANG_DETECTED cyc=%0d last_retire_cyc=%0d idle=%0d ifpc=%h ring_wr=%0d",
+               cyc, last_retire_cyc, cyc - last_retire_cyc,
+               `TB_LINUX_CORE.x_aq_ifu_top.x_aq_ifu_pcgen.pcgen_ifpc,
+               ret_pc_idx);
+      for (k = 0; k < 64; k = k + 1)
+        $display("HANG_RETPC %0d pc=%h", k, ret_pc_ring[(ret_pc_idx + k) & 63]);
+      $display("HANG_LSU dc_inst_vld=%b dc_ld_amo_inst=%b dc_cache_hit=%b dc_cache_miss=%b dc_alias_hit=%b dc_lfb_create_en=%b dc_req_vld=%b dc_st_inst=%b dc_stb_wait_lfb=%b",
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_dc.dc_inst_vld,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_dc.dc_ld_amo_inst,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_dc.dc_cache_hit,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_dc.dc_cache_miss,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_dc.dc_alias_hit,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_dc.dc_lfb_create_en,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_dc.dc_req_vld,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_dc.dc_st_inst,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_dc.dc_stb_wait_lfb);
+      $display("HANG_DC ld_reply=%b reply=%b ld_data_vld=%b squash=%b vls=%b ld_inst=%b expt=%b st_reply=%b lfb_full=%b lfb_hit_idx=%b lfb_data_vld=%b lfb_hit_addr=%b lfb_uncmplt_vreg=%b",
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_dc.dc_ld_reply,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_dc.dc_reply,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_dc.dc_ld_data_vld,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_dc.dc_squash_now,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_dc.dc_vls,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_dc.dc_ld_inst,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_dc.dc_expt_vld,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_dc.dc_st_reply,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_dc.lfb_dc_full,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_dc.lfb_dc_hit_idx,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_dc.lfb_dc_data_vld,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_dc.lfb_dc_hit_addr,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_dc.lfb_dc_uncmplt_vreg);
+      $display("HANG_STB ready=%b full=%b hit_idx=%b hit_not_ready=%b multi_or_part=%b fwd_vld=%b hit_dca=%b hit_addr=%b pop_en=%b e0=%h e1=%h e2=%h e3=%h",
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_stb.stb_dc_ready,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_stb.stb_full,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_stb.stb_dc_hit_idx,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_stb.stb_dc_hit_not_ready,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_stb.stb_dc_multi_or_part_hit,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_stb.stb_dc_fwd_vld,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_stb.stb_dc_hit_dca,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_stb.stb_dc_hit_addr,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_stb.stb_dc_pop_en,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_stb.x_aq_lsu_stb_entry_0.stb_cur_state,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_stb.x_aq_lsu_stb_entry_1.stb_cur_state,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_stb.x_aq_lsu_stb_entry_2.stb_cur_state,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_stb.x_aq_lsu_stb_entry_3.stb_cur_state);
+      // DC state machine and the arbitration that can keep it from
+      // completing a load: dc_cur_state (IDLE/DCS/FRZ/REPLY), the reply
+      // grant, the two arbiters that can hold the dcache (LFB, RDL) and
+      // the misaligned-split path.
+      $display("HANG_DC2 cur_state=%h ptw=%b req_vld=%b inst_vld=%b reply=%b wakeup=%b ag_stall=%b ag_ptw=%b ag_inst=%b arb_dc_grant=%b lfb_sel=%b rdl_sel=%b split=%b sfirst=%b ssecond=%b mb_ready=%b mb_rdata=%b squash=%b",
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_dc.dc_cur_state,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_dc.dc_ptw,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_dc.dc_req_vld,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_dc.dc_inst_vld,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_dc.dc_reply,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_dc.dc_wakeup,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_dc.dc_ag_stall,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_dc.ag_ptw_vld,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_ag.ag_dc_inst_vld,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_arb.arb_dc_grant,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_arb.lfb_arb_dcache_sel,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_arb.rdl_arb_dcache_sel,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_dc.dc_split,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_dc.dc_split_first,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_dc.dc_split_second,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_dc.mb_dc_ready,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_dc.mb_dc_rdata_ready,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_dc.dc_squash_now);
+      $display("HANG_DC3 rdl_state=%h rdl_idle=%b rdl_req=%b rdl_dc_sel=%b lfb_full=%b lfb_dc_full=%b lfb_e0=%h lfb_e1=%h lfb_e2=%h lfb_e3=%h",
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_rdl.rdl_cur_state,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_rdl.rdl_cur_idle,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_rdl.rdl_req,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_rdl.rdl_dc_sel,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_lfb.lfb_full,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_lfb.lfb_dc_full,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_lfb.x_aq_lsu_lfb_entry_0.lfb_cur_state,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_lfb.x_aq_lsu_lfb_entry_1.lfb_cur_state,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_lfb.x_aq_lsu_lfb_entry_2.lfb_cur_state,
+               `TB_LINUX_CORE.x_aq_lsu_top.x_aq_lsu_lfb.x_aq_lsu_lfb_entry_3.lfb_cur_state);
+      // Bus-side view: the AXI read FIFO, the interconnect response
+      // arbitration and the SRAM slave FSM.  A frozen core with a full FIFO
+      // and a non-IDLE slave points at the read path, not at the LSU.
+      $display("HANG_AXI fifo_vld=%h fifo_cptr=%h fifo_pptr=%h fifo_cdone=%h fifo_arready=%b fifo_pad_arvalid=%b fifo_pad_biu_arready=%b",
+               `TB_LINUX_FIFO.entry_vld,
+               `TB_LINUX_FIFO.create_ptr,
+               `TB_LINUX_FIFO.pop_ptr,
+               `TB_LINUX_FIFO.counter_done,
+               `TB_LINUX_FIFO.fifo_biu_arready,
+               `TB_LINUX_FIFO.fifo_pad_arvalid,
+               `TB_LINUX_FIFO.pad_biu_arready);
+      $display("HANG_IC rd0=%b rd1=%b rd2=%b rd3=%b rsel0=%b rv_s0=%b rr_s0=%b rl_s0=%b",
+               `TB_LINUX_IC.read_done0,
+               `TB_LINUX_IC.read_done1,
+               `TB_LINUX_IC.read_done2,
+               `TB_LINUX_IC.read_done3,
+               `TB_LINUX_IC.rsel0,
+               `TB_LINUX_IC.rvalid_s0,
+               `TB_LINUX_IC.rready_s0,
+               `TB_LINUX_IC.rlast_s0);
+      $display("HANG_SLV state=%h arready=%b arvalid=%b rvalid=%b rlast=%b arlen=%h read_step=%h write_step=%h mem_addr=%h mem_cen=%b",
+               `TB_LINUX_SLV.cur_state,
+               `TB_LINUX_SLV.arready_s0,
+               `TB_LINUX_SLV.arvalid_s0,
+               `TB_LINUX_SLV.rvalid_s0,
+               `TB_LINUX_SLV.rlast_s0,
+               `TB_LINUX_SLV.arlen,
+               `TB_LINUX_SLV.read_step,
+               `TB_LINUX_SLV.write_step,
+               `TB_LINUX_SLV.mem_addr,
+               `TB_LINUX_SLV.mem_cen);
+      $display("HANG_BIU arbuf=%b rbuf=%b arvalid=%b arready=%b",
+               `TB_LINUX_BIU.arbuf_vld,
+               `TB_LINUX_BIU.rbuf_vld,
+               `TB_LINUX_BIU.biu_pad_arvalid,
+               `TB_LINUX_BIU.pad_biu_arready);
+      // Pipeline-side view: is the core halted, in WFI, stalled on FP
+      // dispatch, or waiting for an instruction that never completes?
+      $display("HANG_RTU halted=%b in_lpmd=%b int_vld=%b no_retire=%b pipe_empty=%b flush=%b commit=%b expt=%b retire=%b",
+               `TB_LINUX_CORE.x_aq_rtu_top.rtu_pad_halted,
+               `TB_LINUX_CORE.x_aq_rtu_top.cp0_rtu_in_lpmd,
+               `TB_LINUX_CORE.x_aq_rtu_top.cp0_rtu_int_vld,
+               `TB_LINUX_CORE.x_aq_rtu_top.rtu_cpu_no_retire,
+               `TB_LINUX_CORE.x_aq_rtu_top.rtu_idu_pipeline_empty,
+               `TB_LINUX_CORE.x_aq_rtu_top.rtu_yy_xx_flush,
+               `TB_LINUX_CORE.x_aq_rtu_top.rtu_idu_commit,
+               `TB_LINUX_CORE.x_aq_rtu_top.rtu_yy_xx_expt_vld,
+               `TB_LINUX_CORE.x_aq_rtu_top.rtu_pad_retire);
+      $display("HANG_FP vex1_stall=%b leg_vex1=%b hold_busy=%b adp_full=%b arb_cnt=%0d arb_rd=%0d arb_wr=%0d arb_resp=%b arb_vpufwd=%b arb_pass=%b arb_head=%b adp_cnt=%0d gpr_wb_req=%b gpr_wb_grnt=%b",
+               `TB_LINUX_CORE.vpu_vidu_vex1_fp_stall,
+               `TB_LINUX_CORE.legacy_fp_vex1_stall,
+               `TB_LINUX_CORE.fp_ld_arb_hold_busy,
+               `TB_LINUX_CORE.fp_lsu_adapter_full,
+               `TB_LINUX_CORE.x_aq_fp_ld_wb_arb.cnt,
+               `TB_LINUX_CORE.x_aq_fp_ld_wb_arb.rd_ptr,
+               `TB_LINUX_CORE.x_aq_fp_ld_wb_arb.wr_ptr,
+               `TB_LINUX_CORE.x_aq_fp_ld_wb_arb.resp_vld,
+               `TB_LINUX_CORE.x_aq_fp_ld_wb_arb.vpu_fwd_vld,
+               `TB_LINUX_CORE.x_aq_fp_ld_wb_arb.pass,
+               `TB_LINUX_CORE.x_aq_fp_ld_wb_arb.head_present,
+               `TB_LINUX_CORE.x_aq_fp_lsu_adapter.cnt,
+               `TB_LINUX_CORE.vpu_rtu_gpr_wb_req,
+               `TB_LINUX_CORE.rtu_vpu_gpr_wb_grnt);
+      $display("HANG_RVV wbt_fp_no_wb=%b wbt_fp_dis=%b swb_req=%b swb_fp=%b swb_ready=%b unit_busy=%b mem_busy=%b lsu_pend=%b idu_ready=%b vf_stall=%b",
+               `TB_LINUX_CORE.x_aq_vidu_top.wbt_top_fp_gpr_no_wb,
+               `TB_LINUX_CORE.x_aq_vidu_top.ctrl_wbt_fp_dis_inst_vld,
+               `TB_LINUX_CORE.rvv_swb_req,
+               `TB_LINUX_CORE.rvv_swb_fp,
+               `TB_LINUX_CORE.rvv_swb_ready,
+               `TB_LINUX_CORE.rvv_unit_busy,
+               `TB_LINUX_CORE.rvv_mem_busy,
+               `TB_LINUX_CORE.rvv_lsu_seq_pend,
+               `TB_LINUX_CORE.idu_rvv_ready,
+               `TB_LINUX_CORE.rvv_vf_fp_stall);
+      $display("HANG_WBT wb=%h cnt=%h type=%h ce=%h we=%h",
+               `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.wb_debug,
+               {`TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_31.cnt,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_30.cnt,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_29.cnt,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_28.cnt,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_27.cnt,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_26.cnt,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_25.cnt,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_24.cnt,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_23.cnt,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_22.cnt,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_21.cnt,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_20.cnt,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_19.cnt,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_18.cnt,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_17.cnt,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_16.cnt,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_15.cnt,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_14.cnt,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_13.cnt,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_12.cnt,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_11.cnt,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_10.cnt,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_9.cnt,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_8.cnt,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_7.cnt,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_6.cnt,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_5.cnt,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_4.cnt,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_3.cnt,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_2.cnt,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_1.cnt,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_0.cnt},
+               {`TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_31.inst_type,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_30.inst_type,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_29.inst_type,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_28.inst_type,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_27.inst_type,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_26.inst_type,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_25.inst_type,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_24.inst_type,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_23.inst_type,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_22.inst_type,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_21.inst_type,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_20.inst_type,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_19.inst_type,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_18.inst_type,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_17.inst_type,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_16.inst_type,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_15.inst_type,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_14.inst_type,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_13.inst_type,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_12.inst_type,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_11.inst_type,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_10.inst_type,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_9.inst_type,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_8.inst_type,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_7.inst_type,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_6.inst_type,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_5.inst_type,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_4.inst_type,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_3.inst_type,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_2.inst_type,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_1.inst_type,
+                `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.x_aq_vidu_vid_wbt_entry_reg_0.inst_type},
+               `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.create_en,
+               `TB_LINUX_CORE.x_aq_vidu_top.x_aq_vidu_vid_wbt_fp.wb_en);
+      $display("HANG_WBT2 wb0=%b/%0d wb1=%b/%0d ctrl_dis=%b dstv_vld=%b dstv_reg=%0d dstv_type=%b wbreg=%0d srcf_vld=%b%b%b srcf_reg=%0d/%0d/%0d srcinfo=%h/%h/%h split_inst=%b split_entry=%b",
+               `TB_LINUX_CORE.vpu_vidu_wbt_fp_wb0_vld,
+               `TB_LINUX_CORE.vpu_vidu_wbt_fp_wb0_reg,
+               `TB_LINUX_CORE.vpu_vidu_wbt_fp_wb1_vld,
+               `TB_LINUX_CORE.vpu_vidu_wbt_fp_wb1_reg,
+               `TB_LINUX_CORE.x_aq_vidu_top.ctrl_wbt_fp_dis_inst_vld,
+               `TB_LINUX_CORE.x_aq_vidu_top.dp_wbt_fp_dstv_vld,
+               `TB_LINUX_CORE.x_aq_vidu_top.dp_wbt_fp_dstv_reg,
+               `TB_LINUX_CORE.x_aq_vidu_top.dp_wbt_fp_dstv_type,
+               `TB_LINUX_CORE.vpu_vidu_fp_wb_reg,
+               `TB_LINUX_CORE.x_aq_vidu_top.dp_ctrl_dis_fp_inst_srcf2_vld,
+               `TB_LINUX_CORE.x_aq_vidu_top.dp_ctrl_dis_fp_inst_srcf1_vld,
+               `TB_LINUX_CORE.x_aq_vidu_top.dp_ctrl_dis_fp_inst_srcf0_vld,
+               `TB_LINUX_CORE.x_aq_vidu_top.dp_wbt_fp_srcv0_reg,
+               `TB_LINUX_CORE.x_aq_vidu_top.dp_wbt_fp_srcv1_reg,
+               `TB_LINUX_CORE.x_aq_vidu_top.dp_wbt_fp_srcv2_reg,
+               `TB_LINUX_CORE.x_aq_vidu_top.wbt_ctrl_fp_srcv0_info,
+               `TB_LINUX_CORE.x_aq_vidu_top.wbt_ctrl_fp_srcv1_info,
+               `TB_LINUX_CORE.x_aq_vidu_top.wbt_ctrl_fp_srcv2_info,
+               `TB_LINUX_CORE.x_aq_vidu_top.split_fp_ctrl_inst_vld,
+               `TB_LINUX_CORE.x_aq_vidu_top.split_fp_ctrl_entry_vld);
+      $display("HANG_EV_WR wr=%0d", ev_wr);
+      for (ev_i = 0; ev_i < 512; ev_i = ev_i + 1) begin
+        ev_j = (ev_wr + ev_i) & 511;
+        $display("HANG_EV %0d cyc=%0d flg=%h pc=%h d1=%h d2=%h",
+                 ev_i, ev_cyc[ev_j], ev_flags[ev_j], ev_pc[ev_j],
+                 ev_d1[ev_j], ev_d2[ev_j]);
+      end
+    end
+    if (hang_throttle != 0)
+      hang_throttle <= hang_throttle - 1;
   end
 end
 

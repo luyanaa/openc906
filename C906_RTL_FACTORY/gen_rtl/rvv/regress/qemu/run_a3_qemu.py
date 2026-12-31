@@ -42,7 +42,8 @@ A3_MODES = (
     "a3ext", "a3ext8", "a3narrow", "a3narrowx", "a3narrowni",
     "a3frac", "a3vsmul", "a3vsmulx", "a3wmul", "a3wmulx",
     "a3wmacc", "a3wmaccx", "a3ctx", "a3interleave", "a3maxgrp",
-    "a3lmul8", "a3vsmul64", "a3irq", "a3flush",
+    "a3lmul8", "a3vsmul64", "a3irq", "a3flush", "a3fpwloop",
+    "a3fpwirq", "a3fpwctx",
     "a3masklog", "a3merge", "a3move", "a3fpmove",
     "a3carry", "a3zvbb", "a3vmvnr", "a3scalarmove", "a3maskcnt",
     "a3elemwalk", "a3stateful",
@@ -59,11 +60,14 @@ ARCH_SLOT3 = {
     "a3freeze_done": 0x0110b004,
     "a3freezec": 0x0110b004,
     "a3vtrap": 0x00102000,
+    "a3fpwirq": 0x406f8000,
+    "a3fpwctx": 0x406f8000,
 }
-IRQ_MODES = {"a3irq"} | {m for m in ARCH_SLOT3 if m.startswith("a3freeze")}
+IRQ_MODES = ({"a3irq", "a3fpwirq", "a3fpwctx"}
+             | {m for m in ARCH_SLOT3 if m.startswith("a3freeze")})
 RETIRE_CHK_MODES = ({m for m in ARCH_SLOT3 if m.startswith("a3freeze")}
                     | {"a3vtrap"})
-PRIV_MODES = set(ARCH_SLOT3)
+PRIV_MODES = set(ARCH_SLOT3) | {"a3fpwirq", "a3fpwctx"}
 # zvfh=true is needed for the e16 vector-FP move/merge rows in a3fpmove; it
 # leaves the existing A3 signatures unchanged (verified against a3_ref_pins).
 QEMU_CPU = "rv64,v=true,zvbb=true,vlen=128,elen=64,vext_spec=v1.0,zvfh=true"

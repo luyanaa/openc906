@@ -81,6 +81,10 @@ def sweep():
     bad = {int(m.group(1)) for m in
            re.finditer(r"<stdin>:(\d+):\d+: (?:warning|error): invalid", p.stderr)}
     good = p.stdout.splitlines()
+    # llvm-mc-19 prints the current section directive before the decoded
+    # instructions; it is not one of the input lines.
+    if good and good[0].strip() == ".text":
+        good = good[1:]
     if len(good) != len(keys) - len(bad):
         raise Bad("disassembler output does not line up with the sweep:"
                   " %d instructions for %d accepted keys"

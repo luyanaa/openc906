@@ -6071,6 +6071,145 @@ def a3_retire_compressed(stage=1):
     return p.words()
 
 
+def _a3_fpw_loop(p, trap_reg=None):
+    """Loop B of test_fpreempt shared by a3fpwloop/a3fpwirq/a3fpwctx:
+    e32/m1 vl=2 widening FP add and f32->f64 conversion feeding two m2 vse64
+    stores, with the scalar fld/fadd chain accumulating into a2 (64
+    iterations), then the deterministic signature at 0x3000."""
+    emit = p.append
+    # input tables: fa={1.0,2.0}, fb={0.5,0.25}, fc={0.125,0.0625}
+    _a3_write_words(p, 0x2400, [0x3f800000, 0x40000000, 0, 0])
+    _a3_write_words(p, 0x2410, [0x3f000000, 0x3e800000, 0, 0])
+    _a3_write_words(p, 0x2420, [0x3e000000, 0x3d800000, 0, 0])
+    emit(FENCE_IORW)
+    li(p, 2, 0x2c00)                 # sp = t0 buffer; t1 at sp+16
+    emit(addi(a1, 2, 0))
+    emit(addi(a3, 2, 16))
+    emit(vsetivli(x0, 2, vt(2, 0, ta=1, ma=1)))
+    li(p, t1, 0x2400); emit(vle32_m(7, t1))
+    li(p, t1, 0x2410); emit(vle32_m(6, t1))
+    li(p, t1, 0x2420); emit(vle32_m(1, t1))
+    emit(FENCE_IORW)
+    li(p, a2, 0)                     # acc bits (a2)
+    li(p, a4, 0)                     # iters
+    li(p, a0, 64)
+    loop = len(p)
+    emit(vfp_vv(0x30, 4, 7, 6))              # vfwadd.vv v4,v7,v6
+    emit(vfp_unary0(0x0c, 2, 1))             # vfwcvt.f.f.v v2,v1
+    emit(vsetivli(x0, 2, vt(2, 0, ta=1, ma=1)))
+    emit(vse64(4, a1))                       # t0
+    emit(addi(a4, a4, 1))
+    emit(fld(14, 2, 8))                      # fa4 = t0[1]
+    emit(fld(15, 2, 0))                      # fa5 = t0[0]
+    emit(vse64(2, a3))                       # t1
+    emit(fadd_d(15, 15, 14))
+    emit(fld(13, 2, 16))                     # fa3 = t1[0]
+    emit(fld(14, 2, 24))                     # fa4 = t1[1]
+    emit(fadd_d(15, 15, 13))
+    emit(fadd_d(15, 15, 14))
+    emit(fmv_d_x(14, a2))
+    emit(fadd_d(15, 14, 15))
+    emit(fmv_x_d(a2, 15))
+    end = len(p)
+    emit(bne(a4, a0, (loop - end) * 4))
+    li(p, a0, 0x3000)
+    emit(ld(t1, 2, 8)); emit(srli(t1, t1, 32)); emit(sw(t1, a0, 0))
+    emit(ld(t1, 2, 24)); emit(srli(t1, t1, 32)); emit(sw(t1, a0, 4))
+    emit(sw(a4, a0, 8))
+    emit(srli(t1, a2, 32))
+    if trap_reg is None:
+        emit(sw(t1, a0, 12))
+    else:
+        # slot3: the correct accumulator high word only if the handler ran;
+        # a missing injection lands the 0xdeadbeef poison instead (pinned
+        # through ARCH_SLOT3 in run_a3_qemu.py).
+        li(p, t3, 0xdeadbeef)
+        br = len(p); p.append(0)
+        emit(sw(t3, a0, 12))
+        jr = len(p); p.append(0)
+        good = len(p)
+        emit(sw(t1, a0, 12))
+        p[br] = bne(trap_reg, x0, (good - (br + 1)) * 4)
+        p[jr] = jal(x0, (len(p) - (jr + 1)) * 4)
+    emit(jal(x0, 0))
+
+
+def a3_fpwloop():
+    """Isolated test_fpreempt loop B: e32/m1 vl=2 widening FP add and
+    f32->f64 conversion feeding two m2 vse64 stores, with the scalar
+    fld/fadd chain accumulating into a2.  Deterministic, no interrupts.
+    Signature: t0[0], t0[1] low words and the 64-bit accumulator."""
+    p = []; _a3_prologue(p)
+    _a3_fpw_loop(p)
+    return p
+
+
+def _a3_fpw_irq(ctx):
+    """a3fpwloop plus one asynchronous MEIP injection while the widening FP
+    engine op is busy (+RVV_IRQ_ARITH).  ctx=False: the handler only counts
+    and MRETs (interrupt/restart isolation).  ctx=True: the handler runs the
+    Linux __switch_to_vector save/restore sequence -- save vstart/vtype/vl/
+    vcsr/vlenb, e8/m8 vse8 of v0/v8/v16/v24, e8/m8 vle8 back, vsetvl +
+    csrw vstart/vcsr, VS clean -- to reproduce timer-preemption context
+    switches in bare metal.  Both modes must still produce the a3fpwloop
+    signature (all four slots) on RTL."""
+    p = []; emit = p.append; _a3_prologue(p)
+    li(p, t0, 0x600); emit(csrs(SSTATUS, t0))      # VS Dirty enable
+    mtvec_slot = len(p); p.extend([0, 0, 0])
+    li(p, t0, 0x800); emit(csrw(MIE, t0))          # MEIE
+    li(p, t0, 0x6208); emit(csrw(MSTATUS, t0))     # FS=3, VS=Initial, MIE
+    li(p, t0, 1); emit(csrw(MSCRATCH, t0))         # arm one-shot hook
+    li(p, s6, 0)                                   # handler-run counter
+    _a3_fpw_loop(p, trap_reg=s6)
+    handler = len(p)
+    if not ctx:
+        emit(addi(s6, s6, 1))
+        emit(MRET)
+        emit(jal(x0, 0))
+    else:
+        # --- Linux __riscv_v_vstate_save + restore around a context switch
+        emit(csrr(s0, VSTART))
+        emit(csrr(s1, VTYPE))
+        emit(csrr(s2, VLADDR))
+        emit(csrr(s3, VCSR))
+        emit(csrr(s4, VLENB))
+        li(p, s5, 0x600); emit(csrs(SSTATUS, s5))  # riscv_v_enable
+        emit(vsetvli(t0, x0, vt(0, 3, ta=1, ma=1)))   # e8, m8, ta, ma
+        li(p, t1, 0x2e00)
+        for v in (0, 8, 16, 24):
+            emit(vse8(v, t1))
+            if v != 24:
+                emit(add(t1, t1, t0))
+        # restore (Linux __riscv_v_vstate_restore: load, then CSRs)
+        emit(vsetvli(t0, x0, vt(0, 3, ta=1, ma=1)))
+        li(p, t1, 0x2e00)
+        for v in (0, 8, 16, 24):
+            emit(vle8(v, t1))
+            if v != 24:
+                emit(add(t1, t1, t0))
+        emit(vsetvl(x0, s2, s1))                   # saved vl, saved vtype
+        emit(csrw(VSTART, s0))
+        emit(csrw(VCSR, s3))
+        li(p, s5, 0x600); emit(csrc(SSTATUS, s5))  # riscv_v_disable
+        li(p, s5, 0x400); emit(csrs(SSTATUS, s5))  # pt_regs VS = Clean
+        emit(addi(s6, s6, 1))
+        emit(MRET)
+        emit(jal(x0, 0))
+    assert handler * 4 < 4096, handler
+    p[mtvec_slot]     = lui(t3, 0)
+    p[mtvec_slot + 1] = addi(t3, x0, handler * 4)
+    p[mtvec_slot + 2] = csrw(MTVEC, t3)
+    return p
+
+
+def a3fpwirq():
+    return _a3_fpw_irq(False)
+
+
+def a3fpwctx():
+    return _a3_fpw_irq(True)
+
+
 def a3_irq():
     """Asynchronous machine external interrupt injected while the A3
     vsmul.vv engine is busy (tb hook +RVV_IRQ_ARITH waits for eng.busy while
@@ -7642,7 +7781,8 @@ A3_MODES = ("a3vwadd", "a3vwaddw", "a3vwaddx", "a3vwaddwx", "a3vwsll",
             "a3ext", "a3ext8", "a3narrow", "a3narrowx", "a3narrowni",
             "a3frac", "a3vsmul", "a3vsmulx", "a3wmul", "a3wmulx",
             "a3wmacc", "a3wmaccx", "a3ctx", "a3interleave", "a3maxgrp",
-            "a3lmul8", "a3vsmul64", "a3irq", "a3flush",
+            "a3lmul8", "a3vsmul64", "a3irq", "a3flush", "a3fpwloop",
+            "a3fpwirq", "a3fpwctx",
             "a3masklog", "a3merge", "a3move", "a3fpmove",
             "a3carry", "a3zvbb", "a3vmvnr", "a3scalarmove", "a3maskcnt",
             "a3elemwalk", "a3stateful",
@@ -9813,6 +9953,8 @@ elif mode in A3_MODES:
         "a3ctx": a3_ctx, "a3interleave": a3_interleave,
         "a3maxgrp": a3_maxgrp, "a3lmul8": a3_lmul8,
         "a3vsmul64": a3_vsmul64, "a3irq": a3_irq, "a3flush": a3_flush,
+        "a3fpwloop": a3_fpwloop, "a3fpwirq": a3fpwirq,
+        "a3fpwctx": a3fpwctx,
         "a3masklog": a3_masklog, "a3merge": a3_merge, "a3move": a3_move,
         "a3fpmove": a3_fpmove,
         "a3carry": a3_carry, "a3zvbb": a3_zvbb, "a3vmvnr": a3_vmvnr,

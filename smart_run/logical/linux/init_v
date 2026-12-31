@@ -3,6 +3,12 @@ export PATH=/bin
 echo
 echo "C906_V_LINUX_INIT_OK"
 uname -a
+# Run the freestanding scalar-FP and RVV suites first so their markers appear
+# before the glibc/musl program output in the console transcript.
+/bin/fptest_scalar
+RC=$?
+echo "FP_SCALAR_RC=$RC"
+ALL_OK=$RC
 /bin/rvvtests
 RC=$?
 echo "RVV_TESTS_RC=$RC"
@@ -10,6 +16,33 @@ if [ "$RC" = "0" ]; then
   echo "RVV_TESTS_PASS"
 else
   echo "RVV_TESTS_FAIL"
+  ALL_OK=1
+fi
+/bin/llvmautovec
+RC=$?
+echo "LLVMAUTOVEC_RC=$RC"
+if [ "$RC" = "0" ]; then
+  echo "LLVM_TESTS_PASS"
+else
+  echo "LLVM_TESTS_FAIL"
+  ALL_OK=1
+fi
+/bin/glibc_prog
+RC=$?
+echo "GCLIBC_RC=$RC"
+[ "$RC" = "0" ] || ALL_OK=1
+if [ -x /bin/musl_prog ]; then
+  /bin/musl_prog
+  RC=$?
+  echo "MUSL_RC=$RC"
+  [ "$RC" = "0" ] || ALL_OK=1
+else
+  echo "MUSL_RC=SKIP"
+fi
+if [ "$ALL_OK" = "0" ]; then
+  echo "C906_FP_ALL_OK"
+else
+  echo "C906_FP_ALL_FAIL"
 fi
 echo "C906_LINUX_READY"
 PS1='C906> '

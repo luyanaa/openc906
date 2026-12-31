@@ -102,6 +102,24 @@ initial begin
     inst = 32'h00012087;  // flw f1,0(x2)
     check("flw", 0, `EU_FLSU, `FUNC_FLW);
 
+    // Compressed FP loads share the decoded FPR destination with the FLSU
+    // writeback.  Raw inst[11:7] holds rs1'/immediate bits (0x239c -> 7), not
+    // rd' (7 -> f15); leaving 7 there strands WBT entry 7 forever.
+    inst = 32'h239c;  // c.fld fa5, ... (rd'=7 -> f15)
+    check("c.fld", 0, `EU_FLSU, `FUNC_C_FLD);
+    #1;
+    if (`F_DSTF !== 1'b1 || `F_DSTVR !== 5'd15) begin
+        $display("FAIL c.fld fields: dstf=%b dstv=%0d", `F_DSTF, `F_DSTVR);
+        errors = errors + 1;
+    end
+
+    inst = 32'h2702;  // c.fldsp f14, 0(sp)
+    #1;
+    if (`F_DSTF !== 1'b1 || `F_DSTVR !== 5'd14) begin
+        $display("FAIL c.fldsp fields: dstf=%b dstv=%0d", `F_DSTF, `F_DSTVR);
+        errors = errors + 1;
+    end
+
     // scalar store
     inst = 32'h00112023;  // sw x1,0(x2)
     check("sw", 0, `EU_LSU, `FUNC_SW);

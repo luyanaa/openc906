@@ -24,6 +24,18 @@ DFF_SETUP = {
     'DFFP': {'D':980,'PRESET':63}, 'DFFPE': {'D':576,'CE':63,'PRESET':63},
     'DFFC': {'D':576,'CLEAR':63}, 'DFFCE': {'D':576,'CE':63,'CLEAR':63},
 }
+# Wide-mux cells that synth_gowin -noalu emits for wide selects.  The
+# default timing proxy ignores them (they are counted as unknown cells),
+# which is what the 2e26 reference numbers were measured with.  With
+# use_mux=True their arcs are included, so a path that runs through a wide
+# mux (the shared FPR/VRF read mux, an owner mux in front of a shared
+# datapath) is no longer invisible to the proxy.
+MUX_DELAY = {
+    'MUX2_LUT5': {'I0':160, 'I1':160, 'S0':680},
+    'MUX2_LUT6': {'I0':255, 'I1':255, 'S0':723},
+    'MUX2_LUT7': {'I0':255, 'I1':255, 'S0':723},
+    'MUX2_LUT8': {'I0':255, 'I1':255, 'S0':723},
+}
 STAT_SKIP = {'wires','wire bits','public wires','public wire bits','ports','port bits',
              'cells','memories','memory bits','processes','submodules','local','bits'}
 
@@ -97,7 +109,7 @@ def hier_totals_from_log(path, top='openC906'):
         return out
     return blocks, tot
 
-def timing(path, top='openC906', topn=1):
+def timing(path, top='openC906', topn=1, use_mux=False):
     d = json.load(open(path)); mod = d['modules'][top]
     cells = mod['cells']; ports = mod['ports']
     comb_in = {}; node_name = None
@@ -107,7 +119,15 @@ def timing(path, top='openC906', topn=1):
     unknown = defaultdict(int); lut_types = defaultdict(int); dff_types = defaultdict(int)
     for name, c in cells.items():
         typ = c['type']; con = c.get('connections', {})
-        if typ in LUT_DELAY:
+        if use_mux and typ in MUX_DELAY:
+            f = con.get('O', [])
+            if len(f) != 1 or not isinstance(f[0], int): continue
+            ins = []
+            for pin, dl in MUX_DELAY[typ].items():
+                for b in con.get(pin, []):
+                    if isinstance(b, int): ins.append((b, dl))
+            comb_in[f[0]] = ins; node_name[f[0]] = name
+        elif typ in LUT_DELAY:
             lut_types[typ] += 1
             f = con.get('F', [])
             if len(f) != 1 or not isinstance(f[0], int): continue
@@ -230,6 +250,9 @@ def main():
     ap.add_argument('--flat-log'); ap.add_argument('--flat-json')
     ap.add_argument('--hier-log'); ap.add_argument('--top', default='openC906')
     ap.add_argument('--tag', default='')
+    ap.add_argument('--mux-proxy', action='store_true',
+                    help='also report the timing proxy with the wide-mux '
+                         '(MUX2_LUT5/LUT6) arcs included')
     a = ap.parse_args()
     if a.tag: print('==', a.tag)
     if a.flat_log:
@@ -244,6 +267,12 @@ def main():
         if 'worst_ps' in r:
             av = r['worst_ps']
             print(f"TIMING WORST_PS={av} FMAX_PROXY_MHZ={1e6/av:.2f} PATH_LUTS={r['worst_path_nodes']} ENDPOINT={r['endpoint']} LAUNCH={r['launch']}")
+        if a.mux_proxy:
+            rm = timing(a.flat_json, a.top, use_mux=True)
+            print(f"TIMING_MUX CYCLIC_SCCS={len(rm['cyclic'])} SIZES={sorted(rm['cyclic'], reverse=True)[:8]}")
+            if 'worst_ps' in rm:
+                av = rm['worst_ps']
+                print(f"TIMING_MUX WORST_PS={av} FMAX_PROXY_MHZ={1e6/av:.2f} PATH_LUTS={rm['worst_path_nodes']} ENDPOINT={rm['endpoint']} LAUNCH={rm['launch']}")
     if a.hier_log:
         blocks, tot = hier_totals_from_log(a.hier_log, a.top)
         t = tot(a.top)

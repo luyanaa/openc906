@@ -3,6 +3,27 @@ export PATH=/bin
 echo
 echo "C906_LINUX_INIT_OK"
 uname -a
+/bin/fptest_scalar
+RC=$?
+echo "FP_SCALAR_RC=$RC"
+ALL_OK=$RC
+/bin/glibc_prog
+RC=$?
+echo "GCLIBC_RC=$RC"
+[ "$RC" = "0" ] || ALL_OK=1
+if [ -x /bin/musl_prog ]; then
+  /bin/musl_prog
+  RC=$?
+  echo "MUSL_RC=$RC"
+  [ "$RC" = "0" ] || ALL_OK=1
+else
+  echo "MUSL_RC=SKIP"
+fi
+if [ "$ALL_OK" = "0" ]; then
+  echo "C906_FP_ALL_OK"
+else
+  echo "C906_FP_ALL_FAIL"
+fi
 echo "C906_LINUX_READY"
 PS1='C906> '
 export PS1

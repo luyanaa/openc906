@@ -1407,22 +1407,42 @@ assign normal_cmplt_inst = dt_fsm_idle
                                   || ag_pipe_unalign_last)
                            || dt_cmplt_ready;
 
+// A request-buffer entry that belongs to a vector access replays the walk's
+// beats after the instruction itself has already completed at its EX1 AG
+// handover.  While the entry is valid (ag_req_buffer_vld) it presents the
+// buffer's function word, whose FVLS bit (func[11]) is the LSU's own marker
+// for a vector access (scalar FP carries FFLS=10, integer neither).  That
+// presentation must not raise a normal completion: the sequencer is idle in
+// the stalled handover cycle before the walk starts and again after the last
+// beat until ag_req_buffer_pop_vld, and with ag_pipe_vls = vsplit_busy = 0
+// the replay otherwise looks like a scalar access to these gates.  Measured
+// (test_fpreempt loop B): the vector vse64's entry popped while an interrupt
+// was pending, and the pop cycle raised ag_pipe_cmplt_req/_dp against the
+// next (unissued) fld at 0x268; EX2 latched its PC and the interrupt retired
+// at EPC 0x26c, skipping the fld.  Scalar replay, scalar unaligned/split and
+// the instruction's own handover (buffer not yet valid) are untouched, and
+// the exception path stays live through ag_pipe_expt_vld so a faulting beat
+// still completes.
+wire ag_vec_buffer_hold = ag_req_buffer_vld && ag_req_buffer_func[11];
+
 assign ag_pipe_cmplt_req = ag_pipe_inst_vld 
                            && !ag_stall 
                            && !vsplit_no_inst 
                            && !ag_req_buffer_expt_ff 
-                           && (normal_cmplt_inst
+                           && (normal_cmplt_inst && !ag_vec_buffer_hold
                                || ag_pipe_expt_vld);
 
 assign ag_pipe_cmplt_normal = ag_pipe_inst_vld 
                               && !ag_stall 
                               && !vsplit_no_inst 
                               && !ag_req_buffer_expt_ff 
-                              && normal_cmplt_inst;
+                              && normal_cmplt_inst
+                              && !ag_vec_buffer_hold;
 
 assign ag_pipe_cmplt_dp = ag_pipe_dp_sel
                           && !vsplit_no_inst 
                           && !ag_req_buffer_expt_ff 
+                          && !ag_vec_buffer_hold
                           && (!ag_pipe_vls
                               || ag_pipe_vls_cmplt_dp); 
 

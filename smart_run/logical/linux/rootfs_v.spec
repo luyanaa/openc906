@@ -5,7 +5,11 @@ nod /dev/tty 0666 0 0 c 5 0
 nod /dev/null 0666 0 0 c 1 3
 file /init rootfs_v/init 0755 0 0
 file /bin/busybox rootfs_v/bin/busybox 0755 0 0
+file /bin/fptest_scalar rootfs_v/bin/fptest_scalar 0755 0 0
+file /bin/glibc_prog rootfs_v/bin/glibc_prog 0755 0 0
+file /bin/musl_prog rootfs_v/bin/musl_prog 0755 0 0
 file /bin/rvvtests rootfs_v/bin/rvvtests 0755 0 0
+file /bin/llvmautovec rootfs_v/bin/llvmautovec 0755 0 0
 slink /bin/sh busybox 0777 0 0
 slink /bin/mount busybox 0777 0 0
 slink /bin/cat busybox 0777 0 0

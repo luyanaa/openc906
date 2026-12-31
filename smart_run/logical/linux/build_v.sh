@@ -17,7 +17,7 @@ mkdir -p "$WORK"
 LOG="$WORK/build.log"
 exec > >(tee "$LOG") 2>&1
 
-# 1. Compiler-generated RVV user-mode test binary (freestanding static ELF).
+# 1. Compiler-generated RVV user-mode test binaries (freestanding static ELF).
 VTEST="$WORK/rootfs_v/bin/rvvtests"
 mkdir -p "$WORK/rootfs_v/bin"
 "${CROSS_COMPILE}gcc" -march=rv64gcv -mabi=lp64d -O2 -static -nostdlib -no-pie \
@@ -27,13 +27,29 @@ mkdir -p "$WORK/rootfs_v/bin"
 "${CROSS_COMPILE}objdump" -d "$VTEST" > "$WORK/rvvtests.dis"
 python3 "$HERE/check_vtest_isa.py" "$WORK/rvvtests.dis"
 
+# LLVM-autovectorized loops (clang-19).  LMUL is capped at 1 so clang emits
+# only the m1 whole-register loads/stores the core implements.
+CLANG=${CLANG:-clang-19}
+if ! command -v "$CLANG" >/dev/null 2>&1; then
+    echo "ERROR: '$CLANG' not found (needed to build llvmautovec)" >&2
+    exit 1
+fi
+LLVM_VTEST="$WORK/rootfs_v/bin/llvmautovec"
+"$CLANG" --target=riscv64-linux-gnu -march=rv64gcv -mabi=lp64d -O2 \
+    -static -nostdlib -fuse-ld=lld -ffreestanding -fno-builtin -mno-relax \
+    -mllvm -riscv-v-register-bit-width-lmul=1 \
+    "$HERE/vtests/llvmautovec.c" -o "$LLVM_VTEST"
+"${CROSS_COMPILE}objdump" -d "$LLVM_VTEST" > "$WORK/llvmautovec.dis"
+python3 "$HERE/check_vtest_isa.py" "$WORK/llvmautovec.dis"
+
 # 2. static BusyBox + uncompressed cpio initramfs
 cp "$HERE/busybox.config" "$BUSYBOX_SRC/.config"
 make -C "$BUSYBOX_SRC" ARCH=riscv CROSS_COMPILE="$CROSS_COMPILE" oldconfig </dev/null >/dev/null
 make -C "$BUSYBOX_SRC" ARCH=riscv CROSS_COMPILE="$CROSS_COMPILE" -j"$JOBS" >/dev/null
 cp "$HERE/init_v" "$WORK/rootfs_v/init"
 cp "$BUSYBOX_SRC/busybox" "$WORK/rootfs_v/bin/busybox"
-chmod 0755 "$WORK/rootfs_v/init" "$WORK/rootfs_v/bin/busybox" "$VTEST"
+chmod 0755 "$WORK/rootfs_v/init" "$WORK/rootfs_v/bin/busybox" "$VTEST" "$LLVM_VTEST"
+FPBIN_OUT="$WORK/rootfs_v/bin" "$HERE/build_fplibs.sh"
 gcc -O2 "$LINUX_SRC/usr/gen_init_cpio.c" -o "$WORK/gen_init_cpio"
 ( cd "$WORK" && ./gen_init_cpio "$HERE/rootfs_v.spec" > initramfs.cpio )
 

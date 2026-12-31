@@ -90,12 +90,18 @@ V-enabled experiment lives in separate files beside the scalar configs:
   `.option arch,+v` inline asm keep V.  OpenSBI enables `mstatus.VS` when
   the hardware `misa.V` bit is set.
 - `init_v`, `rootfs_v.spec`: BusyBox initramfs that runs `/bin/rvvtests`
-  before the shell handshake and prints `RVV_TESTS_RC=0`, `RVV_TESTS_PASS`
-  or `RVV_TESTS_FAIL` around the test markers.
+  and `/bin/llvmautovec` before the shell handshake and prints
+  `RVV_TESTS_RC=0`, `RVV_TESTS_PASS` or `RVV_TESTS_FAIL` around the RVV
+  test markers, and `LLVMAUTOVEC_RC=0` / `LLVM_TESTS_PASS` (or
+  `LLVM_TESTS_FAIL`) around the LLVM-autovectorized test.
 - `vtests/rvvtests.c`: freestanding static compiler-generated RVV suite
   (`riscv64-linux-gnu-gcc -march=rv64gcv -mabi=lp64d -O2 -static -nostdlib
   -ftree-vectorize`), using GCC `<riscv_vector.h>` intrinsics, scalar loops
   for autovectorization, and raw Linux syscalls.
+- `vtests/llvmautovec.c`: freestanding static LLVM-autovectorized FP loops
+  (matmul 8x8, 8-tap FIR, reduction, `i32`->`f32`, `f32`->`i32`) built with
+  `clang-19 -march=rv64gcv -O2 -mllvm -riscv-v-register-bit-width-lmul=1` and
+  checked against `optnone` scalar references; raw Linux syscalls.
 - `check_vtest_isa.py`: derives the accepted vector mnemonic set from
   `rvv/isa/rvv_int_isa.tbl`/`.enc`, `rvv_mem_legal.enc` and the three vset
   encodings, then audits the compiler-generated instructions; adding an
@@ -103,8 +109,9 @@ V-enabled experiment lives in separate files beside the scalar configs:
   emits 467 vector instructions across 28 mnemonics from 314 allowed
   spellings (including `vredsum.vs`, `vrgather.vv`, `vcompress.vm`, `vid.v`
   and compiler-autovectorized `vle32.v`/`vadd.vv`/`vse32.v`).
-- `build_v.sh`: builds `rvvtests`, runs `check_vtest_isa.py`, builds BusyBox +
-  initramfs, Linux Image, `c906_v.dtb`, OpenSBI `fw_payload` and
+- `build_v.sh`: builds `rvvtests` (GCC) and `llvmautovec` (clang-19), runs
+  `check_vtest_isa.py` on both disassemblies, builds BusyBox + initramfs,
+  Linux Image, `c906_v.dtb`, OpenSBI `fw_payload` and
   `work_v/linux_boot.hex`.  OpenSBI patches are applied only after a
   reverse/forward `patch --dry-run` confirms the tree is wholly applied or
   cleanly patchable (a partially applied tree is an error).
@@ -113,6 +120,7 @@ Build/run (external source trees are shared with the scalar scripts):
 
 ```
 LINUX_SRC=... OPENSBI_SRC=... BUSYBOX_SRC=... WORK=<work_v> ./build_v.sh
+# llvmautovec needs clang-19 and ld.lld; override the compiler with CLANG=...
 # RTL model for the experiment (misa.V=1 and A4/A5 on):
 RVV_MISA_VECTOR=1 RVV_SCALAR_FP_UFMA=1 RVV_VECTOR_FP_UFMA=1 \
     JOBS=... ./build_tb.sh    # produces Vsim_linux, source tree untouched
@@ -171,8 +179,8 @@ V state:
    elements; `test_crosspage` alone keeps `optimize(no-tree-vectorize)` so
    its page-crossing intrinsic probes stay in hand-written form.
 
-The same Linux Image/config/initramfs was prevalidated under
-`qemu-system-riscv64 -machine virt -cpu rv64,v=true,zvbb=true,vlen=128,elen=64,vext_spec=v1.0,zvfh=true -m 128M -bios default -kernel <Image> -append "console=ttyS0 earlycon=sbi rdinit=/init initramfs_async=0"`:
+The original eight-test Linux Image/config/initramfs was prevalidated under
+`qemu-system-riscv64 -nographic -machine virt -cpu rv64,v=true,zvbb=true,vlen=128,elen=64,vext_spec=v1.0,zvfh=true -m 128M -bios default -kernel <Image> -append "console=ttyS0 earlycon=sbi rdinit=/init initramfs_async=0"`:
 all markers and `RVV_TESTS_ALL_OK` passed, including `PROC32_OK`,
 `THREAD32_OK`, `VFMUL_OK`, `TIMER_OK`, `INTMIX_OK`, `AUTOVEC_OK`,
 `SIGFRAME_OK`, `FORKEXEC_OK` and `CROSSPAGE_OK`.  The 2e21 RTL run used the C906 `c906_v.dtb` + OpenSBI payload
@@ -182,6 +190,67 @@ cyc=23893147 with the six-test suite; the final 2e26 rerun with the expanded
 eight-test suite is recorded below and in `v_boot_log.txt`).  OpenSBI reports
 `rv64imafdcvx`, Linux reports `riscv: base ISA extensions acdfimv` /
 `ELF capabilities acdfimv` (no legacy-string fallback).
+
+### 2e33 RVV suite expansion: scalar FP, interleaving, CSR context and autovectorization
+
+`rvvtests.c` now extends the suite with five more tests, all inside the
+same `RVV_TESTS_ALL_OK` gate:
+
+9. `fpcov` (`FPCOV_OK`): scalar FP32/FP64 `fmadd`, exact and inexact
+   `fdiv`/`fsqrt`, `fcvt.s.d`/`fcvt.d.s` (exact, inexact, overflow,
+   underflow), `fcvt.w.wu.l.d` and `fcvt.d.w.wu.l` conversions including
+   out-of-range `NV`, the five `frm` rounding modes (RNE/RTZ/RDN/RUP/RMM)
+   on halfway values, and sticky `fflags` (NX/OF/UF/NV).
+10. `fpvec` (`FPVEC_OK`): eight pairs of interleaved scalar and vector FP
+    operations against the shared FP datapath - scalar `add.d`/`mul.d`/
+    `fmadd.d` alternating with vector `vfmacc.vv`, `vfadd.vv`,
+    `vfwadd.vv` and `vfwcvt.f.f.v` - checking both scalar and vector
+    results and raw FP bits.
+11. `fpcsr` (`FPCSR_OK`): `fflags`, `frm`, `vcsr` and `vxsat` context
+    preservation across a thread switch (a worker clobbers its own FPU
+    and vector CSR state) and across an asynchronous signal (the handler
+    changes the values and `rt_sigreturn` must restore the interrupted
+    frame).
+12. `fpreempt` (`FPREEMPT_OK`): timer preemption during a live FP64
+    ordered reduction (`vfredosum.vs`) loop and during a loop of widening
+    FP add and conversion (`vfwadd.vv` + `vfwcvt.f.f.v`); the exact
+    per-iteration accumulator check proves no beat was lost or duplicated
+    across the preemption.
+13. `fpautovec` (`FPAUTOVEC_OK`): GCC autovectorized FP64 8x8 matmul,
+    8-tap FIR, FP reduction and `i32`->`f32` / `f32`->`i32` conversion
+    loops, each compared against a `no-tree-vectorize` scalar reference.
+
+The V image also carries a second freestanding binary,
+`vtests/llvmautovec.c`, built by `clang-19` with
+`-mllvm -riscv-v-register-bit-width-lmul=1` and autovectorized by LLVM.
+Its five kernels cover the same shapes (FP64 8x8 matmul, 8-tap FIR, FP
+reduction, `i32`->`f32`, `f32`->`i32`) against `optnone` scalar references;
+LMUL is capped at 1 so clang emits only the m1 whole-register loads/stores
+the core implements.  It prints `LLVMAUTOVEC_START`, then
+`LLVMAUTOVEC_OK` or `LLVMAUTOVEC_FAIL CODE=<n>`; `init_v` adds
+`LLVMAUTOVEC_RC=0` and `LLVM_TESTS_PASS`/`LLVM_TESTS_FAIL`.  Its
+disassembly emits 130 vector instructions over the same 376 allowed
+spellings (including `vfmacc.vf`, `vfmacc.vv`, `vfmul.vf`, `vfwcvt.f.x.v`,
+`vfcvt.f.x.v`, `vfcvt.rtz.x.f.v` and `vfredosum.vs`) and is audited by
+`check_vtest_isa.py` at build time.
+
+The final `rvvtests` binary emits 647 vector instructions over 376
+spellings allowed by `rvvtests` ISA artifacts (including `vfmacc.vv`,
+`vfadd.vv`, `vfwadd.vv`, `vfwcvt.f.f.v` and `vfredosum.vs`);
+`check_vtest_isa.py` rejects any mnemonic not in `rvv_int_isa.tbl`.
+Before the 2e33 decoder fix, RTL runs reached `FPCOV_OK`, `FPVEC_OK`,
+`FPCSR_OK` and `FPREEMPT_OK`, then stalled in `vec_matmul8` (the first
+`fpautovec` matmul loop), which is the same compressed `c.fld` decode
+bug described below.  With the decoder fixed, `vec_matmul8` now passes,
+but `fpreempt` fails in its loop B (rc=14, `FPREEMPT_FAIL`,
+`TEST_FAIL_CODE=0x0000000e`); the second 2e33 RTL fix below removes the
+spurious LSU completion that causes that failure.
+
+The 2e33 V image (13-test `rvvtests`, `llvmautovec`, glibc and musl) was
+prevalidated under the same `qemu-system-riscv64` command through
+`FP_SCALAR_RC=0`, `RVV_TESTS_ALL_OK`/`RVV_TESTS_PASS`, `LLVMAUTOVEC_OK`/
+`LLVM_TESTS_PASS`, `GCLIBC_OK`, `MUSL_OK`, `C906_FP_ALL_OK` and
+`C906_LINUX_READY`.
 
 The RTL run also validates the `rvv_arith_freeze` hold in `aq_core.v`
 (active only when `rvv_misa_vector=1`): it keeps the instruction after an
@@ -245,3 +314,257 @@ capabilities acdfimv`; all markers pass in order:
 `C906_LINUX_READY`, `C906_SHELL_OK`.  The testbench printed
 `LINUX_SHELL_PASS` and `SIM_LINUX: PASS at cyc=24498615`; the full UART
 transcript is `v_boot_log.txt` (md5 `c671e87fffceee3b933a916feb446537`).
+
+## Scalar FP and glibc/musl user program coverage
+
+Both the scalar and the V-enabled initramfs now carry three additional
+representative user programs so the RTL is exercised by real C-library code,
+not only the freestanding RVV suite:
+
+- `vtests/fptest_scalar.c`: freestanding (`-nostdlib`, raw Linux syscalls)
+  scalar FP test.  It covers FP64/FP32 `fmadd`/`fmsub`/`fnmadd`/`fnmsub`,
+  `fdiv`/`fsqrt` (exact and correctly-rounded inexact cases), all `fcvt.*`
+  conversions listed above, `fmin`/`fmax`, `fsgnj*`, `feq`/`flt`/`fle`,
+  `frm` rounding-mode sensitivity (RNE/RTZ/RDN/RUP/RMM), `fflags` sticky
+  NX/UF/OF/DZ/NV checks, and a live FPR accumulator kept across a raw
+  `sched_yield` syscall.  It is built with `-march=rv64gc -mabi=lp64d`
+  (never `rv64gcv`) so it contains zero vector instructions and runs on the
+  scalar image where `misa.V` is 0; `build_fplibs.sh` re-checks the
+  disassembly for `v*` mnemonics before accepting it.  Prints
+  `FP_SCALAR_OK` / `FP_SCALAR_FAIL` and exits 0 or a distinct non-zero code.
+- `vtests/libc_prog.c`: one static C-library program, built twice - against
+  glibc (`/bin/glibc_prog`, `GCLIBC_*` markers) and against musl
+  (`/bin/musl_prog`, `-DUSE_MUSL`, `MUSL_*` markers).  glibc and musl
+  have independent `printf`/`strtod`/`libm` implementations, so the pair
+  widens the scalar FP coverage while the expectations stay identical by
+  construction.  It exercises `printf_fp` (`%f`, `%.17g`, `%e`),
+  `strtod`/`strtof`, `strtol`/`strtoul`, `memcpy`/`memset`/`memmove`/
+  `strlen`, `qsort` on ints and doubles, `malloc`/`realloc`/`calloc`/`free`,
+  libm (`sqrt`, `pow`, `exp`, `sin`, `cos`, `log`, `fmod`) and `stdio`
+  `fopen`/`fwrite`/`fread`/`fseek` on a temp file in the writable initramfs
+  root (with `tmpfile()` fallback, tolerated if no writable fs).  Prints
+  `GCLIBC_OK`/`GCLIBC_FAIL CODE=<n>` (glibc) or `MUSL_OK`/`MUSL_FAIL CODE=<n>`
+  (musl) and exits 0 or a distinct code.
+  Fixed checks: `strtod("3.14159265358979")` bits `0x400921fb54442d11`,
+  `strtod("0.1")` bits `0x3fb999999999999a`, `strtod("1e-320")` bits
+  `0x7e8`, `sqrt(4.0)==2.0`, `pow(2.0,10.0)==1024.0`, `fmod(10.5,3.0)==1.5`,
+  exact `printf` strings.
+
+`build_fplibs.sh` builds the three binaries into `$FPBIN_OUT`
+(`build_all.sh` passes `$WORK/rootfs/bin`, `build_v.sh` passes
+`$WORK/rootfs_v/bin`) and emits `BUILD_FPLIBS_OK <dir>`, plus
+`BUILD_FPLIBS_SKIP_MUSL` when no musl toolchain/source is available.  The
+musl toolchain used here was built once, out of tree, with:
+
+```
+cd /tmp/opencode && tar xf musl-1.2.5.tar.gz && cd musl-1.2.5
+./configure --target=riscv64-linux-musl --prefix=/tmp/opencode/musl-install \
+    --disable-shared CROSS_COMPILE=riscv64-linux-gnu- \
+    CC=riscv64-linux-gnu-gcc
+make -j$(nproc) && make install
+# then, the musl build of the shared program:
+REALGCC=riscv64-linux-gnu-gcc /tmp/opencode/musl-install/bin/musl-gcc \
+    -static -O2 -DUSE_MUSL vtests/libc_prog.c -lm -o musl_prog
+```
+
+`build_fplibs.sh` defaults `MUSL_GCC` to
+`/tmp/opencode/musl-install/bin/musl-gcc`; override `MUSL_GCC` to point
+elsewhere, or build the toolchain out of tree with the commands above.
+The `.spec` files install `/bin/musl_prog`, so the musl build of the
+program is required for these images; when the compiler is absent
+`build_fplibs.sh` prints `BUILD_FPLIBS_SKIP_MUSL` and `gen_init_cpio`
+then rejects the missing file instead of silently omitting the program.
+
+`rootfs.spec`/`rootfs_v.spec` install `/bin/fptest_scalar`, `/bin/glibc_prog`
+and `/bin/musl_prog`.  `init` runs the scalar test, then the glibc and musl
+programs, echoing `FP_SCALAR_RC=<rc>`, `GCLIBC_RC=<rc>`,
+`MUSL_RC=<rc|SKIP>`, then `C906_FP_ALL_OK` only if every present program
+returned 0 (else `C906_FP_ALL_FAIL`), before the unchanged
+`C906_LINUX_READY` banner and interactive shell.  `init_v` runs the scalar
+test, then `/bin/rvvtests`, then the same glibc/musl block, keeping the
+existing `RVV_TESTS_RC=`/`RVV_TESTS_PASS`/`RVV_TESTS_FAIL` reporting
+intact.  The freestanding programs run before the C-library programs in both
+images so the scalar-FP and RVV markers appear first in the console
+transcript; all programs are still required to return 0 for
+`C906_FP_ALL_OK`.  Boot log tokens added: `FP_SCALAR_START`, `FP_SCALAR_OK`,
+`FP_SCALAR_FAIL`, `FP_SCALAR_FAIL_CODE=`, `FP_SCALAR_RC=`, `GCLIBC_START`,
+`GCLIBC_FMT`, `GCLIBC_OK`, `GCLIBC_FAIL`, `GCLIBC_RC=`, `MUSL_START`,
+`MUSL_FMT`, `MUSL_OK`, `MUSL_FAIL`, `MUSL_RC=`, `C906_FP_ALL_OK`,
+`C906_FP_ALL_FAIL`.
+
+All three binaries were also smoke-tested out of tree under
+`qemu-riscv64` (user mode) before RTL use: `fptest_scalar` printed
+`FP_SCALAR_OK`, `glibc_prog` printed `GCLIBC_OK`, and `musl_prog` printed
+`MUSL_OK`, all exiting 0.
+
+## RTL result: compressed FP-load destination decode fixed
+
+### Symptom and corrected diagnosis
+
+The first RTL runs of the C-library programs reached `GCLIBC_FMT` and then
+stopped retiring instructions; a V-enabled run also stopped while executing
+the same glibc program.  An earlier working note blamed the memory/allocator
+path, but that conclusion was wrong: it came from reading the
+64-entry retired-PC ring in slot order and from treating the IF-stage fetch
+PC as the stalled instruction PC.  Two testbench corrections made the real
+stall visible:
+
+* `tb_linux.v` now prints the retired-PC ring chronologically as
+  `(ret_pc_idx + k) & 63`: `k=0` is the oldest slot and `k=63` is the newest
+  retired PC.  `HANG_DETECTED` prints the rotation index (`ring_wr=<ret_pc_idx>`)
+  and the `HANG_RETPC` lines are rotated with it.  The old unrotated print
+  started at slot 0, so after the ring wrapped its "last" PCs were stale
+  slots rather than the most recently retired instructions.
+* The event ring's `ev_pc` field is the IF-stage `pcgen_ifpc`, not the
+  dispatched instruction PC; it identifies fetch context only.  The
+  `HANG_EV` ring plus the `HANG_WBT`/`HANG_WBT2` probes dump the last 512
+  FP write-back events and the WBT entry state at the stall.
+
+With the rotated ring and WBT probes the true stall is:
+
+* **Scalar `glibc_prog`** (`check_qsort` double sortedness loop):
+  `HANG_DETECTED cyc=26442454 last_retire_cyc=25442453 idle=1000001
+  ifpc=0x10cd8 ring_wr=40`; the retired PCs are in `0x10d3a..0x10d52`,
+  the newest retired PC is `0x10d4c`, and the loop's compressed
+  `c.fld fa5,0(a5)` is at `0x10d4a` (encoding `0x239c`, `rd'=7` ->
+  `f15`).  `HANG_WBT` shows entry 7 stuck with `wb=0`, `cnt=1`,
+  `inst_type=VLSU` (`wb=...7f`, `cnt=00000080`, `type=00008080`), and
+  `HANG_WBT2` shows `split_fp` holding a VLSU-type `dst=7` instruction
+  blocked by WAW (`dstv_vld=1 dstv_reg=7 dstv_type=1`).
+* **V-enabled `rvvtests`** (`vec_matmul8` loop):
+  `HANG_DETECTED cyc=30908919 last_retire_cyc=29908918 idle=1000001
+  ifpc=0x10f04 ring_wr=29`; the newest retired PC is `0x10eec`
+  (`mv a5,a6`), and the next loop body begins with compressed
+  `c.fld fa5,8(a1)` at `0x10ee8` (encoding `0x259c`, `rd'=7` -> `f15`)
+  followed by `vfmv.v.f v3,fa5` at `0x10eee` and the inner loop at
+  `0x10ef2..0x10f06`.  `HANG_WBT` shows entry 11 stuck with `wb=0`,
+  `cnt=0`, `inst_type=VLSU` (`wb=fffff7ff`, `cnt=00000000`,
+  `type=00008800`); EV509 creates `dst=11/type=1` while the write-back
+  goes to entry 15.
+
+Root cause: `aq_idu_id_decd.v` drove the shared dispatch destination slot
+with raw instruction bits, `assign x_decd_dstv_reg[4:0] = x_inst[11:7];`.
+For 32-bit scalar FP and vector instructions those bits are the
+architectural destination field, but for 16-bit compressed FP loads
+`inst[11:7]` contains `rs1'`/immediate bits rather than `rd'`.  The
+decoded destination of the compressed `c.fld fa5` (encoding `0x239c` or
+`0x259c`, `rd'=7`) is `f15`, while raw bits `[11:7]` are 7 (scalar) or
+11 (vector).  The FP/FLSU writeback table therefore created and tracked
+entry 7/11 as busy, waiting for a writeback that never came (the actual
+writeback used the decoded `f15` and cleared entry 15).  When the loop
+reused the same compressed load, the stale busy entry produced a WAW
+stall in the FP dispatch path; the scalar case had `cnt=1` so the
+VLSU/VLSU WAW exemption no longer applied, leaving `split_fp` blocked.
+Retirement stopped and the pending timer interrupt (`int_vld` had MTIP)
+could not make progress.  Both hangs share this decoder bug because both
+programs execute compressed `c.fld fa5` in a loop; they are unrelated to
+allocator growth, memcpy, WBT arbitration, or the LSU read path.
+
+Fix: in `aq_idu_id_decd.v` the shared destination slot uses the decoder's
+existing architectural FP destination for non-vector instructions, while
+vector instructions keep the raw `inst[11:7]` view:
+
+```
+assign x_decd_dstv_reg[4:0] = decd_inst_vec ? x_inst[11:7] : x_decd_dstf_reg[4:0];
+```
+
+Scalar FP/FLSU consumers of `IDU_DSTV_REG`/`DIS_VEC_DSTV_REG` (the FP
+dispatch and writeback table) now see `f15` for compressed loads, matching
+the LSU/FP writeback.  `tb_aq_idu_id_decd.v` adds checks for `c.fld`
+(`0x239c` -> destination 15, not 7) and `c.fldsp` (`0x2702` -> 14).
+
+### Second RTL fix: spurious completion at the vector request-buffer pop
+
+After the `c.fld` decoder fix, the V-enabled `rvvtests` run reached
+`FPCOV_OK`, `FPVEC_OK`, `FPCSR_OK`, and failed `fpreempt` loop B with
+rc=14 (`FPREEMPT_FAIL`, `TEST_FAIL_CODE=0x0000000e`).  The failure was a
+spurious LSU completion pulse in the vector request-buffer pop cycle.
+
+Loop B executes a widening FP add (`vfwadd.vv`) and conversion
+(`vfwcvt.f.f.v`) feeding two `m2` `vse64` stores, with a scalar
+`fld`/`fadd.d` chain accumulating into `a2`.  In the failing iteration
+the vector `vse64` walk had completed, and in the cycle where its request
+buffer entry was valid and popped (`agbuf=1`, `pop=1`, `agiv=1`,
+`agdp=1`, `vsbusy=0`, `vsdone=1`), the AG pipe still presented the
+buffered vector function word (`ag_pipe_func` muxes on
+`ag_req_buffer_vld`) while `ag_pipe_vls=0`.  It therefore looked like a
+scalar completion and raised `ag_pipe_cmplt_req`, `ag_pipe_cmplt_normal`
+and `ag_pipe_cmplt_dp` (cycle 2654 in the directed trace).  The pulses
+were credited to the next, not-yet-issued instruction - the `fld` at
+`0x268`.  EX2 latched PC `0x26c` and the timer interrupt retired at EPC
+`0x26c`, while the `fld` at `0x268` had never executed; the accumulator
+signature after eight iterations was `0x403d4000` instead of
+`0x403f8000` (missing 2.25).  A directed trace of the normal `dr_2`
+program showed the same pop-cycle completion pulses without a pending
+interrupt.
+
+Fix in `aq_lsu_ag.v`: suppress the normal completion outputs while the
+request buffer holds a vector access, identified by the FVLS bit
+`ag_req_buffer_func[11]` (the vector LSU function encoding; scalar FP
+carries bit 10, integer neither):
+
+```
+wire ag_vec_buffer_hold = ag_req_buffer_vld && ag_req_buffer_func[11];
+assign ag_pipe_cmplt_req = ag_pipe_inst_vld && !ag_stall && !vsplit_no_inst
+                           && !ag_req_buffer_expt_ff
+                           && (normal_cmplt_inst && !ag_vec_buffer_hold
+                               || ag_pipe_expt_vld);
+assign ag_pipe_cmplt_normal = ... && normal_cmplt_inst && !ag_vec_buffer_hold;
+assign ag_pipe_cmplt_dp = ag_pipe_dp_sel && !vsplit_no_inst
+                          && !ag_req_buffer_expt_ff && !ag_vec_buffer_hold
+                          && (!ag_pipe_vls || ag_pipe_vls_cmplt_dp);
+```
+
+The exception path stays live through `ag_pipe_expt_vld`; the vector
+instruction's own handover completes on the cycle before the buffer
+entry becomes valid (`ag_pipe_vls_cmplt`), and scalar replay entries have
+`func[11]=0`, so they are unaffected.
+
+Probe evidence with the fixed RTL (S-mode CLINT timer probe with a
+Linux-style save/poison/restore handler on loop B):
+
+* the fixed cycle trace shows the pop cycle with `agcpl=0 agcpln=0`,
+  then the real `fld` at `0x268` issuing and completing in the next
+  cycle (`dpc=0268`, `agcpl=1`) and the trap retiring at `pc=0268
+  npc=026c` with the exact accumulator `0x403f8000` (previously
+  `0x403d4000`);
+* a timer-offset sweep `d0=1430..1470` (`N=8`, `DRE=50000`) passes all
+  41 points with `iters=8`, `acc=0x403f8000` and `sepc` in
+  `0x260..0x270`, for both the full Linux-style handler and the minimal
+  save/restore handler;
+* multi-tick sweeps (`DRE=2000..5000`, `N=8`/`N=64`) pass with exact
+  accumulator and tick counts;
+* the 18-case R2B set reproduces the pinned table (`dr_2` `0010`,
+  `r2` `... 0012` plus `RVV_R2b_PASS`, `bdly_v` `000f`);
+* the `a3fpwloop`/`a3fpwirq`/`a3fpwctx` rows and all 45 A3 QEMU+RTL
+  differential modes pass.
+
+### Final RTL result
+
+Both final images were rebuilt with the fix and booted on the final RTL:
+
+* **Scalar default configuration** (`sw1m0u0v0`: `RVV_MEM_VIA_LSU=1`,
+  `RVV_MISA_VECTOR=0`, `RVV_SCALAR_FP_UFMA=0`, `RVV_VECTOR_FP_UFMA=0`)
+  with the rebuilt `work_v5` image (405,705 words, md5
+  `c1a460058bee5aef646487cffdf0f696`; rebuilt `Vsim_linux` md5
+  `7d3d7f37a88aa0f86b0f780ef6354784`): OpenSBI `rv64imafdcx`,
+  `FP_SCALAR_RC=0`, `GCLIBC_RC=0`, `MUSL_RC=0`, `C906_FP_ALL_OK`,
+  `C906_LINUX_READY`, the console shell command and `C906_SHELL_OK`,
+  then `LINUX_SHELL_PASS` and `SIM_LINUX: PASS at cyc=34996049`.
+* **V-enabled configuration** (`sw1m1u1v1`) with the rebuilt `work_v5v_ll`
+  image (408,779 words, md5 `f31e1f45f8c388475befc0735e40f4ec`;
+  rebuilt `Vsim_linux` md5 `5cf4246bb49966813b52d0d661cd9b1e`): OpenSBI
+  `rv64imafdcvx`, Linux `ELF capabilities acdfimv`, `FP_SCALAR_RC=0`,
+  `RVV_TESTS_RC=0` / `RVV_TESTS_PASS` (all thirteen test groups; every
+  expected marker emitted: `PROC32_OK`, `THREAD32_OK`, `VFMUL_OK`,
+  `TIMER_OK`, `INTMIX_OK`, `AUTOVEC_OK`, `SIGFRAME_OK`, `FORKEXEC_OK`,
+  `CROSSPAGE_OK`, `FPCOV_OK`, `FPVEC_OK`, `FPCSR_OK`, `FPREEMPT_OK`,
+  `FPAUTOVEC_OK`, including the `vec_matmul8` loop), `LLVMAUTOVEC_OK`,
+  `LLVMAUTOVEC_RC=0`,
+  `LLVM_TESTS_PASS`, `GCLIBC_RC=0`, `MUSL_RC=0`, `C906_FP_ALL_OK`,
+  `C906_LINUX_READY`, `C906_SHELL_OK`, then `LINUX_SHELL_PASS` and
+  `SIM_LINUX: PASS at cyc=42694777`.
+
+The earlier `SIM_LINUX: PASS at cyc=24498615` record above is the 2e26
+RVV-only image (no C-library programs); these two runs are the first full
+scalar-FP + glibc + musl + RVV/LLVM RTL passes.

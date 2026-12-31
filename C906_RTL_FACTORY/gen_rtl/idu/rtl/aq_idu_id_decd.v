@@ -3791,8 +3791,11 @@ assign decd_vec_illegal = RVV_MISA_V_EN ? (vec_trap || !rvv_misa_vector)
 
 // Architectural vector register fields.  vs2/vs1 are in the same bit
 // positions as the scalar fields; the decoder supplies the actual
-// operand register for the accumulator/merge third source.
-assign x_decd_dstv_reg[4:0] = x_inst[11:7];
+// operand register for the accumulator/merge third source.  The destination
+// slot is shared with the scalar FP/FLSU datapath, where the architectural
+// destination is the decoded FP register: compressed c.fld cannot use raw
+// x_inst[11:7], which contains immediate and rs1' bits rather than rd'.
+assign x_decd_dstv_reg[4:0] = decd_inst_vec ? x_inst[11:7] : x_decd_dstf_reg[4:0];
 assign x_decd_srcv0_reg[4:0] = decd_inst_vec ? vec_srcv0_reg[4:0]
                                              : x_decd_srcf0_reg[4:0];
 assign x_decd_srcv1_reg[4:0] = decd_inst_vec ? vec_srcv1_reg[4:0]
