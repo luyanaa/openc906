@@ -241,8 +241,14 @@ def timing(path, top='openC906', topn=1, use_mux=False):
         out.update(worst_ps=av, worst_path_nodes=len(path), endpoint=name,
                    endpoint_kind=kind, endpoint_setup=setup, launch=launch,
                    path_sample=(path[:3], path[-3:]))
+        def resolve_launch(bit):
+            cur = bit; seen = set()
+            while cur is not None and cur in comb_in and cur not in seen:
+                seen.add(cur)
+                cur = prev.get(cur)
+            return q_owner.get(cur, 'CUT_LOOP' if cur in cyclic else src.get(cur, 'SRC'))
         out['top_endpoints'] = [
-            dict(ps=e[0], endpoint=e[3], kind=e[4], launch=e[5])
+            dict(ps=e[0], endpoint=e[3], kind=e[4], launch=resolve_launch(e[1]))
             for e in reversed(eps)]
     return out
 

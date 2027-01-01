@@ -1128,11 +1128,32 @@ module aq_rvv_math_engine #(
     // .wv/.wf, or SEW-wide and widened for .vv/.vf).
     // FMA add forms: product = vd-old * vs1, addend = vs2.
     // FMA acc forms: product = vs1 * vs2, addend = vd-old.
-    wire [63:0] fp_pa = is_fpaddsub_any_r ? fp_op_b_v :
-                        fp_addroute ? op_c : fp_op_b_v;      // product operand a
-    wire [63:0] fp_pb = fp_addroute ? fp_op_b_v : op_a;      // product operand b
-    wire [63:0] fp_addend = is_fpaddsub_any_r ? op_a :
-                            fp_addroute ? op_a : op_c;
+    wire [63:0] fp_pa_c = is_fpaddsub_any_r ? fp_op_b_v :
+                          fp_addroute ? op_c : fp_op_b_v;    // product operand a
+    wire [63:0] fp_pb_c = fp_addroute ? fp_op_b_v : op_a;    // product operand b
+    wire [63:0] fp_addend_c = is_fpaddsub_any_r ? op_a :
+                              fp_addroute ? op_a : op_c;
+    // 2e36: the routed operands are captured into registers when the FP
+    // sequence leaves FP_IDLE -- the same edge at which the beat's kernel/
+    // column processing starts.  op_valid already guarantees every operand
+    // is captured-and-final in the collector (op_valid = op_has & op_done),
+    // so a slot's operand values are invariant from that edge until pop,
+    // exactly matching the previous combinational consumption.  Everything
+    // downstream -- kernel significand packing, widening prep, pair/half
+    // selects, reduction overlay -- then operates on the registered copy,
+    // taking the operand muxing depth out of the FP_EVAL1 compute cycle.
+    // Fixed latency, no valid bit: the registers are read only inside the
+    // sequence they were captured for, never across instructions.
+    reg [63:0] fp_pa, fp_pb, fp_addend;
+    always @(posedge rvv_clk or negedge cpurst_b) begin
+        if (!cpurst_b) begin
+            fp_pa <= 64'b0; fp_pb <= 64'b0; fp_addend <= 64'b0;
+        end else if (is_fp_fma_r && (fp_state == FP_IDLE) && col_op_valid) begin
+            fp_pa     <= fp_pa_c;
+            fp_pb     <= fp_pb_c;
+            fp_addend <= fp_addend_c;
+        end
+    end
 
     // ---- per-element significand extraction (hidden-bit rule) ----
     // a/b element slice helpers, width-selected.
