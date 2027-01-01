@@ -1,5 +1,9 @@
 `timescale 1ns/1ps
 module tb_aq_rvv_fma_wide;
+// 2e35: the core registers its adder output internally; checks sample one
+// clock after the inputs settle.
+reg clk = 0;
+always #5 clk = ~clk;
 localparam W64 = 162, P64 = 53;
 localparam W32 = 75,  P32 = 24;
 localparam CW = 8, SHW = 8;
@@ -37,11 +41,13 @@ reg exp_g32, exp_r32, exp_st32, exp_sgn32, exp_sext32;
 reg exp_stk;
 
 aq_rvv_fma_wide #(.W(W64), .P(P64), .CW(CW), .SHW(SHW)) dut64(
+    .clk(clk),
     .prod(prod64), .addend(add64), .shift(shift64), .addend_left(left64),
     .use_addend(use64), .prod_sign(ps64), .addend_sign(as64),
     .sig_norm(sig64), .guard(g64), .round_bit(r64), .sticky(st64),
     .zero(z64), .exp_adj(e64), .sign(sgn64), .sticky_ext(sext64));
 aq_rvv_fma_wide #(.W(W32), .P(P32), .CW(CW), .SHW(SHW)) dut32(
+    .clk(clk),
     .prod(prod32), .addend(add32), .shift(shift32), .addend_left(left32),
     .use_addend(use32), .prod_sign(ps32), .addend_sign(as32),
     .sig_norm(sig32), .guard(g32), .round_bit(r32), .sticky(st32),
@@ -103,7 +109,7 @@ task check64;
         exp_z = (lz == W64) && !exp_stk;
         exp_e = lz;
         exp_sext64 = exp_stk;
-        #1;
+        @(posedge clk); #1;
         if (sig64 !== exp_sig64 || g64 !== exp_g64 || r64 !== exp_r64 ||
             st64 !== exp_st64 || z64 !== exp_z || e64 !== exp_e ||
             sgn64 !== exp_sgn64 || sext64 !== exp_sext64) begin
@@ -157,7 +163,7 @@ task check32;
         exp_z = (lz == W32) && !exp_stk;
         exp_e = lz;
         exp_sext32 = exp_stk;
-        #1;
+        @(posedge clk); #1;
         if (sig32 !== exp_sig32 || g32 !== exp_g32 || r32 !== exp_r32 ||
             st32 !== exp_st32 || z32 !== exp_z || e32 !== exp_e ||
             sgn32 !== exp_sgn32 || sext32 !== exp_sext32) begin

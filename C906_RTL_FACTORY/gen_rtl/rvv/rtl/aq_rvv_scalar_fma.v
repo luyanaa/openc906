@@ -67,9 +67,12 @@ module aq_rvv_scalar_fma(
     //------------------------------------------------------------------
     // capture registers
     //------------------------------------------------------------------
-    localparam [1:0] ST_IDLE = 2'd0, ST_WAIT = 2'd1,
-                     ST_DRAIN = 2'd2, ST_WB = 2'd3;
-    reg  [1:0]  state;
+    // 2e35: the shared FMA core registers its adder output internally,
+    // so the cycle the kernel response arrives only ENTERS the pipeline;
+    // ST_PIPE1 is the following cycle, when core outputs are valid.
+    localparam [2:0] ST_IDLE = 3'd0, ST_WAIT = 3'd1,
+                     ST_DRAIN = 3'd2, ST_WB = 3'd3, ST_PIPE1 = 3'd4;
+    reg  [2:0]  state;
     reg  [19:0] func_r;
     reg  [2:0]  rm_r;
     reg  [4:0]  dst_r;
@@ -115,9 +118,11 @@ module aq_rvv_scalar_fma(
                          else if (fp_resp_valid)     state <= ST_IDLE;
                          else                        state <= ST_DRAIN;
                      end
-                     else if (fp_resp_valid)         state <= ST_WB;
+                     else if (fp_resp_valid)         state <= ST_PIPE1;
             ST_DRAIN: if (fp_resp_valid)             state <= ST_IDLE;
                       else if (!acc_r)               state <= ST_IDLE;
+            ST_PIPE1: if (kill)                      state <= ST_IDLE;  // suppress wb
+                      else                           state <= ST_WB;
             ST_WB:    if (ufma_rbus_fpr_wb_req & ufma_rbus_fpr_wb_grnt)
                                                     state <= ST_IDLE;
                       else if (kill)                state <= ST_IDLE;  // suppress wb
@@ -226,11 +231,13 @@ module aq_rvv_scalar_fma(
     wire [4:0]  fl64_core;
 
     aq_rvv_fp_fma_top #(.EXP_W(8), .FRAC_W(23), .W(75)) ufma32(
+        .clk(clk),
         .a_fp(a_ar[31:0]), .b_fp(b_ar[31:0]), .c_fp(c_ar[31:0]),
         .prod(prod32), .fma(fused), .rm(rm_r),
         .result(res32_core), .fflags(fl32_core));
 
     aq_rvv_fp_fma_top #(.EXP_W(11), .FRAC_W(52), .W(162)) ufma64(
+        .clk(clk),
         .a_fp(a_ar), .b_fp(b_ar), .c_fp(c_ar),
         .prod(prod64), .fma(fused), .rm(rm_r),
         .result(res64_core), .fflags(fl64_core));
@@ -252,14 +259,15 @@ module aq_rvv_scalar_fma(
     wire [63:0] res64 = (core_nan64 & use_prop) ? prop64 : res64_core;
 
     //------------------------------------------------------------------
-    // writeback holding registers: result is evaluated when the response
-    // arrives and held stable until granted.
+    // writeback holding registers: the response cycle enters the core
+    // pipeline; the result is captured in ST_PIPE1 one cycle later and
+    // held stable until granted.
     //------------------------------------------------------------------
     reg  [63:0] wb_data_r;
     reg  [4:0]  wb_fflags_r;
     reg  [4:0]  wb_index_r;
 
-    wire take_resp = (state == ST_WAIT) & fp_resp_valid & ~kill;
+    wire take_resp = (state == ST_PIPE1) & ~kill;
     wire [63:0] res_boxed = dbl ? res64 : {32'hffffffff, res32};
 
     always @(posedge clk or negedge cpurst_b) begin

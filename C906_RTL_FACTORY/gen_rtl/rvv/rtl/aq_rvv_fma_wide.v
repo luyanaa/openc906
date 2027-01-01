@@ -21,6 +21,7 @@ module aq_rvv_fma_wide #(
     parameter CW   = 8,
     parameter SHW  = 8
 )(
+    input                  clk,
     input  [2*P-1:0]      prod,
     input  [P:0]          addend,
     input  [SHW-1:0]      shift,
@@ -38,6 +39,13 @@ module aq_rvv_fma_wide #(
     output                 sticky_ext,
     output                 cancel
 );
+    // 2e35: one pipeline register at the wide-adder output.  The align +
+    // add + select front (~66 LUTs for FP64, measured) and the normalize
+    // + pack back end (~118 LUTs) then sit in separate cycles instead of
+    // one ~294-LUT combinational column.  There is no valid bit: inputs
+    // presented in cycle T produce the outputs in cycle T+1, and the
+    // owning control FSMs (math engine FP states, scalar uFMA, reduction
+    // handshake) account for the fixed latency.
     wire [W-1:0] prod_ext = {{(W-2*P){1'b0}}, prod};
     wire [W-1:0] addend_ext = {{(W-(P+1)){1'b0}}, addend};
 
@@ -59,13 +67,27 @@ module aq_rvv_fma_wide #(
                          (diff && !prod_ge) ? prod_ext : add_eff;
     wire         sub_sel = use_addend && diff;
 
-    wire [W-1:0] sum;
-    wire         carry;
+    wire [W-1:0] sum_c;
+    wire         carry_c;
     aq_rvv_add_wide #(.W(W)) u_add(
-        .a(a_sel), .b(b_sel), .sub(sub_sel), .sum(sum), .carry(carry));
+        .a(a_sel), .b(b_sel), .sub(sub_sel), .sum(sum_c), .carry(carry_c));
 
-    assign sign = use_addend ? ((diff && !prod_ge) ? addend_sign : prod_sign)
+    wire sign_c = use_addend ? ((diff && !prod_ge) ? addend_sign : prod_sign)
                              : prod_sign;
+
+    // pipeline boundary: registered adder result and the sign/sticky
+    // metadata that normalize+pack need one cycle later.
+    reg  [W-1:0] sum_r;
+    reg          sign_r, add_stk_r, use_addend_r, diff_r;
+    always @(posedge clk) begin
+        sum_r        <= sum_c;
+        sign_r       <= sign_c;
+        add_stk_r    <= add_stk;
+        use_addend_r <= use_addend;
+        diff_r       <= diff;
+    end
+    wire [W-1:0] sum      = sum_r;
+    wire         add_stk2 = add_stk_r;
 
     wire [P:0]        n_sig;
     wire              n_guard, n_round, n_sticky, n_zero;
@@ -77,12 +99,13 @@ module aq_rvv_fma_wide #(
     assign sig_norm  = n_sig;
     assign guard     = n_guard;
     assign round_bit = n_round;
-    assign sticky    = n_sticky | add_stk;
-    assign zero      = n_zero && !add_stk;
+    assign sticky    = n_sticky | add_stk2;
+    assign zero      = n_zero && !add_stk2;
     assign exp_adj   = n_exp;
-    assign sticky_ext= add_stk;
+    assign sign      = sign_r;
+    assign sticky_ext= add_stk2;
     // Exact cancellation: aligned product and addend annihilated in a
     // sign-differing add.  The caller turns the zero sign into +0 / -0
     // under roundTowardNegative instead of the magnitude-winner sign.
-    assign cancel    = use_addend && diff && n_zero && !add_stk;
+    assign cancel    = use_addend_r && diff_r && n_zero && !add_stk2;
 endmodule

@@ -25,6 +25,7 @@ module aq_rvv_fp_fma_top #(
     parameter CW     = 8,
     parameter SHW    = 8
 )(
+    input                    clk,
     input  [EXP_W+FRAC_W:0] a_fp,
     input  [EXP_W+FRAC_W:0] b_fp,
     input  [EXP_W+FRAC_W:0] c_fp,
@@ -102,7 +103,12 @@ module aq_rvv_fp_fma_top #(
     wire [P:0] n_sig;
     wire n_guard, n_round, n_sticky, n_zero, n_sign, n_sx, n_cancel;
     wire [CW-1:0] n_exp;
+    // 2e35: the significand core registers its adder output internally,
+    // so the n_* outputs are valid one cycle after the operand inputs.
+    // Everything the post-normalize logic needs from the input cycle
+    // crosses the same boundary here.
     aq_rvv_fma_wide #(.W(W), .P(P), .CW(CW), .SHW(SHW)) ufma(
+        .clk(clk),
         .prod(prod), .addend({1'b0, mc}), .shift(shift_mag),
         .addend_left(addend_left), .use_addend(use_addend),
         .prod_sign(sa ^ sb), .addend_sign(sc),
@@ -110,8 +116,42 @@ module aq_rvv_fp_fma_top #(
         .zero(n_zero), .exp_adj(n_exp), .sign(n_sign), .sticky_ext(n_sx),
         .cancel(n_cancel));
 
-    wire signed [EXP_W+2:0] b0 = epv - (P1_E <<< 1);
-    wire signed [EXP_W+2:0] wadj = epv - epv + (W-1);   // zero-extend of W-1
+    reg  [EXP_W+FRAC_W:0] c_fp_r;
+    reg  [2:0]            rm_r;
+    reg  [2:0]            sp_cls_r;
+    reg                   sp_sign_r, sp_invalid_r;
+    reg                   c_bypass_r, addend_far_r, prod_far_r;
+    reg                   sa_sb_r, sc_r;
+    reg  signed [EXP_W+2:0] epv_r;
+    always @(posedge clk) begin
+        c_fp_r       <= c_fp;
+        rm_r         <= rm;
+        sp_cls_r     <= sp_cls;
+        sp_sign_r    <= sp_sign;
+        sp_invalid_r <= sp_invalid;
+        c_bypass_r   <= c_bypass;
+        addend_far_r <= addend_far;
+        prod_far_r   <= prod_far;
+        sa_sb_r      <= sa ^ sb;
+        sc_r         <= sc;
+        epv_r        <= epv;
+    end
+    // post-boundary aliases: every consumer below the cut reads the
+    // registered control and the (already registered-input) core outputs.
+    wire [2:0]             rm2          = rm_r;
+    wire [2:0]             sp_cls2      = sp_cls_r;
+    wire                   sp_sign2     = sp_sign_r;
+    wire                   sp_invalid2  = sp_invalid_r;
+    wire                   c_bypass2    = c_bypass_r;
+    wire                   addend_far2  = addend_far_r;
+    wire                   prod_far2    = prod_far_r;
+    wire                   sa_sb2       = sa_sb_r;
+    wire                   sc2          = sc_r;
+    wire [EXP_W+FRAC_W:0]  c_fp2        = c_fp_r;
+    wire signed [EXP_W+2:0] epv2        = epv_r;
+
+    wire signed [EXP_W+2:0] b0 = epv2 - (P1_E <<< 1);
+    wire signed [EXP_W+2:0] wadj = epv2 - epv2 + (W-1); // zero-extend of W-1
     wire signed [EXP_W+2:0] eres_n = b0 + wadj - $signed({{(EXP_W+3-CW){1'b0}}, n_exp});
     wire signed [EXP_W+4:0] eres = {{2{eres_n[EXP_W+2]}}, eres_n};
 
@@ -125,12 +165,12 @@ module aq_rvv_fp_fma_top #(
     wire pack_ovf, pack_uf, pack_nx;
     aq_rvv_fp_pack_grad #(.EXP_W(EXP_W), .FRAC_W(FRAC_W)) upk(
         .Eres(eres), .sign(n_sign), .sig(pack_sig),
-        .guard(pack_guard), .round_bit(pack_round), .sticky(pack_sticky), .rm(rm),
+        .guard(pack_guard), .round_bit(pack_round), .sticky(pack_sticky), .rm(rm2),
         .fp(pack_fp), .ovf(pack_ovf), .uf(pack_uf), .nx(pack_nx));
 
     wire [EXP_W+FRAC_W:0] qnan = {1'b0, {EXP_W{1'b1}}, 1'b1, {(FRAC_W-1){1'b0}}};
-    wire [EXP_W+FRAC_W:0] infb = {sp_sign, {EXP_W{1'b1}}, {FRAC_W{1'b0}}};
-    wire [EXP_W+FRAC_W:0] zerob = {sp_sign, {EXP_W{1'b0}}, {FRAC_W{1'b0}}};
+    wire [EXP_W+FRAC_W:0] infb = {sp_sign2, {EXP_W{1'b1}}, {FRAC_W{1'b0}}};
+    wire [EXP_W+FRAC_W:0] zerob = {sp_sign2, {EXP_W{1'b0}}, {FRAC_W{1'b0}}};
 
     //------------------------------------------------------------------
     // Far-path one-ulp correction.
@@ -145,20 +185,20 @@ module aq_rvv_fp_fma_top #(
     // decrementing the smallest subnormal yields zero.
     //------------------------------------------------------------------
     // addend_far: D = c (exact input), tiny = product, sign sa^sb.
-    wire        af_dsign = sc;
-    wire        af_tsign = sa ^ sb;
-    wire        af_rtz   = (rm == 3'b001) && (af_tsign != af_dsign);
-    wire        af_rup   = (rm == 3'b011) && !af_tsign;
-    wire        af_rdn   = (rm == 3'b010) &&  af_tsign;
+    wire        af_dsign = sc2;
+    wire        af_tsign = sa_sb2;
+    wire        af_rtz   = (rm2 == 3'b001) && (af_tsign != af_dsign);
+    wire        af_rup   = (rm2 == 3'b011) && !af_tsign;
+    wire        af_rdn   = (rm2 == 3'b010) &&  af_tsign;
     wire        af_step  = af_rtz | af_rup | af_rdn;
     // rtz steps toward zero (magnitude down); rup toward +inf, rdn
     // toward -inf (magnitude direction depends on the result sign).
     wire        af_magup = af_rup ? !af_dsign :
                            af_rdn ?  af_dsign : 1'b0;
-    wire [EXP_W+FRAC_W-1:0] af_mag  = c_fp[EXP_W+FRAC_W-1:0];
+    wire [EXP_W+FRAC_W-1:0] af_mag  = c_fp2[EXP_W+FRAC_W-1:0];
     wire [EXP_W+FRAC_W-1:0] af_mags = af_magup ? (af_mag + {{(EXP_W+FRAC_W-1){1'b0}},1'b1})
                                                : (af_mag - {{(EXP_W+FRAC_W-1){1'b0}},1'b1});
-    wire [EXP_W+FRAC_W:0]   af_res  = af_step ? {af_dsign, af_mags} : c_fp;
+    wire [EXP_W+FRAC_W:0]   af_res  = af_step ? {af_dsign, af_mags} : c_fp2;
     wire        af_ovf   = af_step && af_magup &&
                            (af_mag == {{(EXP_W-1){1'b1}}, 1'b0, {FRAC_W{1'b1}}});
 
@@ -168,10 +208,10 @@ module aq_rvv_fp_fma_top #(
     wire        pf_exact  = !pack_guard && !pack_round && !pack_sticky;
     wire        pf_tie    =  pack_guard && !pack_round && !pack_sticky;
     wire        pf_dsign  = n_sign;
-    wire        pf_tsign  = sc;
-    wire        pf_rtz    = pf_exact && (rm == 3'b001) && (pf_tsign != pf_dsign);
-    wire        pf_rup    = pf_exact && (rm == 3'b011) && !pf_tsign;
-    wire        pf_rdn    = pf_exact && (rm == 3'b010) &&  pf_tsign;
+    wire        pf_tsign  = sc2;
+    wire        pf_rtz    = pf_exact && (rm2 == 3'b001) && (pf_tsign != pf_dsign);
+    wire        pf_rup    = pf_exact && (rm2 == 3'b011) && !pf_tsign;
+    wire        pf_rdn    = pf_exact && (rm2 == 3'b010) &&  pf_tsign;
     wire        pf_dir    = pf_rtz | pf_rup | pf_rdn;
     wire        pf_dirup  = pf_rup ? !pf_dsign :
                             pf_rdn ?  pf_dsign : 1'b0;
@@ -179,8 +219,8 @@ module aq_rvv_fp_fma_top #(
     // own direction.  base_is_hi tells which neighbor the tie-to-even /
     // away rounding picked: RMM always away (up in magnitude), RNE up
     // only when the truncated lsb is odd.
-    wire        pf_near   = (rm == 3'b000) || (rm == 3'b100);
-    wire        pf_basehi = (rm == 3'b100) || pack_sig[0];
+    wire        pf_near   = (rm2 == 3'b000) || (rm2 == 3'b100);
+    wire        pf_basehi = (rm2 == 3'b100) || pack_sig[0];
     wire        pf_tieP   = pf_tie && pf_near && !pf_tsign && !pf_basehi;
     wire        pf_tieN   = pf_tie && pf_near &&  pf_tsign &&  pf_basehi;
     wire        pf_step   = pf_dir | pf_tieP | pf_tieN;
@@ -198,31 +238,31 @@ module aq_rvv_fp_fma_top #(
     // Exact cancellation produces +0 in every rounding mode except
     // roundTowardNegative; the plain zero-product path keeps the
     // magnitude-winner/product sign.
-    wire        zsign = n_cancel ? (rm == 3'b010) : n_sign;
+    wire        zsign = n_cancel ? (rm2 == 3'b010) : n_sign;
     wire [EXP_W+FRAC_W:0] zres = {zsign, {EXP_W{1'b0}}, {FRAC_W{1'b0}}};
 
-    assign result = (sp_cls == 3'd4) ? qnan :
-                    (sp_cls == 3'd3) ? infb :
-                    (sp_cls == 3'd0) ? zerob :
-                    c_bypass ? c_fp :
-                    addend_far ? af_res :
-                    prod_far   ? pf_res :
+    assign result = (sp_cls2 == 3'd4) ? qnan :
+                    (sp_cls2 == 3'd3) ? infb :
+                    (sp_cls2 == 3'd0) ? zerob :
+                    c_bypass2 ? c_fp2 :
+                    addend_far2 ? af_res :
+                    prod_far2   ? pf_res :
                     n_zero ? zres :
                     pack_fp;
 
-    wire special = (sp_cls == 3'd3) || (sp_cls == 3'd4) || (sp_cls == 3'd0);
-    wire bypass  = c_bypass || n_zero;
-    wire far     = (sp_cls == 3'd2) && (addend_far || prod_far);
+    wire special = (sp_cls2 == 3'd3) || (sp_cls2 == 3'd4) || (sp_cls2 == 3'd0);
+    wire bypass  = c_bypass2 || n_zero;
+    wire far     = (sp_cls2 == 3'd2) && (addend_far2 || prod_far2);
     // Far paths still overflow/underflow through the base pack rounding
     // (the dominant product may itself be huge/tiny); the step correction
     // only adds the boundary overflow.  The far sum is always inexact, so
     // a result landing subnormal/zero is a tininess-underflow case
     // (detected after rounding: stepping up into the normal range clears
     // it again).
-    wire far_ovf = (addend_far ? af_ovf : (prod_far && pf_ovf)) | pack_ovf;
-    wire far_uf  = addend_far ? (af_res[EXP_W+FRAC_W-1:FRAC_W] == {EXP_W{1'b0}})
-                              : (prod_far && pack_uf);
-    assign fflags = {sp_invalid,
+    wire far_ovf = (addend_far2 ? af_ovf : (prod_far2 && pf_ovf)) | pack_ovf;
+    wire far_uf  = addend_far2 ? (af_res[EXP_W+FRAC_W-1:FRAC_W] == {EXP_W{1'b0}})
+                               : (prod_far2 && pack_uf);
+    assign fflags = {sp_invalid2,
                      1'b0,
                      (special || bypass) ? 1'b0 : (far ? far_ovf : pack_ovf),
                      (special || bypass) ? 1'b0 : (far ? far_uf  : pack_uf),

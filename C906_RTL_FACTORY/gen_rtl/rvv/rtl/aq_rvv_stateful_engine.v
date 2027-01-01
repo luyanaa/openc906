@@ -110,6 +110,7 @@ module aq_rvv_stateful_engine #(
                      ST_RED_ELEM  = 4'd3,
                      ST_RED_OLD   = 4'd4,
                      ST_RED_WRITE = 4'd5,
+                     ST_RED_WAIT  = 4'd13,
                      ST_MSK0      = 4'd6,
                      ST_MSK1      = 4'd7,
                      ST_BEAT_OLD  = 4'd8,
@@ -367,6 +368,11 @@ module aq_rvv_stateful_engine #(
             end
         end
         ST_RED_ELEM: begin
+            if (e_cnt == last_sub_w && !(is_fp_red_w && beat_act_r[e_cnt]))
+                beat_ack = 1'b1;
+        end
+        ST_RED_WAIT: begin
+            // the FP element this beat ended on commits here
             if (e_cnt == last_sub_w)
                 beat_ack = 1'b1;
         end
@@ -492,14 +498,29 @@ module aq_rvv_stateful_engine #(
                 end
             end
             ST_RED_ELEM: begin
-                if (beat_act_r[e_cnt]) begin
-                    if (is_fp_red_w) begin
-                        acc_r <= fp_req_result;
-                        fp_red_flags_r <= fp_red_flags_r | fp_req_flags;
-                    end else begin
+                // 2e35: FP reduction elements go through the pipelined FMA
+                // column, so the result/flags are valid one cycle after the
+                // request: defer the accumulate+advance to ST_RED_WAIT.
+                // Integer elements complete combinationally as before.
+                if (is_fp_red_w && beat_act_r[e_cnt]) begin
+                    state <= ST_RED_WAIT;
+                end else begin
+                    if (beat_act_r[e_cnt])
                         acc_r <= int_req_result & mask_w(red_width_w);
+                    if (e_cnt == last_sub_w) begin
+                        if (beat_last_r)
+                            state <= ST_RED_OLD;
+                        else
+                            state <= ST_RED_BEAT;
+                        e_cnt <= 3'd0;
+                    end else begin
+                        e_cnt <= e_cnt + 3'd1;
                     end
                 end
+            end
+            ST_RED_WAIT: begin
+                acc_r <= fp_req_result;
+                fp_red_flags_r <= fp_red_flags_r | fp_req_flags;
                 if (e_cnt == last_sub_w) begin
                     if (beat_last_r)
                         state <= ST_RED_OLD;
@@ -508,6 +529,7 @@ module aq_rvv_stateful_engine #(
                     e_cnt <= 3'd0;
                 end else begin
                     e_cnt <= e_cnt + 3'd1;
+                    state <= ST_RED_ELEM;
                 end
             end
             ST_RED_OLD: begin

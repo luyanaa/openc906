@@ -1,5 +1,9 @@
 `timescale 1ns/1ps
 module tb_aq_rvv_fp_fma_top;
+// 2e35: the core carries one internal pipeline register at the wide-adder
+// output; checks sample the outputs one clock after the inputs settle.
+reg clk = 0;
+always #5 clk = ~clk;
 localparam EW32=8, FW32=23, W32=75;
 localparam EW64=11, FW64=52, W64=162;
 localparam EW16=5, FW16=10, W16=36;
@@ -44,21 +48,24 @@ assign prod64 = {{(106-53){1'b0}}, m64a} * {{(106-53){1'b0}}, m64b};
 assign prod16 = {{(22-11){1'b0}}, m16a} * {{(22-11){1'b0}}, m16b};
 
 aq_rvv_fp_fma_top #(.EXP_W(8), .FRAC_W(23), .W(75)) top32(
+    .clk(clk),
     .a_fp(a32), .b_fp(b32), .c_fp(c32), .prod(prod32), .fma(fma), .rm(rm),
     .result(r32), .fflags(f32));
 aq_rvv_fp_fma_top #(.EXP_W(11), .FRAC_W(52), .W(162)) top64(
+    .clk(clk),
     .a_fp(a64), .b_fp(b64), .c_fp(c64), .prod(prod64), .fma(fma), .rm(rm),
     .result(r64), .fflags(f64));
 aq_rvv_fp_fma_top #(.EXP_W(5), .FRAC_W(10), .W(36)) top16(
+    .clk(clk),
     .a_fp(a16), .b_fp(b16), .c_fp(c16), .prod(prod16), .fma(fma), .rm(rm),
     .result(r16), .fflags(fl16));
 
 task ck32; input [127:0] nm; input [31:0] er; input [4:0] ef;
-begin #1; if(r32!==er||f32!==ef) begin $display("FAIL32 %0s a=%h b=%h c=%h fma=%b got=%h/%b exp=%h/%b",nm,a32,b32,c32,fma,r32,f32,er,ef); errors=errors+1; end end endtask
+begin @(posedge clk); #1; if(r32!==er||f32!==ef) begin $display("FAIL32 %0s a=%h b=%h c=%h fma=%b got=%h/%b exp=%h/%b",nm,a32,b32,c32,fma,r32,f32,er,ef); errors=errors+1; end end endtask
 task ck64; input [127:0] nm; input [63:0] er; input [4:0] ef;
-begin #1; if(r64!==er||f64!==ef) begin $display("FAIL64 %0s a=%h b=%h c=%h fma=%b got=%h/%b exp=%h/%b",nm,a64,b64,c64,fma,r64,f64,er,ef); errors=errors+1; end end endtask
+begin @(posedge clk); #1; if(r64!==er||f64!==ef) begin $display("FAIL64 %0s a=%h b=%h c=%h fma=%b got=%h/%b exp=%h/%b",nm,a64,b64,c64,fma,r64,f64,er,ef); errors=errors+1; end end endtask
 task ck16; input [127:0] nm; input [15:0] er; input [4:0] ef;
-begin #1; if(r16!==er||fl16!==ef) begin $display("FAIL16 %0s a=%h b=%h c=%h fma=%b got=%h/%b exp=%h/%b",nm,a16,b16,c16,fma,r16,fl16,er,ef); errors=errors+1; end end endtask
+begin @(posedge clk); #1; if(r16!==er||fl16!==ef) begin $display("FAIL16 %0s a=%h b=%h c=%h fma=%b got=%h/%b exp=%h/%b",nm,a16,b16,c16,fma,r16,fl16,er,ef); errors=errors+1; end end endtask
 
 initial begin
  errors=0; a32=0;b32=0;c32=0;a64=0;b64=0;c64=0;a16=0;b16=0;c16=0;fma=0;rm=0;
@@ -139,13 +146,13 @@ initial begin
  fma=1;rm=0;
  for (vi = 0; vi < 120; vi = vi + 1) begin
    a32 = va32[vi]; b32 = vb32[vi]; c32 = vc32[vi]; fma = 1; rm = 0;
-   #1;
+   @(posedge clk); #1;
    if (r32 !== vr32[vi] || f32 !== vf32[vi]) begin
      $display("FAIL32 rand vi=%0d a=%h b=%h c=%h got=%h/%b exp=%h/%b",vi,a32,b32,c32,r32,f32,vr32[vi],vf32[vi]);
      errors = errors + 1;
    end
    a64 = va64[vi]; b64 = vb64[vi]; c64 = vc64[vi];
-   #1;
+   @(posedge clk); #1;
    if (r64 !== vr64[vi] || f64 !== vf64[vi]) begin
      $display("FAIL64 rand vi=%0d a=%h b=%h c=%h got=%h/%b exp=%h/%b",vi,a64,b64,c64,r64,f64,vr64[vi],vf64[vi]);
      errors = errors + 1;
@@ -230,13 +237,13 @@ initial begin
  // rounding-mode sweep random vectors (RNE/RTZ/RDN/RUP x fp32/fp64)
  for (xi = 0; xi < 600; xi = xi + 1) begin
    a32 = xa32[xi]; b32 = xb32[xi]; c32 = xc32[xi]; rm = xm32[xi]; fma = xf32op[xi];
-   #1;
+   @(posedge clk); #1;
    if (r32 !== xr32[xi] || f32 !== xfl32[xi]) begin
      $display("FAIL32rm xi=%0d rm=%0d fma=%b a=%h b=%h c=%h got=%h/%b exp=%h/%b",xi,rm,fma,a32,b32,c32,r32,f32,xr32[xi],xfl32[xi]);
      errors = errors + 1;
    end
    a64 = xa64[xi]; b64 = xb64[xi]; c64 = xc64[xi]; fma = xf64op[xi];
-   #1;
+   @(posedge clk); #1;
    if (r64 !== xr64[xi] || f64 !== xfl64[xi]) begin
      $display("FAIL64rm xi=%0d rm=%0d fma=%b a=%h b=%h c=%h got=%h/%b exp=%h/%b",xi,rm,fma,a64,b64,c64,r64,f64,xr64[xi],xfl64[xi]);
      errors = errors + 1;
