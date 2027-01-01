@@ -1101,11 +1101,13 @@ module aq_rvv_math_engine #(
     // scalar for .vf forms; the NaN-box check happens before broadcast.
     // ---------------------------------------------------------------
     localparam [2:0] FP_IDLE  = 3'd0, FP_REQ = 3'd1, FP_WAIT = 3'd2,
-                     FP_EVAL1 = 3'd3, FP_EVAL2 = 3'd4;
+                     FP_EVAL1 = 3'd3, FP_EVAL2 = 3'd4,
+                     FP_WB1   = 3'd5, FP_WB2   = 3'd6;
     reg  [2:0]   fp_state;
     reg  [127:0] fp_prod_r;      // captured kernel response
     reg  [63:0]  fp_res01_r;     // e16 first-pair results (elements 0,1)
-    reg  [9:0]   fp_fl01_r;      // first-pair flags
+    reg  [63:0]  fp_wb_res_r;    // registered FMA beat result (2e35 split)
+    reg  [4:0]   fp_wb_fl_r;     // registered gated per-beat flags
     reg  [4:0]   fp_flags_acc;   // sticky per-instruction accumulation
     wire [2:0]   fp_sew = sew_r; // non-widening: element width = SEW
     // widening: the wide output width is SEW+1; the narrow sources use
@@ -1200,9 +1202,13 @@ module aq_rvv_math_engine #(
     // ---- kernel client (c2) drive ----
     // FSM: IDLE -> REQ (assert valid until kernel accepts) -> WAIT (hold
     // resp_ready; on resp_valid capture the product, then pair 0/1 is
-    // combinationally valid NEXT cycle in FP_EVAL1) -> FP_EVAL1 (e64/e32
-    // pop here; e16 latches pair 0/1 and advances) -> FP_EVAL2 (e16 pops
-    // here with pair 2/3 combinational and pair 0/1 registered).
+    // combinationally valid NEXT cycle in FP_EVAL1) -> FP_EVAL1 (captures
+    // the combinational beat result/flags into fp_wb_res_r/fp_wb_fl_r) ->
+    // FP_WB1 (e64/e32 pop here; e16 moves pair 0/1 into fp_res01_r and
+    // advances) -> FP_EVAL2 (e16 pair 2/3 captured) -> FP_WB2 (e16 pops
+    // here).  2e35: the WB states cut the full-core-depth combinational
+    // path operand -> widen-prep -> FMA core -> same-cycle writeback/flag
+    // accumulation; flags accumulate exactly once per beat in the WB state.
     wire fp_head = (state == 1'b1) && (q_count != 2'd0) && q0_issued &&
                    col_op_valid && is_fpu_r && !flush;
     assign vf_req_valid  = fp_head && (fp_state == FP_REQ);
@@ -1439,10 +1445,6 @@ module aq_rvv_math_engine #(
         fp_e64 ? res64_c :
         fp_e32 ? {res32_1, res32_0} :
                  {res16_1, res16_0, fp_res01_r[31:0]};
-    wire [4:0] fp_fl_beat =
-        fp_e64 ? fl64_c :
-        fp_e32 ? (fl32_0 | fl32_1) :
-                 (fp_fl01_r[4:0] | fp_fl01_r[9:5] | fl16_0 | fl16_1);
 
     // ---------------------------------------------------------------
     // FP reduction min/max callback: the shared compare/min-max
@@ -1885,7 +1887,7 @@ module aq_rvv_math_engine #(
 
     wire [63:0] fp_res_beat = is_fpcomb_r ? fpe_res_r :
                               is_fpdivsqrt_r ? fpd_res_r :
-                              is_fpcvt_r ? fpf_res_r : fp_fma_res_beat;
+                              is_fpcvt_r ? fpf_res_r : fp_wb_res_r;
 
     // ---------------------------------------------------------------
     // MDU request/response path
@@ -2116,7 +2118,7 @@ module aq_rvv_math_engine #(
                        (q_count != 2'd0) && q0_issued &&
                        col_op_valid && !flush;
     wire fma_pop_ok = !is_fp_fma_r ||
-                      (fp_e16 ? (fp_state == FP_EVAL2) : (fp_state == FP_EVAL1));
+                      (fp_e16 ? (fp_state == FP_WB2) : (fp_state == FP_WB1));
     wire fpc_pop_ok = !is_fpcomb_r || (fpe_state == FPE_DONE);
     wire fpd_pop_ok = !is_fpdivsqrt_r || (fpd_state == FPD_DONE);
     wire fpf_pop_ok = !is_fpcvt_r || (fpf_state == FPF_DONE);
@@ -2276,7 +2278,8 @@ module aq_rvv_math_engine #(
             nf_state <= NF_IDLE; nsat_a_r <= 1'b0; nsat_b_r <= 1'b0;
             sm_state <= SM_IDLE; sm_low_r <= 64'b0; sm_high_r <= 64'b0;
             fp_state <= FP_IDLE; fp_prod_r <= 128'b0; fp_res01_r <= 64'b0;
-            fp_fl01_r <= 10'b0; fp_flags_acc <= 5'b0; fp_inst_r <= 1'b0;
+            fp_wb_res_r <= 64'b0; fp_wb_fl_r <= 5'b0;
+            fp_flags_acc <= 5'b0; fp_inst_r <= 1'b0;
             fpe_state <= FPE_IDLE; fpe_elem_r <= 2'd0;
             fpe_res_r <= 64'd0; fpe_cmp_r <= 8'd0;
             fpd_state <= FPD_IDLE; fpd_elem_r <= 2'd0; fpd_res_r <= 64'd0;
@@ -2295,7 +2298,8 @@ module aq_rvv_math_engine #(
             nf_state <= NF_IDLE; nsat_a_r <= 1'b0; nsat_b_r <= 1'b0;
             sm_state <= SM_IDLE; sm_low_r <= 64'b0; sm_high_r <= 64'b0;
             fp_state <= FP_IDLE; fp_prod_r <= 128'b0; fp_res01_r <= 64'b0;
-            fp_fl01_r <= 10'b0; fp_flags_acc <= 5'b0; fp_inst_r <= 1'b0;
+            fp_wb_res_r <= 64'b0; fp_wb_fl_r <= 5'b0;
+            fp_flags_acc <= 5'b0; fp_inst_r <= 1'b0;
             fpe_state <= FPE_IDLE; fpe_elem_r <= 2'd0;
             fpe_res_r <= 64'd0; fpe_cmp_r <= 8'd0;
             fpd_state <= FPD_IDLE; fpd_elem_r <= 2'd0; fpd_res_r <= 64'd0;
@@ -2328,7 +2332,8 @@ module aq_rvv_math_engine #(
                         first_idx_r <= 7'd0;
                         frm_r <= frm;
                         fp_state <= FP_IDLE; fp_prod_r <= 128'b0;
-                        fp_res01_r <= 64'b0; fp_fl01_r <= 10'b0;
+                        fp_res01_r <= 64'b0;
+                        fp_wb_res_r <= 64'b0; fp_wb_fl_r <= 5'b0;
                         fp_flags_acc <= 5'b0;
                         fpe_state <= FPE_IDLE; fpe_elem_r <= 2'd0;
                         fpe_res_r <= 64'd0; fpe_cmp_r <= 8'd0;
@@ -2394,21 +2399,34 @@ module aq_rvv_math_engine #(
                         fp_state  <= FP_EVAL1;
                     end
                     FP_EVAL1: begin
-                        // gated flags for pair 0/1 (or the whole beat for
-                        // e32/e64) accumulate exactly once per beat: the pop
-                        // for e32/e64 happens this same cycle; e16 advances.
-                        fp_flags_acc <= fp_flags_acc | fp_fl_gated;
-                        if (fp_e16 && !pop) begin
-                            fp_res01_r <= {32'b0, res16_1, res16_0};
-                            fp_fl01_r  <= {5'b0, {5{fp_act0e16}} & fl16_0} |
-                                          {{5{fp_act1e16}} & fl16_1, 5'b0};
+                        // capture the combinational beat result and the
+                        // GATED pair-0/1 (or whole-beat) flags; the pop and
+                        // flag accumulation happen in FP_WB1, so the full
+                        // FMA column depth never lands on the writeback or
+                        // the accumulator in one cycle.
+                        fp_wb_res_r <= fp_e16 ? {32'b0, res16_1, res16_0}
+                                              : fp_fma_res_beat;
+                        fp_wb_fl_r  <= fp_fl_gated;
+                        fp_state    <= FP_WB1;
+                    end
+                    FP_WB1: begin
+                        fp_flags_acc <= fp_flags_acc | fp_wb_fl_r;
+                        if (fp_e16) begin
+                            fp_res01_r <= {32'b0, fp_wb_res_r[31:0]};
                             fp_state   <= FP_EVAL2;
                         end else if (pop) begin
                             fp_state <= FP_IDLE;
                         end
                     end
                     FP_EVAL2: begin
-                        fp_flags_acc <= fp_flags_acc | fp_fl_gated;
+                        // pair 2/3 combinational (fp_pair2=1), pair 0/1
+                        // already in fp_res01_r; capture the full beat.
+                        fp_wb_res_r <= fp_fma_res_beat;
+                        fp_wb_fl_r  <= fp_fl_gated;
+                        fp_state    <= FP_WB2;
+                    end
+                    FP_WB2: begin
+                        fp_flags_acc <= fp_flags_acc | fp_wb_fl_r;
                         if (pop) fp_state <= FP_IDLE;
                     end
                     default: fp_state <= FP_IDLE;
@@ -2597,6 +2615,24 @@ module aq_rvv_math_engine #(
         if (cpurst_b && !flush) begin
             if (is_special_r && col_op_ready)
                 $fatal(1, "ERROR: aq_rvv_math_engine: special-op writeback coincides with collector consumption");
+            // 2e35 FP pipelining tripwires:
+            //  * an FMA beat may only pop in its commit state (WB1 for
+            //    e32/e64, WB2 for e16); e16 must never pop in WB1.
+            if (is_fp_fma_r && pop &&
+                !(fp_e16 ? (fp_state == FP_WB2) : (fp_state == FP_WB1)))
+                $fatal(1, "ERROR: aq_rvv_math_engine: FMA pop outside commit state");
+            if (is_fp_fma_r && fp_e16 && fp_state == FP_WB1 && pop)
+                $fatal(1, "ERROR: aq_rvv_math_engine: e16 pop in WB1");
+            //  * the FMA FSM and the reduction callback are mutually
+            //    exclusive by opcode decoding; a collision would corrupt
+            //    both paths.
+            if (st_fp_req_valid && (fp_state != FP_IDLE))
+                $fatal(1, "ERROR: aq_rvv_math_engine: reduction request during FMA sequence");
+            //  * operands must stay stable while the pipelined beat is in
+            //    the WB states (the collector holds the slot until pop).
+            if (is_fp_fma_r && ((fp_state == FP_WB1) || (fp_state == FP_WB2)) &&
+                !(state && (q_count != 2'd0) && q0_issued && col_op_valid))
+                $fatal(1, "ERROR: aq_rvv_math_engine: collector slot lost during FP writeback state");
         end
     end
 `endif
