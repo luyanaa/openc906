@@ -4221,3 +4221,106 @@ the rest of the core) is eliminated and the vector unit now sits within
 trading FP/chain throughput for a sub-8% proxy gain, which is not
 justified for this correctness-first configuration.
 
+## FMA column input-operand registering (2e36)
+
+User-approved continuation of pass 4.  Launch-aware attribution (the PPA
+reporter's per-endpoint launch resolution was fixed for this step) split
+the 2e35 residual worst path into its true components:
+
+* 255ns/174 LUTs input path: `col.s_data -> ufma.sum_r` -- the operand
+  mux chain (scalar broadcast, acc/add routing, half selects) plus the
+  66-LUT FMA stage-1 compute inside one FP_EVAL1 cycle.
+* 241ns FP writeback path: `ufma.sum_r -> col.s_data` -- stage-2
+  normalization/pack (~118 LUTs, irreducible this cycle), width-mode
+  result muxing, merge/mask muxes and the collector forwarding capture.
+* 235ns pre-existing upstream idu integer path -- the legacy core budget.
+
+The writeback chain is stage-2-depth-bound: closing it means either
+another pipeline stage (+1 cycle per beat, throughput-negative) or
+writeback-mux restructuring for a sub-8% proxy gain.  Neither is
+justified, so 2e35+2e36 is the timing terminal state: the vector unit
+sits at parity with the scalar core it ships in.
+
+The input path, however, yielded to a zero-cost trick.  The collector
+contract (`op_valid = op_has & op_done`) makes operand values invariant
+from the cycle the FP sequence leaves FP_IDLE until the beat pops --
+the pre-2e36 design already relied on that by consuming operands
+combinationally several cycles into the sequence.  2e36 captures
+`fp_pa`/`fp_pb`/`fp_addend` into registers at exactly that IDLE-departure
+edge.  Everything downstream -- kernel significand packing, widening
+prep, e16 pair selects, narrow half selects, reduction overlay, sign
+flips -- moves behind the registers through the same wires, so the
+FP_EVAL1 compute cycle now starts register-to-register.  `fp_prod_r`
+was already registered at the same edge class; reduction operands are
+stateful-engine registers already; the scalar uFMA instance feeds its
+own core and is unaffected.  Cost: +192 flops, zero latency or
+throughput change anywhere.
+
+### 2e36 verification summary
+
+* Unit regression 91/0/0; full-core smoke `RVV_R2_PASS`/`RVV_R3_PASS`;
+  core lint PASS (0 errors, 204 warnings, none above baseline).
+* QEMU differentials on `vtb_sw1m1u1v1_7936e614` (ON configuration):
+  A3 45/45, A4 7/7, A5 23/23 -- every pin unchanged.
+* PPA on the committed revision: worst moves off the input path entirely
+  -- no `sum_r` endpoint remains in the top 40 -- and lands on the FP
+  writeback chain at 275987ps/197 LUTs (the chain re-mapped deeper than
+  2e35's 241ns on identical writeback logic; the per-bit normalize depth
+  is data-shaped and ABC-sensitive).  The writeback chain's composition
+  analysis (143-184 of 197 nodes inside the FMA normalize) is what
+  exposed the serial LZC as the dominant depth, fixed in 2e37.
+
+## Tree-structured wide LZC (2e37)
+
+The writeback-chain decomposition showed 143-184 of its ~197 nodes inside
+the FMA core's post-adder normalization, and component probing isolated
+the cause exactly: the barrel align + slice/sticky is ~10 LUTs deep while
+`aq_rvv_lzc_wide` -- the leading-zero count feeding the barrel -- is 134
+LUTs deep for W=162.  The original implementation is a serial scan of
+per-bit conditional increments: a linear-depth structure no mapper can
+rebalance, and the single deepest module-level structure in the core.
+
+2e37 replaces it with a logarithmic binary-search tree (pad to 2^CW,
+then CW levels of upper-half reduction and keep/shift on the remaining
+window).  Measured depth for W=162 drops 134 -> 16 LUT4s.  Pure drop-in:
+same parameters, ports and semantics, so every user benefits -- the FMA
+column normalize and the fpdivsqrt/int2fp/sqrt iterative paths.
+
+Correctness evidence: yosys SAT miter proof on the W=36/CW=6 shape (no
+counterexample; the search structure is width-generic) plus randomized
+(20k+) and exhaustive single-hit-position simulation across all
+instantiated shapes (162/8, 72/7, 36/6) and both modes, bit-identical
+to the serial implementation including the all-target input.
+
+### 2e37 verification summary
+
+* Unit regression 91/0/0; full-core smoke `RVV_R2_PASS`/`RVV_R3_PASS`;
+  core lint PASS (0 errors, 204 warnings, none above baseline).
+* QEMU differentials on `vtb_sw1m1u1v1_1e18e8e9` (ON configuration):
+  A3 45/45, A4 7/7, A5 23/23 -- every pin unchanged.
+* PPA on the committed revision: worst path **275987ps/197 LUTs ->
+  187858ps/126 LUTs**, cyclic SCCs still 0.  The writeback chain
+  (`ufma.sum_r -> col.s_data`) drops entirely out of the top 200
+  endpoints; the residual worst is the FMA stage-1 input path at 188ns
+  against the 172ns legacy idu budget visible in the same netlist --
+  the vector unit is no longer the timing owner of this core.  Area also
+  improves: LUT-sites 223268 -> 221727 (below the 2e34 loop-free baseline
+  of 222832 despite all added pipeline registers) since the tree LZC is
+  much smaller than the serial scan it replaced.
+
+### Pass-4 arc (2e34 baseline -> 2e37)
+
+| revision | worst path | cyclic SCCs | notes |
+|---|---|---|---|
+| 2e34 (71ed0a5) | 419076ps / 284 LUTs | 0 | loop-free baseline |
+| 2e35 (098452b) | 255280ps / 174 LUTs | 0 | FMA column pipelined at the wide adder |
+| 2e36 (0e6a35c) | 275987ps / 197 LUTs | 0 | input operands registered at sequence entry; writeback chain exposed |
+| 2e37 (631793c) | 187858ps / 126 LUTs | 0 | tree LZC; writeback chain below top-200 |
+
+Total depth reduction 55% with exactly one added cycle per FP FMA beat /
+reduction element / scalar uFMA operation (2e35); 2e36 and 2e37 are
+latency-neutral retiming and logic restructuring.  The residual 188ns
+input path is dominated by irreducible stage-1 align+add depth; closing
+the last ~9% to the scalar budget would need another pipeline stage,
+which trades throughput for a proxy gain inside the measurement noise --
+pass 4 ends here.
