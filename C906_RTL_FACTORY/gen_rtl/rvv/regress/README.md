@@ -4144,3 +4144,80 @@ keep theirs including under `+RVV_AXI_RAND`.  `r2b_caseset.md` and
   A5 23/23 QEMU+RTL modes — every pin unchanged.
 * Source defaults remain `RVV_MEM_VIA_LSU=1`, `RVV_MISA_VECTOR=0`,
   `RVV_SCALAR_FP_UFMA=0`, `RVV_VECTOR_FP_UFMA=0`.
+
+## FP FMA core pipelining at the wide-adder boundary (2e35)
+
+First pass-4 timing optimization.  On the loop-free 2e34 netlist the
+yosys/Gowin proxy (pre-placement, ABC LUT4) measured the worst
+combinational path at 419076ps / 284 LUT4s, dominated by the FP FMA
+column: the isolated FP64 core alone is 294 LUTs deep (align 18 + add 45 +
+normalize 90 + pack 33 + special/far/mux logic), and every FP FMA beat ran
+operand gating -> widen-prep -> the full column -> same-cycle writeback
+and flag accumulation in one cycle.
+
+Cut selection was empirical: probe wrappers around each candidate half
+showed that cutting after the wide adder leaves balanced stages of 66 and
+118 LUTs, both well under the next-deepest core logic (the idu integer
+path at ~239ns proxy).  The cut lands inside `aq_rvv_fma_wide` at the
+wide-adder output; `aq_rvv_fp_fma_top` carries the control the post-cut
+logic needs across the same boundary.  There is no valid bit -- the core
+has fixed latency 1 and every owner accounts for it:
+
+* Vector FMA beats: operands enter the column in FP_EVAL1/FP_EVAL2; the
+  new FP_WB1/FP_WB2 states are the consume points where the pop and the
+  exactly-once-per-beat flag accumulation happen.  e16 keeps its two-pass
+  structure with `fp_pair2` spanning EVAL2+WB2.
+* FP reductions: the zero-latency combinational callback became
+  fixed-latency-1.  The stateful engine issues in ST_RED_ELEM and consumes
+  in the new ST_RED_WAIT; the math engine registers the request fields so
+  the operand muxes, wide-prep and result selects stay aligned.  beat_ack
+  fires exactly once per beat regardless of element activity.  Integer
+  reductions are unchanged.
+* Scalar uFMA: ST_PIPE1 sits between the kernel response and writeback;
+  kill semantics are preserved.
+
+Cost: +1 cycle per FP FMA beat, per FP reduction element, per scalar uFMA
+operation -- throughput latency only, no semantic change.  fpcomb (min/
+max/cmp/rec7/rsqrt7/class), fpdivsqrt and fpcvt are iterative with their
+own registered results and are untouched.  Dead flag logic (`fp_fl_beat`,
+`fp_fl01_r`) was removed; new tripwires cover pop-state legality,
+reduction/FMA exclusivity, back-to-back reduction requests and collector
+operand lifetime in the WB states.
+
+### 2e35 verification summary
+
+* Unit regression 91/0/0 (fma_top/fma_wide benches retimed one cycle;
+  scalar_fma bench is latency-tolerant, unchanged).
+* Full-core smoke `RVV_R2_PASS`/`RVV_R3_PASS`; core lint PASS (0 errors,
+  204 warnings, none above baseline); unwaived-UNOPTFLAT lint still shows
+  zero RVV reports.
+* QEMU differentials on `vtb_sw1m1u1v1_f7528267` (ON configuration):
+  A3 45/45, A4 7/7, A5 23/23 -- every pin unchanged.
+* PPA on the committed 2e35 revision (same flow, same ON configuration,
+  same pre-placement ABC-LUT4 proxy): worst path **419076ps/284 LUTs ->
+  255280ps/174 LUTs (-39% depth), cyclic SCCs stay 0**, area cost +648
+  LUT-sites (+0.3%) and +1166 flops (+3%) for the pipeline registers.
+
+### Residual worst-path structure after 2e35
+
+The FP-column depth is gone; what remains is a three-way tie at the
+legacy scalar core's own budget:
+
+* ~255ns: the FP-column INPUT path (collector operand registers ->
+  engine operand muxing/widen-prep/negate -> FMA stage-1 boundary
+  registers).  Registering the column inputs instead would cut this to
+  ~150ns but costs another cycle of FMA latency and only helps if the
+  next class is fixed too.
+* ~241ns: the writeback -> collector RAW-forwarding capture chain
+  (operand registers -> lane ALU -> merge/mux chain -> same-cycle
+  forwarding into collector capture).  Pipelining it is
+  throughput-limiting by construction.
+* ~235ns: the pre-existing upstream idu integer path -- the legacy core
+  budget this work cannot cross.
+
+2e35 therefore stops here: the RVV-induced timing cliff (2x deeper than
+the rest of the core) is eliminated and the vector unit now sits within
+~7% of the legacy scalar budget; closing the residual ~20ns means
+trading FP/chain throughput for a sub-8% proxy gain, which is not
+justified for this correctness-first configuration.
+
