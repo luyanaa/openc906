@@ -2036,6 +2036,28 @@ def _m4_handler(p, mtvec_slot, skip=4):
     p[mtvec_slot + 2] = csrw(MTVEC, t3)
 
 
+def _m4_handler_cont(p, mtvec_slot, cont):
+    """Trap handler variant that resumes at a fixed continuation byte
+    address instead of mepc+skip.  Required for imprecise (asynchronous)
+    traps: mepc is the next-pc of whatever instruction retires when the
+    error is accepted, so resuming relative to it can land mid-sequence."""
+    emit = p.append
+    handler = len(p)
+    li(p, a3, 0x3000)
+    emit(csrr(t0, MCAUSE)); emit(sw(t0, a3, 0))
+    emit(csrr(t0, MEPC));   emit(sw(t0, a3, 4))
+    emit(csrr(t0, MTVAL));  emit(sw(t0, a3, 8))
+    emit(csrr(t0, VSTART)); emit(sw(t0, a3, 12))
+    hi = ((cont + 0x800) >> 12) & 0xfffff
+    lo = cont - (hi << 12)
+    p.append(lui(t0, hi)); p.append(addi(t0, t0, lo))
+    emit(csrw(MEPC, t0))
+    emit(MRET); emit(jal(x0, 0))
+    p[mtvec_slot]     = lui(t3, 0)
+    p[mtvec_slot + 1] = addi(t3, x0, handler * 4)
+    p[mtvec_slot + 2] = csrw(MTVEC, t3)
+
+
 def vle32ff(vd, rs1, vm=1):
     return (vm << 25) | (0x10 << 20) | (rs1 << 15) | (6 << 12) | (vd << 7) | 0x07
 
@@ -4162,17 +4184,18 @@ def m6foftrig(first=False):
 
 
 def _m6_axi_err_row(store):
-    """2e6: AXI response-error path via the AHB err_gen window.  A scalar
-    load/store to 0x1f020000 reaches axi2ahb -> hsel_s3 err_gen, which returns
-    an AXI SLVERR.  The load takes an access fault (cause 5, mtval 0x1f020000)
-    delivered asynchronously by the LFB/DA path, so mepc is the next
-    instruction (0x60) and the handler's skip=0 resumes it; the handler
-    records cause/mepc/mtval/vstart at 0x3000.  The store reaches the same
-    AXI B-channel error response, but aq_biu_write_channel ignores
-    pad_biu_bresp (no consumer), so no exception is raised and the pin is the
-    0xbad0 no-trap sentinel; the regression classifies these rows XFAIL
-    (known limitation, pending the BIU store-error feedback work).  Sig 0x3000 = cause/mepc/mtval/vstart (or 0xbad0
-    sentinel if no trap); dst2010 marker."""
+    """2e6/2e34: AXI response-error path via the AHB err_gen window.  A
+    scalar load/store to 0x1f020000 reaches axi2ahb -> hsel_s3 err_gen,
+    which returns an AXI SLVERR.  The load takes an access fault (cause 5,
+    mtval 0x1f020000) delivered asynchronously by the LFB/DA path, so mepc
+    is the next instruction (0x60) and the handler's skip=0 resumes it.
+    The store's B-channel SLVERR is now consumed by aq_biu_write_channel
+    (2e34): it is delivered through the same asynchronous mailbox as an
+    imprecise store/AMO access fault (cause 7, mtval = write AW address);
+    mepc is the next-pc of whatever retires when the trap is taken, so the
+    handler resumes at a fixed continuation rather than mepc+skip.  The
+    handler records cause/mepc/mtval/vstart at 0x3000.  Sig 0x3000 =
+    cause/mepc/mtval/vstart; dst2010 marker."""
     p = []
     emit, mtvec_slot = _m4_preamble(p, deny=False)
     emit(addi(t0, x0, 4)); emit(vsetvli(x0, t0, vt(2, 0)))  # e32,m1 vl4
@@ -4184,9 +4207,13 @@ def _m6_axi_err_row(store):
     else:
         emit(lw(t3, a0, 0))
     emit(FENCE_IORW)
+    cont = len(p) * 4
     _m4_marker(p, 0x2010)
     emit(jal(x0, 0))
-    _m4_handler(p, mtvec_slot, skip=0)
+    if store:
+        _m4_handler_cont(p, mtvec_slot, cont)
+    else:
+        _m4_handler(p, mtvec_slot, skip=0)
     return p
 
 
@@ -4199,15 +4226,16 @@ def m6axist():
 
 
 def _m6_axi_vec_row(store):
-    """2e6: vector AXI response-error path.  A vector load/store targets
-    0x1f020000 (axi2ahb -> err_gen SLVERR).  The load traps cause 5 at
-    mepc=0x90 (the vector load instruction), mtval 0x1f020000, vstart 0; the
-    handler records mcause/mepc/mtval/vstart and jumps to a fixed continuation
-    after the vector op so an asynchronous LFB error cannot loop.  The vector
-    store's SLVERR B-channel response is ignored by aq_biu_write_channel, so
-    the row pins the 0xbad0 no-trap sentinel and is classified XFAIL (known
-    limitation, pending the BIU store-error feedback work).  Sig 0x3000 =
-    cause/mepc/mtval/vstart (0xbad0 sentinel if no trap); dst2010 marker."""
+    """2e6/2e34: vector AXI response-error path.  A vector load/store
+    targets 0x1f020000 (axi2ahb -> err_gen SLVERR).  The load traps cause 5
+    at mepc=0x90 (the vector load instruction), mtval 0x1f020000, vstart 0;
+    the handler records mcause/mepc/mtval/vstart and jumps to a fixed
+    continuation after the vector op so an asynchronous LFB error cannot
+    loop.  The vector store's B-channel SLVERR is consumed by
+    aq_biu_write_channel (2e34) and delivered through the asynchronous
+    mailbox as an imprecise store/AMO access fault (cause 7, mtval = write
+    AW address); there are no vstart semantics for an asynchronous error.
+    Sig 0x3000 = cause/mepc/mtval/vstart; dst2010 marker."""
     p = []
     emit, mtvec_slot = _m4_preamble(p, deny=False)
     emit(addi(t0, x0, 4)); emit(vsetvli(x0, t0, vt(2, 0)))  # e32,m1 vl4

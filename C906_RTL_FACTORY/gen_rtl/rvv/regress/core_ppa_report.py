@@ -241,6 +241,9 @@ def timing(path, top='openC906', topn=1, use_mux=False):
         out.update(worst_ps=av, worst_path_nodes=len(path), endpoint=name,
                    endpoint_kind=kind, endpoint_setup=setup, launch=launch,
                    path_sample=(path[:3], path[-3:]))
+        out['top_endpoints'] = [
+            dict(ps=e[0], endpoint=e[3], kind=e[4], launch=e[5])
+            for e in reversed(eps)]
     return out
 
 def fmt_kv(d): return ' '.join(f'{k}:{v}' for k,v in sorted(d.items())) or '-'
@@ -250,6 +253,8 @@ def main():
     ap.add_argument('--flat-log'); ap.add_argument('--flat-json')
     ap.add_argument('--hier-log'); ap.add_argument('--top', default='openC906')
     ap.add_argument('--tag', default='')
+    ap.add_argument('--topn', type=int, default=1,
+                    help='report the N worst distinct endpoints')
     ap.add_argument('--mux-proxy', action='store_true',
                     help='also report the timing proxy with the wide-mux '
                          '(MUX2_LUT5/LUT6) arcs included')
@@ -261,12 +266,14 @@ def main():
         print(f"FLAT DFF_REGS={c['dff_total']} ({fmt_kv(c['dffs'])})")
         print(f"FLAT MULT=({fmt_kv(c['mult'])}) RAM=({fmt_kv(c['ram'])}) SRAM_MACROS={sum(c['macros'].values())} SRAM_BITS={c['sram_bits']} TOTAL_CELLS={c['total_cells']}")
     if a.flat_json:
-        r = timing(a.flat_json, a.top)
+        r = timing(a.flat_json, a.top, topn=a.topn)
         print(f"TIMING LUTS=({fmt_kv(r['luts'])}) DFFS=({fmt_kv(r['dffs'])}) UNKNOWN=({fmt_kv(r['unknown'])})")
         print(f"TIMING CYCLIC_SCCS={len(r['cyclic'])} SIZES={sorted(r['cyclic'], reverse=True)[:8]}")
         if 'worst_ps' in r:
             av = r['worst_ps']
             print(f"TIMING WORST_PS={av} FMAX_PROXY_MHZ={1e6/av:.2f} PATH_LUTS={r['worst_path_nodes']} ENDPOINT={r['endpoint']} LAUNCH={r['launch']}")
+            for i, e in enumerate(r.get('top_endpoints', [])[1:], 2):
+                print(f"TIMING TOP{i}_PS={e['ps']} ENDPOINT={e['endpoint']} LAUNCH={e['launch']}")
         if a.mux_proxy:
             rm = timing(a.flat_json, a.top, use_mux=True)
             print(f"TIMING_MUX CYCLIC_SCCS={len(rm['cyclic'])} SIZES={sorted(rm['cyclic'], reverse=True)[:8]}")

@@ -59,6 +59,8 @@ module aq_biu_write_channel(
   wlast,
   wready,
   write_channel_clk_en,
+  wrt_err_addr,
+  wrt_err_vld,
   wstrb,
   wtable_no_op,
   wvalid
@@ -109,6 +111,8 @@ output  [15 :0]  biu_pad_wstrb;
 output           biu_pad_wvalid;      
 output           wready;              
 output           write_channel_clk_en; 
+output  [39 :0]  wrt_err_addr;        
+output           wrt_err_vld;         
 output           wtable_no_op;        
 
 // &Regs; @21
@@ -128,6 +132,8 @@ reg              biu_pad_wlast;
 reg     [15 :0]  biu_pad_wstrb;       
 reg              wbuf_vld;            
 reg     [3  :0]  wtable_create_ptr;   
+reg     [39 :0]  wrt_err_addr;        
+reg              wrt_err_vld;         
 
 // &Wires; @22
 wire             ar_hit_wtable;       
@@ -162,8 +168,11 @@ wire             cpurst_b;
 wire             forever_cpuclk;      
 wire             pad_biu_awready;     
 wire    [7  :0]  pad_biu_bid;         
+wire    [1  :0]  pad_biu_bresp;       
 wire             pad_biu_bvalid;      
 wire             pad_biu_wready;      
+wire    [39 :0]  wtbl_rd_addr;        
+wire             wrt_err_cre;         
 wire             pad_yy_icg_scan_en;  
 wire             wbuf_create_en;      
 wire             wbuf_pop_en;         
@@ -320,6 +329,66 @@ begin
 end
 
 assign wtable_pop_en[DEPTH-1:0] = (16'b1 << bid[3:0]) & {DEPTH{bbuf_vld}};
+
+//------------------------------------------------------------------------------
+// Write-error reporting (2e34): pad_biu_bresp was historically dropped in
+// this module, so a store to an error-responding slave could never raise an
+// exception.  The full AW address of every outstanding write is kept in a
+// small array indexed by the write-table slot (the slot number travels in
+// awid/bid[3:0]).  When a B response returns SLVERR/DECERR (bresp[1]) for a
+// still-valid entry, a one-cycle wrt_err_vld pulse carries the faulting
+// address up to the LSU, which delivers it through the asynchronous
+// exception mailbox as an imprecise store/AMO access fault (mcause 7).
+// The capture is gated by the entry's validity so a spurious or aliased B
+// cannot invent a trap.  Errors are reported strictly in B-order; if two
+// error responses arrive on consecutive cycles the pulse stretches and the
+// LSU mailbox coalesces them (first error wins, documented there).
+//
+// Clocking note: the pulse register is set at the B-acceptance edge
+// (bbuf_create_en) and cleared at the following edge, which is the bbuf
+// pop cycle; write_channel_clk_en covers both, so the clearing edge always
+// ticks even in a real gated-clock netlist.
+//------------------------------------------------------------------------------
+reg [39:0] awaddr_tbl [0:DEPTH-1];
+
+always @(posedge awclk)
+begin
+  if (awbuf_create_en)
+    awaddr_tbl[wtable_create_ptr[3:0]] <= awaddr[PADDR-1:0];
+end
+
+assign wtbl_rd_addr[39:0] = awaddr_tbl[pad_biu_bid[3:0]];
+
+assign wrt_err_cre = bbuf_create_en & pad_biu_bresp[1] &
+                     wtable_entry_vld[pad_biu_bid[3:0]];
+
+always @(posedge biu_clk or negedge cpurst_b)
+begin
+  if (!cpurst_b) begin
+    wrt_err_vld         <= 1'b0;
+    wrt_err_addr[39:0]  <= {PADDR{1'b0}};
+  end
+  else if (wrt_err_cre) begin
+    wrt_err_vld         <= 1'b1;
+    wrt_err_addr[39:0]  <= wtbl_rd_addr[39:0];
+  end
+  else
+    wrt_err_vld         <= 1'b0;
+end
+
+// synopsys translate_off
+`ifndef SYNTHESIS
+always @(posedge biu_clk)
+begin
+  if (cpurst_b && bbuf_create_en) begin
+    if (pad_biu_bid[7:4] != 4'b0)
+      $fatal(1, "ERROR: aq_biu_write_channel: BID high bits nonzero");
+    if (!wtable_entry_vld[pad_biu_bid[3:0]])
+      $fatal(1, "ERROR: aq_biu_write_channel: B response for invalid write-table entry");
+  end
+end
+`endif
+// synopsys translate_on
 
 //==============================================================================
 //     write table 

@@ -29,6 +29,8 @@ module aq_lsu_top(
   biu_lsu_stb_wready,
   biu_lsu_vb_awready,
   biu_lsu_vb_wready,
+  biu_lsu_wb_err_addr,
+  biu_lsu_wb_err_vld,
   cp0_lsu_amr,
   cp0_lsu_dcache_en,
   cp0_lsu_dcache_pref_dist,
@@ -273,6 +275,8 @@ input            biu_lsu_stb_awready;
 input            biu_lsu_stb_wready;          
 input            biu_lsu_vb_awready;          
 input            biu_lsu_vb_wready;           
+input   [39 :0]  biu_lsu_wb_err_addr;         
+input            biu_lsu_wb_err_vld;          
 input   [1  :0]  cp0_lsu_amr;                 
 input            cp0_lsu_dcache_en;           
 input   [1  :0]  cp0_lsu_dcache_pref_dist;    
@@ -587,6 +591,8 @@ wire             biu_lsu_stb_awready;
 wire             biu_lsu_stb_wready;          
 wire             biu_lsu_vb_awready;          
 wire             biu_lsu_vb_wready;           
+wire    [39 :0]  biu_lsu_wb_err_addr;         
+wire             biu_lsu_wb_err_vld;          
 wire    [1  :0]  cp0_lsu_amr;                 
 wire             cp0_lsu_dcache_en;           
 wire    [1  :0]  cp0_lsu_dcache_pref_dist;    
@@ -1391,6 +1397,8 @@ aq_lsu_dc  x_aq_lsu_dc (
   .ag_inst_store               (ag_inst_store              ),
   .amr_dc_wa_dis               (amr_dc_wa_dis              ),
   .arb_dc_grant                (arb_dc_grant               ),
+  .biu_lsu_wb_err_addr         (biu_lsu_wb_err_addr        ),
+  .biu_lsu_wb_err_vld          (biu_lsu_wb_err_vld         ),
   .cp0_lsu_dcache_en           (cp0_lsu_dcache_en          ),
   .cp0_lsu_dcache_wa           (cp0_lsu_dcache_wa          ),
   .cp0_lsu_icg_en              (cp0_lsu_icg_en             ),

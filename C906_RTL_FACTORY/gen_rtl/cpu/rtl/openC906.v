@@ -286,6 +286,8 @@ wire             biu_lsu_stb_awready;
 wire             biu_lsu_stb_wready;              
 wire             biu_lsu_vb_awready;              
 wire             biu_lsu_vb_wready;               
+wire    [39 :0]  biu_lsu_wb_err_addr;             
+wire             biu_lsu_wb_err_vld;              
 wire    [39 :0]  biu_pad_araddr;                  
 wire    [1  :0]  biu_pad_arburst;                 
 wire    [3  :0]  biu_pad_arcache;                 
@@ -520,6 +522,8 @@ aq_top  x_aq_top_0 (
   .biu_lsu_stb_wready               (biu_lsu_stb_wready              ),
   .biu_lsu_vb_awready               (biu_lsu_vb_awready              ),
   .biu_lsu_vb_wready                (biu_lsu_vb_wready               ),
+  .biu_lsu_wb_err_addr              (biu_lsu_wb_err_addr             ),
+  .biu_lsu_wb_err_vld               (biu_lsu_wb_err_vld              ),
   .clint_cpuio_time                 (clint_core0_time                ),
   .cp0_biu_icg_en                   (cp0_biu_icg_en                  ),
   .cpuio_sysio_lpmd_b               (core0_sysio_lpmd_b              ),
@@ -639,6 +643,8 @@ aq_biu_top  x_aq_biu_top (
   .biu_lsu_stb_wready  (biu_lsu_stb_wready ),
   .biu_lsu_vb_awready  (biu_lsu_vb_awready ),
   .biu_lsu_vb_wready   (biu_lsu_vb_wready  ),
+  .biu_lsu_wb_err_addr (biu_lsu_wb_err_addr ),
+  .biu_lsu_wb_err_vld  (biu_lsu_wb_err_vld ),
   .biu_pad_araddr      (biu_pad_araddr     ),
   .biu_pad_arburst     (biu_pad_arburst    ),
   .biu_pad_arcache     (biu_pad_arcache    ),

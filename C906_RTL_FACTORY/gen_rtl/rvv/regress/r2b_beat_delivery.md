@@ -7375,14 +7375,20 @@ hand-written RTL, testbench, generator, or documentation.
   Pins:
   `m6axild = 0005 0000 0060 0000 0000 1f02 0000 0000 | dst2010=c0 00 00 00`
   and `m6axivld = 0005 0000 0090 0000 0000 1f02 0000 0000 | dst2010=c0 00 00 00`.
-  The store rows (`m6axist`, `m6axivst`) drive the same window and pin the
-  observed no-trap sentinel `bad0 0000 0000 0000 0000 0000 0000 0000 |
-  dst2010=c0 00 00 00`: although `smart_run/logical/axi/axi2ahb.v` does
-  produce `pad_biu_bresp = {ahb_tea,1'b0}`, `aq_biu_write_channel.v` has no
+  The store rows (`m6axist`, `m6axivst`) drove the same window and pinned
+  the observed no-trap sentinel `bad0 0000 0000 0000 0000 0000 0000 0000 |
+  dst2010=c0 00 00 00` at the time of this test: although
+  `smart_run/logical/axi/axi2ahb.v` produces
+  `pad_biu_bresp = {ahb_tea,1'b0}`, `aq_biu_write_channel.v` then had no
   consumer for `pad_biu_bresp` (the port appears only as a commented force),
-  so store response errors are not architecturally reported.  This is a
-  core-BIU limitation recorded here, not a test gap; wiring store bus errors
-  through the core/RTU needs a separate architectural change.
+  so store response errors were not architecturally reported.
+  **Closed in 2e34**: `aq_biu_write_channel` now consumes the B response and
+  delivers imprecise store/AMO access faults (mcause 7) through the LSU
+  asynchronous mailbox; the rows re-pin to
+  `m6axist  = 0007 0000 0068 0000 0000 1f02 0000 0000 | dst2010=c0 00 00 00`
+  `m6axivst = 0007 0000 00a0 0000 0000 1f02 0000 0000 | dst2010=c0 00 00 00`
+  (mepc is the imprecise retiring pc; the handlers resume at a fixed
+  continuation).  See the README 2e34 section.
 
 ### Lint audit (6.4)
 
@@ -7514,7 +7520,7 @@ page-fault check also applies SUM to instruction fetch, so the U-mode rows
 set SUM=1 for the S-mode handler to fetch from U=1 pages; PMA cacheable bits
 live in PTE[62:59] (`0x78000000` upper word, with bit 63 So=0).
 
-### P1: AXI store response error -- XFAIL
+### P1: AXI store response error -- XFAIL (RESOLVED in 2e34)
 
 `m6axist` and `m6axivst` remain pinned to the observed `bad0` no-trap
 sentinel, but are now explicitly classified **XFAIL**, not normal PASS, in
@@ -7527,6 +7533,21 @@ store-buffer request/ownership plumbing, precise PC/cause/vector-vstart
 reporting, and committed-vs-uncommitted store boundary semantics.  This does
 not block first Linux bring-up but remains a final exception-architecture
 gap.
+
+**2e34 resolution.**  The imprecise-feedback option of the follow-up list is
+implemented: `aq_biu_write_channel` keeps a per-slot AW-address array,
+detects SLVERR/DECERR B responses (`bresp[1]`) for still-valid write-table
+entries and pulses `biu_lsu_wb_err_vld`/`biu_lsu_wb_err_addr` up through
+`aq_biu_top` -> `openC906` -> `aq_top` -> `aq_core` -> `aq_lsu_top` into
+`aq_lsu_dc`, which merges store errors into the asynchronous exception
+mailbox (a coincident load error wins, matching the retire cause mux).  The
+RTU takes them as imprecise store/AMO access faults (mcause 7) with the
+faulting write address in mtval.  `aq_rtu_retire`'s asynchronous-ack gate
+was also corrected: it no longer acks (and silently drops) a mailbox error
+when an interrupt or pending debug breakpoint outranks the async exception
+in the taken-trap mux.  Vector stores report through the same imprecise
+path; there are no vstart semantics for an asynchronous error.  The rows
+re-pin to `0007 ... 1f02 ...` signatures and are normal PASS, not XFAIL.
 
 ### Final gates (2e7)
 

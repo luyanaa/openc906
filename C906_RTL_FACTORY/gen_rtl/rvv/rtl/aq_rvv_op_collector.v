@@ -14,9 +14,16 @@
 //  * descriptor fields (tag, is_fp, reg, beat, use, eew/emul) are latched
 //    with the request and returned unchanged with the operands;
 //  * a tagged writeback descriptor matching a pending/captured operand
-//    forwards the writeback data, including same-cycle output forwarding;
-//    a writeback with the same tag as the consumer is its own result and is
-//    never forwarded onto that consumer's sources;
+//    forwards the writeback data into the operand registers at the capture
+//    posedge (the clocked bypass is the ONLY forwarding path); a writeback
+//    with the same tag as the consumer is its own result and is never
+//    forwarded onto that consumer's sources;
+//  * the operand outputs are pure registered values: there is deliberately
+//    NO combinational same-cycle output forwarding mux.  In the unified
+//    math engine the writeback tag IS the consuming slot's own tag, so the
+//    mux could never fire dynamically, yet it closed a structural
+//    combinational loop wb_data -> op_a/b/c -> lane ALU -> write_data ->
+//    wb_data that defeated static timing analysis (2e34);
 //  * FPR/VRF descriptor bits stay separate; NaN-boxing and vector
 //    tail/mask policy belong to the consumers.
 //======================================================================
@@ -192,23 +199,16 @@ module aq_rvv_op_collector #(
     assign rf_rd_en  = sch_en ? rd_en_i : 4'b0000;
     assign rf_rd_row = sch_en ? rd_row_i : {4*ROW_W{1'b0}};
 
-    // forwarded output value for the oldest complete slot
-    wire [DESC_W-1:0] op_desc_a_w = s_desc[(op_slot*3 + 0)*DESC_W +: DESC_W];
-    wire [DESC_W-1:0] op_desc_b_w = s_desc[(op_slot*3 + 1)*DESC_W +: DESC_W];
-    wire [DESC_W-1:0] op_desc_c_w = s_desc[(op_slot*3 + 2)*DESC_W +: DESC_W];
+    // Operand outputs for the oldest complete slot: registered values only.
+    // RAW repair happens through the clocked capture loop below, never
+    // through a combinational writeback mux on these outputs (see header).
     wire [TAG_W-1:0]  op_tag_w    = s_tag[op_slot*TAG_W +: TAG_W];
-    wire [63:0] op_a_raw = s_data[(op_slot*3 + 0)*64 +: 64];
-    wire [63:0] op_b_raw = s_data[(op_slot*3 + 1)*64 +: 64];
-    wire [63:0] op_c_raw = s_data[(op_slot*3 + 2)*64 +: 64];
-    wire op_a_m = wb_match(wb_valid, wb_tag, wb_desc, op_desc_a_w, op_tag_w);
-    wire op_b_m = wb_match(wb_valid, wb_tag, wb_desc, op_desc_b_w, op_tag_w);
-    wire op_c_m = wb_match(wb_valid, wb_tag, wb_desc, op_desc_c_w, op_tag_w);
-    assign op_desc_a = op_desc_a_w;
-    assign op_desc_b = op_desc_b_w;
-    assign op_desc_c = op_desc_c_w;
-    assign op_a = op_a_m ? wb_data : op_a_raw;
-    assign op_b = op_b_m ? wb_data : op_b_raw;
-    assign op_c = op_c_m ? wb_data : op_c_raw;
+    assign op_desc_a = s_desc[(op_slot*3 + 0)*DESC_W +: DESC_W];
+    assign op_desc_b = s_desc[(op_slot*3 + 1)*DESC_W +: DESC_W];
+    assign op_desc_c = s_desc[(op_slot*3 + 2)*DESC_W +: DESC_W];
+    assign op_a = s_data[(op_slot*3 + 0)*64 +: 64];
+    assign op_b = s_data[(op_slot*3 + 1)*64 +: 64];
+    assign op_c = s_data[(op_slot*3 + 2)*64 +: 64];
     assign op_tag = op_tag_w;
     assign op_scalar_en = s_scalar_en[op_slot];
     assign op_scalar = s_scalar[op_slot*64 +: 64];

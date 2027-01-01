@@ -591,10 +591,15 @@ assign retire_trap_int = retire_int_inst && !retire_pending_bkpt_expt;
 //----------------------------------------------------------
 //                        Async Ack
 //----------------------------------------------------------
+// 2e34: the async mailbox is only acked when the async exception is the
+// trap actually taken.  The previous condition also fired when an
+// interrupt won the priority mux without a pending breakpoint, which
+// silently dropped the bus error.  Interrupts and pending breakpoints both
+// outrank the async exception in retire_trap_vec, so both must be absent.
 assign retire_async_trap_vld = retire_async_expt
                                && retire_trap_vld
-                               && (!retire_int_inst
-                                  || !retire_pending_bkpt_expt);
+                               && !retire_int_inst
+                               && !retire_pending_bkpt_expt;
 //debug mode async trap
 assign retire_dbg_mode_async_trap_vld = retire_async_expt
                                         && retire_ex2_retire_vld

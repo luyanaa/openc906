@@ -59,6 +59,8 @@ module aq_core(
   biu_lsu_stb_wready,
   biu_lsu_vb_awready,
   biu_lsu_vb_wready,
+  biu_lsu_wb_err_addr,
+  biu_lsu_wb_err_vld,
   cp0_biu_icg_en,
   cp0_biu_lpmd_b,
   cp0_dtu_addr,
@@ -312,6 +314,8 @@ input            biu_lsu_stb_awready;
 input            biu_lsu_stb_wready;              
 input            biu_lsu_vb_awready;              
 input            biu_lsu_vb_wready;               
+input   [39 :0]  biu_lsu_wb_err_addr;             
+input            biu_lsu_wb_err_vld;              
 input            cpurst_b;                        
 input            dtu_cp0_dcsr_mprven;             
 input   [1  :0]  dtu_cp0_dcsr_prv;                
@@ -566,6 +570,8 @@ wire             biu_lsu_stb_awready;
 wire             biu_lsu_stb_wready;              
 wire             biu_lsu_vb_awready;              
 wire             biu_lsu_vb_wready;               
+wire    [39 :0]  biu_lsu_wb_err_addr;             
+wire             biu_lsu_wb_err_vld;              
 wire             cp0_biu_icg_en;                  
 wire    [1  :0]  cp0_biu_lpmd_b;                  
 wire    [11 :0]  cp0_dtu_addr;                    
@@ -1998,6 +2004,8 @@ aq_lsu_top  x_aq_lsu_top (
   .biu_lsu_stb_wready           (biu_lsu_stb_wready          ),
   .biu_lsu_vb_awready           (biu_lsu_vb_awready          ),
   .biu_lsu_vb_wready            (biu_lsu_vb_wready           ),
+  .biu_lsu_wb_err_addr          (biu_lsu_wb_err_addr         ),
+  .biu_lsu_wb_err_vld           (biu_lsu_wb_err_vld          ),
   .cp0_lsu_amr                  (cp0_lsu_amr                 ),
   .cp0_lsu_dcache_en            (cp0_lsu_dcache_en           ),
   .cp0_lsu_dcache_pref_dist     (cp0_lsu_dcache_pref_dist    ),

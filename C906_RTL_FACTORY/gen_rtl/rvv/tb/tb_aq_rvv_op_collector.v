@@ -217,20 +217,26 @@ initial begin
     $display("FAIL self-tag suppression a=%h/%h b=%h/%h c=%h/%h",op_a,ea,op_b,eb,op_c,ec);
     errors=errors+1;
   end else n=n+1;
-  // same-cycle output forwarding from a different tag, then withdrawal.
-  // The operands are already latched from the RF, so the only writeback
-  // impact is this late output mux; restoring it must return the RF value.
+  // no combinational output forwarding (2e34 contract): the operands are
+  // already latched and complete, so op_valid is high.  A matching
+  // writeback from a different tag must NOT change op_a in the same cycle;
+  // it is captured into the operand register at the posedge and then stays
+  // (writeback withdrawal does not restore the RF value).
   @(negedge clk);
   wb_valid=1; wb_tag=4'h4;
   wb_desc=mk_wb_desc(1'b0, 5'd20, 2'd1, 3'd0, 3'd0);
   wb_data=64'h0123_0123_4567_4567;
   #1;
-  if (op_a!==64'h0123_0123_4567_4567) begin
-    $display("FAIL same-cycle forwarding got=%h",op_a); errors=errors+1;
-  end else n=n+1;
-  wb_valid=0; #1;
   if (op_a!==ea) begin
-    $display("FAIL forwarding withdrawal got=%h exp=%h",op_a,ea); errors=errors+1;
+    $display("FAIL combinational forwarding must not exist got=%h exp=%h",op_a,ea); errors=errors+1;
+  end else n=n+1;
+  @(posedge clk); #1;
+  if (op_a!==64'h0123_0123_4567_4567) begin
+    $display("FAIL clocked capture forwarding got=%h",op_a); errors=errors+1;
+  end else n=n+1;
+  @(negedge clk); wb_valid=0; #1;
+  if (op_a!==64'h0123_0123_4567_4567) begin
+    $display("FAIL captured forwarding must persist got=%h",op_a); errors=errors+1;
   end else n=n+1;
   @(negedge clk); op_ready=1; @(posedge clk); #1; op_ready=0;
 

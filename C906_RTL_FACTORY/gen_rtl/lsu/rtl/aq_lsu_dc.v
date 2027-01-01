@@ -57,6 +57,8 @@ module aq_lsu_dc(
   ag_inst_store,
   amr_dc_wa_dis,
   arb_dc_grant,
+  biu_lsu_wb_err_addr,
+  biu_lsu_wb_err_vld,
   cp0_lsu_dcache_en,
   cp0_lsu_dcache_wa,
   cp0_lsu_icg_en,
@@ -362,6 +364,8 @@ input   [3  :0]  ag_dc_vlsu_wdata_shift;
 input            ag_inst_store;              
 input            amr_dc_wa_dis;              
 input            arb_dc_grant;               
+input   [39 :0]  biu_lsu_wb_err_addr;         
+input            biu_lsu_wb_err_vld;          
 input            cp0_lsu_dcache_en;          
 input            cp0_lsu_dcache_wa;          
 input            cp0_lsu_icg_en;             
@@ -2475,11 +2479,27 @@ assign dc_xx_dest_preg[5:0] = dc_dest_reg[5:0];
 
 assign dc_xx_bytes_vld[`LSU_BYTEW-1:0] = dc_bytes_vld[`LSU_BYTEW-1:0];
 
-assign dc_async_vld              = lfb_dc_data_vld & !lfb_dc_ptw & lfb_dc_bus_err & 
+// 2e34 store/AMO bus errors: the BIU write channel reports a one-cycle
+// pulse with the faulting write address for every SLVERR/DECERR B response
+// (aq_biu_write_channel).  Stores retire fire-and-forget at EX1/AG, so the
+// report is inherently imprecise -- exactly like the scalar load bus-error
+// path -- and is delivered through this same asynchronous mailbox with
+// async_ld_inst=0, which the RTU maps to mcause 7 (store/AMO access fault)
+// at the next-pc of whatever retires when the trap is taken.  A load error
+// wins a coincident tie; the store pulse then updates nothing and is
+// coalesced away (the trap flushes the pipeline anyway).  Vector stores are
+// reported through the same imprecise path: no vstart semantics exist for
+// an asynchronous error.
+wire             dc_ld_async_err;
+wire             dc_st_async_err;
+assign dc_ld_async_err           = lfb_dc_data_vld & !lfb_dc_ptw & lfb_dc_bus_err &
                                    !lfb_dc_vls &
                                    (!lfb_dc_split | lfb_dc_split_first | lfb_dc_split_second & !(mb_vld & mb_bus_err));
-assign dc_async_ld_inst          = !lfb_dc_lock;
-assign dc_async_mtval[PADDR-1:0] = lfb_dc_mtval[PADDR-1:0];
+assign dc_st_async_err           = biu_lsu_wb_err_vld & !dc_ld_async_err;
+assign dc_async_vld              = dc_ld_async_err | biu_lsu_wb_err_vld;
+assign dc_async_ld_inst          = dc_st_async_err ? 1'b0 : !lfb_dc_lock;
+assign dc_async_mtval[PADDR-1:0] = dc_st_async_err ? biu_lsu_wb_err_addr[PADDR-1:0]
+                                                   : lfb_dc_mtval[PADDR-1:0];
 
 always@(posedge expt_clk or negedge cpurst_b)
 begin

@@ -35,6 +35,8 @@ module aq_top(
   biu_lsu_stb_wready,
   biu_lsu_vb_awready,
   biu_lsu_vb_wready,
+  biu_lsu_wb_err_addr,
+  biu_lsu_wb_err_vld,
   clint_cpuio_time,
   cp0_biu_icg_en,
   cpuio_sysio_lpmd_b,
@@ -152,6 +154,8 @@ input            biu_lsu_stb_awready;
 input            biu_lsu_stb_wready;              
 input            biu_lsu_vb_awready;              
 input            biu_lsu_vb_wready;               
+input   [39 :0]  biu_lsu_wb_err_addr;             
+input            biu_lsu_wb_err_vld;              
 input   [63 :0]  clint_cpuio_time;                
 input            cpurst_b;                        
 input            forever_cpuclk;                  
@@ -262,6 +266,8 @@ wire             biu_lsu_stb_awready;
 wire             biu_lsu_stb_wready;              
 wire             biu_lsu_vb_awready;              
 wire             biu_lsu_vb_wready;               
+wire    [39 :0]  biu_lsu_wb_err_addr;             
+wire             biu_lsu_wb_err_vld;              
 wire    [63 :0]  clint_cpuio_time;                
 wire             cp0_biu_icg_en;                  
 wire    [1  :0]  cp0_biu_lpmd_b;                  
@@ -560,6 +566,8 @@ aq_core  x_aq_core (
   .biu_lsu_stb_wready            (biu_lsu_stb_wready           ),
   .biu_lsu_vb_awready            (biu_lsu_vb_awready           ),
   .biu_lsu_vb_wready             (biu_lsu_vb_wready            ),
+  .biu_lsu_wb_err_addr           (biu_lsu_wb_err_addr          ),
+  .biu_lsu_wb_err_vld            (biu_lsu_wb_err_vld           ),
   .cp0_biu_icg_en                (cp0_biu_icg_en               ),
   .cp0_biu_lpmd_b                (cp0_biu_lpmd_b               ),
   .cp0_dtu_addr                  (cp0_dtu_addr                 ),

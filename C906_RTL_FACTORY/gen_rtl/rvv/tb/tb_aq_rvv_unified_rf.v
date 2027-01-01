@@ -3,10 +3,12 @@
 // tb_aq_rvv_unified_rf.v -- A6 unified FPR/VRF storage checks
 //
 // Checks the scalar FPR compatibility contract (3 combinational reads,
-// vec_fprd read, same-cycle write-through, registered write, f0/f31),
-// vector 4-bank read/write through the P2u map, simultaneous scalar FPR
-// and vector VRF writes, vector-port FPR-row access, and VLEN=256 row
-// parameterization.  The reference map is the P2u folded-XOR map.
+// vec_fprd read, same-cycle scalar-write write-through, registered write,
+// f0/f31), vector 4-bank read/write through the P2u map, simultaneous
+// scalar FPR and vector VRF writes, the 2e34 illegal vector-port FPR-row
+// behavior (committed read only, dropped write, probed on an ASSERT_EN=0
+// instance), and VLEN=256 row parameterization.  The reference map is the
+// P2u folded-XOR map.
 //======================================================================
 module tb_aq_rvv_unified_rf;
     localparam VLEN = 128, NBEATS = 2, ROW_W = 6;
@@ -32,6 +34,16 @@ module tb_aq_rvv_unified_rf;
     wire [255:0] v2_rd_data;
     wire [63:0] f2_d0;
 
+    // ASSERT_EN=0 instance: probing the documented illegal vector-port
+    // FPR-row behavior (committed read, dropped write) requires driving
+    // stimulus the assertions correctly forbid in the default instance.
+    reg  [4:0] fn_wreg; reg [63:0] fn_wdata; reg fn_wvld;
+    reg  [3:0] vn_we, vn_rd_en;
+    reg  [4*ROW_W-1:0] vn_wr_row, vn_rd_row;
+    reg  [255:0] vn_wr_data;
+    wire [255:0] vn_rd_data;
+    wire [63:0] fn_d0;
+
     aq_rvv_unified_rf #(.VLEN(VLEN), .NBEATS(NBEATS), .ROW_W(ROW_W)) dut (
         .forever_cpuclk(clk),
         .cp0_idu_icg_en(cp0_idu_icg_en),
@@ -56,6 +68,18 @@ module tb_aq_rvv_unified_rf;
         .fpr_wb_vld(f2_wvld), .fpr_wb_reg(f2_wreg), .fpr_wb_data(f2_wdata),
         .vec_rd_en(v2_rd_en), .vec_rd_row(v2_rd_row), .vec_rd_data(v2_rd_data),
         .vec_we(v2_we), .vec_wr_row(v2_wr_row), .vec_wr_data(v2_wr_data));
+
+    aq_rvv_unified_rf #(.VLEN(VLEN), .NBEATS(NBEATS), .ROW_W(ROW_W), .ASSERT_EN(0)) dutn (
+        .forever_cpuclk(clk),
+        .cp0_idu_icg_en(cp0_idu_icg_en), .cp0_yy_clk_en(cp0_yy_clk_en),
+        .pad_yy_icg_scan_en(pad_yy_icg_scan_en),
+        .fpr_src0_reg(fn_wreg), .fpr_src1_reg(5'd0), .fpr_src2_reg(5'd0),
+        .fpr_vec_rd_addr(fn_wreg),
+        .fpr_src0_data(fn_d0), .fpr_src1_data(), .fpr_src2_data(),
+        .fpr_vec_rd_data(),
+        .fpr_wb_vld(fn_wvld), .fpr_wb_reg(fn_wreg), .fpr_wb_data(fn_wdata),
+        .vec_rd_en(vn_rd_en), .vec_rd_row(vn_rd_row), .vec_rd_data(vn_rd_data),
+        .vec_we(vn_we), .vec_wr_row(vn_wr_row), .vec_wr_data(vn_wr_data));
 
     function [1:0] fbank; input [4:0] r; input [1:0] bt;
         begin fbank = r[1:0] ^ r[3:2] ^ {1'b0, r[4]} ^ {1'b0, bt[0]}; end
@@ -94,6 +118,8 @@ module tb_aq_rvv_unified_rf;
         vec_rd_en = 0; vec_rd_row = 0; vec_we = 0; vec_wr_row = 0; vec_wr_data = 0;
         f2_wvld = 0; f2_wreg = 0; f2_wdata = 0;
         v2_we = 0; v2_rd_en = 0; v2_wr_row = 0; v2_rd_row = 0; v2_wr_data = 0;
+        fn_wvld = 0; fn_wreg = 0; fn_wdata = 0;
+        vn_we = 0; vn_rd_en = 0; vn_wr_row = 0; vn_rd_row = 0; vn_wr_data = 0;
 
         // ---- scalar FPR write-through and three simultaneous reads
         @(negedge clk);
@@ -158,23 +184,56 @@ module tb_aq_rvv_unified_rf;
         checks = checks + 1;
         vec_rd_en = 0;
 
-        // ---- vector-port FPR row write/read (row 0..7 aliases f0..f31)
-        // bank 2, row 1 -> f6; write through vector port and check scalar.
+        // ---- 2e34 illegal vector-port FPR-row behavior (ASSERT_EN=0 inst)
+        // bank 2, row 1 aliases f6.  A scalar write commits f6; a vector
+        // read of row 1 in the SAME cycle as a second scalar write sees the
+        // COMMITTED value only (no write-through); a vector write of row 1
+        // is dropped (scalar-visible value unchanged).
         @(negedge clk);
-        vec_we = 4'b0100; vec_wr_row = {6'd0, 6'd1, 6'd0, 6'd0};
-        vec_wr_data = {64'h0, 64'hfeed_face_cafe_beef, 64'h0, 64'h0};
+        fn_wvld = 1; fn_wreg = 5'd6; fn_wdata = 64'hc001_c001_c001_c001;
         @(posedge clk); #1;
-        vec_we = 0;
-        fpr_s0 = 5'd6; fpr_s1 = 5'd6; fpr_s2 = 5'd6; fpr_va = 5'd6;
-        vec_rd_en = 4'b0100; vec_rd_row = {6'd0, 6'd1, 6'd0, 6'd0};
+        fn_wvld = 0;
+        // same-cycle scalar write of f6 + vector read of the f6 alias row
+        @(negedge clk);
+        fn_wvld = 1; fn_wreg = 5'd6; fn_wdata = 64'hbad0_bad0_bad0_bad0;
+        vn_rd_en = 4'b0100; vn_rd_row = {6'd0, 6'd1, 6'd0, 6'd0};
         #1;
-        chk_reads(64'hfeed_face_cafe_beef, 64'hfeed_face_cafe_beef,
-                  64'hfeed_face_cafe_beef, 64'hfeed_face_cafe_beef);
-        if (vec_rd_data[128 +: 64] !== 64'hfeed_face_cafe_beef) begin
-            $display("FAIL vector FPR row read %h", vec_rd_data); errors = errors + 1;
+        if (vn_rd_data[128 +: 64] !== 64'hc001_c001_c001_c001) begin
+            $display("FAIL vector FPR row read must be committed only %h",
+                     vn_rd_data[128 +: 64]); errors = errors + 1;
         end
         checks = checks + 1;
-        vec_rd_en = 0;
+        @(posedge clk); #1;
+        fn_wvld = 0; vn_rd_en = 0;
+        // scalar write-through still applies to the scalar ports
+        @(negedge clk);
+        fn_wvld = 1; fn_wreg = 5'd6; fn_wdata = 64'h1234_5678_9abc_def0;
+        #1;
+        if (fn_d0 !== 64'h1234_5678_9abc_def0) begin
+            $display("FAIL scalar write-through on neg inst %h", fn_d0); errors = errors + 1;
+        end
+        checks = checks + 1;
+        @(posedge clk); #1;
+        fn_wvld = 0;
+        // vector write of the f6 alias row is dropped
+        @(negedge clk);
+        vn_we = 4'b0100; vn_wr_row = {6'd0, 6'd1, 6'd0, 6'd0};
+        vn_wr_data = {64'h0, 64'hfeed_face_cafe_beef, 64'h0, 64'h0};
+        @(posedge clk); #1;
+        vn_we = 0;
+        if (fn_d0 !== 64'h1234_5678_9abc_def0) begin
+            $display("FAIL vector FPR row write must be dropped %h", fn_d0); errors = errors + 1;
+        end
+        checks = checks + 1;
+        // committed scalar value is visible through the vector read port
+        vn_rd_en = 4'b0100; vn_rd_row = {6'd0, 6'd1, 6'd0, 6'd0};
+        #1;
+        if (vn_rd_data[128 +: 64] !== 64'h1234_5678_9abc_def0) begin
+            $display("FAIL vector FPR row committed read %h",
+                     vn_rd_data[128 +: 64]); errors = errors + 1;
+        end
+        checks = checks + 1;
+        vn_rd_en = 0;
 
         // ---- VLEN=256 instance: f5 and top VRF row 8+7*4+3 = 39
         @(negedge clk);

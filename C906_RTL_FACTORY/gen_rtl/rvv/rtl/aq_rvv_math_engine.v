@@ -2581,4 +2581,24 @@ module aq_rvv_math_engine #(
             end
         end
     end
+
+    // ------------------------------------------------------------------
+    // Structural assertion (2e34): the loop-free collector contract relies
+    // on the writeback tag of a normal pop being the consuming slot's own
+    // tag, and on special (walker/stateful) writebacks never coinciding
+    // with a collector consumption.  Both hold by construction today
+    // (special ops own no collector entries and pop is gated by
+    // !is_special_r); this tripwire keeps the proof honest if the
+    // scheduling ever changes.
+    // ------------------------------------------------------------------
+    // synopsys translate_off
+`ifndef SYNTHESIS
+    always @(posedge rvv_clk) begin
+        if (cpurst_b && !flush) begin
+            if (is_special_r && col_op_ready)
+                $fatal(1, "ERROR: aq_rvv_math_engine: special-op writeback coincides with collector consumption");
+        end
+    end
+`endif
+    // synopsys translate_on
 endmodule

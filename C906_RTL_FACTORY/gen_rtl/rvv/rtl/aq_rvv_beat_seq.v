@@ -73,7 +73,7 @@ module aq_rvv_beat_seq #(
 
     // dedicated v0 mask read (one 64-bit bank)
     input  [DLEN-1:0]           v0_rdata,
-    output reg [BANK_SEL_W-1:0] v0_rbank,
+    output [BANK_SEL_W-1:0]     v0_rbank,
 
     output                      start_ready,
     output                      busy,
@@ -191,13 +191,25 @@ module aq_rvv_beat_seq #(
     assign beat_vld    = busy_r;
     assign beat_idx    = beat_r;
 
+    // v0 read-bank select, a continuous function of registered state only.
+    // Kept outside the big combinational block on purpose: the v0 shadow
+    // read (aq_rvv_v0_shadow) is combinational, so co-locating this output
+    // with the v0_rdata consumption made Verilator/STA report a false
+    // combinational loop through the procedural block.  The two modes
+    // reproduce the previous assignments exactly: non-mask mode takes bit 6
+    // of the element base, mask mode either follows beat_r[0] (mask-data
+    // reads of v0) or bank 0 (mask destinations never read v0).
+    wire [7:0] v0_elem_base_w = beat_r << (3'd3 - vd_eew_r);
+    assign v0_rbank = mask_mode_r ? (mask_data_mode_r ? {1'b0, beat_r[0]}
+                                                      : 2'd0)
+                                  : {1'b0, v0_elem_base_w[6]};
+
     // Per-beat element arithmetic (combinational from the registered beat)
     always @(*) begin
         elem_shift_c = 3'd3 - vd_eew_r;     // 0..3
         ecount       = 1 << elem_shift_c;
         elem_base_c  = beat_r << elem_shift_c;
         v0_shift_c   = elem_base_c[5:0];
-        v0_rbank     = {1'b0, elem_base_c[6]};
         body_c       = 8'b0;
         v0m_c        = 8'b0;
         body64_c     = 64'b0;
@@ -226,7 +238,6 @@ module aq_rvv_beat_seq #(
             // scaling, no v0 mask.  The destination mask word is the whole
             // beat (bank = beat[0], shift = 0).
             elem_base_c  = {1'b0, beat_r[0], 6'b0};
-            v0_rbank     = mask_data_mode_r ? {1'b0, beat_r[0]} : 2'd0;
             vd_reg_c     = {1'b0, vd_r};
             vs2_reg_c    = {1'b0, vs2_r};
             vs1_reg_c    = {1'b0, vs1_r};
